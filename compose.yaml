@@ -1,0 +1,50 @@
+name: blindspot
+
+services:
+  app:
+    build: ./app
+    container_name: blindspot-app
+    restart: unless-stopped
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.blindspot.rule=Host(`${APP_DOMAIN:?set APP_DOMAIN in .env}`)
+      - traefik.http.routers.blindspot.entrypoints=web
+      - traefik.http.services.blindspot.loadbalancer.server.port=3000
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/trade').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+  keeper:
+    build:
+      context: .
+      dockerfile: keeper/Dockerfile
+    container_name: blindspot-keeper
+    restart: unless-stopped
+    init: true
+    environment:
+      KEEPER_PRIVATE_KEY: ${KEEPER_PRIVATE_KEY:?set KEEPER_PRIVATE_KEY in .env}
+      RPC_URL: ${KEEPER_RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
+    networks:
+      - outbound
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - require('fs').statSync('/tmp/keeper-alive').mtimeMs < 180000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  proxy:
+    external: true
+  # Only the keeper: it needs the internet but nothing needs to reach it.
+  outbound:

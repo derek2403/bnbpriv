@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // The Docker image runs Next's self-contained server. Everywhere else `next start` is used.
+  output: process.env.BUILD_STANDALONE ? "standalone" : undefined,
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

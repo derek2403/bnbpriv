@@ -76,6 +76,17 @@ The local chain runs Zama's contracts in their development mode, which keeps val
 3. Copy `keeper/.env.example` to `keeper/.env`, add the keeper's key, and run `npm start` in `keeper/`.
 4. In `app/`, run `npm run build && npm start`. It uses the testnet once a testnet deployment exists.
 
+### Host the app and the keeper
+
+`compose.yaml` runs both behind an existing Traefik proxy on a Docker network named `proxy`. Neither opens a port on the host.
+
+```sh
+cp .env.example .env && chmod 600 .env   # set the domain and the keeper's key
+docker compose up -d --build
+```
+
+Nothing needs a backup except the keys: all state is on-chain. Run only one keeper per key, because two would send clashing transactions.
+
 ## How a trade works
 
 1. **Deposit.** You wrap a stablecoin into its confidential form, an [ERC-7984](https://docs.openzeppelin.com/confidential-contracts) token whose balances and transfer amounts are encrypted. You then move any part of it to your margin on the exchange, also encrypted.
