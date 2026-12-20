@@ -1,5 +1,7 @@
 // Posts prices, fills orders, settles closes, and runs the one-bit close check on open positions.
 // It never sees a position: the only thing it can decrypt is the yes/no answer of a check.
+import { writeFile } from 'node:fs/promises';
+
 import type { Abi, Hex } from 'viem';
 
 import { blindspotExchangeAbi, priceFeedAbi } from '../../app/src/generated/abis.ts';
@@ -125,6 +127,8 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => 
 while (running) {
   try {
     await tick();
+    // The container health check looks at the age of this file.
+    if (process.env.ALIVE_FILE) await writeFile(process.env.ALIVE_FILE, '');
   } catch (error) {
     log(`tick failed: ${reason(error)}`);
   }
