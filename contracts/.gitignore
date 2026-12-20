@@ -1,0 +1,7 @@
+node_modules/
+artifacts/
+cache/
+coverage/
+types/
+deployments/31337.json
+.env
