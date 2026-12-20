@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #f3f4ef;
+  --sheet: #fcfcf9;
+  --ink: #161813;
+  --muted: #62665b;
+  --line: #d8dace;
+  --up: #0c7352;
+  --down: #bd3a1f;
+  --mark: #f5dd5c;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-mark: var(--mark);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+button:not(:disabled),
+[role="button"],
+select {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+@layer components {
+  .panel {
+    @apply rounded-md border border-line bg-sheet;
+  }
+  .field {
+    @apply h-10 w-full rounded border border-line bg-paper px-3 font-mono text-sm tabular-nums outline-none focus:border-ink disabled:opacity-50;
+  }
+  .btn {
+    @apply inline-flex h-10 items-center justify-center rounded bg-ink px-4 text-sm font-medium text-sheet transition-opacity hover:opacity-85 disabled:opacity-40;
+  }
+  .btn-quiet {
+    @apply inline-flex h-8 items-center justify-center rounded border border-line px-3 text-sm whitespace-nowrap transition-colors hover:border-ink disabled:opacity-40;
+  }
+  /* A value only its owner can read, seen by someone else. */
+  .redacted {
+    @apply inline-block h-[1.1em] rounded-[2px] bg-ink align-[-0.2em];
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
