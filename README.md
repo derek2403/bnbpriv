@@ -1,0 +1,246 @@
+# Blindspot
+
+**Private perpetual futures for crypto and stocks on BNB Chain.**
+
+Your position size, direction, collateral, stop-loss and take-profit are encrypted on-chain. No one else can read them: not other traders, not the keeper, not the team.
+
+Blindspot is built on [Zama Protocol](https://docs.zama.org/protocol) (FHEVM) on BNB Smart Chain testnet, for the Zama track of the [BNB Privacy Hackathon](https://www.hackquest.io/hackathons/BNB-Privacy-Hackathon).
+
+> **Status on 20 December 2026: live on BNB Smart Chain testnet.** The contracts are deployed, and trades, hidden stops and withdrawals work there with real encryption. The [Status](#status) section tracks what is done.
+
+## The problem
+
+Perpetual futures are the biggest business in DeFi. DefiLlama's derivatives category, which is mostly perp exchanges, shows about $188 million in fees for the 30 days to 18 December 2026.
+
+Almost all of that trading happens in public. On an on-chain perp exchange, anyone can look up a wallet and see how big its position is, which way it points, how much leverage it uses and the price at which it gets liquidated. That has real costs:
+
+- **Liquidation hunting.** When a liquidation price is visible, other traders can push the market to it and profit from the forced sale.
+- **Stop hunting.** Where stop orders sit on-chain, everyone can see them and trade into them.
+- **Copying and counter-trading.** A profitable wallet gets copied. A large one gets traded against.
+- **No room for funds.** A fund or treasury that hedges on-chain shows its whole book to competitors.
+
+Traders accept this because the alternative has been a centralised exchange, where the operator sees everything instead.
+
+## What Blindspot does
+
+- **Encrypted positions.** Size, direction and collateral are stored as ciphertexts. The contracts calculate profit, loss and margin on them without decrypting.
+- **Hidden stop-loss and take-profit.** Trigger prices are encrypted too. Nobody can see where your stop is, so nobody can hunt it.
+- **One-bit closes.** When a position has to be closed, the chain learns one thing: "close this position now". It does not learn whether that was a liquidation, a stop-loss or a take-profit.
+- **Pool liquidity.** You trade against a shared liquidity pool at the oracle price. There is no order book to fill and no counterparty to wait for.
+- **Crypto and stock markets.** Markets are synthetic: they track a price and settle in a stablecoin. No tokens or shares change hands.
+- **Readable only by you.** The app decrypts your own positions after you sign a request with your wallet.
+
+## Testnet deployment
+
+BNB Smart Chain testnet, chain ID 97:
+
+| Contract | Address |
+|---|---|
+| BlindspotExchange | [`0xdaD009745fD9a4768b62F82F4dbF7f2523E3Fc52`](https://testnet.bscscan.com/address/0xdad009745fd9a4768b62f82f4dbf7f2523e3fc52) |
+| ConfidentialUSD (ERC-7984) | [`0x2fb192b0c6efA0a0834e2c59B2F444C09C124A4a`](https://testnet.bscscan.com/address/0x2fb192b0c6efa0a0834e2c59b2f444c09c124a4a) |
+| PriceFeed | [`0xd08028d706faf57831656a0107f0c423778e94e4`](https://testnet.bscscan.com/address/0xd08028d706faf57831656a0107f0c423778e94e4) |
+| TestUSD | [`0xc41ea8fca2e174585caba9d629ec6c0d47683b0e`](https://testnet.bscscan.com/address/0xc41ea8fca2e174585caba9d629ec6c0d47683b0e) |
+
+Times measured on testnet on 20 December 2026, from a handful of runs:
+
+| Step | Time |
+|---|---|
+| Reading your own encrypted balance | 3 to 4 seconds |
+| One close check, from request to signed answer | 8 to 9 seconds |
+| Hidden stop-loss, from the price being posted to the position being closed | 11 seconds |
+| First order after opening the page, including loading the encryption key | 25 to 30 seconds |
+
+## Run it locally
+
+You need Node.js 22.23.4 or newer. No wallet, test BNB or API key is required.
+
+```sh
+npm run setup   # installs contracts/, keeper/ and app/
+npm run dev     # starts a local chain, deploys, and runs the keeper and the app
+```
+
+Open http://localhost:3000/trade, choose **Local test wallet 1**, add funds on the Funds page, and trade. Use the **Your view / Everyone else** switch to see what the rest of the world sees.
+
+The local chain runs Zama's contracts in their development mode, which keeps values in the clear underneath so that tests can check them. Real encryption happens on BNB Smart Chain testnet. Prices come from Hyperliquid's public API, so the keeper and the chart need an internet connection.
+
+| Folder | What it holds |
+|---|---|
+| `contracts/` | Solidity contracts, tests and the deploy script. `npm test` runs the tests. |
+| `keeper/` | Service that posts prices, fills orders and runs close checks |
+| `app/` | Next.js app |
+
+### Deploy to BNB Smart Chain testnet
+
+1. Copy `contracts/.env.example` to `contracts/.env` and fill it in with a fresh, testnet-only key that holds some test BNB.
+2. In `contracts/`, load that file into your shell (`set -a; source .env; set +a`) and run `npm run deploy:testnet`.
+3. Copy `keeper/.env.example` to `keeper/.env`, add the keeper's key, and run `npm start` in `keeper/`.
+4. In `app/`, run `npm run build && npm start`. It uses the testnet once a testnet deployment exists.
+
+## How a trade works
+
+1. **Deposit.** You wrap a stablecoin into its confidential form, an [ERC-7984](https://docs.openzeppelin.com/confidential-contracts) token whose balances and transfer amounts are encrypted. You then move any part of it to your margin on the exchange, also encrypted.
+2. **Open.** You pick a market, a direction, a size, the collateral to post, and optionally a stop-loss and take-profit. The app encrypts these values in your browser before sending them. The order fills at the next posted price.
+3. **Hold.** A keeper posts prices and regularly asks the contract whether your position should be closed. Each answer is a single yes or no.
+4. **Close.** You close whenever you want, or the position closes when a check says yes. Your payout is added to your encrypted margin.
+5. **Withdraw.** You move margin back to your wallet and unwrap the confidential stablecoin back to the ordinary one.
+
+## What is private and what is public
+
+| Data | Who can see it |
+|---|---|
+| Position size | Only the trader |
+| Direction (long or short) | Only the trader |
+| Collateral in the position | Only the trader |
+| Stop-loss and take-profit prices | Only the trader |
+| Liquidation price | Only the trader, because it follows from the hidden values |
+| Profit, loss and payout | Only the trader |
+| Wallet address, and which markets it has a position in | Public |
+| Time and oracle price at open and close | Public |
+| That a position was closed by a keeper check | Public, but not the reason |
+| Amounts wrapped into and unwrapped from the confidential stablecoin | Public |
+| Pool value and total open interest per market | Encrypted for now. Publishing totals at intervals is planned |
+
+## How it works
+
+Fully homomorphic encryption (FHE) lets a smart contract compute on encrypted numbers without decrypting them. Zama's FHEVM brings that to ordinary Solidity contracts: values such as `euint64` and `ebool` are handles to ciphertexts, and operations on them run on Zama's coprocessors.
+
+```mermaid
+flowchart LR
+    T[Trader] -->|encrypted order| X[Exchange contract]
+    L[Liquidity provider] -->|deposit| P[Liquidity pool]
+    X -->|losses and fees| P
+    P -->|profits| X
+    K[Keeper] -->|prices and close checks| X
+    X -->|encrypted computation| Z[Zama coprocessors and key network]
+    Z -->|one-bit answers and user decryptions| X
+```
+
+### Encrypted positions
+
+Each wallet can hold one position per market, with its own collateral (isolated margin). A position stores:
+
+- **Encrypted:** size, direction, collateral, stop-loss price, take-profit price.
+- **Public:** market, entry price, opening time.
+
+Profit and loss depend on the encrypted size and on the price move since entry. The price move is public, so the contract multiplies the encrypted size by a public number. Direction decides the sign, and the contract picks the right branch with an encrypted select, so neither branch is revealed.
+
+### Rules without reverts
+
+A contract cannot revert on an encrypted condition, because the revert itself would reveal the answer. An order that breaks a rule therefore opens as a position of size zero. This covers too much leverage, exceeding the market's exposure limit and posting more collateral than you hold. The app decrypts the result and tells you the order was rejected.
+
+### The one-bit close check
+
+Three things can force a position to close: it falls below its maintenance margin, its stop-loss is hit, or its take-profit is hit. The contract folds all three into one encrypted yes-or-no flag.
+
+```mermaid
+sequenceDiagram
+    participant K as Keeper
+    participant X as Exchange contract
+    participant Z as Zama key network
+    K->>X: Check this position at the current price
+    X->>X: Compute the encrypted close flag
+    X->>Z: Mark the flag as publicly decryptable
+    K->>Z: Request the flag
+    Z-->>K: Yes or no, with signatures
+    K->>X: Submit the answer and signatures
+    X->>X: Verify, then close and settle if yes
+```
+
+- **Only the flag is decrypted.** Size, direction, collateral and trigger prices stay encrypted before, during and after the close.
+- **The reason stays hidden.** A liquidation and a stop-loss look the same on-chain. The payout differs, but it is added to an encrypted balance.
+- **The price is the checked price.** A yes settles at the price the check used, not at whatever the price is when the answer arrives. An answer expires after 10 minutes.
+- **Every position has trigger fields.** They are filled with never-reached values when unused, so nobody can tell who has set a stop.
+- **Each answer is tied to one check.** The contract binds the signed answer to the position and to the price used, so an old answer cannot be replayed at a different price.
+- **Anyone can run a keeper.** A check reveals nothing the keeper could exploit, so checks do not need to be permissioned.
+
+### Liquidity pool
+
+The pool holds the confidential stablecoin. On testnet the deployer funds it. Deposits from anyone else are planned. The pool is the counterparty to every trade: it pays winning traders and keeps the losses of losing ones, plus fees.
+
+Nobody funding the pool can see individual positions, so it is protected by public rules that the contract enforces on encrypted values:
+
+- **Exposure limits.** Each market has a public cap on total open interest. An order that would exceed it becomes a zero-size position.
+- **Capped profit.** Profit on a position is limited to 100% of its size. The sizes of all open positions together can never exceed the pool, so the pool can always pay every winner in full.
+- **Published totals (planned).** Pool value and total open interest per market will be decrypted and published at fixed intervals. Deposits and withdrawals by liquidity providers will settle at those points, at the published value.
+
+### Prices
+
+- **Keeper-posted prices.** A keeper posts oracle prices on-chain. Prices are public.
+- **Next-price execution.** An order fills at the first price posted after it was submitted, not the last one before. This stops traders from picking off a stale price at the pool's expense.
+- **No stale prices.** A market takes no orders and runs no checks when its last price is more than five minutes old.
+- **Testnet source.** The keeper reads prices from Hyperliquid's public API, where the stock markets trade around the clock.
+
+### Fees
+
+- **Trading fee.** A public percentage of the size, charged for opening and again for closing. Both are taken when the position closes.
+- **Borrow fee.** A public hourly rate on the size while the position is open. Blindspot uses this in place of a funding rate, because funding depends on the balance of longs and shorts, which is hidden.
+- **Keeper fee.** A flat fee in BNB, paid with the order, that covers filling it and closing it. Whoever does the work earns it. It does not pay for checks that answer no, so on testnet the project runs the keeper at its own cost.
+
+## Would it break if the data were public?
+
+This is the question the Zama track asks. For Blindspot the answer is yes:
+
+- **Hidden stops stop working.** A stop-loss that everyone can see is a target. The feature exists only because the trigger price is encrypted.
+- **Liquidation hunting comes back.** The liquidation price follows from size, direction and collateral. Publish those and anyone can calculate it.
+- **Large traders leave.** The traders who most need this product are the ones who lose the most when their positions are public.
+
+## Trust and known limits
+
+- **Zama's network.** Encrypted computation runs on Zama's coprocessors, and decryption needs a threshold of Zama's key-management nodes. Enough of those nodes acting together could decrypt user data.
+- **Public metadata.** An observer sees which wallet trades which market, when, and at what entry price. They do not see how much or which way. A fresh wallet gives more privacy.
+- **Public deposits and withdrawals.** Amounts wrapped and unwrapped are visible, which puts an upper bound on what a wallet can have at stake. Wrapping more than you trade loosens that bound.
+- **What a "no" reveals.** Each failed check shows that the position's liquidation and trigger prices lie outside the prices seen so far. The levels still ahead stay hidden.
+- **Totals on quiet markets.** Once totals are published, the pool value can hint at a single trader's result when few traders are active. Longer publication intervals reduce this.
+- **Closes are not instant.** A close needs a check, a decryption and a second transaction. Prices also arrive in steps, so a fast market can jump past a stop or a liquidation price, and the position then closes at the worse price. On testnet a hidden stop closed 11 seconds after its price was posted.
+- **Encryption takes time.** Against BNB Smart Chain testnet, loading the encryption library and keys in a browser took about 30 seconds once per visit, and encrypting an order took four to five seconds.
+- **Keeper and price trust.** If no keeper runs, closes wait. On testnet a single key posts prices, so the price feed is trusted.
+- **Throughput.** Every check costs encrypted computation, so the cost grows with open positions and price updates. Larger scale needs batching and checks only on meaningful price moves.
+- **Testnet only, unaudited.** Zama Protocol is live on BNB Smart Chain testnet. Zama has announced BNB Chain mainnet for Q1 2027.
+
+## Stack
+
+| Part | Technology |
+|---|---|
+| Contracts | Solidity, Zama's FHEVM Solidity library, OpenZeppelin Confidential Contracts (ERC-7984), Hardhat |
+| Keeper | TypeScript service that posts prices, runs close checks and submits decryption results |
+| App | Next.js, wagmi, and Zama's `@fhevm/sdk` for encrypting inputs and decrypting your own positions |
+| Network | BNB Smart Chain testnet (chain ID 97) |
+
+## Status
+
+Ticked items work on BNB Smart Chain testnet and are covered by tests.
+
+- [x] **Testnet check.** Encrypted input, confidential deposit, user decryption and public decryption, with timings.
+- [x] **1. Trade.** Deposit, then open and close a position.
+- [x] **2. Liquidation.** The one-bit close check for positions below maintenance margin.
+- [x] **3. Hidden triggers.** Stop-loss and take-profit folded into the same check.
+- [x] **4a. Markets.** BTC, ETH, BNB, NVDA and TSLA.
+- [ ] **4b. Liquidity.** Published totals, and deposits for liquidity providers.
+- [ ] **5. Competition.** A testnet trading competition with an opt-in leaderboard.
+
+After the hackathon:
+
+- Mainnet launch once Zama Protocol is live on BNB Chain mainnet, after an audit and legal review.
+- Deposits from other chains.
+- Private on-ramps and off-ramps.
+
+## Questions
+
+**Can the team see my position?**
+No. The contracts hold ciphertexts and the team holds no decryption key. Decryption goes through Zama's key network, which releases a value only to an address the contract has authorised: you for your own position, and the public for the one-bit close flag and amounts being unwrapped.
+
+**Why a pool and not an order book?**
+A pool works from the first trade, with no need to find a counterparty. Matching encrypted orders on-chain also costs far more encrypted computation than pricing against an oracle.
+
+**How can there be a leaderboard if profit is private?**
+It will be opt-in. A trader who joins agrees to publish one number, their total realised profit for the competition. Their positions stay encrypted.
+
+**Do I own shares when I trade a stock market?**
+No. Stock markets are synthetic. They follow the stock's price and settle in the stablecoin.
+
+**What happens when my order is rejected?**
+It opens as a zero-size position and your collateral stays in your balance. The app decrypts the result and shows the rejection.
+
+## Disclaimer
+
+Blindspot is experimental software for a hackathon. It runs on a testnet with test tokens, has not been audited, and is not an offer to trade any financial product. Leveraged derivatives, and derivatives on stocks in particular, are regulated in many countries.
