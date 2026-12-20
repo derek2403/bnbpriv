@@ -1,0 +1,49 @@
+{
+  "97": {
+    "chainId": 97,
+    "testUsd": "0xc41ea8fca2e174585caba9d629ec6c0d47683b0e",
+    "confidentialUsd": "0x2fb192b0c6efa0a0834e2c59b2f444c09c124a4a",
+    "priceFeed": "0xd08028d706faf57831656a0107f0c423778e94e4",
+    "exchange": "0xdad009745fd9a4768b62f82f4dbf7f2523e3fc52",
+    "keeperFee": "500000000000000"
+  },
+  "31337": {
+    "chainId": 31337,
+    "testUsd": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+    "confidentialUsd": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
+    "priceFeed": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+    "exchange": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+    "keeperFee": "500000000000000",
+    "fhevmChain": {
+      "id": 31337,
+      "fhevm": {
+        "contracts": {
+          "acl": {
+            "address": "0x50157CFfD6bBFA2DECe204a89ec419c23ef5755D"
+          },
+          "inputVerifier": {
+            "address": "0x36772142b74871f255CbD7A3e89B401d3e45825f"
+          },
+          "kmsVerifier": {
+            "address": "0x901F8942346f7AB3a01F6D7613119Bca447Bb030"
+          },
+          "protocolConfig": {
+            "address": "0x44aA028fd264C76BF4A8f8B4d8A5272f6AE25CAc"
+          }
+        },
+        "relayerUrl": "http://localhost:8545",
+        "gateway": {
+          "id": 100733346448153,
+          "contracts": {
+            "decryption": {
+              "address": "0xEaaA2FC6BC259dF015Aa7Dc8e59e0B67df622721"
+            },
+            "inputVerification": {
+              "address": "0x6189F6c0c3E40B4a3c72ec86262295D78d845297"
+            }
+          }
+        }
+      }
+    }
+  }
+}
