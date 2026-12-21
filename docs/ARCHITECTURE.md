@@ -54,7 +54,8 @@ flowchart LR
 | Other assets | Our ERC-7984 wrappers (OpenZeppelin) around testnet WBNB and test stock tokens | No official ones exist on testnet |
 | Swaps | Fork of OpenZeppelin's `BatcherConfidential`, executed on PancakeSwap V2 | Real liquidity; only the noisy batch total is public. Prototyped and tested. |
 | Unlinking sub-wallets | An FHE-native **relay** with encrypted vouchers (section 4) | Hides which deposit a withdrawal came from, without zero-knowledge circuits |
-| Sub-wallet gas | Paid out by the relay with the funds; the backend submits relay withdrawals | No BNB moves from the main account to a sub-wallet |
+| Sub-wallet gas | Paid out by the relay with the funds; the backend submits relay withdrawals and private receive deposits | No BNB moves from the main account to a sub-wallet |
+| Private receive | A one-time sub-wallet per payer or payment, swept into the relay by the backend | Confidential transfers hide amounts but not addresses; this hides the recipient |
 | Secret rules on public protocols | Sub-wallet as an EIP-7702 smart account with a close-only permission for the keeper | The keeper can close one position and nothing else |
 | Activity history | Indexed by the backend from on-chain events, served through Nym | Public BNB testnet RPCs limit log queries |
 
@@ -95,7 +96,7 @@ Exactly one deposit matches, but **which one is never decrypted**. Every deposit
 - **To a sub-wallet** (for a public protocol): the relay unwraps the matched amount to the sub-wallet's public address, plus a fixed gas allowance in BNB from a gas pool funded by a small relay fee. The amount becomes public, as it must for the protocol to use it.
 - **Back to the main account:** the relay sends confidential tokens; the amount stays encrypted.
 
-**Who submits.** A new sub-wallet has no BNB, so it signs the withdrawal request (EIP-712) and the backend submits it. The encrypted secret is encrypted for the backend's address, which is the transaction sender. The backend learns which sub-wallet withdrew, never which deposit.
+**Who submits.** A new sub-wallet has no BNB, so it signs the withdrawal request (EIP-712) and the backend submits it. The encrypted secret is encrypted for the backend's address, which is the transaction sender. The backend learns which sub-wallet withdrew, never which deposit. The backend also submits deposits for private receive addresses (section 5.1), which have no BNB either.
 
 **Secrets.** Each voucher secret is derived from the recovery phrase and an index, so it can be recovered.
 
@@ -117,6 +118,18 @@ Per deposit in the window: one encrypted equality, one AND, two selects, one add
 - **Reading:** protocol adapters read balances and positions for each sub-wallet address.
 - **Closing a position and returning funds:** the sub-wallet wraps its public tokens into confidential tokens and deposits them into the relay with a new voucher; the main account withdraws them later, encrypted.
 - **Secret rules on public protocols:** the sub-wallet delegates to `SnapSubAccount` with EIP-7702. That code lets the keeper call one adapter function (close a given position and deposit the proceeds into the relay) and nothing else. `SnapRules` holds the encrypted trigger; the keeper's one-bit check decides when to act. EIP-7702 support on BNB testnet is to be verified before building this.
+
+### 5.1 Private receive addresses
+
+A confidential transfer hides the amount, but the sender and recipient addresses are public. Private receive gives the payer a one-time address instead of the main account.
+
+- **Derivation:** a separate branch, `m/44'/60'/2'/0/i`, one index per payer or payment request, never reused. Recovery scans this branch with a gap limit (stop after 20 unused addresses in a row), as ordinary HD wallets do.
+- **Payment requests** carry the one-time address; the encrypted expected amount and the "paid in full" check work as before.
+- **Watching:** the app (through the backend's event index) watches open receive addresses and shows payments as incoming.
+- **Sweep:** once paid, the one-time address moves the funds into the relay with a new voucher, after a random delay. Public tokens are wrapped first; confidential tokens go in as they are. The main account withdraws them later, encrypted, like any relay return.
+- **Gas:** the address has no BNB. It signs an EIP-7702 authorization delegating to `SnapSubAccount` plus an EIP-712 sweep instruction (token, fee cap, relay deposit). The backend sends it as a type-4 transaction and takes its fee from the received tokens. A payment received in BNB can pay its own gas.
+- **Fallback without EIP-7702:** the backend sends a small fixed amount of BNB for gas from one shared SNAP! gas address. Every user's receive addresses get the same drip from the same address, so it shows that an address belongs to some SNAP! user, not which one. The fee is taken back from the swept funds.
+- **What stays visible:** ordinary tokens paid to the address (the amount, but not that Linh received it); the timing of the sweep (mitigated by the delay); and, to the backend, which receive addresses it swept (but not whose they are).
 
 ## 6. Native modules
 
@@ -148,6 +161,7 @@ Confidential wrappers of stock tokens (test tokens on testnet), bought and sold 
 | One-bit checks | Perps fills and closes, rule triggers |
 | Swap batches | Dispatch, noise, decryption, PancakeSwap trade, claims |
 | Relay withdrawals | Verify the sub-wallet's signature, submit, pay gas from the gas pool |
+| Private receive sweeps | Submit a receive address's signed sweep into the relay (EIP-7702) and take the fee from the funds; or, as a fallback, send the gas drip |
 | Unwrap finalization | Public decryption and finalize for unshields and relay payouts |
 | Event index | Activity history for each address, served through an API reachable through Nym |
 
@@ -204,7 +218,7 @@ Proven in a browser spike on 21 December 2026, with Zama's multithreaded encrypt
 | 22 Dec | Zama office hours: multi-track question, feedback. Move the tested batcher, wrappers and payment requests into `contracts/`. | Tests pass in the new layout |
 | 22–27 Dec | `SnapRelay` with tests and measured window size; `utils/` core: keys, encryption, addresses | Relay round trip works locally and on testnet |
 | 28 Dec–1 Jan | Backend: prices, batches, relay withdrawals, unwraps, event index. Web app: create wallet, balance, send, receive, shield, swap, activity | Full basic flow on testnet in the browser |
-| 2–6 Jan | Sub-wallets with one public protocol adapter on testnet (PancakeSwap direct trading); portfolio view; perps module adapted | Sub-wallet funded through the relay trades and returns funds |
+| 2–6 Jan | Sub-wallets with one public protocol adapter on testnet (PancakeSwap direct trading); private receive; portfolio view; perps module adapted | Sub-wallet funded through the relay trades and returns funds; a payment to a one-time address reaches the private balance |
 | 7–10 Jan | Nym routing in the apps, Network panel, routing report; mobile PWA layout | Routing report complete |
 | 10–12 Jan | Prediction markets module; extension provider (if time) | Demo flows work |
 | 12–14 Jan | Security review and fixes, polish, README | Review findings fixed or documented |
@@ -218,7 +232,7 @@ Cut order if late: extension, prediction markets, secret rules on public protoco
 |---|---|
 | Relay compute cost limits the window too much | Measure first; batch withdrawals; tree of windows if needed |
 | Payout amounts make relay links guessable | Standard denominations and delays; stated in the privacy model |
-| EIP-7702 not available or unreliable on BNB testnet | Secret rules on public protocols move to the roadmap; native modules keep their rules |
+| EIP-7702 not available or unreliable on BNB testnet | Secret rules on public protocols move to the roadmap; native modules keep their rules; private receive uses the shared gas drip |
 | Most public protocols are mainnet-only | Demo uses PancakeSwap and native modules on testnet; mainnet adapters on the roadmap |
 | Nym tunnel unreliability and slow encryption uploads | Probe and reconnect; progress UI; opt-in fast mode |
 | Scope for one person in 3.5 weeks | Cut order above; prototypes reused |

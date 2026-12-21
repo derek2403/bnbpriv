@@ -71,6 +71,19 @@ sequenceDiagram
 
 **When no sub-wallet is needed.** Native SNAP! modules (private swaps, perps and prediction markets) never move money out of the vault. The vault itself holds the encrypted position.
 
+#### Receiving through a sub-wallet (private receive)
+
+A private transfer hides the amount but not the addresses: everyone can see that the payer sent something to you. To hide that too, receive into a sub-wallet:
+
+1. **Get a one-time address.** Tap "Private receive" or create a payment request; the app derives a fresh sub-wallet and shows its address or QR code. Use one per payer or per payment, so two payers can't tell they paid the same person.
+2. **The payer pays it.** They see an address with no history. They never see your main address, your balance or your other payments.
+3. **The money moves into your private balance.** The sub-wallet deposits it into the relay, encrypted, and your main wallet withdraws it later, after a random delay. Nothing on-chain connects the one-time address to you.
+4. **Your portfolio shows it as incoming** until it arrives.
+
+A fresh address has no BNB for gas, and sending it some from your main wallet would link the two. So SNAP!'s backend pays the gas for that relay deposit and takes a small fee from the received amount (this uses EIP-7702 and still has to be tested on BNB testnet). A payment received in BNB can pay its own gas.
+
+If the payer sends confidential tokens, even the amount stays hidden. If they send ordinary tokens, the amount paid to the one-time address is public, but not that it was paid to you.
+
 ### Secret rules
 Rules are stored encrypted. The keeper checks them against public prices and learns only "fire" or "don't fire". Nobody can see your stop-loss, your limits or your liquidation protection, so nobody can hunt them.
 
@@ -80,7 +93,8 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 - **Create a wallet in the app.** Keys are generated in your browser and protected by a passcode, with a recovery phrase to back up.
 - **Private balance:** dollars (Zama's official confidential USDC), BNB and other assets, all encrypted, readable only by you.
 - **Send** to any address or contact. The amount is encrypted.
-- **Receive** with your address, a QR code, or a **payment request** ("$45 for dinner"). Only you can see whether it was paid in full.
+- **Receive** with your address, a QR code, or a **payment request** ("$45 for dinner"). Only you can see whether it was paid in full. The amount is encrypted, but the payer sees your address.
+- **Private receive:** get a fresh one-time address for each payer or payment request. The payer never learns your main address, and nothing on-chain links the payment to you. The app then moves the money into your private balance through the relay.
 - **Shield and unshield:** turn public tokens into private ones and back.
 - **Activity history** of everything you did, readable only by you.
 - **Public view:** see your wallet the way everyone else sees it: addresses and times, every amount blacked out.
@@ -138,10 +152,12 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 | Size, side, entry, liquidation price | Encrypted | Visible, not linkable to you |
 | Stop-loss, take-profit, limits, rules | Encrypted | Encrypted |
 | That an address is yours | Your vault address is public | Hidden: derived and funded through the relay |
+| Who paid you | Visible for payments to your main address | Hidden with private receive |
 | Your IP address | Hidden by Nym | Hidden by Nym |
 
 Honest limits:
-- **Amounts crossing the public boundary are public:** shielding, unshielding, and funding a sub-wallet out of the relay.
+- **A normal send or receive hides the amount, not the addresses:** anyone can see who paid whom. Private receive hides that a payment was to you.
+- **Amounts crossing the public boundary are public:** shielding, unshielding, funding a sub-wallet out of the relay, and ordinary tokens paid to a one-time receive address.
 - **Unlinkability depends on the crowd:** a sub-wallet funded right after you deposit, with a matching amount, can be correlated. The relay batches and delays payouts to make this hard; it can't make it impossible with few users.
 - **Public protocols see their own positions:** a sub-wallet's position on Aster is public; it's just not yours as far as anyone can tell.
 - **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances, as a compliance feature.

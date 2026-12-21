@@ -27,7 +27,7 @@ With SNAP! she uses the same protocols from one app, her balances and positions 
 |---|---|---|
 | **Private balance** | Holding, sending and receiving money | Balances and amounts, encrypted with Zama's fully homomorphic encryption (FHE) |
 | **Native private modules** | Swaps, perps, prediction markets, tokenized stocks | The position itself: size, direction, entry, liquidation price |
-| **Shielded sub-wallets** | Any public protocol (Aster, Venus, Predict Fun, Four.meme…) | Who owns the position: it sits in a fresh address funded through a shared relay, with no on-chain link to Linh |
+| **Shielded sub-wallets** | Any public protocol (Aster, Venus, Predict Fun, Four.meme…), and private receive | Who owns the position: it sits in a fresh address funded through a shared relay, with no on-chain link to Linh |
 | **Nym routing** | Every network request | Linh's IP address, from RPC nodes, Zama's relayer and price APIs |
 
 ## 4. Features
@@ -37,7 +37,8 @@ With SNAP! she uses the same protocols from one app, her balances and positions 
 - **Private balance** in dollars (Zama's official confidential USDC), BNB and other assets. Only Linh can read it.
 - **Shield and unshield:** turn public tokens into private ones and back. The amount crossing that boundary is public.
 - **Send** to any address or contact. The amount is encrypted.
-- **Receive** with an address, a QR code, or a **payment request** ("$45 for dinner"). Only the payee can see whether it was paid in full.
+- **Receive** with an address, a QR code, or a **payment request** ("$45 for dinner"). Only the payee can see whether it was paid in full. The amount is encrypted; the payer sees Linh's address.
+- **Private receive:** a fresh one-time address (a sub-wallet) for each payer or payment request, so the payer never learns Linh's main address and the payment can't be linked to her (section 4.5).
 - **Activity history,** readable only by Linh.
 - **Public view:** the wallet as everyone else sees it, with every amount blacked out.
 - **Accountant view:** read access for an accountant until a set date.
@@ -66,22 +67,33 @@ With SNAP! she uses the same protocols from one app, her balances and positions 
 
 Gas for a sub-wallet travels through the relay with its funds, so no BNB is sent from her main account.
 
-### 4.5 One portfolio
+### 4.5 Private receive
+A private transfer hides the amount, but everyone still sees who paid whom. Private receive hides the recipient too:
+1. **One-time address.** Linh taps "Private receive" or creates a payment request. The app derives a fresh sub-wallet and shows its address or QR code, one per payer or per payment, never reused.
+2. **The payer pays it.** They see an address with no history, never her main address.
+3. **Into her private balance.** The sub-wallet deposits the money into the relay, encrypted. Her main account withdraws it after a random delay. Nothing on-chain links the two.
+4. **Incoming in the portfolio** until it arrives.
+
+Gas: the one-time address has no BNB, and funding it from the main account would link them. SNAP!'s backend submits the relay deposit for it and takes a small fee from the received amount (needs EIP-7702; to be tested on BNB testnet). A payment received in BNB can pay its own gas.
+
+If the payer sends confidential tokens, the amount stays hidden as well. With ordinary tokens, the amount paid to the one-time address is public, but not that it was paid to Linh.
+
+### 4.6 One portfolio
 - Every asset and position, from the private balance, the native modules and all sub-wallets, in one view.
 - Profit and loss, margin, health factor and liquidation price per position, computed in the browser.
 - Positions closest to liquidation first; exposure per asset.
 - Alerts when a position nears liquidation or a rule fires.
 
-### 4.6 Position management and secret rules
+### 4.7 Position management and secret rules
 - Open, add to, reduce and close positions from the wallet.
 - **Secret stop-loss, take-profit and liquidation protection.** The trigger is encrypted; the keeper learns only "fire" or "don't fire". On native modules this is built in. On public protocols it needs the sub-wallet to grant the keeper a permission limited to closing that one position (section 5 of the architecture).
 
-### 4.7 Network privacy
+### 4.8 Network privacy
 - Every request from the app goes through the Nym mixnet, with direct connections blocked.
 - A Network panel shows the IP seen with and without the mixnet, connection state and latency.
 - Encrypting a transaction through the mixnet takes about 35 seconds (measured), against about 4 seconds direct, because the encryption proof is a large upload. The app shows progress. A "fast mode" setting sends only that upload directly, as a choice the user makes, listed in the routing report.
 
-### 4.8 Apps
+### 4.9 Apps
 - **Web** app for desktop.
 - **Mobile** app, installable as a progressive web app.
 - **Browser extension** that stands in for a wallet on any website and connects each site through its own sub-wallet.
@@ -110,7 +122,8 @@ Zama's protocol on BNB Chain is testnet-only until its mainnet launch, planned f
 | Main account address | Yes | Yes | |
 | Balances in the private balance | No | Yes | |
 | Send and payment amounts | No | Yes; the recipient sees what they received | |
-| Who pays whom | Yes | Yes | Only amounts are hidden |
+| Who pays whom | Yes | Yes | Only amounts are hidden, unless paid to a private receive address |
+| That a one-time receive address is Linh's | No | Yes | Derived from her recovery phrase; money reaches her through the relay |
 | Native module positions | No | Yes | Except what a module must reveal, such as "close now" |
 | Swap amounts per user | No | Yes | Batch totals plus noise are public |
 | Sub-wallet addresses and their positions | Yes | Yes | Not linkable to Linh |
@@ -126,7 +139,7 @@ Known limits, stated plainly:
 - **The crowd matters.** The relay hides which deposit a withdrawal came from among the deposits it checks (a window of recent ones). With few users, that crowd is small.
 - **Sub-wallet positions are public.** Only the link to Linh is hidden.
 - **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances and transfers, as a compliance feature.
-- **Our backend** submits relay withdrawals, so it sees which sub-wallets withdraw, though not from which deposit.
+- **Our backend** submits relay withdrawals and private receive deposits, so it sees which sub-wallets withdraw and which one-time addresses deposit, though not how they connect to each other or to Linh.
 
 ## 7. Demo (3 minutes)
 
