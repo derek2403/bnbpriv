@@ -77,6 +77,15 @@ async function networkFetch(): Promise<typeof fetch | undefined> {
   lockToMixnet(nym.isFastMode());
   nym.installGlobalFetch(); // the Zama SDK uses the global fetch
   nym.registerHost(new URL(BACKEND_URL).host, "backend");
+  // Zama's 4.6 MB key and CRS, mirrored on this origin when the app was built: far faster than the mixnet. The SDK
+  // still checks them against the on-chain digests. Files not in the mirror (after a key rotation) go through Nym.
+  try {
+    const res = await fetch("/zama-keys/manifest.json");
+    if (res.ok) {
+      const mirror = (await res.json()) as { host: string; paths: string[] };
+      nym.mirrorHost(mirror.host, "/zama-keys", mirror.paths);
+    }
+  } catch {}
   void nym
     .ensureTunnel()
     .then(() => nym.warmHosts([...nym.WARM_TARGETS, `${BACKEND_URL}/health`]))

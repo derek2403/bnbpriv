@@ -17,10 +17,11 @@ export function nativeFetch(): typeof fetch {
 
 // ---- Same-origin mirrors (e.g. Zama's key bucket, too big for the mixnet) -------------------------------------
 
-const mirrors = new Map<string, string>();
+const mirrors = new Map<string, { prefix: string; paths?: ReadonlySet<string> }>();
 /** Serve GET requests for `host` from this origin under `localPrefix` instead, e.g. mirrorHost(ZAMA_KEY_HOST, "/zama-keys"). */
-export function mirrorHost(host: string, localPrefix: string) {
-  mirrors.set(host.toLowerCase(), localPrefix.replace(/\/$/, ""));
+/** Serve GETs for `host` from `localPrefix` on this origin; with `paths`, only those paths (the rest are routed). */
+export function mirrorHost(host: string, localPrefix: string, paths?: Iterable<string>) {
+  mirrors.set(host.toLowerCase(), { prefix: localPrefix.replace(/\/$/, ""), paths: paths ? new Set(paths) : undefined });
 }
 
 // ---- Fast mode ---------------------------------------------------------------------------------------------------
@@ -119,8 +120,8 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
   if (local) return run("local", () => nativeFetch()(input, init));
 
   const mirror = mirrors.get(url.host.toLowerCase());
-  if (mirror !== undefined && method === "GET") {
-    const target = `${mirror}${url.pathname}${url.search}`;
+  if (mirror !== undefined && method === "GET" && (!mirror.paths || mirror.paths.has(url.pathname))) {
+    const target = `${mirror.prefix}${url.pathname}${url.search}`;
     return run("local", () => nativeFetch()(input instanceof Request ? new Request(target, input) : target, init));
   }
 

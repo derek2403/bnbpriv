@@ -21,6 +21,8 @@ const nextConfig: NextConfig = {
           { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
         ],
       },
+      // Zama's key mirror changes only when Zama rotates the key.
+      { source: "/zama-keys/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=86400" }] },
     ];
   },
   partialPrefetching: true,
