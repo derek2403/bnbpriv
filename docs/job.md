@@ -20,7 +20,7 @@ Two people until submission on **15 January 2027**. Section numbers refer to [AR
 | Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index, perps keeper, rule checks, prediction market settlement, sponsored private-receive sweeps. Old Blindspot containers stopped. `api.snapwallet.xyz` is set up in the Cloudflare tunnel and on the server; it goes live once the registry picks up the Cloudflare nameservers (still showing GoDaddy's) |
 | Wallet core, live | Keys, balances, shield, unshield, send, swaps, sub-wallets and relay, payment requests, private-receive links, activity: tested end to end on testnet |
 | Just connected | Perps, prediction markets, the private-receive sweep, sub-wallet rules and a live portfolio, in the backend (deployed) and the live wallet core. Perps, prediction markets and private receive tested end to end on testnet |
-| Final security review | Done for the backend and the wallet core. Findings (backend: ways to waste the hot key's gas or stall its job loop; wallet core: a bucket of mostly cover deposits linking a user, tickets lost on a dropped response or a restore, private-receive links paying the wrong asset) are being fixed now, then a re-run of the testnet flows and a redeploy |
+| Final security review | Done for the backend and the wallet core, and every confirmed finding fixed: rate limits that held under concurrency, gas caps on anything that reaches user code, a separate lane for price posts, cover deposits that can't be abused, a minimum crowd before a relay withdrawal, tickets recorded before sending, restore recovery, encrypted local records, and nonce handling that replaces a stalled transaction. Swap, private receive and the sub-wallet round trip re-tested on testnet after the fixes |
 | Not started | Protocol adapters beyond PancakeSwap (mainnet-only protocols), sub-wallet approvals list, accountant access |
 
 **Person 1**: the shared wallet UI is in (`wallet-ui/`, from the `hansen` branch): home, holdings, portfolio with the allocation chart, accounts and apps, used by web, mobile and the extension, with live quotes. It's partly connected to the wallet core in mock mode: accounts are the core's main account and sub-wallets, and Send does a real private send through the core (`wallet-ui/snap.ts`, `@snap/utils/mock`). Next: onboarding (create, restore, passcode), live mode with the Nym-routed fetch and Zama's cross-origin headers, and the remaining screens.
@@ -127,7 +127,7 @@ The `utils` API, as a starting point:
 ### Tests and security (A§10)
 - [x] Hardhat tests for every contract, including relay matching, double-spend and window behaviour (96 tests).
 - [x] Scripted end-to-end runs on testnet.
-- [ ] Security review of contracts and backend before submission, with fixes. Done: independent reviews of every contract, with fixes; a final review of the backend and the wallet core. In progress: fixing that final review's findings.
+- [x] Security review of contracts and backend before submission, with fixes: independent reviews of every contract, and a final review of the backend and the wallet core, all with fixes. (A last pass after the apps are connected is still worth doing.)
 
 ### Submission
 - [ ] README and docs kept in step with what is built; label anything simulated (kept up to date so far).
