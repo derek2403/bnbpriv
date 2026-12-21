@@ -49,10 +49,10 @@
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border: 1px solid #e3cf8c;
+  border: 1px solid var(--warn-line);
   border-radius: 999px;
-  background: #fdf8e6;
-  color: #775308;
+  background: var(--warn-soft);
+  color: var(--warn);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -84,8 +84,8 @@
   left: -8px;
   width: 6px;
   height: 6px;
-  border-top: 1.5px solid #bcaab5;
-  border-right: 1.5px solid #bcaab5;
+  border-top: 1.5px solid var(--faint);
+  border-right: 1.5px solid var(--faint);
   transform: translateY(-50%) rotate(45deg);
 }
 .prFlow i {
@@ -95,7 +95,7 @@
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: white;
+  background: var(--card);
   color: var(--ink);
 }
 .prFlow b {
@@ -130,7 +130,7 @@
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: white;
+  background: var(--card);
 }
 .prCardHead {
   display: flex;
@@ -245,12 +245,12 @@
   margin-top: 1px;
 }
 .prNotice {
-  background: #e7f5ef;
-  color: #0b6648;
+  background: var(--up-soft);
+  color: var(--up-strong);
 }
 .prError {
-  background: #fdecee;
-  color: #b0222e;
+  background: var(--down-soft);
+  color: var(--down-strong);
 }
 .prEmpty {
   display: flex;
@@ -297,13 +297,13 @@
   cursor: pointer;
 }
 .prWallet:hover {
-  background: #fdf7fb;
+  background: var(--subtle);
 }
 .prRadio {
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-  border: 1.5px solid #d3c2cd;
+  border: 1.5px solid var(--line-strong);
   border-radius: 50%;
 }
 .prWallet[aria-selected="true"] .prRadio {
@@ -344,7 +344,7 @@
 .prWalletActions {
   padding: 8px 14px 10px 42px;
   border-top: 1px solid var(--border);
-  background: #fdf7fb;
+  background: var(--subtle);
 }
 
 /* Action progress: encrypt, sign, send, confirm */
@@ -378,17 +378,17 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: white;
+  background: var(--card);
 }
 .prSteps li.done {
-  color: #12805c;
+  color: var(--up);
 }
 .prSteps li.done i {
-  background: #12805c;
+  background: var(--up-solid);
   color: white;
 }
 .prSteps li.now {
-  background: var(--ink);
+  background: var(--select);
   color: white;
 }
 .prSteps li.now i {
@@ -440,7 +440,7 @@
   font-size: 12px;
 }
 .prTransfer.failed .prTransferNote {
-  color: #d92d3a;
+  color: var(--down);
 }
 .prTrack {
   display: grid;
@@ -454,20 +454,20 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: #a8959f;
+  color: var(--faint);
   font-size: 11px;
   font-weight: 600;
 }
 .prTrack i {
   height: 4px;
   border-radius: 2px;
-  background: #dfd0da;
+  background: var(--line);
 }
 .prTrack li.done {
   color: var(--muted);
 }
 .prTrack li.done i {
-  background: #12805c;
+  background: var(--up-solid);
 }
 .prTrack li.now {
   color: var(--ink);
@@ -490,7 +490,7 @@
   flex: 1;
   height: 6px;
   border-radius: 3px;
-  background: white;
+  background: var(--card);
   overflow: hidden;
 }
 .prBar span {
@@ -556,7 +556,7 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
-  background: white;
+  background: var(--card);
   font-size: 12px;
   font-weight: 600;
 }
@@ -597,10 +597,10 @@
   align-items: flex-start;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px dashed #e3cf8c;
+  border: 1px dashed var(--warn-line);
   border-radius: 12px;
-  background: #fdf8e6;
-  color: #775308;
+  background: var(--warn-soft);
+  color: var(--warn);
   font-size: 12px;
 }
 .prMainnet svg {

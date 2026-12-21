@@ -8,8 +8,10 @@
 }
 :root {
   --wallet-font: "Inter Variable", Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  /* Plum Smoke, light: a plum-tinted page, white cards, plum accents and a mulberry main button. */
+  /* Plum Smoke, light: a plum-tinted page, white cards, plum accents, a mulberry main button, pink selection. */
+  color-scheme: light;
   --bg: #faeff7;
+  --card: #ffffff;
   --ink: #151319;
   --muted: #695361;
   --soft: #faeff7;
@@ -19,8 +21,53 @@
   --accent-soft: #f6e4ef;
   --primary: #99537d;
   --primary-hover: #87496e;
+  --select: #ba3b98;
+  /* Solid dark shapes that carry white text (avatars, settled tags). */
+  --fill: #151319;
+  --subtle: #fdf7fb;
+  --line: #dfd0da;
+  --line-strong: #d3c2cd;
+  --faint: #a8959f;
+  --up: #12805c;
+  --up-strong: #0b6648;
+  --up-soft: #e7f4ee;
+  --up-solid: #12805c;
+  --down: #d92d3a;
+  --down-strong: #b0222e;
+  --down-soft: #fdecee;
+  --down-solid: #d92d3a;
+  --warn: #775308;
+  --warn-soft: #fdf6e1;
+  --warn-line: #e3cf8c;
   --pad: 20px;
   --small: 18px;
+}
+/* Plum Smoke, dark. Anything not listed (main button, selection, solid green and red) is the same in both. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #190f19;
+  --card: #311e30;
+  --ink: #f5e6ef;
+  --muted: #bba4b6;
+  --soft: #432b41;
+  --soft-hover: #523750;
+  --border: #4b3349;
+  --accent: #f3aee0;
+  --accent-soft: #4f2947;
+  --fill: #5d3c59;
+  --subtle: #3a2539;
+  --line: #5e415a;
+  --line-strong: #745370;
+  --faint: #a58ca0;
+  --up: #5ad1a0;
+  --up-strong: #8fe3c0;
+  --up-soft: #1f4238;
+  --down: #ff8a92;
+  --down-strong: #ffb0b5;
+  --down-soft: #562631;
+  --warn: #f0cf7a;
+  --warn-soft: #473718;
+  --warn-line: #6e5a2a;
 }
 body {
   margin: 0;
@@ -101,7 +148,7 @@ p {
 }
 .wallet {
   width: 100%;
-  background: white;
+  background: var(--card);
   box-shadow: 0 1px 8px #1111;
   height: 100vh;
   height: 100dvh;
@@ -112,7 +159,7 @@ main {
   overflow: auto;
   flex: 1;
   scrollbar-width: thin;
-  scrollbar-color: #bcaab5 transparent;
+  scrollbar-color: var(--faint) transparent;
 }
 header {
   padding: 0 var(--pad) 10px;
@@ -216,7 +263,7 @@ header.topbar .brand {
   border-radius: 7px;
   color: white;
   background: #fd9615;
-  box-shadow: 0 0 0 1px white;
+  box-shadow: 0 0 0 1px var(--card);
 }
 .chains i + i {
   margin-left: -8px;
@@ -251,7 +298,7 @@ header.topbar .brand {
   padding-top: 0;
 }
 .loss {
-  color: #ed2739;
+  color: var(--down);
 }
 .actions {
   display: flex;
@@ -352,7 +399,7 @@ strong {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: white;
+  background: var(--card);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -474,7 +521,7 @@ strong {
   right: -4px;
   width: 18px;
   height: 18px;
-  border: 1px solid white;
+  border: 1px solid var(--card);
   border-radius: 5px;
   font-size: 11px;
   font-style: normal;
@@ -490,11 +537,11 @@ strong {
   margin-top: 2px;
 }
 .token small.loss {
-  color: #ed2739;
+  color: var(--down);
 }
 .gain,
 .token small.gain {
-  color: #20784d;
+  color: var(--up);
 }
 .token span svg {
   vertical-align: -4px;
@@ -533,7 +580,7 @@ nav svg {
 .search {
   margin: 5px var(--pad) 10px;
   background: var(--soft);
-  border: 1px solid #dfd0da;
+  border: 1px solid var(--line);
   height: 60px;
   border-radius: 50px;
   padding: 0 var(--pad);
@@ -770,7 +817,7 @@ input::placeholder {
   border-radius: 28px;
 }
 .appFilters button[aria-pressed="true"] {
-  background: var(--ink);
+  background: var(--select);
   color: white;
 }
 .appFilters .preferences {
@@ -900,6 +947,7 @@ dialog {
   padding: 0;
   border: none;
   border-radius: 24px;
+  background: var(--card);
   color: var(--ink);
   max-height: 90dvh;
 }
@@ -1393,7 +1441,7 @@ input[type="checkbox"] {
   width: 5px;
   height: 5px;
   border-radius: 10px;
-  background: #d3c2cd;
+  background: var(--line-strong);
 }
 .viewDots .current {
   width: 13px;
@@ -1683,14 +1731,14 @@ input[type="checkbox"] {
   padding: 6px 14px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: white;
+  background: var(--card);
   color: var(--muted);
   font-size: 14px;
   cursor: pointer;
 }
 .assetChips button[aria-selected="true"] {
-  border-color: var(--ink);
-  background: var(--ink);
+  border-color: var(--select);
+  background: var(--select);
   color: white;
 }
 .groupLabel {
@@ -1742,10 +1790,10 @@ input[type="checkbox"] {
   align-items: flex-end;
 }
 .assetValue small.loss {
-  color: #ed2739;
+  color: var(--down);
 }
 .assetValue small.gain {
-  color: #20784d;
+  color: var(--up);
 }
 /* The star only matters for the chart: faint until hovered, or when the asset is starred. */
 .assetStar {
@@ -1825,7 +1873,7 @@ input[type="checkbox"] {
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: white;
+  background: var(--card);
   box-shadow: 0 12px 32px #14151826, 0 2px 6px #1415180f;
   animation: dropdownIn 0.12s ease-out;
 }
@@ -1928,7 +1976,7 @@ input[type="checkbox"] {
 
 /* ---- Allocation popover: a light card in the wallet's type ---- */
 .quotePanel {
-  background: white;
+  background: var(--card);
   color: var(--ink);
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -1982,10 +2030,10 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 .quotePanel .quoteLine .positive {
-  color: #12805c;
+  color: var(--up);
 }
 .quotePanel .quoteLine .negative {
-  color: #d92d3a;
+  color: var(--down);
 }
 .quotePanel .unquoted {
   color: var(--muted);
@@ -2036,7 +2084,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .paneToggle button[aria-selected="true"] {
-  background: white;
+  background: var(--card);
   color: var(--ink);
   box-shadow: 0 1px 3px #1415181a;
 }
@@ -2077,7 +2125,7 @@ input[type="checkbox"] {
   padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: white;
+  background: var(--card);
   color: var(--muted);
 }
 .wsSearch input {
@@ -2097,14 +2145,14 @@ input[type="checkbox"] {
   padding: 7px 16px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: white;
+  background: var(--card);
   color: var(--muted);
   font-size: 14px;
   cursor: pointer;
 }
 .wsFilters button[aria-selected="true"] {
-  border-color: var(--ink);
-  background: var(--ink);
+  border-color: var(--select);
+  background: var(--select);
   color: white;
 }
 .wsSection {
@@ -2143,7 +2191,7 @@ input[type="checkbox"] {
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: white;
+  background: var(--card);
   color: var(--ink);
   text-align: left;
   cursor: pointer;
@@ -2151,12 +2199,12 @@ input[type="checkbox"] {
 }
 .wsCard:hover {
   transform: translateY(-2px);
-  border-color: #dfd0da;
+  border-color: var(--line);
   box-shadow: 0 10px 28px #14151814;
 }
 .wsCard.featured {
   padding: 20px;
-  background: linear-gradient(160deg, color-mix(in srgb, var(--tint) 55%, white) 0%, white 62%);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tint) 55%, var(--card)) 0%, var(--card) 62%);
 }
 .wsMark {
   flex-shrink: 0;
@@ -2194,8 +2242,8 @@ input[type="checkbox"] {
   font-weight: 600;
 }
 .wsBadge.native {
-  background: #e7f4ee;
-  color: #12805c;
+  background: var(--up-soft);
+  color: var(--up);
 }
 .wsBadge.shielded {
   background: var(--accent-soft);
@@ -2225,7 +2273,7 @@ input[type="checkbox"] {
   gap: 14px;
   padding: 14px 32px;
   border-bottom: 1px solid var(--border);
-  background: #faeff7ee;
+  background: color-mix(in srgb, var(--bg) 93%, transparent);
   backdrop-filter: blur(8px);
 }
 .wsBack {
@@ -2235,7 +2283,7 @@ input[type="checkbox"] {
   padding: 7px 12px 7px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: white;
+  background: var(--card);
   color: var(--ink);
   font-size: 14px;
   font-weight: 600;
@@ -2308,7 +2356,7 @@ input[type="checkbox"] {
   flex-shrink: 0;
   padding: 26px 18px 18px;
   border-radius: 28px;
-  background: white;
+  background: var(--card);
   box-shadow: 0 1px 3px #1415180d;
 }
 .dkBrand {
@@ -2325,8 +2373,8 @@ input[type="checkbox"] {
 .dkNet {
   padding: 3px 10px;
   border-radius: 999px;
-  background: #dff5e9;
-  color: #12805c;
+  background: var(--up-soft);
+  color: var(--up);
   font-size: 12px;
   font-weight: 700;
 }
@@ -2355,7 +2403,7 @@ input[type="checkbox"] {
   color: var(--ink);
 }
 .dkNav button[aria-current="page"] {
-  background: var(--ink);
+  background: var(--select);
   color: white;
 }
 .addrChip {
@@ -2378,7 +2426,7 @@ input[type="checkbox"] {
 .dkSideAddr {
   margin-top: auto;
   align-self: flex-start;
-  background: var(--ink);
+  background: var(--select);
   color: white;
 }
 .dkSideAddr svg {
@@ -2407,7 +2455,7 @@ input[type="checkbox"] {
 .dkCard {
   padding: 22px 24px;
   border-radius: 24px;
-  background: white;
+  background: var(--card);
   box-shadow: 0 1px 3px #1415180d;
 }
 .dkCard p {
@@ -2451,10 +2499,10 @@ input[type="checkbox"] {
   font-size: 14px;
 }
 .dkChange.gain {
-  color: #12805c;
+  color: var(--up);
 }
 .dkChange.loss {
-  color: #d92d3a;
+  color: var(--down);
 }
 .dkCardHead .dkChange {
   display: block;
@@ -2495,7 +2543,7 @@ input[type="checkbox"] {
   background: var(--soft-hover);
 }
 .dkActions button.accent {
-  background: var(--ink);
+  background: var(--fill);
   color: white;
 }
 .dkColumns {
@@ -2559,13 +2607,13 @@ input[type="checkbox"] {
 }
 .dkPosMain em.long,
 .dkPosMain em.yes {
-  background: #e7f4ee;
-  color: #12805c;
+  background: var(--up-soft);
+  color: var(--up);
 }
 .dkPosMain em.short,
 .dkPosMain em.no {
-  background: #fdecee;
-  color: #d92d3a;
+  background: var(--down-soft);
+  color: var(--down);
 }
 .dkPosMain small,
 .dkPosValue small {
@@ -2586,16 +2634,16 @@ input[type="checkbox"] {
   background: #9aa3b2;
 }
 .dkPosRisk i.high {
-  background: #d92d3a;
+  background: var(--down-solid);
 }
 .dkPosValue {
   text-align: right;
 }
 .dkPosValue small.gain {
-  color: #12805c;
+  color: var(--up);
 }
 .dkPosValue small.loss {
-  color: #d92d3a;
+  color: var(--down);
 }
 .dkApps {
   padding: 0;
@@ -2605,7 +2653,7 @@ input[type="checkbox"] {
 }
 /* Inside the desktop's Apps card the gallery and app bar sit on white. */
 .dkApps .wsAppBar {
-  background: #ffffffee;
+  background: color-mix(in srgb, var(--card) 93%, transparent);
 }
 .wsAppBody .swHead,
 .wsAppBody .pmHead {
@@ -2645,7 +2693,7 @@ input[type="checkbox"] {
   width: 38px;
   height: 38px;
   border-radius: 50%;
-  background: var(--ink);
+  background: var(--fill);
   color: white;
   font-weight: 700;
 }
@@ -2690,7 +2738,7 @@ input[type="checkbox"] {
   width: 40px;
   height: 24px;
   border-radius: 999px;
-  background: #dfd0da;
+  background: var(--line);
   transition: background 0.15s ease;
 }
 .dkSwitch::after {
@@ -2802,7 +2850,7 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 .actAmount.in {
-  color: #12805c;
+  color: var(--up);
 }
 p.actEmpty {
   margin: 8px 0;
@@ -2941,10 +2989,10 @@ p.actEmpty {
   font-weight: 600;
 }
 .dkPosMain b.bull {
-  color: #12805c;
+  color: var(--up);
 }
 .dkPosMain b.bear {
-  color: #d92d3a;
+  color: var(--down);
 }
 .dkPosValue strong,
 .dkPosValue small {
@@ -3003,7 +3051,7 @@ button.dkPosition:disabled {
   gap: 10px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
-  background: white;
+  background: var(--card);
 }
 .dkTop .dkBrand {
   padding: 0;
@@ -3106,7 +3154,7 @@ button.dkPosition:disabled {
 .dkTabs {
   display: flex;
   border-top: 1px solid var(--border);
-  background: white;
+  background: var(--card);
   padding-bottom: env(safe-area-inset-bottom);
 }
 .dkTabs button {
@@ -3242,11 +3290,11 @@ body {
 .assetValue small.gain,
 .dkPosValue small.gain,
 .actAmount.in {
-  color: #12805c;
+  color: var(--up);
 }
 .assetValue small.loss,
 .dkPosValue small.loss {
-  color: #d92d3a;
+  color: var(--down);
 }
 .dkAvatar {
   width: 40px;
@@ -3303,11 +3351,11 @@ body {
 }
 .lqSpark .up,
 .lqPrice.up {
-  color: #12805c;
+  color: var(--up);
 }
 .lqSpark .down,
 .lqPrice.down {
-  color: #d92d3a;
+  color: var(--down);
 }
 .lqSpark .flat,
 .lqPrice.flat,
@@ -3317,14 +3365,14 @@ body {
 .lqBadge.up,
 .lqBadge.down,
 .lqBadge.flat {
-  background: var(--muted);
+  background: #695361;
   color: white;
 }
 .lqBadge.up {
-  background: #12805c;
+  background: var(--up-solid);
 }
 .lqBadge.down {
-  background: #d92d3a;
+  background: var(--down-solid);
 }
 .lqHead {
   padding: 8px 0;
@@ -3361,10 +3409,10 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #d3c2cd;
+  background: var(--line-strong);
 }
 .lqLive[data-live="true"]::before {
-  background: #12805c;
+  background: var(--up-solid);
 }
 .dkCard p.lqNote {
   margin-top: 10px;
@@ -3382,6 +3430,10 @@ body {
   }
   .lqHead .dkPosValue {
     display: none;
+  }
+  .dkPosition > .roundIcon,
+  .dkPosIcon {
+    align-self: start;
   }
   .dkPosValue {
     display: flex;
@@ -3401,4 +3453,32 @@ body {
   .dkPosition .lqPrice {
     font-size: 14px;
   }
+}
+
+/* ---- The wallet address with the light/dark icon beside it ---- */
+.dkAddrRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dkSide .dkAddrRow {
+  margin-top: auto;
+}
+.dkSide .dkSideAddr {
+  margin: 0;
+}
+.dkSide .dkSideAddr:hover {
+  background: color-mix(in srgb, var(--select) 88%, black);
+}
+.themeToggle {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+}
+.dkTop .themeToggle {
+  width: 32px;
+  height: 32px;
 }

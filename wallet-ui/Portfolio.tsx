@@ -353,12 +353,12 @@ export default function Portfolio({
                           className="pieChange"
                           fill={
                             hidden || focus
-                              ? "#695361"
+                              ? "var(--muted)"
                               : change < 0
-                                ? "#de2637"
+                                ? "var(--down)"
                                 : change > 0
-                                  ? "#00805c"
-                                  : "#695361"
+                                  ? "var(--up)"
+                                  : "var(--muted)"
                           }
                         >
                           {focus

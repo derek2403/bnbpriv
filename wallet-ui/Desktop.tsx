@@ -26,6 +26,7 @@ import Holdings from "./Holdings";
 import { LiveTag, QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
+import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
 const Portfolio = lazy(() => import("./Portfolio"));
@@ -370,7 +371,10 @@ export default function Desktop({
             <span className="brand">Snap!</span>
             <span className="dkNet">Testnet</span>
           </div>
-          <CopyAddress account={account} />
+          <div className="dkAddrRow">
+            <CopyAddress account={account} />
+            <ThemeToggle />
+          </div>
         </header>
       ) : (
       <aside className="dkSide">
@@ -391,7 +395,10 @@ export default function Desktop({
             </button>
           ))}
         </nav>
-        <CopyAddress account={account} className="dkSideAddr" />
+        <div className="dkAddrRow">
+          <CopyAddress account={account} className="dkSideAddr" />
+          <ThemeToggle />
+        </div>
       </aside>
       )}
       <main className="dkStage">

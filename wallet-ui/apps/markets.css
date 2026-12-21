@@ -1,9 +1,9 @@
 /* ---- SNAP! markets (prefix pm) ---- */
 .pm {
-  --pm-yes: #12805c;
-  --pm-yes-soft: #e6f4ee;
-  --pm-no: #d92d3a;
-  --pm-no-soft: #fcebed;
+  --pm-yes: var(--up);
+  --pm-yes-soft: var(--up-soft);
+  --pm-no: var(--down);
+  --pm-no-soft: var(--down-soft);
   padding: 24px 28px 40px;
   color: var(--ink);
   font: 500 14px/1.45 var(--wallet-font);
@@ -102,7 +102,7 @@
   padding: 5px 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: white;
+  background: var(--card);
   color: var(--muted);
   font-size: 13px;
 }
@@ -112,8 +112,8 @@
   opacity: 0.7;
 }
 .pm .pmChips button[aria-selected="true"] {
-  border-color: var(--ink);
-  background: var(--ink);
+  border-color: var(--select);
+  background: var(--select);
   color: white;
 }
 
@@ -128,15 +128,15 @@
   padding: 16px 18px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: white;
+  background: var(--card);
   text-align: left;
   transition:
     border-color 0.12s ease,
     box-shadow 0.12s ease;
 }
 .pm .pmCard:hover {
-  background: white;
-  border-color: #d3c2cd;
+  background: var(--card);
+  border-color: var(--line-strong);
 }
 .pm .pmCard[aria-pressed="true"] {
   border-color: var(--ink);
@@ -148,7 +148,7 @@
 }
 .pmSkeleton {
   height: 132px;
-  background: linear-gradient(90deg, var(--soft), #fdf7fb, var(--soft)) 0 0 / 200% 100%;
+  background: linear-gradient(90deg, var(--soft), var(--subtle), var(--soft)) 0 0 / 200% 100%;
   animation: pmShimmer 1.2s linear infinite;
 }
 @keyframes pmShimmer {
@@ -179,7 +179,7 @@
   color: var(--muted);
 }
 .pmStatus.resolved {
-  background: var(--ink);
+  background: var(--fill);
   color: white;
 }
 .pmYours {
@@ -236,7 +236,7 @@
   font-variant-numeric: tabular-nums;
 }
 .pmOutcome.won {
-  background: white;
+  background: var(--card);
   box-shadow: inset 0 0 0 1px currentColor;
 }
 .pmOutcome.won.yes {
@@ -268,10 +268,10 @@
   background: var(--ink);
 }
 .pmOutcome.yes .pmShareBar i {
-  background: var(--pm-yes);
+  background: var(--up-solid);
 }
 .pmOutcome.no .pmShareBar i {
-  background: var(--pm-no);
+  background: var(--down-solid);
 }
 .pmHiddenTotal {
   display: flex;
@@ -287,7 +287,7 @@
   padding: 18px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: white;
+  background: var(--card);
 }
 .pmPanelQuestion {
   margin-top: 4px;
@@ -316,7 +316,7 @@
   padding: 12px;
   border: 1.5px solid var(--border);
   border-radius: 14px;
-  background: white;
+  background: var(--card);
 }
 .pm .pmChoiceBtn b {
   font-size: 22px;
@@ -378,7 +378,7 @@
 }
 .pmInput:focus-within {
   border-color: var(--ink);
-  background: white;
+  background: var(--card);
 }
 .pmInput.invalid {
   border-color: var(--pm-no);
@@ -468,7 +468,7 @@
   background: var(--primary-hover);
 }
 .pm .pmPrimary:disabled {
-  background: #d3c2cd;
+  background: var(--line-strong);
   cursor: default;
   opacity: 1;
 }
@@ -543,7 +543,7 @@
 }
 .pmSteps li.done .pmStepIcon {
   border-color: var(--pm-yes);
-  background: var(--pm-yes);
+  background: var(--up-solid);
   color: white;
 }
 .pmSteps li.active .pmStepIcon {
@@ -659,7 +659,7 @@
   color: var(--muted);
 }
 .pmResult.won {
-  background: var(--ink);
+  background: var(--fill);
   color: white;
 }
 .pmStakeSize {
