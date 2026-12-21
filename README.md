@@ -15,7 +15,7 @@ SNAP! keeps your money in an **encrypted vault** and lets you use the protocols 
 - **Native private modules** run on encrypted data, so the position itself is hidden: size, side, entry and liquidation price.
 - **Shielded sub-wallets** let you use any public protocol through a fresh address that can't be traced back to you. The protocol sees a position; nobody can tell it is yours.
 - **One portfolio** shows you everything you own across the vault and all sub-wallets: balances, positions, profit and loss, health and liquidation prices. Only you can read it.
-- **Secret rules** protect it: limits, stop-losses, liquidation protection and a duress PIN that the contracts enforce without anyone, including an attacker, being able to read them.
+- **Secret rules** manage your positions: stop-losses, take-profits and liquidation protection that the contracts enforce without anyone being able to read them.
 
 ## How positions stay private
 
@@ -45,13 +45,39 @@ Public protocols can't run on encrypted data, so their positions are visible. Wh
 - **Read authority stays with you.** Your main wallet knows every sub-wallet's address, so it can read their positions on any protocol, and Zama's decryption delegation lets it read anything encrypted that a sub-wallet holds.
 - **Automation without handing over keys.** A sub-wallet can give the keeper a narrow permission (for example "close this one position and send the proceeds back to the relay") so secret rules can act on public protocols. The keeper can't do anything else with it.
 
+#### How a sub-wallet is used, step by step
+
+```mermaid
+sequenceDiagram
+    participant V as Your vault (encrypted)
+    participant R as Relay pool (shared)
+    participant S as Sub-wallet
+    participant P as Public protocol
+    V->>R: Move only what the position needs (encrypted)
+    R->>S: Pay out in a batch, after a delay
+    S->>P: Open, adjust or close the position (signed by the sub-wallet)
+    P->>S: Proceeds when the position closes
+    S->>R: Return the funds
+    R->>V: Back into the vault, encrypted again
+```
+
+1. **Create it.** The app derives a new key from your main wallet's secret, for example "sub-wallet #3 for Aster". Nothing goes on-chain, so the address has no history and no link to you. Because it is derived, your main wallet's recovery restores every sub-wallet; there is nothing extra to back up.
+2. **Fund it with only what the position needs.** To open a $1,000 position, only $1,000 leaves the vault. A hacked or broken protocol can reach that $1,000 and nothing else. The money goes through the relay, never straight from you: going in, the amount is encrypted and looks like every other user's deposit; coming out, it arrives as a normal token (the protocol needs real tokens), in a batch and after a delay, so it can't be matched to your deposit.
+3. **The sub-wallet signs.** The app holds the sub-wallet's key and signs with it for you. You tap "Open long on Aster" in SNAP! and confirm; the app signs as the sub-wallet in the background. Your main key never touches the protocol.
+4. **Your main wallet stays in charge.** The app knows every sub-wallet's address, so it reads their positions, profit and loss and liquidation prices from each protocol into your portfolio. Closing, adjusting and secret stop-losses all go through the sub-wallet's key.
+5. **Bring the money back.** When the position closes, the funds go from the sub-wallet through the relay back into the vault, where they are encrypted again.
+
+**Gas.** A sub-wallet also needs BNB to pay transaction fees. Sending that BNB straight from your main wallet would link the two, so gas travels through the relay together with the funds. Later, a gas sponsor can pay fees on the sub-wallet's behalf (BNB Chain supports this through EIP-7702 smart accounts), at the cost of trusting the sponsor not to keep records of which sub-wallets it pays for.
+
+**When no sub-wallet is needed.** Native SNAP! modules (private swaps, perps and prediction markets) never move money out of the vault. The vault itself holds the encrypted position.
+
 ### Secret rules
 Rules are stored encrypted. The keeper checks them against public prices and learns only "fire" or "don't fire". Nobody can see your stop-loss, your limits or your liquidation protection, so nobody can hunt them.
 
 ## Features
 
 ### Wallet basics
-- **Create a wallet in the app.** Keys are generated in your browser and protected by a passcode. Recovery is set up from day one with a recovery key and a guardian.
+- **Create a wallet in the app.** Keys are generated in your browser and protected by a passcode, with a recovery phrase to back up.
 - **Private balance:** dollars (Zama's official confidential USDC), BNB and other assets, all encrypted, readable only by you.
 - **Send** to any address or contact. The amount is encrypted.
 - **Receive** with your address, a QR code, or a **payment request** ("$45 for dinner"). Only you can see whether it was paid in full.
@@ -59,15 +85,15 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 - **Activity history** of everything you did, readable only by you.
 - **Public view:** see your wallet the way everyone else sees it: addresses and times, every amount blacked out.
 - **Accountant view:** let an accountant read your account for a fixed period, then it expires.
-- **Connect to any website** through a site wallet (see Protection), so your vault is never exposed to a dApp.
+- **Connect to any website** through a sub-wallet, so your vault is never exposed to a dApp.
 
-### Protection (secret rules)
-- **Daily instant limit:** larger sends wait 24 hours, and you or your guardian can cancel them. From outside, every send looks the same, so nobody learns your limit.
-- **Site wallets with secret caps:** each website gets its own wallet that can pull only up to a hidden cap. A drainer that asks for more gets nothing and locks the site wallet, without learning why.
-- **Duress PIN:** under coercion, a second PIN opens a decoy view and silently freezes the vault. The robber receives only a small decoy amount, and nothing on-chain shows the freeze.
-- **Freeze:** you or your guardian can freeze everything instantly.
-- **Guardian and recovery:** a trusted person or second device can move your vault to new keys after a delay if your phone is stolen.
-- **Delayed settings changes:** a thief with your key can't switch the rules off; every change waits, and your guardian can see it coming.
+### Security
+- **Passcode lock:** the app locks itself, and your keys are encrypted with your passcode.
+- **Recovery phrase:** back up one recovery phrase; it restores your wallet and every sub-wallet.
+- **Review before you sign:** every transaction and signature is shown in plain words before you confirm it.
+- **Address book:** save the addresses you pay often, to avoid copy-paste mistakes.
+- **Approvals:** see and revoke what each sub-wallet has allowed a protocol to spend.
+- **Separate sub-wallets:** a protocol you use can only ever reach what you moved into its sub-wallet.
 
 ### Trade and invest
 
@@ -102,7 +128,7 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 ### Apps
 - **Web app** for desktop.
 - **Mobile app**, installable on your phone as a progressive web app.
-- **Browser extension**, which can stand in for your wallet on any website and route the connection through a site wallet automatically.
+- **Browser extension**, which can stand in for your wallet on any website and connect each site through its own sub-wallet automatically.
 
 ## What stays private
 
