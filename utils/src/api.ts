@@ -42,6 +42,12 @@ export interface SnapConfig {
   mockSpeed?: number;
   /** Live mode: the random wait between a relay bucket filling and the withdrawal (default 30 to 120 s). Shorten only for tests. */
   relayDelayMs?: { min: number; max: number };
+  /**
+   * Live mode: the fewest people a relay bucket must hold before a transfer is withdrawn from it (default 3).
+   * The backend's cover deposits don't count, and this wallet's own addresses count once. A withdrawal from a
+   * bucket with fewer would link the transfer to you, so it waits. Set 1 only for tests on a quiet testnet.
+   */
+  relayMinCrowd?: number;
 }
 
 // ------------------------------------------------------------------ shared types
@@ -100,9 +106,16 @@ export interface TxResult {
 export interface KeysApi {
   /** Whether a wallet is stored on this device. */
   hasWallet(): Promise<boolean>;
-  /** Creates a wallet, stores it encrypted with the passcode, and unlocks it. Show the phrase for backup. */
+  /**
+   * Creates a wallet, stores it encrypted with the passcode, and unlocks it. Show the phrase for backup.
+   * The passcode needs at least 8 characters. Rejects if a wallet is already stored: `forget()` it first.
+   */
   create(passcode: string): Promise<{ phrase: string; address: Address }>;
-  /** Restores from a recovery phrase (sub-wallets and receive addresses are found again by scanning). */
+  /**
+   * Restores from a recovery phrase. In live mode, sub-wallets, receive addresses and the relay voucher counter
+   * are found again by scanning the chain (relay transfers in flight can't be resumed: finish them first).
+   * Same passcode and existing-wallet rules as `create`.
+   */
   restore(phrase: string, passcode: string): Promise<{ address: Address }>;
   /** Unlocks with the passcode. Rejects with `WrongPasscodeError`. */
   unlock(passcode: string): Promise<{ address: Address }>;
@@ -112,8 +125,9 @@ export interface KeysApi {
   address(): Address;
   /** The recovery phrase, after checking the passcode again. */
   revealPhrase(passcode: string): Promise<string>;
+  /** The new passcode needs at least 8 characters. */
   changePasscode(oldPasscode: string, newPasscode: string): Promise<void>;
-  /** Removes the wallet from this device. */
+  /** Removes the wallet, and in live mode its local records (transfers, requests, sub-wallet names), from this device. */
   forget(): Promise<void>;
 }
 
@@ -178,7 +192,7 @@ export interface PaymentsApi {
   unshield(asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
   /** An encrypted transfer from the main account. The addresses are public, the amount is not. */
   send(asset: AssetSymbol, to: Address, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
-  /** Creates a payment request; with `privateReceive`, it pays a fresh one-time address. */
+  /** Creates a payment request; with `privateReceive`, it pays a fresh one-time address (live: USDC only, the one relay). */
   createRequest(
     request: { asset: AssetSymbol; amount: bigint; memo?: string; privateReceive?: boolean },
     opts?: ActionOptions,
@@ -189,7 +203,7 @@ export interface PaymentsApi {
   requestStatus(id: Hex): Promise<RequestStatus>;
   /** Reads a request from its link. */
   parseRequestLink(link: string): Promise<PaymentRequest>;
-  /** Pays a request from the main account. */
+  /** Pays a request from the main account. Live: open the link with `parseRequestLink` first (it carries the asset). */
   payRequest(id: Hex, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
   /** A fresh one-time address for private receive. */
   newReceiveAddress(label?: string): Promise<ReceiveAddress>;
@@ -267,14 +281,23 @@ export interface RelayTicket {
   asset: AssetSymbol;
   amount: bigint;
   createdAt: number;
+  /** Live: the deposit (or sweep) transaction, once sent. */
+  hash?: Hex;
 }
 
 export interface RelayStatus {
   state: 'depositing' | 'waiting-bucket' | 'waiting-delay' | 'withdrawing' | 'unwrapping' | 'done' | 'failed';
   /** How many deposits the bucket holds so far, and how many it needs. */
   bucketFill?: { have: number; need: number };
+  /**
+   * Live: how many people the full bucket holds (cover deposits from the backend don't count, this wallet counts
+   * once) and how many `SnapConfig.relayMinCrowd` asks for. While `have < need` the transfer is not withdrawn.
+   */
+  crowd?: { have: number; need: number };
   /** When the random delay ends (ms since epoch). */
   readyAt?: number;
+  /** Plain-language detail for the UI, e.g. why a transfer is waiting or failed. */
+  detail?: string;
 }
 
 export interface Approval {
@@ -296,6 +319,11 @@ export interface SubWalletsApi {
   /** Moves the sub-wallet's funds back into the private balance through the relay. */
   returnFunds(index: number, asset: AssetSymbol, opts?: ActionOptions): Promise<RelayTicket>;
   relayStatus(ticket: RelayTicket): Promise<RelayStatus>;
+  /**
+   * Live only: withdraw a transfer the relay is holding because its bucket has fewer people than
+   * `relayMinCrowd` (see RelayStatus.crowd). Only on the user's explicit choice: it may link the transfer to them.
+   */
+  acceptSmallCrowd?(ticket: RelayTicket): Promise<void>;
   transfers(): Promise<RelayTicket[]>;
   approvals(index: number): Promise<Approval[]>;
   revokeApproval(index: number, token: Address, spender: Address, opts?: ActionOptions): Promise<TxResult>;

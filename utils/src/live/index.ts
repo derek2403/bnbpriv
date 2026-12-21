@@ -17,28 +17,31 @@ import type {
   Balance,
   BalancesApi,
   Hex,
+  KeyValueStore,
   PaymentsApi,
   SnapConfig,
   SwapsApi,
   SwapStatus,
   SwapTicket,
-  TxResult,
 } from '../api.ts';
 import { ASSETS, BATCHERS, CONTRACTS } from '../chain.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore } from '../keys.ts';
 import type { Session } from '../keys.ts';
+import type { LiveModuleDeps, Write } from './deps.ts';
 import { createMarkets, MARKETS } from './markets.ts';
 import { createPerps, PERPS } from './perps.ts';
 import { createPortfolio } from './portfolio.ts';
 import { createReceive, createSubWalletRules } from './receive.ts';
+import { createRecords } from './records.ts';
+import { createRecovery } from './recover.ts';
 import { createRelay } from './relay.ts';
 import { createRequests, PAYMENT_REQUESTS } from './requests.ts';
 import { createZama, type Zama } from './zama.ts';
 
 /**
  * Live mode on BNB testnet. Every request goes through `config.fetch` (the Nym-routed fetch in the apps).
- * Connected so far: balances, prices, shield, unshield and send. The rest is still mock-only.
+ * Local records (tickets, requests, sub-wallet names) are encrypted at rest (live/records.ts).
  */
 
 const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
@@ -50,9 +53,11 @@ const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 e
 export interface LiveDeps {
   config: SnapConfig;
   session: () => Session;
+  /** The store the keys use too (createSnap passes it); defaults to config.storage, else memory. */
+  store?: KeyValueStore;
 }
 
-export function createLive({ config, session }: LiveDeps) {
+export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', config.fetch ? { fetchFn: config.fetch } : undefined);
   const publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
   // Contracts the session's decryption permit covers: the tokens and payment requests.
@@ -61,22 +66,22 @@ export function createLive({ config, session }: LiveDeps) {
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
 
-  /** Sends one transaction from `account`, reporting progress. Offers twice the quoted gas price (testnet nodes refuse the floor). */
-  async function write(
-    account: HDAccount,
-    call: { address: Address; abi: readonly unknown[]; functionName: string; args?: readonly unknown[]; value?: bigint },
-    opts?: ActionOptions,
-  ): Promise<TxResult> {
+  /**
+   * Sends one transaction from `account`, reporting progress. Offers twice the quoted gas price (testnet nodes
+   * refuse the floor). `onSent` gets the hash before the wait for confirmation.
+   */
+  const write: Write = async (account, call, opts, onSent) => {
     opts?.onProgress?.({ step: 'signing' });
     const gasPrice = (await publicClient.getGasPrice()) * 2n;
     const { request } = await publicClient.simulateContract({ ...call, account, gasPrice } as never);
     opts?.onProgress?.({ step: 'sending' });
     const hash = await wallet(account).writeContract(request as never);
+    await onSent?.(hash);
     opts?.onProgress?.({ step: 'confirming' });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
     if (receipt.status !== 'success') throw new Error(`The transaction failed: ${hash}`);
     return { hash };
-  }
+  };
 
   async function encryptFor(token: Address, user: Address, amount: bigint, opts?: ActionOptions) {
     opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the amount' });
@@ -161,11 +166,12 @@ export function createLive({ config, session }: LiveDeps) {
     },
   };
 
+  // Local records, encrypted at rest under a key from the unlocked phrase (live/records.ts).
+  const records = createRecords(baseStore ?? config.storage ?? memoryStore(), session);
+
   // ---------------------------------------------------------------- swaps
-  const store = config.storage ?? memoryStore();
   type StoredTicket = Omit<SwapTicket, 'amountIn' | 'batchId'> & { amountIn: string; batchId: string; block: string; batcher: Address };
-  const ticketsKey = () => `snap:swaps:${session().main.address}`;
-  const loadTickets = async (): Promise<StoredTicket[]> => JSON.parse((await store.get(ticketsKey())) ?? '[]') as StoredTicket[];
+  const loadTickets = () => records.load<StoredTicket[]>('swaps', []);
   const toTicket = (t: StoredTicket): SwapTicket => ({ id: t.id, from: t.from, to: t.to, amountIn: BigInt(t.amountIn), batchId: BigInt(t.batchId), createdAt: t.createdAt });
   const batcherFor = (from: AssetSymbol, to: AssetSymbol) => {
     const b = BATCHERS.find((x) => x.from === from && x.to === to);
@@ -201,7 +207,7 @@ export function createLive({ config, session }: LiveDeps) {
       const receipt = await publicClient.getTransactionReceipt({ hash });
       opts?.onProgress?.({ step: 'waiting-batch', detail: 'The batch trades on PancakeSwap in about a minute' });
       const stored: StoredTicket = { id: hash, from, to, amountIn: amountIn.toString(), batchId: batchId.toString(), createdAt: Date.now(), block: receipt.blockNumber.toString(), batcher };
-      await store.set(ticketsKey(), JSON.stringify([stored, ...(await loadTickets())]));
+      await records.update<StoredTicket[]>('swaps', [], (list) => [stored, ...list]);
       return toTicket(stored);
     },
     async status(ticket) {
@@ -228,39 +234,21 @@ export function createLive({ config, session }: LiveDeps) {
     },
   };
 
-  const subWallets = createRelay({
+  const base = {
     publicClient,
     transport,
     zama,
-    store,
-    session,
-    backendUrl: config.backendUrl ?? 'http://localhost:8787',
-    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
-    delayMs: config.relayDelayMs,
-    write,
-  });
-
-  const requests = createRequests({
-    publicClient,
-    zama,
-    store,
-    session,
-    backendUrl: config.backendUrl ?? 'http://localhost:8787',
-    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
-    write,
-    send: payments.send,
-  });
-
-  const deps = {
-    publicClient,
-    transport,
-    zama,
-    store,
+    records,
     session,
     backendUrl: config.backendUrl ?? 'http://localhost:8787',
     fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
     write,
   };
+  const recovery = createRecovery(base);
+  const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
+
+  const subWallets = createRelay({ ...deps, delayMs: config.relayDelayMs, minCrowd: config.relayMinCrowd });
+  const requests = createRequests({ ...deps, send: payments.send });
   const perps = createPerps(deps);
   const markets = createMarkets(deps);
   const receive = createReceive(deps);
@@ -274,6 +262,10 @@ export function createLive({ config, session }: LiveDeps) {
   return {
     zama,
     publicClient,
+    /** Run after keys.restore: finds used addresses and the voucher counter again (live/recover.ts). */
+    afterRestore: recovery.afterRestore,
+    /** Deletes wallet `main`'s local records (keys.forget). */
+    forgetRecords: (main: Address) => records.forget(main),
     balances,
     payments: {
       ...payments,

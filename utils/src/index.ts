@@ -1,6 +1,6 @@
 import { formatUnits, parseUnits } from 'viem';
 
-import type { Snap, SnapConfig } from './api.ts';
+import type { KeysApi, Snap, SnapConfig } from './api.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createLive } from './live/index.ts';
 import { createMock } from './mock.ts';
@@ -24,18 +24,34 @@ export class NotLiveYetError extends Error {
  * In 'live' mode, areas that are not connected to the chain yet throw `NotLiveYetError`.
  */
 export function createSnap(config: SnapConfig): Snap {
-  const keys = createKeys(config.storage ?? memoryStore());
+  const store = config.storage ?? memoryStore();
+  const keys = createKeys(store);
   const session = () => keys.session();
   const mock = createMock({ session, speed: config.mockSpeed ?? 1 });
-  const { session: _session, ...publicKeys } = keys;
+  const { session: _session, storedAddress, ...publicKeys } = keys;
   if (config.mode === 'mock') return { config: Object.freeze({ ...config }), keys: publicKeys, ...mock };
 
   // Live: the areas connected to BNB testnet so far, over the shape of the rest (which throws until connected).
   const pending = notLiveYet(mock);
-  const live = createLive({ config, session });
+  const live = createLive({ config, session, store });
+  const liveKeys: KeysApi = {
+    ...publicKeys,
+    async restore(phrase, passcode) {
+      const result = await keys.restore(phrase, passcode);
+      // Find the used sub-wallets, receive addresses and voucher count again, so none is reused.
+      await live.afterRestore();
+      return result;
+    },
+    async forget() {
+      // The wallet's local records go too: they say which addresses and transfers are its own.
+      const main = await storedAddress();
+      if (main) await live.forgetRecords(main);
+      await keys.forget();
+    },
+  };
   return {
     config: Object.freeze({ ...config }),
-    keys: publicKeys,
+    keys: liveKeys,
     ...pending,
     balances: { ...pending.balances, ...live.balances, assets: mock.balances.assets },
     payments: { ...pending.payments, ...live.payments },
