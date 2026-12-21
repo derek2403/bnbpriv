@@ -4472,3 +4472,18 @@ dialog .asWarn,
     width: 100%;
   }
 }
+
+/* ---- Your assets and Asset allocation: the same fixed height side by side; the donut fits what's left ---- */
+.dk:not(.narrow) .dkColumns > .dkAllocation {
+  height: 470px;
+}
+.dk:not(.narrow) .dkAllocation .portfolio {
+  min-height: 0;
+  container-type: size;
+}
+.dk:not(.narrow) .dkAllocation .pieArea {
+  width: min(100cqw, 100cqh - 64px, 410px);
+}
+.dk:not(.narrow) .dkAllocation .portfolio:has(.starKey) .pieArea {
+  width: min(100cqw, 100cqh - 64px - 50px, 410px);
+}
