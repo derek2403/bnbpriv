@@ -25,6 +25,7 @@ import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
+import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
 import SecurityCard from "./Security";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
@@ -406,9 +407,13 @@ export default function Desktop({
     changed();
     setRefresh((n) => n + 1);
   };
+  // A second tap on a tab returns it to its top (e.g. Apps back to the gallery).
+  const [tab, setTab] = useState(0);
   const go = (name: DesktopPage) => {
+    clearBack();
     setPage(name);
     setLaunchApp(undefined);
+    setTab((n) => n + 1);
   };
   const narrow = layout === "narrow";
   return (
@@ -457,21 +462,29 @@ export default function Desktop({
             account={account}
             starred={starred}
             toggleStar={toggleStar}
-            open={(name) => (name === "Send" ? setPage("Send") : open(name))}
+            open={(name) => {
+              if (name !== "Send") return open(name);
+              setPage("Send");
+              pushBack(() => setPage("Home"));
+            }}
             refresh={refresh}
             launch={(id) => {
               setLaunchApp(id);
               setPage("Apps");
+              pushBack(() => {
+                setLaunchApp(undefined);
+                setPage("Home");
+              });
             }}
           />
         )}
         {page === "Send" && (
-          <SendPage key={account.address} accounts={accounts} active={active} select={select} sent={reload} back={() => go("Home")} />
+          <SendPage key={account.address} accounts={accounts} active={active} select={select} sent={reload} back={() => goBack() || go("Home")} />
         )}
         {page === "Apps" && (
           <section className="dkCard dkApps">
             <Suspense fallback={null}>
-              <Workspace key={launchApp ?? "gallery"} launch={launchApp} changed={reload} />
+              <Workspace key={`${launchApp ?? "gallery"}-${tab}`} launch={launchApp} changed={reload} />
             </Suspense>
           </section>
         )}

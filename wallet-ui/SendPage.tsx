@@ -1,6 +1,7 @@
 "use client";
 // Send, as a full page: who it goes to, how much of which token, and one button. Choosing the recipient or the
 // token opens a list in place of the form. Balances and the transfer come from the wallet core.
+import { goBack, pushBack } from "./backStack";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, Search, UserRound, Wallet } from "lucide-react";
 import { formatAmount, parseAmount, type AssetSymbol } from "@snap/utils/mock";
@@ -215,6 +216,11 @@ export default function SendPage({
   const { hidden } = useHideBalances();
   const held = useHeld(account, quotes);
   const [view, setView] = useState<"form" | "to" | "token">("form");
+  const openView = (v: "to" | "token") => {
+    setView(v);
+    pushBack(() => setView("form"));
+  };
+  const toForm = () => goBack() || setView("form");
   const [to, setTo] = useState("");
   const [chosen, setChosen] = useState<AssetSymbol>();
   const [text, setText] = useState("");
@@ -277,11 +283,11 @@ export default function SendPage({
       <section className="dkCard snd">
         <RecipientList
           value={to}
-          back={() => setView("form")}
+          back={toForm}
           choose={(a) => {
             setTo(a);
             setError("");
-            setView("form");
+            toForm();
           }}
         />
       </section>
@@ -293,12 +299,12 @@ export default function SendPage({
         <TokenList
           held={held}
           quotes={quotes}
-          back={() => setView("form")}
+          back={toForm}
           choose={(symbol) => {
             if (symbol !== token?.symbol) setText("");
             setChosen(symbol);
             setError("");
-            setView("form");
+            toForm();
           }}
         />
       </section>
@@ -324,7 +330,7 @@ export default function SendPage({
         </Head>
 
         <h2>To</h2>
-        <button type="button" className="sndTo" onClick={() => setView("to")} disabled={!!progress}>
+        <button type="button" className="sndTo" onClick={() => openView("to")} disabled={!!progress}>
           <span className="sndPerson">
             <UserRound size={21} />
           </span>
@@ -352,7 +358,7 @@ export default function SendPage({
                 }}
               />
             </label>
-            <button type="button" className="sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => setView("token")} disabled={!held?.length || !!progress}>
+            <button type="button" className="sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => openView("token")} disabled={!held?.length || !!progress}>
               {token ? (
                 <>
                   <NetworkIcon symbol={token.symbol} size={30} />

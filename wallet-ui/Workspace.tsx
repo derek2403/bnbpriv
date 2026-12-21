@@ -1,6 +1,7 @@
 "use client";
 // The right side of the desktop layout: a gallery of apps, and the launched app in place of it. The wallet
 // stays on the left the whole time, so balances update as you trade.
+import { goBack, pushBack } from "./backStack";
 import { lazy, Suspense, useState, type ComponentType } from "react";
 import { ArrowLeft, ExternalLink, Lock, Search, Shield } from "lucide-react";
 
@@ -45,6 +46,10 @@ function Badge({ app }: { app: AppEntry }) {
 
 export default function Workspace({ changed, launch }: { changed: () => void; launch?: string }) {
   const [active, setActive] = useState<AppEntry | null>(() => apps.find((a) => a.id === launch) ?? null);
+  const open = (a: AppEntry) => {
+    setActive(a);
+    pushBack(() => setActive(null));
+  };
   const [filter, setFilter] = useState<(typeof filters)[number]>("All");
   const [query, setQuery] = useState("");
 
@@ -53,8 +58,8 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
     return (
       <div className="wsApp">
         <div className="wsAppBar">
-          <button className="wsBack" onClick={() => setActive(null)}>
-            <ArrowLeft size={18} /> Apps
+          <button className="wsBack" aria-label="Back to apps" onClick={() => goBack() || setActive(null)}>
+            <ArrowLeft size={18} /> <span>Apps</span>
           </button>
           <Mark app={active} size={34} />
           <div className="wsAppTitle">
@@ -116,8 +121,8 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <div className="wsFeatured">
             {native.map((a) => (
-              <button key={a.id} className="wsCard featured" onClick={() => setActive(a)} style={{ ["--tint" as string]: categoryOf(a).background }}>
-                <Mark app={a} size={52} />
+              <button key={a.id} className="wsCard featured" onClick={() => open(a)} style={{ ["--tint" as string]: categoryOf(a).background }}>
+                <Mark app={a} size={44} />
                 <span className="wsCardText">
                   <strong>{a.name}</strong>
                   <small>{a.description}</small>
@@ -140,8 +145,8 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <div className="wsGrid">
             {shielded.map((a) => (
-              <button key={a.id} className="wsCard" onClick={() => setActive(a)}>
-                <Mark app={a} size={40} />
+              <button key={a.id} className="wsCard" onClick={() => open(a)}>
+                <Mark app={a} size={44} />
                 <span className="wsCardText">
                   <strong>{a.name}</strong>
                   <small>{a.description}</small>
