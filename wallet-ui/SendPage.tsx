@@ -11,7 +11,7 @@ import Dropdown from "./Dropdown";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
-import { getSnap, sendPrivately, sourceOf } from "./snap";
+import { cachedBalances, getSnap, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 
 interface Held {
@@ -31,7 +31,8 @@ function useHeld(account: Account, quotes: Quotes | null): Held[] | null {
   const source = sourceOf(account);
   const kind = source?.kind;
   const subWallet = source?.subWallet;
-  const [balances, setBalances] = useState<{ asset: AssetSymbol; amount: bigint; usd: number | null }[] | null>(null);
+  // Start from the balances Home last loaded, then refresh them quietly.
+  const [balances, setBalances] = useState<{ asset: AssetSymbol; amount: bigint; usd: number | null }[] | null>(() => cachedBalances(source) ?? null);
   useEffect(() => {
     if (!kind) return;
     let live = true;

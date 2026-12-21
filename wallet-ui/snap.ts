@@ -210,6 +210,13 @@ export async function emptyMainAccount(): Promise<Account[]> {
   return [{ name: "Main account", address: short(main), values: tokens.map(() => 0) }];
 }
 
+/** The balances from the last load, so screens like Send can show them at once (live decryption takes a while). */
+const lastBalances: { main?: Balance[]; subs: Map<number, Balance[]> } = { subs: new Map() };
+export function cachedBalances(source: AccountSource | undefined): Balance[] | undefined {
+  if (!source) return undefined;
+  return source.kind === "main" ? lastBalances.main : source.subWallet !== undefined ? lastBalances.subs.get(source.subWallet) : undefined;
+}
+
 export async function loadAccounts(): Promise<Account[]> {
   const snap = await getSnap();
   const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), snap.subWallets.list(), snap.balances.prices()]);
@@ -219,6 +226,8 @@ export async function loadAccounts(): Promise<Account[]> {
     if (price) t.price = price;
   }
   const main = snap.keys.address();
+  lastBalances.main = balances;
+  for (const w of subWallets) lastBalances.subs.set(w.index, w.balances);
   const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(balances) }];
   sources.set(short(main), { kind: "main", address: main });
   for (const w of subWallets) {
