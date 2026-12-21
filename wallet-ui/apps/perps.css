@@ -1,0 +1,957 @@
+/* SNAP! perps (wallet-ui/apps/PerpsApp.tsx). Every class starts with "pp". */
+.pp {
+  --pp-up: #12805c;
+  --pp-up-soft: #e6f4ee;
+  --pp-down: #d92d3a;
+  --pp-down-soft: #fdecee;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+  padding: 20px 24px 28px;
+  color: var(--ink);
+  font: 500 14px/1.4 var(--wallet-font);
+  font-variant-numeric: tabular-nums;
+}
+/* Undo the wallet's global paragraph and header styles (centred 18px text with margins, a bottom border).
+   :where keeps these at class weight, so every rule below still wins. */
+.pp :where(p, h2, dl, dd, ol) {
+  margin: 0;
+}
+.pp :where(p) {
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+.pp :where(header) {
+  padding: 0;
+  border-bottom: 0;
+}
+.pp button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.pp button:disabled:active {
+  opacity: 0.45;
+}
+.ppUp {
+  color: var(--pp-up);
+}
+.ppDown {
+  color: var(--pp-down);
+}
+.ppMuted {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ppPad {
+  padding: 8px 0;
+}
+.ppLabel {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.ppTest {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fff3d6;
+  color: #8a5a00;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: 2px;
+}
+.ppSpin {
+  animation: ppSpin 0.9s linear infinite;
+}
+@keyframes ppSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------------------------------------------ privacy note and cards */
+.ppPrivacy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+}
+.ppPrivacy svg {
+  color: var(--ink);
+}
+.ppPrivacy b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ppCard {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: white;
+  padding: 16px;
+  min-width: 0;
+}
+.ppLoadError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--pp-down);
+}
+.ppGrid {
+  display: grid;
+  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ppSide {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ markets */
+.ppMarkets {
+  padding: 14px 8px 8px;
+}
+.ppMarkets > .ppLabel,
+.ppMarkets > .ppPad {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.ppMarketList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+.pp .ppMarket {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  text-align: left;
+}
+.pp .ppMarket:hover {
+  background: var(--soft);
+}
+.pp .ppMarket[aria-pressed="true"] {
+  background: var(--ink);
+  color: white;
+}
+.ppMarket[aria-pressed="true"] small:not(.ppUp):not(.ppDown) {
+  color: #b9babd;
+}
+.ppMarket[aria-pressed="true"] .ppUp {
+  color: #6fe0b0;
+}
+.ppMarket[aria-pressed="true"] .ppDown {
+  color: #ff8f98;
+}
+.ppMarketName,
+.ppMarketPrice {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ppMarketName b {
+  font-size: 14px;
+  font-weight: 700;
+}
+.ppMarketName b + .ppTest {
+  margin: 2px 0 0;
+  align-self: flex-start;
+}
+.ppMarketPrice {
+  align-items: flex-end;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ppMarket small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* ------------------------------------------------------------ account */
+.ppAccount dl {
+  margin: 10px 0 0;
+}
+.ppAccount dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.ppAccount dl > div:first-child {
+  border-top: 0;
+}
+.ppAccount dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ppAccount dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: right;
+}
+
+/* ------------------------------------------------------------ ticket */
+.ppTicket {
+  padding: 0;
+  overflow: hidden;
+}
+.ppEmptyTicket {
+  padding: 40px 16px;
+  text-align: center;
+}
+.ppMarketHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.ppSymbol {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #e2eaff;
+  color: #2c57cc;
+  font-size: 12px;
+  font-weight: 700;
+}
+.ppMarketHead h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+.ppHeadPrice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-left: auto;
+}
+.ppHeadPrice b {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.ppHeadPrice span {
+  font-size: 13px;
+  font-weight: 600;
+}
+.ppTicketBody {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  padding: 16px 18px 18px;
+}
+.ppCol {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.ppSegment {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.pp .ppSegment button {
+  height: 38px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+}
+.pp .ppSegment button:hover {
+  background: #e8e8ea;
+  color: var(--ink);
+}
+.pp .ppSegment button.ppLong[aria-checked="true"] {
+  background: var(--pp-up);
+  color: white;
+}
+.pp .ppSegment button.ppShort[aria-checked="true"] {
+  background: var(--pp-down);
+  color: white;
+}
+.ppField {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ppFieldHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.ppFieldHead label,
+.ppFieldTitle {
+  font-size: 13px;
+  font-weight: 600;
+}
+.ppFieldHead .ppMuted {
+  font-size: 12px;
+  text-align: right;
+}
+.ppInput {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white;
+  transition: border-color 0.12s ease;
+}
+.ppInput:focus-within {
+  border-color: var(--ink);
+}
+.ppInput.ppInvalid {
+  border-color: var(--pp-down);
+}
+.ppInput input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 600;
+}
+.ppInput input::placeholder {
+  color: #a3a4a8;
+  font-weight: 500;
+}
+.ppInput input:disabled {
+  color: var(--muted);
+}
+.ppUnit {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ppFieldError {
+  color: var(--pp-down);
+  font-size: 12px;
+}
+.ppHint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ppChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pp .ppChips button {
+  min-width: 44px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: white;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pp .ppChips button:hover {
+  border-color: #c9cacc;
+  background: white;
+  color: var(--ink);
+}
+.pp .ppChips button[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: white;
+}
+.ppLeverage {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--soft);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* Leverage slider: the filled part takes the side's colour. */
+.ppRange {
+  --pp-accent: var(--pp-up);
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: none;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+.ppTicket.ppShort .ppRange {
+  --pp-accent: var(--pp-down);
+}
+.ppRange::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--pp-accent) var(--pp-fill, 0%), var(--soft) var(--pp-fill, 0%));
+}
+.ppRange::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.ppRange::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pp-accent);
+}
+.ppRange::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 1px 4px #1415183d;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ppRange::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 1px 4px #1415183d;
+}
+.ppRange:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.ppMiniSegment {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.pp .ppMiniSegment button {
+  padding: 3px 12px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pp .ppMiniSegment button:hover {
+  background: none;
+  color: var(--ink);
+}
+.pp .ppMiniSegment button[aria-checked="true"] {
+  background: white;
+  color: var(--ink);
+  box-shadow: 0 1px 3px #14151824;
+}
+.ppPair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.ppPair > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ppPair .ppInput input {
+  font-size: 14px;
+}
+
+.ppSummary {
+  margin: 0;
+  padding: 4px 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.ppSummary > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid #e6e6e8;
+}
+.ppSummary > div:first-child {
+  border-top: 0;
+}
+.ppSummary dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ppSummary dd {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin: 0;
+  font-weight: 600;
+}
+.ppSummary dd small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pp .ppOpen {
+  gap: 8px;
+  width: 100%;
+  height: 48px;
+  border-radius: 999px;
+  color: white;
+  font-size: 15px;
+  font-weight: 700;
+}
+.pp .ppOpen.ppLong {
+  background: var(--pp-up);
+}
+.pp .ppOpen.ppShort {
+  background: var(--pp-down);
+}
+.pp .ppOpen.ppLong:hover:not(:disabled) {
+  background: #0e6d4e;
+}
+.pp .ppOpen.ppShort:hover:not(:disabled) {
+  background: #bf2330;
+}
+.pp .ppOpen:disabled {
+  background: #d9d9dc;
+  color: #6f7175;
+  opacity: 1;
+}
+.ppFoot {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* ------------------------------------------------------------ progress and notices */
+.ppSteps {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white;
+}
+.ppSteps ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ppSteps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #a3a4a8;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ppSteps li.ppDone {
+  color: var(--muted);
+}
+.ppSteps li.ppActive {
+  color: var(--ink);
+}
+.ppStepMark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid #d4d5d8;
+  border-radius: 50%;
+}
+.ppSteps li.ppDone .ppStepMark {
+  border-color: var(--pp-up);
+  background: var(--pp-up);
+  color: white;
+}
+.ppSteps li.ppActive .ppStepMark {
+  border-color: var(--ink);
+}
+.ppSteps p {
+  min-height: 17px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ppNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.ppNotice svg {
+  margin-top: 1px;
+}
+.ppNoticeError {
+  background: var(--pp-down-soft);
+  color: #a91f2b;
+}
+.ppNoticeDone {
+  background: var(--pp-up-soft);
+  color: #0d6a4b;
+}
+
+/* ------------------------------------------------------------ positions */
+.ppPositions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0 6px;
+}
+.ppPositions > .ppNotice,
+.ppPositions > .ppPad,
+.ppPositions > .ppEmpty {
+  margin: 0 16px;
+}
+.ppPositionsHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+}
+.ppPositionsHead h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+.ppPositionsHead h2 span {
+  margin-left: 4px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.ppPositionsHead .ppMuted {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.ppEmpty {
+  padding: 28px 0 34px;
+  color: var(--muted);
+  text-align: center;
+}
+.ppTableWrap {
+  overflow-x: auto;
+}
+.ppTable {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.ppTable th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.ppTable td {
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.ppTable th:first-child,
+.ppTable td:first-child {
+  padding-left: 16px;
+}
+.ppTable th:last-child,
+.ppTable td:last-child {
+  padding-right: 16px;
+}
+.ppTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ppTable tr.ppHasExtra td {
+  border-bottom: 0;
+}
+.ppTable .ppNum {
+  text-align: right;
+}
+.ppTable td.ppNum {
+  font-weight: 600;
+}
+.ppTable td small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.ppTable td small.ppUp {
+  color: var(--pp-up);
+}
+.ppTable td small.ppDown {
+  color: var(--pp-down);
+}
+.ppPosMarket {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.ppPosMarket b {
+  font-size: 14px;
+  font-weight: 700;
+}
+.ppSide {
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.ppSide.ppLong {
+  background: var(--pp-up-soft);
+  color: var(--pp-up);
+}
+.ppSide.ppShort {
+  background: var(--pp-down-soft);
+  color: var(--pp-down);
+}
+.ppRules {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-weight: 600;
+}
+.ppRules i {
+  display: inline-block;
+  width: 22px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+}
+.ppRules em {
+  color: #a3a4a8;
+  font-style: normal;
+  font-weight: 500;
+}
+.ppRisk {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 72px;
+}
+.ppRiskBar {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.ppRiskBar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+.ppRisk.ppLow .ppRiskBar span {
+  background: var(--pp-up);
+}
+.ppRisk.ppMedium .ppRiskBar span {
+  background: #e0a100;
+}
+.ppRisk.ppHigh .ppRiskBar span {
+  background: var(--pp-down);
+}
+.ppRisk small {
+  font-size: 11px;
+}
+.ppTable .ppRisk.ppHigh small {
+  color: var(--pp-down);
+  font-weight: 600;
+}
+.ppActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.pp .ppSoft {
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pp .ppSoft:hover:not(:disabled) {
+  background: #e6e6e8;
+}
+.pp .ppDanger {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--pp-down);
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pp .ppDanger:hover:not(:disabled) {
+  background: #bf2330;
+}
+.pp .ppIcon {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.pp .ppPrimary {
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: white;
+  font-size: 13px;
+  font-weight: 700;
+}
+.pp .ppPrimary:hover:not(:disabled) {
+  background: #2c2d31;
+}
+.ppTable tr.ppExtra td {
+  padding: 0 16px 14px;
+  white-space: normal;
+}
+.ppRulesForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.ppRulesFields {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) minmax(0, 220px) auto;
+  gap: 10px;
+  align-items: end;
+}
+.ppRulesFields > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.ppRulesFields .ppFieldError {
+  margin-top: -1px;
+}
+.ppRulesForm .ppInput input {
+  font-size: 14px;
+}
+.ppRulesFields > .ppRulesButtons {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  align-self: start;
+  padding-top: 21px;
+}
+.pp .ppRulesButtons .ppSoft {
+  height: 44px;
+}
+
+/* ------------------------------------------------------------ widths */
+/* A wide panel: the ticket splits into two columns (sizing on the left, price and confirm on the right). */
+@container workspace (min-width: 980px) {
+  .ppTicketBody {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+@container workspace (max-width: 720px) {
+  .pp {
+    padding: 16px;
+  }
+  .ppGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ppMarketList {
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .pp .ppMarket {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 150px;
+    border: 1px solid var(--border);
+  }
+  .ppAccount dl {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .ppAccount dl > div {
+    flex-direction: column;
+    align-items: flex-start;
+    border-top: 0;
+    padding: 0;
+  }
+  .ppAccount dd {
+    text-align: left;
+  }
+  .ppPositionsHead {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .ppRulesFields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .ppRulesFields > .ppRulesButtons {
+    grid-column: 1 / -1;
+    padding-top: 0;
+  }
+  .ppHeadPrice b {
+    font-size: 18px;
+  }
+}
