@@ -136,7 +136,7 @@ Zama's protocol on BNB Chain is testnet-only until its mainnet launch, planned f
 
 Known limits, stated plainly:
 - **Payout amounts can be matched.** A sub-wallet receives a public amount. If it equals a recent deposit, the two can be guessed together. The app nudges users toward standard amounts and lets payouts wait.
-- **The crowd matters.** The relay hides which deposit a withdrawal came from among the deposits it checks (a window of recent ones). With few users, that crowd is small.
+- **The crowd matters.** The relay hides which deposit a withdrawal came from among the deposits in its bucket (up to 40). With few users, that crowd is small, and someone who fills most of a bucket with their own deposits shrinks it further. The app spreads funds across buckets and waits a random time, but can't rule this out.
 - **Sub-wallet positions are public.** Only the link to Linh is hidden.
 - **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances and transfers, as a compliance feature.
 - **Our backend** submits relay withdrawals and private receive deposits, so it sees which sub-wallets withdraw and which one-time addresses deposit, though not how they connect to each other or to Linh.

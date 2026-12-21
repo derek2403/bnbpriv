@@ -70,8 +70,8 @@ All use `@fhevm/solidity` 0.14.9 with the BNB coprocessor configuration, and Ope
 | `ConfidentialAsset` | ERC-7984 wrapper of a public ERC-20 | Prototyped |
 | `PancakeSwapBatcher` (on `ConfidentialBatcher`) | Private swaps through PancakeSwap: keeper-only dispatch, random noise from a reserve nobody can decrypt, cancel instead of revert | Prototyped, tested, deployed on testnet |
 | `SnapOracle` and `PriceFeed` | Oracle prices posted by the keeper; staleness checks | Prototyped |
-| `PaymentRequests` | Encrypted expected amount; "paid in full" readable by the payee | Prototyped and tested |
-| `SnapRelay` | Unlinks sub-wallets from the main account (section 4) | New |
+| `PaymentRequests` | Encrypted expected amount; "paid in full" readable by the payee. Anyone pays with the token's transfer-and-call; a `Paid` event is only an attempt (it fires for zero too), so the app shows "paid" from the payee's decryption | Built and tested |
+| `SnapRelay` | Unlinks sub-wallets from the main account (section 4) | Built and tested; independent review fixed |
 | `SnapPerps` | Native perps: encrypted positions against a pool, one-bit fills and closes | Adapted from the Blindspot exchange |
 | `SnapMarkets` | Native prediction markets with encrypted stakes until resolution | New |
 | `SnapRules` | Encrypted triggers for positions on public protocols | New |
@@ -83,33 +83,52 @@ All use `@fhevm/solidity` 0.14.9 with the BNB coprocessor configuration, and Ope
 Move value from the main account to a sub-wallet, and back, so that no observer can link the two.
 
 ### 4.2 Design: encrypted vouchers
-**Deposit.** The main account sends confidential tokens to the relay with `confidentialTransferAndCall`, attaching an encrypted **voucher secret**. The relay stores `(encrypted amount, encrypted secret, encrypted spent flag)` as deposit `i`. On-chain, everyone sees that this address made a deposit; nobody sees how much, or the secret.
+Built and tested: `contracts/contracts/SnapRelay.sol`, one relay per confidential token.
 
-**Withdraw.** A sub-wallet (or the main account, for returns) asks the relay to pay out against a window of recent deposits, submitting the encrypted secret. For each deposit in the window, the contract computes, encrypted:
-- `match_i = (secret_i == secret) AND NOT spent_i`
-- `amount += match_i ? amount_i : 0`
-- `spent_i = spent_i OR match_i`
+**Deposit.** The depositor picks a voucher secret and the recipient (the sub-wallet to fund, or the main account for a return), and encrypts two values: the amount, and a **lock** `secret XOR bindingOf(recipient)`, where `bindingOf` is a public 64-bit hash of the chain, the relay and the recipient. The relay pulls the amount with the token's operator transfer (one `setOperator` per token beforehand) and stores `(encrypted amount, encrypted lock)` as deposit `i`. On-chain, everyone sees that this address made a deposit; nobody sees how much, the secret, or for whom. A depositor without the balance deposits zero.
 
-Exactly one deposit matches, but **which one is never decrypted**. Every deposit in the window has its spent flag rewritten, whether it matched or not. The anonymity set is the window.
+**Buckets.** Deposits are grouped in fixed buckets (`bucketSize` per relay, at most 40). A bucket can be withdrawn from only once it is full. The bucket is the anonymity set.
+
+**Withdraw.** The recipient presents the encrypted secret for a bucket. The contract computes `lock = secret XOR bindingOf(recipient)` and, for every deposit in the bucket, encrypted:
+- `match_i = (lock_i == lock)`
+- `payout += match_i ? amount_i : 0` (summed pairwise, so the depth grows with log2 of the bucket)
+- `amount_i = match_i ? 0 : amount_i`
+
+Which deposit matched is never decrypted, and every amount handle in the bucket is rewritten, matched or not. A wrong secret, an already spent deposit, or the right secret presented for any other recipient pays out zero. Because the lock is bound to the recipient, whoever relays a withdrawal (including our backend) cannot redirect it to itself.
 
 **Payout.**
-- **To a sub-wallet** (for a public protocol): the relay unwraps the matched amount to the sub-wallet's public address, plus a fixed gas allowance in BNB from a gas pool funded by a small relay fee. The amount becomes public, as it must for the protocol to use it.
-- **Back to the main account:** the relay sends confidential tokens; the amount stays encrypted.
+- **To a sub-wallet** (for a public protocol): the relay unwraps the payout to the sub-wallet's public address. The amount becomes public when anyone finalizes the unwrap with Zama's decryption proof (the backend does), as it must for the protocol to use it.
+- **Back to a main account:** the relay sends confidential tokens; the amount stays encrypted.
 
-**Who submits.** A new sub-wallet has no BNB, so it signs the withdrawal request (EIP-712) and the backend submits it. The encrypted secret is encrypted for the backend's address, which is the transaction sender. The backend learns which sub-wallet withdrew, never which deposit. The backend also submits deposits for private receive addresses (section 5.1), which have no BNB either.
+**Who submits.** A new sub-wallet has no BNB, so it signs the withdrawal (EIP-712: recipient, bucket, encrypted secret, payout kind, the most fee it accepts, deadline) and the backend submits it with `withdrawFor`. The secret is encrypted for the backend's address, which is the transaction sender. The relay takes its fee (at most the signed cap). The backend learns which sub-wallet withdrew, never which deposit.
 
-**Secrets.** Each voucher secret is derived from the recovery phrase and an index, so it can be recovered.
+**Gas allowance.** For a submitted public payout, the relay records a gas claim with the allowance and minimum in force. Once the payout is publicly decrypted, anyone (the backend) calls `claimGas` with the decryption proof, and the relay sends the allowance from its gas pool, once per address and only if the payout is at least the minimum. A withdrawal that matched nothing earns no gas. On testnet: fee 1 USDC, allowance 0.001 BNB, minimum 5 USDC.
+
+**Secrets.** Each voucher secret is derived from the recovery phrase and an index (`m/44'/60'/3'/0/i`), so it can be recovered.
 
 ### 4.3 Limits and mitigations
 | Risk | Mitigation |
 |---|---|
 | A public payout amount equals a recent deposit's amount | Standard denominations encouraged in the app; payouts can be split and delayed |
-| Small window, few users | The window is the last N deposits (N chosen to fit Zama's per-transaction compute limit, about 30); the app waits for the window to fill before withdrawing |
+| Small buckets, few users | Buckets must be full before any withdrawal; production buckets of 32; the backend adds cover deposits (encrypted zero) to buckets that stall, so funds never wait forever |
+| **Flooding (n-1 attack):** someone fills most of a bucket with their own deposits, so they know every deposit but yours | Deposits are cheap for anyone, so this can't be prevented on-chain. The app spreads a user's funds across buckets, prefers buckets whose deposits come from many distinct, older addresses (from the event index), and waits a random time. Stated as a limit in the privacy model |
 | Timing: deposit then immediate withdrawal | The app delays withdrawals by a random interval |
-| Gas pool drained by fake withdrawals | Withdrawals that match nothing still cost the submitter; the backend rate-limits and only submits for real sub-wallets of the app |
+| The backend learns whether a relayed withdrawal paid out, from the fees it collects | Accepted: the backend already knows which sub-wallets withdraw; fees are collected rarely |
+| Gas pool drained | Gas only after a proven payout of at least the minimum (as set when the withdrawal was sent), once per address; a gas allowance requires a relay fee, set above the allowance plus the submitter's gas; a claim waits (it isn't lost) while the pool is empty |
+| Withdrawals that match nothing cost the backend gas and pay no fee (the backend can't tell, the secret is encrypted) | The backend relays at most `bucketSize` withdrawals per bucket and a fixed number per hour. Accepted limit for the hackathon; a prepaid, unlinkable relay ticket would close it |
+| The submitter key is stolen | It can delay withdrawals but cannot take them (locks are bound to recipients); the owner sets a new submitter |
 
-### 4.4 Compute estimate
-Per deposit in the window: one encrypted equality, one AND, two selects, one add, one OR: roughly 0.5M HCU. A window of 30 is about 15M HCU, under Zama's 20M per-transaction limit. To be measured; the window size follows the measurement.
+### 4.4 Measured compute
+Measured in the test suite (`contracts/test/relay.ts`):
+
+| | HCU | Depth |
+|---|---|---|
+| Deposit | 0.59M | |
+| Withdrawal, bucket of 8 | 3.6M | 1.1M |
+| Withdrawal, bucket of 32 | 13.0M | 1.4M |
+| Signed withdrawal with fee and public payout, bucket of 40 (the largest allowed) | 16.5M | 1.9M |
+
+Zama's limits are 20M HCU and 5M depth per transaction, so the contract refuses buckets above 40.
 
 ## 5. Sub-wallets
 
