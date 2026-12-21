@@ -12,10 +12,11 @@
     "backend"
   ],
   "scripts": {
-    "dev": "concurrently --names web,mobile,backend --prefix-colors cyan,magenta,yellow --kill-others-on-fail \"npm run dev -w @snap/web\" \"npm run dev -w @snap/mobile\" \"npm run dev -w @snap/backend\"",
+    "dev": "concurrently --names web,mobile --prefix-colors cyan,magenta --kill-others-on-fail \"npm run dev -w @snap/web\" \"npm run dev -w @snap/mobile\"",
     "dev:web": "npm run dev -w @snap/web",
     "dev:mobile": "npm run dev -w @snap/mobile",
     "dev:ext": "npm run dev -w @snap/ext",
+    "dev:backend": "echo \"Only when the server backend is stopped: both use the same key.\" && npm run dev -w @snap/backend",
     "build": "npm run build --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present"
