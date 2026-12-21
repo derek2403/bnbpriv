@@ -1,8 +1,8 @@
 {
-  "name": "@quiet/ext",
+  "name": "@snap/ext",
   "version": "0.1.0",
   "private": true,
-  "description": "Quiet Wallet browser extension",
+  "description": "SNAP! browser extension",
   "type": "module",
   "scripts": {
     "dev": "wxt",

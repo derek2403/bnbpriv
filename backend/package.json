@@ -1,5 +1,5 @@
 {
-  "name": "@quiet/backend",
+  "name": "@snap/backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@quiet/utils": "*",
+    "@snap/utils": "*",
     "viem": "2.55.19"
   },
   "devDependencies": {

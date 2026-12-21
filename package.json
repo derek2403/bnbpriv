@@ -1,5 +1,5 @@
 {
-  "name": "quiet",
+  "name": "snap",
   "version": "0.1.0",
   "private": true,
   "engines": {
@@ -12,10 +12,10 @@
     "backend"
   ],
   "scripts": {
-    "dev": "concurrently --names web,mobile,backend --prefix-colors cyan,magenta,yellow --kill-others-on-fail \"npm run dev -w @quiet/web\" \"npm run dev -w @quiet/mobile\" \"npm run dev -w @quiet/backend\"",
-    "dev:web": "npm run dev -w @quiet/web",
-    "dev:mobile": "npm run dev -w @quiet/mobile",
-    "dev:ext": "npm run dev -w @quiet/ext",
+    "dev": "concurrently --names web,mobile,backend --prefix-colors cyan,magenta,yellow --kill-others-on-fail \"npm run dev -w @snap/web\" \"npm run dev -w @snap/mobile\" \"npm run dev -w @snap/backend\"",
+    "dev:web": "npm run dev -w @snap/web",
+    "dev:mobile": "npm run dev -w @snap/mobile",
+    "dev:ext": "npm run dev -w @snap/ext",
     "build": "npm run build --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present"
