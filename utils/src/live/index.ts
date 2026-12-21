@@ -28,6 +28,10 @@ import { ASSETS, BATCHERS, CONTRACTS } from '../chain.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore } from '../keys.ts';
 import type { Session } from '../keys.ts';
+import { createMarkets, MARKETS } from './markets.ts';
+import { createPerps, PERPS } from './perps.ts';
+import { createPortfolio } from './portfolio.ts';
+import { createReceive, createSubWalletRules } from './receive.ts';
 import { createRelay } from './relay.ts';
 import { createRequests, PAYMENT_REQUESTS } from './requests.ts';
 import { createZama, type Zama } from './zama.ts';
@@ -52,7 +56,7 @@ export function createLive({ config, session }: LiveDeps) {
   const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', config.fetch ? { fetchFn: config.fetch } : undefined);
   const publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
   // Contracts the session's decryption permit covers: the tokens and payment requests.
-  const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS];
+  const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS, PERPS, MARKETS];
   const zama: Zama = createZama(publicClient, permitContracts);
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
@@ -247,5 +251,45 @@ export function createLive({ config, session }: LiveDeps) {
     send: payments.send,
   });
 
-  return { zama, publicClient, balances, payments: { ...payments, ...requests.payments }, swaps, subWallets, activity: requests.activity };
+  const deps = {
+    publicClient,
+    transport,
+    zama,
+    store,
+    session,
+    backendUrl: config.backendUrl ?? 'http://localhost:8787',
+    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
+    write,
+  };
+  const perps = createPerps(deps);
+  const markets = createMarkets(deps);
+  const receive = createReceive(deps);
+  const subRules = createSubWalletRules(deps);
+  const portfolio = createPortfolio({
+    privateBalances: balances.private,
+    subWalletBalances: async () => (await subWallets.list()).flatMap((w) => w.balances),
+    positions: [perps.positions, markets.positions],
+  });
+
+  return {
+    zama,
+    publicClient,
+    balances,
+    payments: {
+      ...payments,
+      ...requests.payments,
+      sweepReceive: receive.sweep,
+      // The full status (waiting, paid, moving, arrived), including the sweep through the relay.
+      async receiveAddresses() {
+        const list = await requests.payments.receiveAddresses();
+        return Promise.all(list.map(async (r) => ({ ...r, status: await receive.statusOf(r.index) })));
+      },
+    },
+    swaps,
+    subWallets: { ...subWallets, setStopLoss: subRules.setStopLoss, rules: subRules.listRules, cancelRule: subRules.cancelRule },
+    activity: requests.activity,
+    perps,
+    markets,
+    portfolio,
+  };
 }

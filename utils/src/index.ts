@@ -10,6 +10,7 @@ export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, ZAMA_RELAYER_URL, bscTes
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
 export { createZama, type Zama } from './live/zama.ts';
 export { bindingOf, relayInfo } from './live/relay.ts';
+export { equity, fromTriggers, liquidationPrice, payoutAt, riskOf, toTriggers } from './live/perps.ts';
 
 export class NotLiveYetError extends Error {
   constructor(what: string) {
@@ -41,6 +42,9 @@ export function createSnap(config: SnapConfig): Snap {
     swaps: { ...pending.swaps, ...live.swaps },
     subWallets: { ...pending.subWallets, ...live.subWallets },
     activity: live.activity,
+    perps: live.perps,
+    markets: live.markets,
+    portfolio: live.portfolio,
   };
 }
 
