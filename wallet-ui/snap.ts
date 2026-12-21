@@ -26,6 +26,8 @@ export interface AccountSource {
   kind: "main" | "sub-wallet";
   address: `0x${string}`;
   subWallet?: number;
+  /** The protocol a sub-wallet was made for, e.g. "aster". */
+  protocol?: string;
 }
 const sources = new Map<string, AccountSource>();
 export const sourceOf = (account: Account) => sources.get(account.address);
@@ -51,7 +53,7 @@ export async function loadAccounts(): Promise<Account[]> {
   sources.set(short(main), { kind: "main", address: main });
   for (const w of subWallets) {
     accounts.push({ name: w.label, address: short(w.address), values: toValues(w.balances) });
-    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index });
+    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
   }
   return accounts;
 }
