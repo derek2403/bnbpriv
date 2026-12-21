@@ -4,7 +4,28 @@
 
 Built on [Zama](https://docs.zama.org/protocol)'s fully homomorphic encryption (FHE) and the [Nym](https://nym.com) mixnet, for the [BNB Privacy Hackathon](https://www.hackquest.io/hackathons/BNB-Privacy-Hackathon).
 
-> **Status, 21 December 2026:** the repository has just been restructured. This README describes the product being built; [Status](#status) says what works today. Design details are in [docs/SPEC.md](docs/SPEC.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> **Status, 22 December 2026:** the wallet runs live on BNB testnet at [snapwallet.xyz](https://snapwallet.xyz), with real keys, Zama-encrypted balances and every request to another host routed through the Nym mixnet. [Status](#status) says exactly what works and what doesn't yet. Design details are in [docs/SPEC.md](docs/SPEC.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The Nym routing report is in [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md); the hackathon write-up is in [docs/SUBMISSION.md](docs/SUBMISSION.md).
+
+## Try it
+
+**Web app:** [https://snapwallet.xyz](https://snapwallet.xyz) (BNB Smart Chain testnet, test tokens only). Tested in Chrome; Safari works but encrypts single-threaded, so it is slower.
+
+The app opens in **live mode**: real keys, real encrypted balances on BNB testnet, and every request to another host sent through the Nym mixnet. The mixnet tunnel takes 17.7 to 34.7 s to connect after the page loads (measured on cold starts), and every step below is slower than a normal wallet because of it. The measured times are given so you know what to expect.
+
+**The 60-second path** (plus waiting):
+
+1. **Create a wallet.** "Create a new wallet", choose a passcode, write down the 12 words, type back the 3 words it asks for.
+2. **Get test tokens.** Home, then **Buy**, then **Get test tokens**. The backend sends 0.01 tBNB for gas and wraps 100 USDC, 1 NVDA and 1 TSLA straight into your private balance. No signature needed. It takes 14 to 29 s, and the private balance shows the tokens 20 to 29 s after that.
+3. **Private send.** Home, then **Send**, pick an address and 1 USDC. About 39 s, of which about 30 s is encrypting the amount and uploading its proof through the mixnet.
+4. **Private swap.** **Apps**, then **Private swap**, swap 10 USDC to BNB with **Swap privately**. Joining the batch takes about 43 s; the BNB arrives about 110 s later, after the keeper trades the batch on PancakeSwap.
+5. **Private perps.** **Apps**, then **SNAP! perps**. Pick Long or Short, a margin and leverage, and open. The screen is ready in about 24 s; opening a 10 USDC long and the keeper filling it took about 236 s (about 4 minutes).
+6. **Check the network.** **Profile**, then the **Network privacy** card: tunnel state and setup time, the exit IP websites see, **Run** for the self-test (direct requests blocked, mixnet answers), latency per kind of request, and **Copy routing report**.
+
+Want to look around without waiting? Profile, then Advanced, then Wallet core switches to **demo mode** with sample balances and positions (no network requests).
+
+**Browser extension** (Chrome, MV3 side panel): build it with `cd apps/ext && npx wxt zip`. That writes `apps/ext/.output/snapext-0.1.0-chrome.zip` and the unpacked build in `apps/ext/.output/chrome-mv3`. To load it, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick `apps/ext/.output/chrome-mv3`. Click the toolbar icon to open the wallet in the side panel. It runs the same wallet UI and routes through the mixnet the same way. Zama's key isn't mirrored in the extension, so its first encryption waits for the ~4.6 MB key to download through the mixnet.
+
+**Backend:** [https://api.snapwallet.xyz](https://api.snapwallet.xyz) (health, activity index, relay withdrawals, sponsored private-receive sweeps, the test-token faucet, swap batches, perps keeper, rules, market settlement, pool keeper).
 
 ## The idea
 
@@ -80,7 +101,7 @@ A private transfer hides the amount but not the addresses: everyone can see that
 3. **The money moves into your private balance.** The sub-wallet deposits it into the relay, encrypted, and your main wallet withdraws it later, after a random delay. Nothing on-chain connects the one-time address to you.
 4. **Your portfolio shows it as incoming** until it arrives.
 
-A fresh address has no BNB for gas, and sending it some from your main wallet would link the two. So SNAP!'s backend pays the gas for that relay deposit and takes a small fee from the received amount (this uses EIP-7702 and still has to be tested on BNB testnet). A payment received in BNB can pay its own gas.
+A fresh address has no BNB for gas, and sending it some from your main wallet would link the two. So SNAP!'s backend pays the gas for that relay deposit and takes a small fee from the received amount (this uses EIP-7702, which works on BNB testnet; the sweep is tested end to end there). A payment received in BNB can pay its own gas.
 
 If the payer sends confidential tokens, even the amount stays hidden. If they send ordinary tokens, the amount paid to the one-time address is public, but not that it was paid to you.
 
@@ -89,24 +110,31 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 
 ## Features
 
+This section describes the product. What is live on testnet today is in [Status](#status); the marks below flag what isn't:
+- *(not live yet)*: designed and shown in demo mode, but hidden in live mode until the wallet core supports it.
+- *(no screen yet)*: works in the wallet core and was tested end to end on testnet, but the app has no screen for it yet.
+- *(not built yet)*: planned, not built.
+
 ### Wallet basics
-- **Create a wallet in the app.** Keys are generated in your browser and protected by a passcode, with a recovery phrase to back up.
+- **Create a wallet in the app.** Keys are generated in your browser from a 12-word recovery phrase and encrypted with your passcode (scrypt, then AES-GCM). Create, restore, unlock, lock and remove the wallet; show the phrase or one account's private key behind the passcode.
+- **Get test tokens:** one tap gives a new wallet 0.01 tBNB for gas plus 100 USDC, 1 NVDA and 1 TSLA, already private. One claim per address per 24 hours.
 - **Private balance:** dollars (Zama's official confidential USDC), BNB and other assets, all encrypted, readable only by you.
-- **Send** to any address or contact. The amount is encrypted.
-- **Receive** with your address, a QR code, or a **payment request** ("$45 for dinner"). Only you can see whether it was paid in full. The amount is encrypted, but the payer sees your address.
-- **Private receive:** get a fresh one-time address for each payer or payment request. The payer never learns your main address, and nothing on-chain links the payment to you. The app then moves the money into your private balance through the relay.
-- **Shield and unshield:** turn public tokens into private ones and back.
+- **Send** to any address. The amount is encrypted.
+- **Receive** with your address. **Payment requests** ("$45 for dinner") *(no screen yet)*: only you can see whether it was paid in full. The amount is encrypted, but the payer sees your address. A QR code *(not built yet)*.
+- **Private receive** *(no screen yet; the one-time addresses are listed in account settings)*: get a fresh one-time address for each payer or payment request. The payer never learns your main address, and nothing on-chain links the payment to you. The app then moves the money into your private balance through the relay.
+- **Shield and unshield** *(no screen yet)*: turn public tokens into private ones and back.
 - **Activity history** of everything you did, readable only by you.
-- **Public view:** see your wallet the way everyone else sees it: addresses and times, every amount blacked out.
-- **Accountant view:** let an accountant read your account for a fixed period, then it expires.
-- **Connect to any website** through a sub-wallet, so your vault is never exposed to a dApp.
+- **Public view** *(not live yet)*: see your wallet the way everyone else sees it: addresses and times, every amount blacked out.
+- **Accountant view** *(not live yet)*: let an accountant read your account for a fixed period, then it expires.
+- **Connect to any website** *(not built yet; planned for the extension)*: through a sub-wallet, so your vault is never exposed to a dApp.
 
 ### Security
-- **Passcode lock:** the app locks itself, and your keys are encrypted with your passcode.
+- **Passcode lock:** the app locks itself after a time you choose (every time, 5 minutes, 15 minutes by default, 1 hour, 4 hours or 1 day), and your keys are encrypted with your passcode.
 - **Recovery phrase:** back up one recovery phrase; it restores your wallet and every sub-wallet.
-- **Review before you sign:** every transaction and signature is shown in plain words before you confirm it.
-- **Address book:** save the addresses you pay often, to avoid copy-paste mistakes.
-- **Approvals:** see and revoke what each sub-wallet has allowed a protocol to spend.
+- **Spending limits per account:** for the main account, the most per transaction and per day; for a sub-wallet, the most it can hold and the most moved into it per day. The app checks them before signing. They are not enforced on-chain.
+- **Review before you sign** *(not built yet as a separate confirmation sheet)*: every transaction and signature is shown in plain words before you confirm it.
+- **Address book** *(not built yet)*: save the addresses you pay often, to avoid copy-paste mistakes.
+- **Approvals** *(not live yet)*: see and revoke what each sub-wallet has allowed a protocol to spend.
 - **Separate sub-wallets:** a protocol you use can only ever reach what you moved into its sub-wallet.
 
 ### Trade and invest
@@ -125,24 +153,27 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 - **Everything in one place:** vault balances, sub-wallet balances, and every position on every connected protocol.
 - **Live profit and loss, margin, health factor and liquidation price** for each position, computed in your browser from data only you can read.
 - **Risk at a glance:** positions closest to liquidation, total exposure per asset, total collateral.
-- **Alerts** when a position nears liquidation or a rule fires.
+- **Alerts** on Home when a position nears liquidation or protection acts, with opt-in browser notifications.
 
 ### Manage positions
-- **Open, add to, reduce and close** positions from the wallet, on native modules and on connected protocols.
+- **Open and close** positions from the wallet, on native modules and on connected protocols. (SNAP! perps closes a position whole; it has no partial close and no add-margin.)
 - **Secret stop-loss and take-profit** on any position, native or external.
-- **Liquidation protection:** automatically top up margin or reduce a position before it is liquidated, with the threshold hidden.
+- **Liquidation protection:** turned on in the main account's settings, with a health level of 1.1, 1.2, 1.5 or 2.0. On SNAP! perps it sets a hidden, encrypted stop-loss at the price where the position's health would fall to that level, and the keeper's one-bit check closes it there before it can be liquidated. A position already at or below the level is closed. "Top up margin" is shown as not supported, because the perps contract has no way to add margin. The app places and updates these stops while the wallet is unlocked in an open tab; once placed, the keeper enforces them on its own. Sub-wallet positions on public protocols are not protected automatically yet (each protocol needs its own SnapRules close action).
 - **Price rules:** "sell if it drops to X", "buy if it drops to Y", all encrypted.
 - **Sweep and consolidate:** bring sub-wallet funds back into the vault through the relay.
 
 ### Network privacy
-- **Every request goes through the Nym mixnet:** blockchain reads, transactions, Zama's relayer and price data. RPC nodes and APIs never see your IP address next to your activity.
-- **Bypass protection:** the app blocks direct connections, so nothing leaks around the mixnet by accident.
-- **Network panel:** shows your IP with and without the mixnet, the connection state, and the latency of each kind of request.
+- **Every request to another host goes through the Nym mixnet:** blockchain reads, transactions, Zama's relayer, the Zama key check, the SNAP! backend. RPC nodes and APIs never see your IP address next to your activity. Built on `@nymproject/mix-fetch` 3.1.2.
+- **No clearnet fallback, and bypass protection:** if the tunnel is down, requests fail. The page's Content Security Policy blocks direct HTTP connections to other hosts, so code that skips the mixnet fails too (secure WebSockets stay allowed, because the Nym gateway needs one; see [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md)).
+- **Network panel** (Profile): tunnel state and setup time, the exit IP an echo service sees (and that a direct request is blocked), a self-test, latency per kind of request, a log of recent routes, and "Copy routing report".
+- **Fast mode** (off by default): sends only the Zama relayer's encryption proof upload direct, which cuts about 30 s from each encrypted transaction. The relayer then sees your IP.
+- **Network privacy can be switched off** in Profile (the page reloads).
+- Price quotes on the web come from the app's own server, which asks Binance and Yahoo for everyone, so no user IP reaches them. Token logos are served from the app itself. Details and the known exceptions are in [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md).
 
 ### Apps
-- **Web app** for desktop.
-- **Mobile app**, installable on your phone as a progressive web app.
-- **Browser extension**, which can stand in for your wallet on any website and connect each site through its own sub-wallet automatically.
+- **Web app** for desktop, live at [snapwallet.xyz](https://snapwallet.xyz).
+- **Mobile app** (`apps/mobile`), the same wallet UI in a mobile layout, installable on your phone as a progressive web app. Not hosted yet.
+- **Browser extension**, a Chrome side panel running the same wallet UI and the same mixnet routing. Standing in for your wallet on websites, with one sub-wallet per site, is planned and not built.
 
 ## What stays private
 
@@ -153,7 +184,7 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 | Stop-loss, take-profit, limits, rules | Encrypted | Encrypted |
 | That an address is yours | Your vault address is public | Hidden: derived and funded through the relay |
 | Who paid you | Visible for payments to your main address | Hidden with private receive |
-| Your IP address | Hidden by Nym | Hidden by Nym |
+| Your IP address | Hidden by Nym, except from the app's own server (and Cloudflare in front of it) and Nym's directory and entry gateway | Same |
 
 Honest limits:
 - **A normal send or receive hides the amount, not the addresses:** anyone can see who paid whom. Private receive hides that a payment was to you.
@@ -161,6 +192,9 @@ Honest limits:
 - **Unlinkability depends on the crowd:** a sub-wallet funded right after you deposit, with a matching amount, can be correlated. The relay batches and delays payouts to make this hard; it can't make it impossible with few users.
 - **Public protocols see their own positions:** a sub-wallet's position on Aster is public; it's just not yours as far as anyone can tell.
 - **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances, as a compliance feature.
+- **The mixnet is slow:** a private send takes about 39 s and a swap about 2.5 minutes end to end. Fast mode trades some of that for showing your IP to Zama's relayer.
+- **Our backend** submits relay withdrawals and sweeps, runs the faucet, and serves the activity index, so it sees which addresses it acts for and which address's activity is asked for (through the mixnet, so not from which IP).
+- **Spending limits and liquidation protection run in the app.** Limits are checked before signing, not on-chain. Protection places its hidden stop-losses only while the wallet is unlocked in an open tab (the keeper then enforces them without the app).
 - **Testnet first:** Zama on BNB Chain runs on testnet until its mainnet launch, planned for Q1 2027. Protocols that only exist on mainnet are connected through sub-wallets once SNAP! runs there.
 
 ## Repository layout
@@ -169,11 +203,12 @@ Honest limits:
 |---|---|
 | `contracts/` | Solidity contracts, tests and deploy scripts (Hardhat 3, Zama FHEVM, BNB Smart Chain testnet) |
 | `utils/` | Shared TypeScript: chain configuration, contract addresses and ABIs, encryption helpers |
-| `backend/` | The keeper service: prices, rule checks, swap batches, relay payouts, delayed releases |
-| `apps/web/` | Web app (Next.js) |
+| `backend/` | The keeper service: prices, rule checks, swap batches, relay payouts, delayed releases, the faucet, the pool keeper |
+| `wallet-ui/` | The React wallet UI shared by web, mobile and the extension; `wallet-ui/nym/` is the Nym routing ([README](wallet-ui/nym/README.md)) |
+| `apps/web/` | Web app (Next.js, standalone build in Docker) |
 | `apps/mobile/` | Mobile app, installable as a progressive web app (Next.js) |
-| `apps/ext/` | Browser extension (WXT, React) |
-| `docs/` | Product spec and architecture |
+| `apps/ext/` | Browser extension (WXT, React, Chrome MV3 side panel) |
+| `docs/` | Product spec, architecture, routing report, submission write-up |
 
 ## Commands
 
@@ -189,15 +224,25 @@ npm test
 
 ## Status
 
+As of 22 December 2026.
+
 | Part | State |
 |---|---|
-| Repository structure: contracts, utils, backend, web, mobile, extension | Set up; web, mobile and the extension share one React wallet UI in `wallet-ui/` |
 | Contracts: relay, private swaps, payment requests, perps, prediction markets, rules, sub-wallet account | Built, 96 tests, independently reviewed with fixes, live on BNB testnet |
-| Wallet core (`utils`) live on testnet | Keys, balances, shield, send, swaps, sub-wallets and relay, payment requests, private receive, activity, perps, prediction markets, sub-wallet rules, portfolio; mock mode for everything |
-| Backend | Running on the home server: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, sub-wallet rules, prediction market settlement, sponsored private-receive sweeps. API at `https://api.snapwallet.xyz` |
+| Wallet core (`utils`) live on testnet | Keys, balances, shield, send, swaps, sub-wallets and relay, payment requests, private receive, activity, perps, prediction markets, sub-wallet rules, portfolio; demo mode for everything. Blockchain reads are batched (JSON-RPC batches and Multicall3); routed RPC calls time out after 90 s and retry once |
+| Backend | Running on the home server at `https://api.snapwallet.xyz`: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, sub-wallet rules, prediction market settlement, sponsored private-receive sweeps, the test-token faucet, and the pool keeper |
+| Web app | Live at `https://snapwallet.xyz`: Next.js standalone build in Docker on the home server, behind Traefik and a Cloudflare Tunnel. Live mode by default, demo mode in Profile |
+| Onboarding and keys | Create (passcode, 12 words, 3-word check), restore, unlock, auto-lock, lock, show phrase, reveal one account's private key, remove wallet |
+| Zama in the browser | Cross-origin isolated pages (COOP `same-origin`, COEP `credentialless`), so encryption is multi-threaded (Safari ignores `credentialless` and runs single-threaded, which still works). On the web app, Zama's public key and CRS are mirrored on snapwallet.xyz at build time and still checked against on-chain digests (the extension and the mobile app download them through the mixnet); the key starts loading at unlock |
+| Nym routing | Live in web, mobile and the extension: every request to another host goes through the mixnet, a Content Security Policy blocks direct HTTP connections, no clearnet fallback. Network panel, self-test and routing report built. Measured in [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md) |
+| Test-token faucet | Buy, then Get test tokens: 0.01 tBNB plus 100 USDC, 1 NVDA and 1 TSLA wrapped straight into the private balance. One claim per address per 24 h, 30 claims per hour overall; it refuses while the keeper holds less than 0.31 tBNB |
+| Pool keeper | Every 10 minutes, trades the PancakeSwap testnet pools behind the swap batchers back to the oracle price when they are more than 1% off. The batchers cancel any batch more than 3% from the oracle (the sandwich guard); before this job, testnet pools had drifted 2 to 7% and USDC to BNB batches were cancelled. The USDC/WBNB pool was also deepened to about 1,051 USDC and 2.40 BNB |
+| Liquidation protection and alerts | Hidden stop-loss at the chosen health level on SNAP! perps, enforced by the keeper; alerts on Home and opt-in browser notifications. The app places the stops while the wallet is unlocked; the keeper enforces them. Main account only; not for sub-wallet positions on public protocols yet |
+| Spending limits | Per account, checked in the app before signing; not enforced on-chain |
+| Browser extension | Chrome MV3 side panel with the same UI and routing. The injected website provider (one sub-wallet per site) is not built |
+| Screens not finished | Payment requests, private receive (one-time addresses are only listed in account settings), shield and unshield work in the core but have no screen yet. No separate confirmation sheet, address book or QR code yet |
+| Not live in the core yet (hidden in live mode) | Accountant read access, the sub-wallet approvals list and revoke, manual swap claim (the backend claims for users), public view |
 | EIP-7702 on BNB testnet | Checked with real transactions; works with gas paid by the backend |
-| Nym routing in the browser alongside Zama | Proven in a spike; to be built into the apps |
-| Apps (web, mobile, extension) | Wallet UI preview in `wallet-ui/` (holdings, portfolio, accounts, apps); being connected to the wallet core |
 | Protocol connectors beyond PancakeSwap (Aster, Venus, …) | Mainnet only; on the roadmap |
 
 ### Live on BNB testnet
@@ -210,7 +255,7 @@ npm test
 | SnapMarkets | `0xad71ecb630a2cbe6128c5d1014376e63224e617b` |
 | SnapRules | `0x5bc4c52b484fccade4a8258a679d243d741d3abb` |
 | SnapSubAccount (EIP-7702 delegate) | `0x3596da42a72bb78caf31f9295c2d9373141958db` |
-| Swap batchers, wrappers, oracle | See `contracts/deployments/snap-97.json` |
+| Swap batchers, wrappers, oracle | See `contracts/deployments/snap-97.json` and `utils/src/generated/deployment-97.json` |
 
 ## Disclaimer
 
