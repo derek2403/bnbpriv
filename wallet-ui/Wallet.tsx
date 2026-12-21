@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { explanations } from "./FeatureBanner";
 import Dialog from "./Dialog";
+import Dropdown from "./Dropdown";
 
 import Accounts, { Address } from "./Accounts";
 import Holdings from "./Holdings";
@@ -81,19 +82,24 @@ function Send({ account, sent }: { account: Account; sent: () => void }) {
         setStatus("");
       }}
     >
-      <label>
-        Token
-        <select
-          value={index}
-          onChange={(e) => setIndex(Number(e.target.value))}
-        >
-          {assets.map((a, i) => (
-            <option key={a.symbol} value={i}>
-              {a.amount} {a.symbol} · {a.network}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="field">
+        <span>Token</span>
+        <Dropdown
+          className="fieldDropdown"
+          ariaLabel="Token to send"
+          value={String(index)}
+          onChange={(v) => {
+            setIndex(Number(v));
+            setReview(false);
+            setStatus("");
+          }}
+          options={assets.map((a, i) => ({
+            value: String(i),
+            label: `${a.name} (${a.symbol})`,
+            hint: `${a.amount.toLocaleString("en-US", { maximumFractionDigits: 5 })} ${a.symbol}`,
+          }))}
+        />
+      </div>
       <label>
         Recipient
         <input name="to" placeholder={live ? "0x address" : "Name or demo address"} required />
