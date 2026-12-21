@@ -16,10 +16,11 @@ async function allMids(dex?: string): Promise<Record<string, string>> {
 /** Latest price per market id, 8 decimals. A market without a usable price is left out. */
 export async function fetchPrices(): Promise<Map<number, bigint>> {
   const dexes = [...new Set(markets.map((m) => (m.source.includes(':') ? m.source.split(':')[0]! : '')))];
-  const mids = Object.assign({}, ...(await Promise.all(dexes.map((dex) => allMids(dex || undefined))))) as Record<
-    string,
-    string
-  >;
+  // One source failing must not stop the prices of the others.
+  const results = await Promise.allSettled(dexes.map((dex) => allMids(dex || undefined)));
+  const failed = results.filter((r) => r.status === 'rejected');
+  if (failed.length === results.length) throw (failed[0] as PromiseRejectedResult).reason;
+  const mids = Object.assign({}, ...results.map((r) => (r.status === 'fulfilled' ? r.value : {}))) as Record<string, string>;
   const prices = new Map<number, bigint>();
   markets.forEach((market, id) => {
     const price = Number(mids[market.source]);

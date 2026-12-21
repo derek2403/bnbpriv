@@ -48,4 +48,8 @@ export const settings = {
   heartbeatMs: Number(process.env.HEARTBEAT_MS || 60_000),
   /** Post early when a price moved by this share. */
   moveThreshold: Number(process.env.MOVE_THRESHOLD || 0.0005),
+  /** Least time between two checks of the same resting order, after its first one. */
+  restingCheckMs: Number(process.env.RESTING_CHECK_MS || 20_000),
+  /** Routine checks waiting to be sent before new ones are left for a later tick. */
+  maxQueuedChecks: Number(process.env.MAX_QUEUED_CHECKS || 20),
 };

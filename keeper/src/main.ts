@@ -3,7 +3,7 @@
 // is the yes/no answer of a check and the amount of a withdrawal, which leaves in public anyway.
 import { writeFile } from 'node:fs/promises';
 
-import { parseEventLogs, type Abi, type Hex } from 'viem';
+import { parseEventLogs, type Abi, type Hex, type TransactionReceipt } from 'viem';
 
 import { blindspotExchangeAbi, priceFeedAbi } from '../../app/src/generated/abis.ts';
 import { account, deployment, fhevm, markets, publicClient, settings, walletClient } from './config.ts';
@@ -14,17 +14,40 @@ const exchange = { address: deployment.exchange, abi: blindspotExchangeAbi } as 
 const feed = { address: deployment.priceFeed, abi: priceFeedAbi } as const;
 
 const posted = new Map<number, { price: bigint; at: number }>();
-const lastCheckedRound = new Map<bigint, bigint>();
+const lastChecked = new Map<bigint, { round: bigint; at: number }>();
 const log = (message: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${message}`);
 const reason = (error: unknown) =>
   (error as { shortMessage?: string }).shortMessage ?? (error instanceof Error ? error.message : String(error));
 
-// Transactions go out one at a time so that their nonces never clash.
-let queue: Promise<unknown> = Promise.resolve();
-function send(...call: Parameters<typeof sendNow>) {
-  const result = queue.then(() => sendNow(...call));
-  queue = result.catch(() => {});
-  return result;
+// Transactions go out one at a time so that their nonces never clash. Urgent ones (prices, answers
+// that fill or close, withdrawals) always go before routine checks, so a long list of checks cannot
+// make prices stale or let a "yes" expire.
+type Lane = 'urgent' | 'routine';
+type Job = { run: () => Promise<TransactionReceipt>; resolve: (r: TransactionReceipt) => void; reject: (e: unknown) => void };
+const lanes: Record<Lane, Job[]> = { urgent: [], routine: [] };
+let draining = false;
+
+function send(contract: { address: Hex; abi: Abi }, functionName: string, args: unknown[], lane: Lane = 'urgent') {
+  return new Promise<TransactionReceipt>((resolve, reject) => {
+    lanes[lane].push({ run: () => sendNow(contract, functionName, args), resolve, reject });
+    void drain();
+  });
+}
+
+async function drain() {
+  if (draining) return;
+  draining = true;
+  try {
+    for (let job = lanes.urgent.shift() ?? lanes.routine.shift(); job; job = lanes.urgent.shift() ?? lanes.routine.shift()) {
+      try {
+        job.resolve(await job.run());
+      } catch (error) {
+        job.reject(error);
+      }
+    }
+  } finally {
+    draining = false;
+  }
 }
 
 async function sendNow(contract: { address: Hex; abi: Abi }, functionName: string, args: unknown[]) {
@@ -85,7 +108,7 @@ async function postPrices(active: Active) {
 
 async function runCheck(id: bigint) {
   const started = Date.now();
-  const receipt = await send(exchange, 'requestCheck', [id]);
+  const receipt = await send(exchange, 'requestCheck', [id], 'routine');
   const [event] = parseEventLogs({ abi: blindspotExchangeAbi, eventName: 'CheckRequested', logs: receipt.logs });
   if (!event) throw new Error(`no check event for position #${id}`);
   const { checkId, kind, answer } = event.args;
@@ -117,11 +140,21 @@ async function sendWithdrawals() {
 const busy = new Set<bigint>();
 
 async function tick() {
-  await postPrices(await activePositions());
+  // Each step runs even when another fails: a broken price source must not hold up withdrawals or
+  // closes that already have their price.
+  try {
+    await postPrices(await activePositions());
+  } catch (error) {
+    log(`posting prices failed: ${reason(error)}`);
+  }
+  try {
+    await sendWithdrawals();
+  } catch (error) {
+    log(`withdrawals failed: ${reason(error)}`);
+  }
   const active = await activePositions();
   const ids = new Set(active.map(({ id }) => id));
-  for (const id of lastCheckedRound.keys()) if (!ids.has(id)) lastCheckedRound.delete(id);
-  await sendWithdrawals();
+  for (const id of lastChecked.keys()) if (!ids.has(id)) lastChecked.delete(id);
   for (const entry of active) {
     if (busy.has(entry.id)) continue;
     busy.add(entry.id);
@@ -132,15 +165,21 @@ async function tick() {
 async function handle({ id, position }: Active[number]) {
   try {
     const round = await publicClient.readContract({ ...feed, functionName: 'latestRound', args: [BigInt(position.marketId)] });
-    const checkable =
-      (position.status === Status.Resting && round > position.submitRound) || position.status === Status.Open;
     if (position.status === Status.Closing && round >= position.closeRound) {
       await send(exchange, 'executeClose', [id]);
       log(`closed position #${id}`);
-    } else if (checkable && lastCheckedRound.get(id) !== round) {
-      await runCheck(id);
-      lastCheckedRound.set(id, round);
+      return;
     }
+    const resting = position.status === Status.Resting;
+    if (!(resting ? round > position.submitRound : position.status === Status.Open)) return;
+    // Check once per new price, and a resting order no more than every so often: an order that never
+    // fills, or a rejected one, must not cost a transaction on every price.
+    const last = lastChecked.get(id);
+    const wait = resting && last ? settings.restingCheckMs : 0;
+    if (last && (last.round === round || Date.now() - last.at < wait)) return;
+    if (lanes.routine.length >= settings.maxQueuedChecks) return;
+    lastChecked.set(id, { round, at: Date.now() });
+    await runCheck(id);
   } catch (error) {
     // One bad position must not stop the others.
     log(`position #${id}: ${reason(error)}`);
