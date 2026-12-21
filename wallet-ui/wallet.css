@@ -4742,3 +4742,198 @@ dialog .asPair select {
   font-size: 13px;
   text-align: left;
 }
+
+/* ---- Profile > Network privacy (NetworkPanel.tsx): the Nym tunnel, fast mode, self-test, latency and route log ---- */
+.dkSettings > .nymRow {
+  gap: 12px;
+}
+.nymText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.nymText small,
+.nymChecks small,
+.nymHost small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.nymValue {
+  flex-shrink: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.nymState {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+.nymState i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.nymState.up {
+  color: var(--up);
+}
+.nymState.up i {
+  background: var(--up);
+}
+.nymState.down {
+  color: var(--down);
+}
+.nymState.down i {
+  background: var(--down);
+}
+.nymState.busy i {
+  background: var(--primary);
+  animation: nymPulse 1.2s ease-in-out infinite;
+}
+@keyframes nymPulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+button.nymAction {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+button.nymAction:hover {
+  background: var(--soft-hover);
+}
+button.nymAction:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.nymVerdict {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.nymVerdict.pass {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.nymVerdict.fail {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.dkCard .nymNote,
+.dkCard .nymEmpty {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dkCard .nymNote {
+  color: var(--warn);
+}
+.dkSettings > .nymBlock {
+  display: block;
+}
+.nymBlock h4 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.nymBlock .nymEmpty {
+  margin: 0;
+}
+.nymBlock .nymEmpty + .nymEmpty {
+  margin-top: 6px;
+}
+.nymChecks,
+.nymLog {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nymChecks li,
+.nymLog li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+}
+.nymChecks li + li,
+.nymLog li + li {
+  border-top: 1px solid var(--border);
+}
+.nymChecks li > span:first-child,
+.nymHost {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+.nymHost {
+  overflow-wrap: anywhere;
+}
+.nymVia {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.nymVia.mixnet {
+  color: var(--up);
+}
+.nymVia.direct {
+  color: var(--warn);
+}
+.nymVia.blocked {
+  color: var(--down);
+}
+.nymMs {
+  flex-shrink: 0;
+  min-width: 58px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.nymErr {
+  color: var(--down);
+}
+.nymTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.nymTable th {
+  padding: 0 8px 6px 0;
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+}
+.nymTable td {
+  padding: 7px 8px 7px 0;
+  border-top: 1px solid var(--border);
+}
+.nymTable th:last-child,
+.nymTable td:last-child {
+  padding-right: 0;
+}
+.dk.narrow .nymTable th:nth-child(5),
+.dk.narrow .nymTable td:nth-child(5) {
+  display: none;
+}
