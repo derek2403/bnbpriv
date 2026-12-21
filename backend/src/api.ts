@@ -1,5 +1,5 @@
 // The backend's HTTP API, reached by the apps through the Nym mixnet.
-//   GET  /health                  liveness and what the backend runs
+//   GET  /health                  liveness (503 when the main loop is stuck) and what the backend runs
 //   POST /relay/withdraw          submit a withdrawal a sub-wallet signed (body: SignedWithdrawal)
 //   POST /receive/sweep           sponsor a one-time receive address's signed sweep into the relay (EIP-7702)
 //   GET  /activity/:address       confidential transfers touching an address (amounts as encrypted handles)
@@ -11,6 +11,7 @@ import { account, settings, snapDeployment } from './config.ts';
 import { activityOf } from './jobs/activity.ts';
 import { RequestError, submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { submitSweep } from './sweep.ts';
+import { roundAge, STALE_MS } from './liveness.ts';
 import { log, queued } from './tx.ts';
 
 const MAX_BODY = 64 * 1024;
@@ -48,11 +49,15 @@ export function startApi() {
         const url = new URL(req.url ?? '/', 'http://localhost');
         if (req.method === 'OPTIONS') return reply(res, 204, null);
         if (req.method === 'GET' && url.pathname === '/health') {
-          return reply(res, 200, {
-            ok: true,
+          // Stale when the main loop hasn't completed a round lately: prices, swaps and claims have stopped.
+          const age = roundAge();
+          const ok = age <= STALE_MS;
+          return reply(res, ok ? 200 : 503, {
+            ok,
+            lastRoundAgeMs: age,
             submitter: account.address,
             relays: snapDeployment?.relay ?? {},
-            queued: { urgent: queued('urgent'), routine: queued('routine') },
+            queued: { prices: queued('prices'), urgent: queued('urgent'), routine: queued('routine') },
           });
         }
         const activity = /^\/activity\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname);

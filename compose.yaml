@@ -8,6 +8,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     container_name: snap-backend
+    # The backend exits (code 1) when its main loop has been stuck for 5 minutes; this brings it back.
     restart: unless-stopped
     init: true
     environment:

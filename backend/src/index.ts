@@ -13,9 +13,11 @@ import { runPerps } from './jobs/perps.ts';
 import { postPrices } from './jobs/prices.ts';
 import { runRules } from './jobs/rules.ts';
 import { runUnwraps } from './jobs/unwraps.ts';
+import { roundDone, startWatchdog } from './liveness.ts';
 import { log, reason } from './tx.ts';
 
 log(`SNAP! backend ${account.address} on chain ${walletClient.chain.id}`);
+startWatchdog();
 if (!snapDeployment) log('no SNAP! deployment yet (utils/src/generated/deployment-97.json): relay jobs are off');
 await fhevm.ready;
 const api = startApi();
@@ -47,6 +49,7 @@ while (running) {
       log(`${name} failed: ${reason(error)}`);
     }
   }
+  roundDone();
   // The container health check looks at the age of this file.
   if (process.env.ALIVE_FILE) await writeFile(process.env.ALIVE_FILE, '');
   await new Promise((resolve) => setTimeout(resolve, settings.tickMs));
