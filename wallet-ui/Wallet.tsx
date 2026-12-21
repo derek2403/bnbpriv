@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleUserRound,
   Copy,
+  History,
   House,
   LayoutGrid,
 } from "lucide-react";
@@ -28,6 +29,22 @@ import {
 import { loadAccounts, sendable, sendPrivately, sourceOf } from "./snap";
 
 const Portfolio = lazy(() => import("./Portfolio"));
+import Desktop from "./Desktop";
+import ActivityList from "./Activity";
+
+/** Wide screens get the split layout: the wallet on the left, the apps workspace on the right. */
+const wideQuery = "(min-width: 1100px)";
+function useWide() {
+  return useSyncExternalStore(
+    (update) => {
+      const m = window.matchMedia(wideQuery);
+      m.addEventListener("change", update);
+      return () => m.removeEventListener("change", update);
+    },
+    () => window.matchMedia(wideQuery).matches,
+    () => false,
+  );
+}
 
 /** The account's name in the header; clicking copies its full address. */
 function AccountCopy({ account }: { account: Account }) {
@@ -50,6 +67,7 @@ function AccountCopy({ account }: { account: Account }) {
 const nav = [
   { name: "Home", icon: House },
   { name: "Apps", icon: LayoutGrid },
+  { name: "Activity", icon: History },
 ];
 
 function Send({ account, sent }: { account: Account; sent: () => void }) {
@@ -164,6 +182,7 @@ export default function Wallet() {
   const { starred, toggleStar } = useTokenStars();
   const allocationRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState("Home");
+  const wide = useWide();
   const [picker, setPicker] = useState(false);
   const [accounts, setAccounts] = useState(samples);
   // Accounts from the wallet core: the main account and its sub-wallets. Samples show until it answers.
@@ -214,92 +233,8 @@ export default function Wallet() {
     ...holdings(account).map((a) => a.name),
     ...categories.map((c) => c.name),
   ].filter((n) => n.toLowerCase().includes(query.trim().toLowerCase()));
-  return (
-    <div className="walletFrame">
-    <div className="wallet">
-      {picker ? (
-        <Accounts
-          accounts={accounts}
-          active={active}
-          select={select}
-          back={() => setPicker(false)}
-          add={(wallet) => open(wallet ? "Add wallet" : "Add account")}
-          details={(id) => {
-            setInfo(id);
-            open("Account details");
-          }}
-        />
-      ) : (
-        <>
-          {page === "Home" && (
-            <header className="topbar">
-              {/* The logo goes here. */}
-              <div className="brand">Snap!</div>
-              <AccountCopy account={account} />
-            </header>
-          )}
-          <main key={page}>
-            {page === "Home" ? (
-              <>
-                <div ref={allocationRef} className="homeAllocation">
-                  <Suspense
-                    fallback={
-                      <div
-                        className="pieArea"
-                        aria-label="Loading asset allocation"
-                      />
-                    }
-                  >
-                    <Portfolio accounts={accounts} starred={starred} />
-                  </Suspense>
-                </div>
-                <section className="summary" aria-label="Wallet actions">
-                  <div className="actions">
-                    <button onClick={() => open("Send")}>
-                      <ArrowUpRight />
-                      Send
-                    </button>
-                    <button onClick={() => open("Receive")}>
-                      <ArrowDownLeft />
-                      Receive
-                    </button>
-                  </div>
-                </section>
-                <Holdings
-                  key={account.address}
-                  account={account}
-                  open={open}
-                  starred={starred}
-                  toggleStar={toggleStar}
-                />
-              </>
-            ) : (
-              <Apps excluded={excluded} open={open} />
-            )}
-          </main>
-          <nav>
-            {nav.map(({ name, icon: Icon }) => (
-              <button
-                key={name}
-                aria-current={name === page ? "page" : undefined}
-                onClick={() => go(name)}
-              >
-                <Icon
-                  size={26}
-                  fill={
-                    name === page && name === "Home" ? "currentColor" : "none"
-                  }
-                />
-                {name}
-              </button>
-            ))}
-            <button onClick={showPicker}>
-              <CircleUserRound size={26} />
-              Account
-            </button>
-          </nav>
-        </>
-      )}
+  const dialogs = (
+    <>
       {modal && (
         <Dialog key={modal} title={modal} close={() => open("")}>
           {modal === "Menu" && (
@@ -435,7 +370,118 @@ export default function Wallet() {
           )}
         </Dialog>
       )}
+    </>
+  );
+  const wallet = (
+    <div className="walletFrame">
+    <div className="wallet">
+      {picker ? (
+        <Accounts
+          accounts={accounts}
+          active={active}
+          select={select}
+          back={() => setPicker(false)}
+          add={(wallet) => open(wallet ? "Add wallet" : "Add account")}
+          details={(id) => {
+            setInfo(id);
+            open("Account details");
+          }}
+        />
+      ) : (
+        <>
+          {!wide && page === "Home" && (
+            <header className="topbar">
+              {/* The logo goes here. */}
+              <div className="brand">Snap!</div>
+              <AccountCopy account={account} />
+            </header>
+          )}
+          <main key={wide ? "Home" : page}>
+            {wide || page === "Home" ? (
+              <>
+                <div ref={allocationRef} className="homeAllocation">
+                  <Suspense
+                    fallback={
+                      <div
+                        className="pieArea"
+                        aria-label="Loading asset allocation"
+                      />
+                    }
+                  >
+                    <Portfolio accounts={accounts} starred={starred} />
+                  </Suspense>
+                </div>
+                <section className="summary" aria-label="Wallet actions">
+                  <div className="actions">
+                    <button onClick={() => open("Send")}>
+                      <ArrowUpRight />
+                      Send
+                    </button>
+                    <button onClick={() => open("Receive")}>
+                      <ArrowDownLeft />
+                      Receive
+                    </button>
+                  </div>
+                </section>
+                <Holdings
+                  key={account.address}
+                  account={account}
+                  open={open}
+                  starred={starred}
+                  toggleStar={toggleStar}
+                />
+              </>
+            ) : page === "Activity" ? (
+              <section className="mobileActivity">
+                <h1>Activity</h1>
+                <ActivityList />
+              </section>
+            ) : (
+              <Apps excluded={excluded} open={open} />
+            )}
+          </main>
+          {!wide && (
+          <nav>
+            {nav.map(({ name, icon: Icon }) => (
+              <button
+                key={name}
+                aria-current={name === page ? "page" : undefined}
+                onClick={() => go(name)}
+              >
+                <Icon
+                  size={26}
+                  fill={
+                    name === page && name === "Home" ? "currentColor" : "none"
+                  }
+                />
+                {name}
+              </button>
+            ))}
+            <button onClick={showPicker}>
+              <CircleUserRound size={26} />
+              Account
+            </button>
+          </nav>
+          )}
+        </>
+      )}
+      {dialogs}
     </div>
     </div>
+  );
+  if (!wide) return wallet;
+  return (
+    <>
+      <Desktop
+        accounts={accounts}
+        active={active}
+        select={setActive}
+        starred={starred}
+        toggleStar={toggleStar}
+        open={open}
+        changed={reload}
+      />
+      {dialogs}
+    </>
   );
 }
