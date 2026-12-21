@@ -164,6 +164,9 @@
   flex-direction: column;
   min-width: 0;
 }
+.ppMarketName {
+  flex: 1;
+}
 .ppMarketName b {
   font-size: 14px;
   font-weight: 700;
