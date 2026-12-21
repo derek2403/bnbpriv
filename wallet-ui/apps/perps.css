@@ -951,3 +951,65 @@
     font-size: 18px;
   }
 }
+
+/* Phones: each position is a card (market and PnL, then size, entry and mark, then liquidation and risk,
+   then stop-loss and take-profit, then actions) instead of a nine-column table that scrolls sideways. */
+@container workspace (max-width: 720px) {
+  .ppTableWrap {
+    overflow: visible;
+  }
+  .ppTable,
+  .ppTable tbody {
+    display: block;
+    min-width: 0;
+  }
+  .ppTable thead {
+    display: none;
+  }
+  .ppTable tbody tr:not(.ppExtra) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ppTable tbody tr.ppHasExtra {
+    border-bottom: 0;
+  }
+  .ppTable tbody td,
+  .ppTable tbody td.ppNum {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(1) { grid-area: 1 / 1 / 2 / 3; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(5) { grid-area: 1 / 3 / 2 / 4; text-align: right; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(2) { grid-area: 2 / 1 / 3 / 2; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(3) { grid-area: 2 / 2 / 3 / 3; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(4) { grid-area: 2 / 3 / 3 / 4; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(6) { grid-area: 3 / 1 / 4 / 2; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(8) { grid-area: 3 / 2 / 4 / 4; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(7) { grid-area: 4 / 1 / 5 / 4; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(9) { grid-area: 5 / 1 / 6 / 4; justify-self: end; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(2)::before { content: "Size"; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(3)::before { content: "Entry"; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(4)::before { content: "Mark"; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(6)::before { content: "Liq. price"; }
+  .ppTable tbody tr:not(.ppExtra) td:nth-child(8)::before { content: "Risk"; }
+  .ppTable tbody tr:not(.ppExtra) td::before {
+    display: block;
+    margin-bottom: 2px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .ppTable tbody tr.ppExtra {
+    display: block;
+  }
+  .ppTable tbody tr.ppExtra td {
+    display: block;
+    padding: 0 16px 14px;
+  }
+}

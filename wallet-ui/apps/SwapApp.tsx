@@ -368,7 +368,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             <div className="swBoxTop">
               <span className="swLabel">You pay</span>
               <span className="swBal">
-                Private balance <b>{balanceText(from)}</b>
+                <span className="swBalLabel">Private balance</span> <b>{balanceText(from)}</b>
                 <button
                   type="button"
                   className="swMax"
@@ -437,7 +437,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             <div className="swBoxTop">
               <span className="swLabel">You receive</span>
               <span className="swBal">
-                Private balance <b>{balanceText(to)}</b>
+                <span className="swBalLabel">Private balance</span> <b>{balanceText(to)}</b>
               </span>
             </div>
             <div className="swBoxMain">

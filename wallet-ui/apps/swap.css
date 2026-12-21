@@ -671,3 +671,19 @@
     max-height: none;
   }
 }
+
+/* Phones: the balance line fits beside "You pay" and Max stays inside the box. */
+@container workspace (max-width: 440px) {
+  .swApp .swLabel {
+    white-space: nowrap;
+  }
+  .swApp .swBalLabel {
+    display: none;
+  }
+  .swApp .swCard {
+    padding: 14px;
+  }
+  .swApp .swBox {
+    padding: 12px 14px 10px;
+  }
+}

@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 
 import { themeScript } from "../../../wallet-ui/themeScript";
 import "../../../wallet-ui/wallet.css";
@@ -6,6 +6,17 @@ import "../../../wallet-ui/wallet.css";
 export const metadata: Metadata = {
   title: "Snap Wallet",
   description: "Snap wallet preview with demo accounts",
+};
+
+/** Edge to edge on notched phones (the wallet pads itself with the safe areas), with the bar in the theme's colour. */
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#faeff7" },
+    { media: "(prefers-color-scheme: dark)", color: "#190f19" },
+  ],
 };
 
 export default function RootLayout({

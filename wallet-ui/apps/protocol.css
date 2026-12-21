@@ -640,3 +640,22 @@
     display: none;
   }
 }
+
+/* Phones: a sub-wallet's balance goes under its name, so the name and address never collide with it. */
+@container workspace (max-width: 440px) {
+  .prWallet {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .prWalletName code {
+    white-space: nowrap;
+  }
+  .prWalletBal {
+    flex-basis: 100%;
+    padding-left: 28px;
+    text-align: left;
+  }
+  .prWalletBal span {
+    justify-content: flex-start;
+  }
+}
