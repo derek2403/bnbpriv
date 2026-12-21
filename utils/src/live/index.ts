@@ -29,6 +29,7 @@ import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAb
 import { memoryStore } from '../keys.ts';
 import type { Session } from '../keys.ts';
 import { createRelay } from './relay.ts';
+import { createRequests, PAYMENT_REQUESTS } from './requests.ts';
 import { createZama, type Zama } from './zama.ts';
 
 /**
@@ -50,8 +51,9 @@ export interface LiveDeps {
 export function createLive({ config, session }: LiveDeps) {
   const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', config.fetch ? { fetchFn: config.fetch } : undefined);
   const publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
-  const tokenAddresses = () => Object.values(ASSETS).map((a) => getAddress(a.confidential));
-  const zama: Zama = createZama(publicClient, tokenAddresses);
+  // Contracts the session's decryption permit covers: the tokens and payment requests.
+  const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS];
+  const zama: Zama = createZama(publicClient, permitContracts);
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
 
@@ -234,5 +236,16 @@ export function createLive({ config, session }: LiveDeps) {
     write,
   });
 
-  return { zama, publicClient, balances, payments, swaps, subWallets };
+  const requests = createRequests({
+    publicClient,
+    zama,
+    store,
+    session,
+    backendUrl: config.backendUrl ?? 'http://localhost:8787',
+    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
+    write,
+    send: payments.send,
+  });
+
+  return { zama, publicClient, balances, payments: { ...payments, ...requests.payments }, swaps, subWallets, activity: requests.activity };
 }

@@ -40,6 +40,7 @@ export function createSnap(config: SnapConfig): Snap {
     payments: { ...pending.payments, ...live.payments },
     swaps: { ...pending.swaps, ...live.swaps },
     subWallets: { ...pending.subWallets, ...live.subWallets },
+    activity: live.activity,
   };
 }
 
