@@ -4567,3 +4567,48 @@ dialog .asWarn,
 .dk.narrow .dkAssets .assetHead {
   display: none;
 }
+
+/* ---- Phones: the tab bar floats as a pill of frosted glass; the page scrolls underneath it ---- */
+.dk.narrow {
+  position: relative;
+}
+.dk.narrow .dkTabs {
+  position: absolute;
+  right: 16px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  left: 16px;
+  z-index: 20;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 58%, transparent);
+  box-shadow:
+    0 12px 32px rgb(60 20 50 / 18%),
+    0 2px 6px rgb(60 20 50 / 8%),
+    inset 0 1px 0 rgb(255 255 255 / 60%),
+    inset 0 -1px 0 rgb(255 255 255 / 10%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+}
+[data-theme="dark"] .dk.narrow .dkTabs {
+  border-color: rgb(255 255 255 / 12%);
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 45%),
+    inset 0 1px 0 rgb(255 255 255 / 14%),
+    inset 0 -1px 0 rgb(255 255 255 / 4%);
+}
+.dk.narrow .dkTabs button {
+  padding: 7px 0 6px;
+  border-radius: 999px;
+  background: none;
+}
+/* Room at the bottom of every page so its last row can scroll clear of the pill. */
+.dk.narrow .dkStage,
+.dk.narrow .dkStage:has(> .dkApps) {
+  padding-bottom: calc(92px + env(safe-area-inset-bottom));
+}
+.dk.narrow.full .dkStage {
+  padding-bottom: 0;
+}
