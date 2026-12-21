@@ -58,7 +58,13 @@ export interface LiveDeps {
 }
 
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
-  const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', config.fetch ? { fetchFn: config.fetch } : undefined);
+  // Through the Nym mixnet a first request to a host can take 20 s or more while the tunnel warms up, so reads get a
+  // long timeout and one retry rather than viem's 10 s default.
+  const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', {
+    ...(config.fetch ? { fetchFn: config.fetch } : {}),
+    timeout: config.fetch ? 90_000 : 20_000,
+    retryCount: 1,
+  });
   const publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
   // Contracts the session's decryption permit covers: the tokens and payment requests.
   const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS, PERPS, MARKETS];
