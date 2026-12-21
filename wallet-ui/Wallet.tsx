@@ -3,13 +3,12 @@ import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } fro
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  ChevronDown,
+  Check,
   ChevronRight,
   CircleUserRound,
+  Copy,
   House,
   LayoutGrid,
-  Menu,
-  Search,
 } from "lucide-react";
 import { explanations } from "./FeatureBanner";
 import Dialog from "./Dialog";
@@ -28,6 +27,24 @@ import {
 import { loadAccounts, sendable, sendPrivately, sourceOf } from "./snap";
 
 const Portfolio = lazy(() => import("./Portfolio"));
+
+/** The account's name in the header; clicking copies its full address. */
+function AccountCopy({ account }: { account: Account }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(sourceOf(account)?.address ?? account.address);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {}
+  }
+  return (
+    <button className="accountCopy" onClick={copy} title="Copy address">
+      <span aria-live="polite">{copied ? "Copied" : account.name}</span>
+      {copied ? <Check size={18} /> : <Copy size={18} />}
+    </button>
+  );
+}
 
 const nav = [
   { name: "Home", icon: House },
@@ -209,34 +226,10 @@ export default function Wallet() {
       ) : (
         <>
           {page === "Home" && (
-            <header>
+            <header className="topbar">
+              {/* The logo goes here. */}
               <div className="brand">Snap!</div>
-              <div className="toolbar">
-                <button
-                  className="round plain"
-                  aria-label="Menu"
-                  onClick={() => open("Menu")}
-                >
-                  <Menu size={29} />
-                </button>
-                <button
-                  className="round plain"
-                  aria-label="Search"
-                  onClick={() => {
-                    setQuery("");
-                    open("Search");
-                  }}
-                >
-                  <Search size={29} />
-                </button>
-                <div className="profile">
-                  <button className="switcher" onClick={showPicker}>
-                    {account.name}
-                    <ChevronDown size={23} />
-                  </button>
-                  <Address home account={account} />
-                </div>
-              </div>
+              <AccountCopy account={account} />
             </header>
           )}
           <main key={page}>

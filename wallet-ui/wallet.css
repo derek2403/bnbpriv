@@ -107,6 +107,35 @@ header {
   padding: 0 var(--pad) 10px;
   border-bottom: 1px solid var(--border);
 }
+/* Logo on the left, the account on the right. */
+header.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px var(--pad);
+}
+header.topbar .brand {
+  position: static;
+  transform: none;
+  text-align: left;
+  font-size: 28px;
+  padding: 0;
+}
+.accountCopy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.accountCopy svg {
+  color: var(--muted);
+}
 .brand {
   text-align: center;
   font-size: 38px;
