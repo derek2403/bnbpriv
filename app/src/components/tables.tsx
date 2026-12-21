@@ -1,13 +1,16 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import type { Hex } from "viem";
 import { useConnection } from "wagmi";
+import { readContract } from "wagmi/actions";
 
 import { deployment, MARKETS } from "@/lib/deployment";
-import { encrypt } from "@/lib/fhevm";
+import { decryptPublic, encrypt } from "@/lib/fhevm";
 import { formatPercent, formatPrice, formatSignedUsd, formatTime, formatUsd, parseDecimal } from "@/lib/format";
 import { exchange, explain, Status, useSend } from "@/lib/hooks";
 import { MAX_U64 } from "@/lib/math";
+import { config } from "@/lib/wagmi";
 import { useAccount, type Row } from "./account";
 import { Activity } from "./activity";
 import { PencilIcon } from "./icons";
@@ -72,7 +75,27 @@ function useAction() {
   const run = async (id: bigint, functionName: "cancelOrder" | "requestClose", message: string) => {
     setBusy(id);
     try {
-      await send({ ...exchange, functionName, args: [id] });
+      if (functionName === "requestClose") {
+        await send({ ...exchange, functionName, args: [id] });
+      } else {
+        // While the latest fill check is open, cancelling needs the proof that it said no. If it said
+        // yes, the order has in effect filled, so it is filled instead.
+        const { lastCheckId } = await readContract(config, { ...exchange, functionName: "getPosition", args: [id] });
+        let proof: Hex = "0x";
+        if (lastCheckId > 0n) {
+          const [, , , requestedAt, finalized, answer] = await readContract(config, { ...exchange, functionName: "checks", args: [lastCheckId] });
+          if (!finalized && Date.now() / 1000 - Number(requestedAt) < 240) {
+            const { clearValues, checkSignaturesArgs } = await decryptPublic(answer);
+            if (clearValues[0].value === true) {
+              await send({ ...exchange, functionName: "finalizeCheck", args: [lastCheckId, true, checkSignaturesArgs.decryptionProof] });
+              toast("Too late to cancel: the order had already reached its price, so it is now filled.");
+              return;
+            }
+            proof = checkSignaturesArgs.decryptionProof;
+          }
+        }
+        await send({ ...exchange, functionName, args: [id, proof] });
+      }
       toast(message);
     } catch (error) {
       toast(explain(error), "error");

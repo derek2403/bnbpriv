@@ -112,7 +112,8 @@ export function Secret({ children, handle, width = "4rem" }: { children: ReactNo
       />
     );
   }
-  if (children === undefined || children === null) {
+  // `false` comes from `known && value` while a value is still being decrypted.
+  if (children === undefined || children === null || children === false) {
     return (
       <span
         className={`sealed opacity-40 ${permit ? "animate-pulse" : ""}`}

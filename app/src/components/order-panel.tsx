@@ -175,7 +175,7 @@ export function OrderPanel({ market, price, busy }: { market: Market; price: big
 
       <div className="mt-1 flex flex-col gap-3">
         {action}
-        {address && permit && <p className="min-h-8 text-[11px] leading-snug text-muted">{problem ?? (type === "market" ? "Fills at the next oracle price." : "Rests until the oracle price reaches your hidden limit.")}</p>}
+        {address && permit && <p className="min-h-8 text-[11px] leading-snug text-muted">{problem ?? (type === "market" ? "Fills at the next oracle price." : "Rests until the oracle price reaches your hidden limit. When it fills, its side can be worked out from the prices it waited through.")}</p>}
       </div>
 
       <dl className="flex flex-col gap-1.5 border-t border-line pt-3 text-xs">
@@ -188,7 +188,7 @@ export function OrderPanel({ market, price, busy }: { market: Market; price: big
 
       <p className="flex gap-2 rounded-md bg-raised p-2.5 text-[11px] leading-snug text-muted">
         <LockIcon className="mt-px size-3.5 shrink-0 text-accent" />
-        Size, side, margin, limit, take-profit and stop-loss are encrypted in your browser. Nobody else can read them, including us.
+        Size, side, margin, limit, take-profit and stop-loss are encrypted in your browser. Nobody else can read them, including us. Set TP/SL here: adding them later shows that something changed.
       </p>
     </section>
   );
