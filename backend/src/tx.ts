@@ -98,14 +98,53 @@ async function sendNow(call: Call): Promise<TransactionReceipt> {
     if (typeof error === 'object' && error !== null) unsent.add(error);
     throw error;
   }
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  let receipt: TransactionReceipt;
+  try {
+    receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+  } catch (error) {
+    // Not mined in time: the next transaction reuses this nonce at a higher price and replaces it, so one
+    // stalled or dropped transaction can't hold up every later one.
+    stalled = sentWith && { ...sentWith };
+    throw error;
+  }
+  stalled = undefined;
+  if (sentWith) confirmedNext = sentWith.nonce + 1;
   if (receipt.status !== 'success') throw new Reverted(call.functionName, hash);
   return receipt;
 }
 
-async function broadcast(call: Call): Promise<Hex> {
+/** How long to wait for a receipt before treating the transaction as stalled. */
+const RECEIPT_TIMEOUT_MS = Number(process.env.RECEIPT_TIMEOUT_MS || 60_000);
+/** The nonce and price of the last transaction that wasn't mined in time, and of the one just sent. */
+let stalled: { nonce: number; gasPrice: bigint } | undefined;
+let sentWith: { nonce: number; gasPrice: bigint } | undefined;
+/** The nonce after our last mined transaction: a lagging RPC node may still report less. */
+let confirmedNext = 0;
+
+/**
+ * The nonce and gas price for the next transaction. Transactions go out one at a time and each waits for its
+ * receipt, so the next nonce is the account's confirmed count. (Asking a load-balanced RPC for the "pending"
+ * count is what left gaps before: one node counted a transaction another never saw.) A nonce that stalled is
+ * reused at 1.5 times its price, which replaces the stalled transaction.
+ */
+async function nextNonceAndPrice(): Promise<{ nonce: number; gasPrice: bigint }> {
+  const [latest, quoted] = await Promise.all([
+    publicClient.getTransactionCount({ address: account.address, blockTag: 'latest' }),
+    publicClient.getGasPrice(),
+  ]);
+  const nonce = Math.max(latest, confirmedNext);
   // Offer twice the quoted price: BNB testnet nodes refuse tips at the floor.
-  const gasPrice = (await publicClient.getGasPrice()) * 2n;
+  let gasPrice = quoted * 2n > MIN_TIP ? quoted * 2n : MIN_TIP;
+  if (stalled && stalled.nonce === nonce) {
+    const bumped = (stalled.gasPrice * 3n) / 2n;
+    if (bumped > gasPrice) gasPrice = bumped;
+  }
+  sentWith = { nonce, gasPrice };
+  return sentWith;
+}
+
+async function broadcast(call: Call): Promise<Hex> {
+  const { nonce, gasPrice } = await nextNonceAndPrice();
   let hash: Hex;
   if (call.authorizationList?.length) {
     // Type 4 is EIP-1559 priced: the fees that worked on BNB testnet in check-7702.ts.
@@ -115,12 +154,14 @@ async function broadcast(call: Call): Promise<Hex> {
       args: rest.args ?? [],
       authorizationList,
       gas,
-      maxFeePerGas: gasPrice > MIN_TIP ? gasPrice : MIN_TIP,
-      maxPriorityFeePerGas: MIN_TIP,
+      nonce,
+      maxFeePerGas: gasPrice,
+      // A replacement must raise the tip too.
+      maxPriorityFeePerGas: stalled && stalled.nonce === nonce ? gasPrice : MIN_TIP,
     } as never);
   } else {
     const { request } = await publicClient.simulateContract({ ...call, args: call.args ?? [], account, gasPrice } as never);
-    hash = await walletClient.writeContract(request as never);
+    hash = await walletClient.writeContract({ ...(request as object), nonce, gasPrice } as never);
   }
   return hash;
 }
