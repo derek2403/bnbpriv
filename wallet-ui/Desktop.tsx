@@ -19,6 +19,7 @@ import {
 import type { Position } from "@snap/utils/mock";
 
 import ActivityList from "./Activity";
+import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
@@ -48,6 +49,7 @@ const venueApp: Record<string, string> = {
 const appForVenue = (venue: string) => apps.find((a) => a.id === venueApp[venue]);
 
 function AppIcon({ app }: { app: AppEntry }) {
+  if (hasAppImage(app.id)) return <AppImage id={app.id} name={app.name} size={40} />;
   const c = categoryOf(app);
   return (
     <svg className="dkPosIcon" viewBox="0 0 80 80" aria-hidden style={{ background: c.background }}>

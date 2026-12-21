@@ -5,6 +5,7 @@ import { lazy, Suspense, useState, type ComponentType } from "react";
 import { ArrowLeft, ExternalLink, Lock, Search, Shield } from "lucide-react";
 
 import { apps, categoryOf, type AppEntry, type AppViewProps } from "./apps/catalog";
+import { AppImage, hasAppImage } from "./Icons";
 
 const SwapApp = lazy(() => import("./apps/SwapApp"));
 const PerpsApp = lazy(() => import("./apps/PerpsApp"));
@@ -21,6 +22,7 @@ const screens: Record<AppEntry["view"], ComponentType<AppViewProps>> = {
 const filters = ["All", "Trade", "Predict", "RWA", "Earn"] as const;
 
 function Mark({ app, size = 48 }: { app: AppEntry; size?: number }) {
+  if (hasAppImage(app.id)) return <AppImage id={app.id} name={app.name} size={size} />;
   const c = categoryOf(app);
   return (
     <svg className="wsMark" viewBox="0 0 80 80" width={size} height={size} aria-hidden style={{ background: c.background }}>

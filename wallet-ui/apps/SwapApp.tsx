@@ -20,6 +20,7 @@ import {
 import Dropdown from "../Dropdown";
 import { tokens, usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
+import { TokenIcon } from "../Icons";
 import { getSnap } from "../snap";
 import { categoryOf, type AppViewProps } from "./catalog";
 
@@ -56,11 +57,7 @@ const plainPrice = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: n >= 100 ? 2 : n >= 1 ? 4 : 6 });
 
 function TokenDot({ symbol, size = 22 }: { symbol: string; size?: number }) {
-  return (
-    <i className="swDot" style={{ background: colorOf(symbol), width: size, height: size, fontSize: size * 0.42 }} aria-hidden>
-      {symbol.slice(0, 1)}
-    </i>
-  );
+  return <TokenIcon symbol={symbol} size={size} color={colorOf(symbol)} />;
 }
 
 interface Row {

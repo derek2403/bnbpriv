@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowDownWideNarrow, ArrowUpWideNarrow, SlidersHorizontal, Star } from "lucide-react";
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
+import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 
 // The same categories as the allocation chart, so "Tokens" means the same thing in both.
@@ -12,35 +13,9 @@ function category(group: string) {
   return tokenGroups.includes(group) ? "Tokens" : group;
 }
 
-const marks: Record<string, string> = {
-  USDC: "$",
-  USDT: "₮",
-  PEPE: "P",
-  SHIB: "S",
-  PAXG: "Au",
-  BTC: "₿",
-  NVDA: "N",
-  UUUU: "U",
-};
 
 export function Coin({ symbol, color }: (typeof tokens)[number]) {
-  return (
-    <span className="coin" style={{ background: color }} aria-hidden>
-      {symbol === "ETH" ? (
-        <svg viewBox="0 0 32 32" width="30">
-          <path fill="#fff" d="M16 2 7 17l9 5 9-5zM7 19l9 12 9-12-9 5z" />
-          <path fill="#95acf7" d="M16 2v20l9-5zM16 24v7l9-12z" />
-          <path fill="#4966cf" opacity=".6" d="m7 17 9-4 9 4-9 5z" />
-        </svg>
-      ) : symbol === "BNB" ? (
-        <svg viewBox="0 0 30 30" width="28" fill="white">
-          <path d="m15 1 9 9-3 3-6-6-6 6-3-3zM15 29l9-9-3-3-6 6-6-6-3 3zM1 15l3-3 3 3-3 3zM11 15l4-4 4 4-4 4zM23 15l3-3 3 3-3 3z" />
-        </svg>
-      ) : (
-        (marks[symbol] ?? symbol[0])
-      )}
-    </span>
-  );
+  return <TokenIcon symbol={symbol} color={color} size={40} />;
 }
 
 const amount = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 5 });

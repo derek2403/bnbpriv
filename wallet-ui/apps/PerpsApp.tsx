@@ -8,6 +8,7 @@ import { formatAmount, parseAmount, type PerpMarket, type Position, type Progres
 
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
+import { TokenIcon } from "../Icons";
 import { getSnap } from "../snap";
 import type { AppViewProps } from "./catalog";
 
@@ -227,6 +228,7 @@ export default function PerpsApp({ changed }: AppViewProps) {
                   aria-pressed={m.id === market?.id}
                   onClick={() => setMarketId(m.id)}
                 >
+                  <TokenIcon symbol={m.symbol} size={26} />
                   <span className="ppMarketName">
                     <b>{m.symbol}</b>
                     {m.testOnly && (
@@ -389,9 +391,7 @@ function Ticket({
   return (
     <section className={`ppCard ppTicket ${sideClass(side)}`} aria-label="Order ticket">
       <header className="ppMarketHead">
-        <div className="ppSymbol" aria-hidden>
-          {market.symbol.slice(0, 4)}
-        </div>
+        <TokenIcon symbol={market.symbol} size={44} />
         <div>
           <h2>
             {market.symbol}-PERP
