@@ -23,6 +23,7 @@ import {
 import type { Position } from "@snap/utils/mock";
 
 import AccountSettingsDialog from "./AccountSettings";
+import Alerts from "./Alerts";
 import ActivityList from "./Activity";
 import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
@@ -239,6 +240,8 @@ function Home({
           </button>
         </div>
       </section>
+
+      <Alerts />
 
       <div className="dkColumns">
         {showList && (
@@ -467,7 +470,7 @@ function Profile({
         <button onClick={() => nymAvailable() && coreMode() === "live" && setNymEnabled(!nymEnabled())} disabled={!nymAvailable() || coreMode() !== "live"}>
           Network privacy
           <span className="dkMuted">
-            {!nymAvailable() ? "Direct · the mixnet isn't available in the extension yet" : coreMode() !== "live" ? "Demo mode makes no network requests" : nymEnabled() ? "Nym mixnet · on" : "Direct · turn on the Nym mixnet"}
+            {!nymAvailable() ? "Direct" : coreMode() !== "live" ? "Demo mode makes no network requests" : nymEnabled() ? "Nym mixnet · on" : "Direct · turn on the Nym mixnet"}
           </span>
         </button>
       </section>

@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { explanations } from "./FeatureBanner";
 import TestTokens from "./TestTokens";
+import { useProtectionWatcher } from "./protection";
 import Dialog from "./Dialog";
 
 import { Address } from "./Accounts";
@@ -83,6 +84,8 @@ function useTokenStars() {
 }
 
 function WalletApp() {
+  // Liquidation protection and alerts run while the wallet is unlocked (this unmounts on lock).
+  useProtectionWatcher();
   const { starred, toggleStar } = useTokenStars();
   const [, setPage] = useState("Home");
   const wide = useWide();
