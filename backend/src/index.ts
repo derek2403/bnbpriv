@@ -13,6 +13,7 @@ import { runPerps } from './jobs/perps.ts';
 import { postPrices } from './jobs/prices.ts';
 import { runRules } from './jobs/rules.ts';
 import { runUnwraps } from './jobs/unwraps.ts';
+import { runPools } from './jobs/pools.ts';
 import { roundDone, startWatchdog } from './liveness.ts';
 import { log, reason } from './tx.ts';
 
@@ -31,6 +32,7 @@ const jobs: [string, () => Promise<void>][] = [
   ['unwraps', runUnwraps],
   ['cover', runCover],
   ['activity', runActivity],
+  ['pools', runPools],
 ];
 
 let running = true;
