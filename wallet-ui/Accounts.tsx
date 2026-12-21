@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { total, usd, type Account } from "./data";
 import { sourceOf } from "./snap";
+import { MASK, useHideBalances } from "./privacy";
 
 export function Address({
   account,
@@ -65,6 +66,7 @@ export default function Accounts({
   const [manage, setManage] = useState(false);
   const [query, setQuery] = useState("");
   const [hidden, setHidden] = useState<number[]>([]);
+  const { hidden: hideAll } = useHideBalances();
   const [expanded, setExpanded] = useState<number | null>(null);
   const filtered = accounts
     .map((a, id) => ({ ...a, id }))
@@ -129,7 +131,7 @@ export default function Accounts({
               </div>
               <div className="rowEnd">
                 {(manage || active === a.id) && (
-                  <span>{hide ? "••••" : usd(total(a))}</span>
+                  <span>{hide || hideAll ? MASK : usd(total(a))}</span>
                 )}
                 {manage ? (
                   <button
