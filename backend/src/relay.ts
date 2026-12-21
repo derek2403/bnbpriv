@@ -6,7 +6,7 @@ import { snapRelayAbi } from '@snap/utils/generated/abis';
 import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
 
 import { account, publicClient, snapDeployment } from './config.ts';
-import { log, send } from './tx.ts';
+import { log, neverSent, queuedTagged, send } from './tx.ts';
 
 export interface SignedWithdrawal {
   token: string;
@@ -34,6 +34,22 @@ export class RequestError extends Error {
   }
 }
 
+/** Tag of the transactions users asked for (relayed withdrawals and sweeps), so their backlog can be capped. */
+export const USER_TAG = 'user';
+/** Most user transactions waiting to be sent: past that, new requests are turned away rather than queued. */
+const MAX_USER_QUEUED = 3;
+
+/** Turns a request away while the transaction queue already holds a backlog of user requests. */
+export function checkUserBacklog() {
+  if (queuedTagged(USER_TAG) > MAX_USER_QUEUED) throw new RequestError('The backend is busy, try again in a minute', 429);
+}
+
+/** Removes one timestamp from a sliding-window list (a reservation given back). */
+export function unreserve(list: number[], at: number) {
+  const i = list.lastIndexOf(at);
+  if (i >= 0) list.splice(i, 1);
+}
+
 export async function submitWithdrawal(body: SignedWithdrawal): Promise<{ hash: Hex }> {
   const relay = snapDeployment?.relay[body?.token];
   if (!relay) throw new RequestError(`No relay for ${String(body?.token)}`);
@@ -51,26 +67,40 @@ export async function submitWithdrawal(body: SignedWithdrawal): Promise<{ hash: 
     deadline: BigInt(w.deadline),
   };
   if (withdrawal.deadline < BigInt(Math.floor(Date.now() / 1000)) + 60n) throw new RequestError('Deadline too soon');
+  checkUserBacklog();
   if (inFlight.has(recipient)) throw new RequestError('A withdrawal for this address is already in flight', 429);
   const now = Date.now();
   while (recent.length && now - recent[0]! > 3_600_000) recent.shift();
   if (recent.length >= MAX_PER_HOUR) throw new RequestError('Too many withdrawals, try again later', 429);
   const bucketKey = `${relay.address}:${withdrawal.bucket}`;
   if ((perBucket.get(bucketKey) ?? 0) >= relay.bucketSize) throw new RequestError('This bucket has had all the relayed withdrawals it can', 429);
-
-  const call = { address: relay.address, abi: snapRelayAbi, functionName: 'withdrawFor', args: [withdrawal, body.inputProof, body.signature] } as const;
-  try {
-    await publicClient.simulateContract({ ...call, account });
-  } catch (error) {
-    throw new RequestError(`The relay would refuse this withdrawal: ${(error as { shortMessage?: string }).shortMessage ?? String(error)}`);
-  }
+  // Reserve the slots now, before the first await: otherwise requests arriving together all pass the checks
+  // above and blow through the limits. They are given back if the request is refused before anything is sent.
   inFlight.add(recipient);
   recent.push(now);
   perBucket.set(bucketKey, (perBucket.get(bucketKey) ?? 0) + 1);
+
+  const call = { address: relay.address, abi: snapRelayAbi, functionName: 'withdrawFor', args: [withdrawal, body.inputProof, body.signature] } as const;
+  const giveBack = () => {
+    unreserve(recent, now);
+    perBucket.set(bucketKey, (perBucket.get(bucketKey) ?? 1) - 1);
+  };
   try {
-    const receipt = await send(call);
+    await publicClient.simulateContract({ ...call, account });
+  } catch (error) {
+    inFlight.delete(recipient);
+    giveBack();
+    throw new RequestError(`The relay would refuse this withdrawal: ${(error as { shortMessage?: string }).shortMessage ?? String(error)}`);
+  }
+  try {
+    const receipt = await send(call, 'urgent', USER_TAG);
     log(`relay withdrawal for ${recipient.slice(0, 8)}… from bucket ${withdrawal.bucket} (${withdrawal.publicPayout ? 'public' : 'confidential'})`);
     return { hash: receipt.transactionHash };
+  } catch (error) {
+    // Never reached the network (the state moved since the simulation, or the node refused it): it cost
+    // nothing, so it doesn't use up the bucket's scarce relayed withdrawals.
+    if (neverSent(error)) giveBack();
+    throw error;
   } finally {
     inFlight.delete(recipient);
   }
