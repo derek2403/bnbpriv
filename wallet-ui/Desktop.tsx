@@ -7,10 +7,10 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Check,
+  CircleDollarSign,
   Copy,
   Eye,
   EyeOff,
-  FileText,
   History,
   House,
   LayoutGrid,
@@ -144,9 +144,9 @@ function Home({
             <ArrowDownLeft size={20} />
             Receive
           </button>
-          <button className="accent" onClick={() => open("Payment requests")}>
-            <FileText size={20} />
-            Request
+          <button onClick={() => open("Buy")}>
+            <CircleDollarSign size={20} />
+            Buy
           </button>
         </div>
       </section>

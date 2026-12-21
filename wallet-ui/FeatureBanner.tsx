@@ -80,6 +80,7 @@ const features = [
 ];
 
 export const explanations: Record<string, string> = {
+  Buy: "Buying with a card or bank transfer comes with mainnet. On BNB testnet, get free test USDC instead: it lands in your public balance, and you shield it to make it private.",
   "Shield and unshield":
     "Snap is designed to encrypt balances inside the vault. The amounts you put in or take out would remain public. This preview cannot move funds.",
   "Payment requests":
