@@ -3,6 +3,6 @@ import { loadQuotes } from "../../../../../wallet-ui/quotes";
 export async function GET() {
   await connection();
   return Response.json(await loadQuotes(), {
-    headers: { "Cache-Control": "public, max-age=60" },
+    headers: { "Cache-Control": "public, max-age=3" },
   });
 }
