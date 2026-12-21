@@ -5,7 +5,10 @@ import { useState } from "react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
 import Dialog from "./Dialog";
-import { getSnap, lockWallet } from "./snap";
+import { AUTOLOCK_CHOICES, autoLockMinutes, getSnap, lockWallet, setAutoLock } from "./snap";
+
+const autoLockLabel = (m: number) =>
+  m === 0 ? "Every time" : m < 60 ? `After ${m} minutes` : m === 60 ? "After 1 hour" : m < 1440 ? `After ${m / 60} hours` : "After 1 day";
 
 const plain = (e: unknown) =>
   e instanceof WrongPasscodeError ? "That passcode isn't right." : e instanceof Error && e.message ? e.message : "Something went wrong. Try again.";
@@ -78,11 +81,33 @@ function RemoveWallet({ close }: { close: () => void }) {
 
 export default function SecurityCard() {
   const [open, setOpen] = useState<"" | "phrase" | "remove">("");
+  const [minutes, setMinutes] = useState(autoLockMinutes);
   return (
     <section className="dkCard dkSettings">
       <span className="dkLabel">Security</span>
+      <div className="secAutoLock">
+        <span>
+          Ask for passcode
+          <small>{minutes === 0 ? "Every time you open the wallet" : "Until then, anyone using this device can open it"}</small>
+        </span>
+        <select
+          aria-label="Ask for passcode"
+          value={minutes}
+          onChange={(e) => {
+            const m = Number(e.target.value);
+            setMinutes(m);
+            void setAutoLock(m);
+          }}
+        >
+          {AUTOLOCK_CHOICES.map((m) => (
+            <option key={m} value={m}>
+              {autoLockLabel(m)}
+            </option>
+          ))}
+        </select>
+      </div>
       <button onClick={() => lockWallet()}>
-        Lock wallet
+        Lock wallet now
         <span className="dkMuted">Your passcode opens it again</span>
       </button>
       <button onClick={() => setOpen("phrase")}>

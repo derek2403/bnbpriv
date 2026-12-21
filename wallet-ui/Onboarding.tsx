@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, Copy, Eye, KeyRound, Plus } from "lucide-react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
-import { getSnap, onLock, walletState, type WalletState } from "./snap";
+import { autoLockMinutes, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
 
 const plain = (e: unknown) => {
   if (e instanceof WrongPasscodeError) return "That passcode isn't right.";
@@ -326,6 +326,32 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
   );
 }
 
+/** Locks the wallet after the auto-lock time without use, and keeps a remembered session alive while in use. */
+function useAutoLock(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    let last = Date.now();
+    let extended = 0;
+    const touch = () => {
+      last = Date.now();
+      if (last - extended > 60_000) {
+        extended = last;
+        void stillActive();
+      }
+    };
+    const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
+    const timer = window.setInterval(() => {
+      const minutes = autoLockMinutes();
+      if (minutes > 0 && Date.now() - last > minutes * 60_000) void lockWallet();
+    }, 15_000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, touch));
+      window.clearInterval(timer);
+    };
+  }, [active]);
+}
+
 /** Shows the wallet only when it is unlocked; otherwise the way in. Locking from anywhere returns here. */
 export default function WalletGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WalletState | null>(null);
@@ -333,7 +359,17 @@ export default function WalletGate({ children }: { children: React.ReactNode }) 
     walletState().then(setState, () => setState("new"));
     return onLock(() => walletState().then(setState, () => setState("new")));
   }, []);
+  useAutoLock(state === "ready");
   if (state === null) return <div className="ob" aria-busy="true" />;
   if (state === "ready") return <>{children}</>;
-  return <Flow key={state} initial={state} ready={() => setState("ready")} />;
+  return (
+    <Flow
+      key={state}
+      initial={state}
+      ready={async () => {
+        await rememberUnlock();
+        setState("ready");
+      }}
+    />
+  );
 }

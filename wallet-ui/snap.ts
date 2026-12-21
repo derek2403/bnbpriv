@@ -27,18 +27,68 @@ export function getSnap(): Promise<Snap> {
   return Promise.resolve(snap);
 }
 
+// Auto-lock: how long the wallet stays open without the passcode, across reloads and while idle. 0 means it asks
+// every time it's opened. The core keeps the phrase sealed with a random key; that key is kept here.
+const AUTOLOCK_KEY = "snap-autolock-minutes";
+const TOKEN_KEY = "snap-unlock-token";
+export const AUTOLOCK_CHOICES = [0, 5, 15, 60, 240, 1440] as const;
+export function autoLockMinutes(): number {
+  try {
+    const v = Number(localStorage.getItem(AUTOLOCK_KEY) ?? 15);
+    return (AUTOLOCK_CHOICES as readonly number[]).includes(v) ? v : 15;
+  } catch {
+    return 15;
+  }
+}
+/** Remembers the unlocked wallet for the auto-lock time, if one is set. Call after any unlock. */
+export async function rememberUnlock() {
+  const s = await getSnap();
+  const minutes = autoLockMinutes();
+  try {
+    if (minutes > 0 && s.keys.isUnlocked()) localStorage.setItem(TOKEN_KEY, await s.keys.rememberSession(minutes * 60_000));
+    else {
+      localStorage.removeItem(TOKEN_KEY);
+      await s.keys.forgetSession();
+    }
+  } catch {}
+}
+export async function setAutoLock(minutes: number) {
+  try {
+    localStorage.setItem(AUTOLOCK_KEY, String(minutes));
+  } catch {}
+  await rememberUnlock();
+}
+/** While the wallet is in use, push the remembered session's expiry forward. */
+export async function stillActive() {
+  const minutes = autoLockMinutes();
+  if (minutes > 0) await (await getSnap()).keys.extendSession(minutes * 60_000);
+}
+
 export type WalletState = "new" | "locked" | "ready";
-/** Whether this browser has no wallet yet, has one that is locked, or has one unlocked. */
+/** Whether this browser has no wallet yet, has one that is locked, or has one unlocked (or remembered). */
 export async function walletState(): Promise<WalletState> {
   const s = await getSnap();
   if (s.keys.isUnlocked()) return "ready";
-  return (await s.keys.hasWallet()) ? "locked" : "new";
+  if (!(await s.keys.hasWallet())) return "new";
+  const token = (() => {
+    try {
+      return localStorage.getItem(TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  })();
+  if (token && (await s.keys.resumeSession(token))) return "ready";
+  if (token) localStorage.removeItem(TOKEN_KEY);
+  return "locked";
 }
 
 const LOCK_EVENT = "snap-wallet-locked";
-/** Locks the wallet; the gate hears it and shows the unlock screen. */
+/** Locks the wallet (ending any remembered session); the gate hears it and shows the unlock screen. */
 export async function lockWallet() {
   (await getSnap()).keys.lock();
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {}
   window.dispatchEvent(new Event(LOCK_EVENT));
 }
 export function onLock(handler: () => void) {
