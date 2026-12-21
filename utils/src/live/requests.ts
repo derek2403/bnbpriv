@@ -1,23 +1,21 @@
-import { erc20Abi, getAddress, isAddress, parseAbi, parseEventLogs, type HDAccount, type PublicClient } from 'viem';
+import { erc20Abi, getAddress, isAddress, parseAbi, parseEventLogs, type HDAccount } from 'viem';
 
 import type {
-  ActionOptions,
   ActivityApi,
   ActivityItem,
   Address,
   AssetSymbol,
   Hex,
-  KeyValueStore,
   PaymentRequest,
   PaymentsApi,
   ReceiveAddress,
-  TxResult,
 } from '../api.ts';
 import { ASSETS } from '../chain.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, paymentRequestsAbi } from '../generated/abis.ts';
-import type { Session } from '../keys.ts';
-import type { Zama } from './zama.ts';
+import type { LiveModuleDeps } from './deps.ts';
+import { SWEEP_FEE } from './receive.ts';
+import type { StoredTicket } from './relay.ts';
 
 /**
  * Payment requests, private receive addresses and activity, live.
@@ -25,7 +23,8 @@ import type { Zama } from './zama.ts';
  * - A normal request is on-chain (PaymentRequests): the expected amount is encrypted, payments go straight to
  *   the payee, and only the payee can read whether it was paid in full.
  * - A private-receive request is off-chain: the link carries a one-time address, so nothing on-chain names the
- *   main account. Its status is the one-time address's own balance, which only its key can read.
+ *   main account. Its status is what the one-time address received (only its key can read it), including what
+ *   was already swept into the private balance. USDC only: it is the one asset with a relay.
  * Links look like `snap:pay?r=<base64url JSON>`.
  */
 
@@ -41,6 +40,8 @@ interface StoredRequest {
   privateReceive: boolean;
   receiveIndex?: number;
   createdAt: number;
+  /** Private receive: the most this request was seen paid, so it stays paid once the funds are swept. */
+  paidSeen?: string;
 }
 interface StoredReceive {
   index: number;
@@ -62,22 +63,18 @@ const b64 = {
   decode: (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))),
 };
 
-export interface RequestsDeps {
-  publicClient: PublicClient;
-  zama: Zama;
-  store: KeyValueStore;
-  session: () => Session;
-  backendUrl: string;
-  fetch: typeof fetch;
-  write: (account: HDAccount, call: { address: Address; abi: readonly unknown[]; functionName: string; args?: readonly unknown[]; value?: bigint }, opts?: ActionOptions) => Promise<TxResult>;
+export interface RequestsDeps extends LiveModuleDeps {
   send: PaymentsApi['send'];
 }
 
+/** Private receive goes through the relay, and only USDC has one. */
+const PRIVATE_ASSET: AssetSymbol = 'USDC';
+
 export function createRequests(d: RequestsDeps) {
   const main = () => d.session().main;
-  const key = (what: string) => `snap:${what}:${main().address}`;
-  const load = async <T>(what: string, fallback: T): Promise<T> => JSON.parse((await d.store.get(key(what))) ?? JSON.stringify(fallback)) as T;
-  const save = (what: string, value: unknown) => d.store.set(key(what), JSON.stringify(value));
+  const load = <T>(what: string, fallback: T) => d.records.load<T>(what, fallback);
+  /** Links opened on this device (kept in memory only), so paying one uses the asset it asks for. */
+  const opened = new Map<string, PaymentRequest>();
   const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
 
   const linkOf = (r: StoredRequest) =>
@@ -99,15 +96,22 @@ export function createRequests(d: RequestsDeps) {
   }
 
   async function newReceive(label?: string): Promise<{ record: StoredReceive; account: HDAccount }> {
-    const list = await load<StoredReceive[]>('receive', []);
-    const index = list.length === 0 ? 0 : Math.max(...list.map((r) => r.index)) + 1;
-    const record = { index, label, createdAt: Date.now() };
-    await save('receive', [record, ...list]);
-    return { record, account: d.session().receive(index) };
+    // A restored wallet first finds its used addresses again, so a one-time address is never handed out twice.
+    await d.ready();
+    let record: StoredReceive | undefined;
+    await d.records.update<StoredReceive[]>('receive', [], (list) => {
+      const index = list.length === 0 ? 0 : Math.max(...list.map((r) => r.index)) + 1;
+      record = { index, label, createdAt: Date.now() };
+      return [record, ...list];
+    });
+    return { record: record!, account: d.session().receive(record!.index) };
   }
 
   const payments: Pick<PaymentsApi, 'createRequest' | 'requests' | 'requestStatus' | 'parseRequestLink' | 'payRequest' | 'newReceiveAddress' | 'receiveAddresses'> = {
     async createRequest({ asset, amount, memo, privateReceive }, opts) {
+      if (privateReceive && asset !== PRIVATE_ASSET) {
+        throw new Error(`Private receive works with ${PRIVATE_ASSET} only for now (it is the one asset the relay moves); ask for ${asset} with a normal request`);
+      }
       let stored: StoredRequest;
       if (privateReceive) {
         // Off-chain: the one-time address is the request. Nothing on-chain names the main account.
@@ -123,7 +127,7 @@ export function createRequests(d: RequestsDeps) {
         if (!ev) throw new Error('The request was not recorded');
         stored = { id: (ev.args as { id: Hex }).id, asset, amount: amount.toString(), memo, payee: m.address, privateReceive: false, createdAt: Date.now() };
       }
-      await save('requests', [stored, ...(await load<StoredRequest[]>('requests', []))]);
+      await d.records.update<StoredRequest[]>('requests', [], (list) => [stored, ...list]);
       return toRequest(stored);
     },
     async requests() {
@@ -133,8 +137,18 @@ export function createRequests(d: RequestsDeps) {
       const r = (await load<StoredRequest[]>('requests', [])).find((x) => x.id === id);
       if (!r) throw new Error('Unknown request');
       if (r.privateReceive) {
-        const got = (await receivedBy(d.session().receive(r.receiveIndex!))).find((x) => x.asset === r.asset)?.amount ?? 0n;
-        return { paid: got, paidInFull: got >= BigInt(r.amount) };
+        const index = r.receiveIndex!;
+        const held = (await receivedBy(d.session().receive(index))).find((x) => x.asset === r.asset)?.amount ?? 0n;
+        // What was swept away into the relay counts too (each sweep's deposit plus the fee it paid).
+        const swept = (await load<StoredTicket[]>('relay', []))
+          .filter((t) => t.receive === index && t.depositIndex !== undefined && !t.error)
+          .reduce((sum, t) => sum + BigInt(t.amount) + SWEEP_FEE, 0n);
+        const seen = BigInt(r.paidSeen ?? '0');
+        const paid = held + swept > seen ? held + swept : seen;
+        if (paid > seen) {
+          await d.records.update<StoredRequest[]>('requests', [], (list) => list.map((x) => (x.id === id ? { ...x, paidSeen: paid.toString() } : x)));
+        }
+        return { paid, paidInFull: paid >= BigInt(r.amount) };
       }
       const req = (await d.publicClient.readContract({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'request', args: [id] })) as { paid: Hex; paidInFull: Hex };
       if (req.paid === ZERO_HANDLE) return { paid: 0n, paidInFull: false };
@@ -144,15 +158,34 @@ export function createRequests(d: RequestsDeps) {
     async parseRequestLink(link) {
       const m = /^snap:pay\?r=([A-Za-z0-9_-]+)$/.exec(link.trim());
       if (!m) throw new Error('That is not a SNAP! payment link');
-      const body = JSON.parse(b64.decode(m[1]!)) as LinkBody;
-      if (body.v !== 1 || !(body.asset in ASSETS) || !isAddress(body.payee)) throw new Error('That payment link is not valid');
-      return { id: body.id, asset: body.asset, amount: BigInt(body.amount), memo: body.memo, payee: getAddress(body.payee), privateReceive: body.p, link, createdAt: 0 };
+      let body: LinkBody;
+      try {
+        body = JSON.parse(b64.decode(m[1]!)) as LinkBody;
+      } catch {
+        throw new Error('That payment link is not valid');
+      }
+      if (
+        body?.v !== 1 || !Object.hasOwn(ASSETS, body.asset) || !isAddress(body.payee) || typeof body.id !== 'string' ||
+        typeof body.amount !== 'string' || !/^\d+$/.test(body.amount)
+      ) {
+        throw new Error('That payment link is not valid');
+      }
+      if (body.p && body.id.toLowerCase() !== body.payee.toLowerCase()) throw new Error('That payment link is not valid');
+      if (body.p && body.asset !== PRIVATE_ASSET) throw new Error(`That private payment link asks for ${body.asset}, but private receive works with ${PRIVATE_ASSET} only`);
+      const request: PaymentRequest = {
+        id: body.id, asset: body.asset, amount: BigInt(body.amount), memo: body.memo, payee: getAddress(body.payee), privateReceive: body.p, link, createdAt: 0,
+      };
+      opened.set(request.id.toLowerCase(), request);
+      return request;
     },
     async payRequest(id, amount, opts) {
-      // A private-receive request's id is its one-time address: pay it with a plain confidential transfer.
+      // A private-receive request's id is its one-time address: pay it with a plain confidential transfer, in the
+      // asset its link asks for (nothing on-chain says which).
       if (isAddress(id) && id.length === 42) {
-        const r = (await load<StoredRequest[]>('requests', [])).find((x) => x.id === id);
-        return d.send(r?.asset ?? 'USDC', getAddress(id), amount, opts);
+        const own = (await load<StoredRequest[]>('requests', [])).find((x) => x.id.toLowerCase() === id.toLowerCase());
+        const asset = opened.get(id.toLowerCase())?.asset ?? own?.asset;
+        if (!asset) throw new Error('Open the payment link first (parseRequestLink): it says which asset to pay');
+        return d.send(asset, getAddress(id), amount, opts);
       }
       const m = main();
       const onChain = (await d.publicClient.readContract({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'request', args: [id] })) as { token: Address; payee: Address };
@@ -171,6 +204,7 @@ export function createRequests(d: RequestsDeps) {
       return { index: record.index, address: account.address, label, createdAt: record.createdAt, status: 'waiting' };
     },
     async receiveAddresses() {
+      await d.ready();
       const list = await load<StoredReceive[]>('receive', []);
       return Promise.all(
         list.map(async (r): Promise<ReceiveAddress> => {
