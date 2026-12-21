@@ -61,9 +61,9 @@ export const settings = {
   /** How long a swap batch collects deposits before it is traded. */
   batchWaitMs: num('BATCH_WAIT_MS', 45_000),
   /** How far back to look for events when the backend starts, in blocks. */
-  lookbackBlocks: BigInt(num('LOOKBACK_BLOCKS', 50_000)),
+  lookbackBlocks: BigInt(num('LOOKBACK_BLOCKS', 30_000)),
   /** Largest block range per log query (public RPCs limit it). */
-  logChunk: BigInt(num('LOG_CHUNK', 5_000)),
+  logChunk: BigInt(num('LOG_CHUNK', 3_000)),
   /** HTTP port of the backend API. */
   port: num('PORT', 8787),
 };

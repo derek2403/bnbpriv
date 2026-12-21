@@ -4,8 +4,9 @@ import { publicClient, settings } from './config.ts';
 
 /**
  * Follows one event of one or more contracts: each `poll()` returns the logs since the last poll. The first
- * poll looks back `settings.lookbackBlocks`. Log queries are split into chunks, because public BNB testnet
- * RPCs refuse large ranges.
+ * poll starts `settings.lookbackBlocks` back. Queries go in chunks (public BNB testnet RPCs refuse large ranges
+ * and rate-limit bursts), and progress is kept per chunk: when the RPC refuses a chunk, the poll returns what it
+ * has and the next poll resumes from that chunk, so catching up never starts over.
  */
 export function follow<const TAbi extends Abi>(address: Address | Address[], abi: TAbi, eventName: string) {
   const event = abi.find((x) => x.type === 'event' && x.name === eventName) as AbiEvent | undefined;
@@ -14,14 +15,18 @@ export function follow<const TAbi extends Abi>(address: Address | Address[], abi
   return {
     async poll(): Promise<Log[]> {
       const head = await publicClient.getBlockNumber();
-      let from: bigint = cursor ?? (head > settings.lookbackBlocks ? head - settings.lookbackBlocks : 0n);
+      cursor ??= head > settings.lookbackBlocks ? head - settings.lookbackBlocks : 0n;
       const out: Log[] = [];
-      while (from <= head) {
-        const to = from + settings.logChunk - 1n < head ? from + settings.logChunk - 1n : head;
-        out.push(...(await publicClient.getLogs({ address, event, fromBlock: from, toBlock: to, strict: true })));
-        from = to + 1n;
+      while (cursor <= head) {
+        const to: bigint = cursor + settings.logChunk - 1n < head ? cursor + settings.logChunk - 1n : head;
+        try {
+          out.push(...(await publicClient.getLogs({ address, event, fromBlock: cursor, toBlock: to, strict: true })));
+        } catch (error) {
+          if (out.length > 0) return out; // keep what we have; resume from this chunk next time
+          throw error;
+        }
+        cursor = to + 1n;
       }
-      cursor = head + 1n;
       return out;
     },
   };
