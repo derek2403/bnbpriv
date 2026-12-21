@@ -191,13 +191,13 @@ npm test
 
 | Part | State |
 |---|---|
-| Repository structure: contracts, utils, backend, web, mobile, extension | Set up; apps are starter pages |
+| Repository structure: contracts, utils, backend, web, mobile, extension | Set up; web, mobile and the extension share one React wallet UI in `wallet-ui/` |
 | Contracts: relay, private swaps, payment requests, perps, prediction markets, rules, sub-wallet account | Built, 96 tests, independently reviewed with fixes, live on BNB testnet |
 | Wallet core (`utils`) live on testnet | Keys, balances, shield, send, swaps, sub-wallets and relay, payment requests, private receive, activity, perps, prediction markets, sub-wallet rules, portfolio; mock mode for everything |
 | Backend | Running on the home server: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, sub-wallet rules, prediction market settlement, sponsored private-receive sweeps. API at `https://api.snapwallet.xyz` |
 | EIP-7702 on BNB testnet | Checked with real transactions; works with gas paid by the backend |
 | Nym routing in the browser alongside Zama | Proven in a spike; to be built into the apps |
-| Apps (web, mobile, extension) | Not started; build on mock mode first |
+| Apps (web, mobile, extension) | Wallet UI preview in `wallet-ui/` (holdings, portfolio, accounts, apps); being connected to the wallet core |
 | Protocol connectors beyond PancakeSwap (Aster, Venus, …) | Mainnet only; on the roadmap |
 
 ### Live on BNB testnet
