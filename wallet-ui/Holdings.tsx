@@ -1,30 +1,15 @@
-import { useState, useRef } from "react";
-import {
-  ArrowDownWideNarrow,
-  ArrowUpWideNarrow,
-  BadgeCheck,
-  Star,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  EllipsisVertical,
-} from "lucide-react";
+import { useState } from "react";
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, SlidersHorizontal, Star } from "lucide-react";
 import { holdings, tokens, usd, type Account } from "./data";
 
-const allNetworks = "All default networks";
-const networks = [allNetworks, ...new Set(tokens.map((t) => t.network))];
 const tokenGroups = ["Tokens", "Stablecoins", "Memecoins"];
 const groups = ["Tokens", "RWA", "Positions"];
-const views = ["All", ...groups];
-const extraTabs = ["DeFi", "NFTs"];
 
+/** Stablecoins and memecoins count as tokens in the filters. */
 function category(group: string) {
   return tokenGroups.includes(group) ? "Tokens" : group;
 }
 
-function matchesView(group: string, view: string) {
-  return view === "All" || category(group) === view;
-}
 const marks: Record<string, string> = {
   USDC: "$",
   USDT: "₮",
@@ -36,7 +21,7 @@ const marks: Record<string, string> = {
   UUUU: "U",
 };
 
-function Coin({ symbol, color, network }: (typeof tokens)[number]) {
+export function Coin({ symbol, color }: (typeof tokens)[number]) {
   return (
     <span className="coin" style={{ background: color }} aria-hidden>
       {symbol === "ETH" ? (
@@ -52,24 +37,13 @@ function Coin({ symbol, color, network }: (typeof tokens)[number]) {
       ) : (
         (marks[symbol] ?? symbol[0])
       )}
-      {network !== "Bitcoin" && (
-        <i
-          style={{
-            background:
-              network === "Arbitrum"
-                ? "#1d3651"
-                : network === "BNB Chain"
-                  ? "#f3b900"
-                  : "#637cee",
-          }}
-        >
-          {network === "Arbitrum" ? "Λ" : network === "BNB Chain" ? "◈" : "♦"}
-        </i>
-      )}
     </span>
   );
 }
 
+const amount = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 5 });
+
+/** The account's assets: one list, filtered by category, grouped only when showing everything. */
 export default function Holdings({
   starred,
   toggleStar,
@@ -81,276 +55,103 @@ export default function Holdings({
   account: Account;
   open: (name: string) => void;
 }) {
-  const [tab, setTab] = useState("All");
-  const [network, setNetwork] = useState(allNetworks);
+  const [filter, setFilter] = useState("All");
   const [asc, setAsc] = useState(false);
   const [options, setOptions] = useState(false);
   const [hideSmall, setHideSmall] = useState(false);
-  const visible = holdings(account)
-    .filter(
-      (t) =>
-        (network === allNetworks || t.network === network) &&
-        (!hideSmall || t.value >= 1),
-    )
+
+  const all = holdings(account);
+  const present = groups.filter((g) => all.some((t) => category(t.group) === g));
+  const list = all
+    .filter((t) => (filter === "All" || category(t.group) === filter) && (!hideSmall || t.value >= 1))
     .sort((a, b) => (asc ? a.value - b.value : b.value - a.value));
-  const list = visible.filter((t) => matchesView(t.group, tab));
-  const breakdown =
-    tab === "Tokens"
-      ? tokenGroups
-      : tab === "All" && network === allNetworks
-        ? groups
-        : null;
-  const sections = breakdown
-    ? breakdown
-        .map((group) => ({
-          group: tab === "Tokens" && group === "Tokens" ? "Coins" : group,
-          assets: list.filter(
-            (t) => (tab === "Tokens" ? t.group : category(t.group)) === group,
-          ),
-        }))
-        .filter((section) => section.assets.length)
-    : [{ group: "", assets: list }];
+  const sections =
+    filter === "All"
+      ? present
+          .map((group) => ({ group, assets: list.filter((t) => category(t.group) === group) }))
+          .filter((s) => s.assets.length)
+      : [{ group: "", assets: list }];
+
   return (
-    <section className="holdings">
-      <HoldingSwitcher assets={visible} tab={tab} setTab={setTab} />
-      <div className="tabs">
-        {[...views, ...extraTabs].map((t) => (
-          <button
-            className={extraTabs.includes(t) ? "extraTab" : undefined}
-            key={t}
-            aria-pressed={tab === t}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
-        <label className="moreTabs" data-active={extraTabs.includes(tab)}>
-          More
-          <ChevronDown size={15} />
-          <select
-            aria-label="More holdings views"
-            value={extraTabs.includes(tab) ? tab : ""}
-            onChange={(e) => setTab(e.target.value)}
-          >
-            <option value="" disabled>
-              More
-            </option>
-            {extraTabs.map((t) => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-        </label>
+    <section className="assets" aria-label="Assets">
+      <div className="assetHead">
+        <h2>
+          Assets <span>{all.length}</span>
+        </h2>
+        <button
+          className="assetOptions"
+          aria-label="List options"
+          aria-expanded={options}
+          onClick={() => setOptions(!options)}
+        >
+          <SlidersHorizontal size={18} />
+        </button>
       </div>
-      {tab !== "DeFi" && tab !== "NFTs" ? (
-        <>
-          <div className="filters">
-            <label className="network">
-              {network}
-              <ChevronDown size={22} />
-              <select
-                aria-label="Network"
-                value={network}
-                onChange={(e) => setNetwork(e.target.value)}
-              >
-                {networks.map((n) => (
-                  <option key={n}>{n}</option>
-                ))}
-              </select>
-            </label>
-            <button aria-label="Sort by value" onClick={() => setAsc(!asc)}>
-              {asc ? <ArrowUpWideNarrow /> : <ArrowDownWideNarrow />}
-            </button>
-            <button
-              aria-label="Token options"
-              aria-expanded={options}
-              onClick={() => setOptions(!options)}
-            >
-              <EllipsisVertical size={22} />
-            </button>
-          </div>
-          {options && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={hideSmall}
-                onChange={() => setHideSmall(!hideSmall)}
-              />
-              Hide balances under $1
-            </label>
-          )}
-          {sections.map(({ group, assets }) => (
-            <section key={group} aria-label={group || network}>
-              {group && (
-                <div className="holdingGroup">
-                  <h2>
-                    {group === "Tokens" ? (
-                      <button
-                        className="openTokens"
-                        onClick={() => setTab("Tokens")}
-                        aria-label="View token categories"
-                      >
-                        {group}
-                        <ChevronRight size={16} />
-                      </button>
-                    ) : (
-                      group
-                    )}
-                  </h2>
-                  <span>
-                    {usd(assets.reduce((sum, asset) => sum + asset.value, 0))}
-                  </span>
-                </div>
-              )}
-              {assets.map((t) => (
-                <div className="token" key={t.symbol}>
-                  <Coin {...t} />
-                  <span>
-                    <span className="tokenTitle">
-                      <button
-                        className="openAsset"
-                        onClick={() => open(t.name)}
-                      >
-                        {t.name}
-                        <BadgeCheck size={21} fill="#495cff" stroke="white" />
-                      </button>
-                      {t.group !== "Positions" && (
-                        <button
-                          className="starAsset"
-                          aria-label={
-                            (starred.has(t.symbol) ? "Unstar " : "Star ") +
-                            t.symbol
-                          }
-                          aria-pressed={starred.has(t.symbol)}
-                          title={
-                            starred.has(t.symbol)
-                              ? "Return to category"
-                              : "Show separately in asset allocation"
-                          }
-                          onClick={() => toggleStar(t.symbol)}
-                        >
-                          <Star
-                            size={18}
-                            fill={
-                              starred.has(t.symbol) ? "currentColor" : "none"
-                            }
-                          />
-                        </button>
-                      )}
-                    </span>
-                    <small
-                      className={
-                        t.change < 0 ? "loss" : t.change > 0 ? "gain" : ""
-                      }
-                    >
-                      {t.change > 0 && "+"}
-                      {t.change.toFixed(2)}%
-                    </small>
-                  </span>
-                  <span>
-                    {usd(t.value)}
-                    <small>
-                      {t.group === "Positions"
-                        ? "Collateral"
-                        : t.amount.toLocaleString("en-US", {
-                            maximumFractionDigits: 5,
-                          })}{" "}
-                      {t.group !== "Positions" && t.symbol}
-                    </small>
-                  </span>
-                </div>
-              ))}
-            </section>
-          ))}
-          {!list.length && <p>{totalLabel(account)}</p>}
-        </>
-      ) : (
-        <p>
-          {tab === "DeFi" ? "No DeFi positions" : "No NFTs"} in {account.name}
-        </p>
+      {options && (
+        <div className="assetMenu">
+          <button onClick={() => setAsc(!asc)}>
+            {asc ? <ArrowUpWideNarrow size={17} /> : <ArrowDownWideNarrow size={17} />}
+            {asc ? "Smallest first" : "Largest first"}
+          </button>
+          <label>
+            <input type="checkbox" checked={hideSmall} onChange={() => setHideSmall(!hideSmall)} />
+            Hide under $1
+          </label>
+        </div>
       )}
+      {present.length > 1 && (
+        <div className="assetChips" role="tablist" aria-label="Filter assets">
+          {["All", ...present].map((g) => (
+            <button key={g} role="tab" aria-selected={filter === g} onClick={() => setFilter(g)}>
+              {g}
+            </button>
+          ))}
+        </div>
+      )}
+      {sections.map(({ group, assets }) => (
+        <div key={group || "list"} className="assetGroup">
+          {group && (
+            <div className="groupLabel">
+              <span>{group}</span>
+              <span>{usd(assets.reduce((sum, t) => sum + t.value, 0))}</span>
+            </div>
+          )}
+          {assets.map((t) => {
+            const isStarred = starred.has(t.symbol);
+            return (
+              <div className="assetRow" key={t.symbol}>
+                <button className="assetMain" onClick={() => open(t.name)}>
+                  <Coin {...t} />
+                  <span className="assetText">
+                    <strong>{t.name}</strong>
+                    <small>{t.group === "Positions" ? "Collateral" : `${amount(t.amount)} ${t.symbol}`}</small>
+                  </span>
+                </button>
+                {t.group !== "Positions" && (
+                  <button
+                    className="assetStar"
+                    data-on={isStarred}
+                    aria-label={(isStarred ? "Unstar " : "Star ") + t.symbol}
+                    aria-pressed={isStarred}
+                    title={isStarred ? "Return to its category in the chart" : "Show on its own in the chart"}
+                    onClick={() => toggleStar(t.symbol)}
+                  >
+                    <Star size={15} fill={isStarred ? "currentColor" : "none"} />
+                  </button>
+                )}
+                <span className="assetValue">
+                  <strong>{usd(t.value)}</strong>
+                  <small className={t.change < 0 ? "loss" : t.change > 0 ? "gain" : ""}>
+                    {t.change > 0 && "+"}
+                    {t.change.toFixed(2)}%
+                  </small>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      {!list.length && <p className="assetEmpty">{all.length ? "Nothing matches this filter" : "No assets in this account yet"}</p>}
     </section>
   );
-}
-
-function HoldingSwitcher({
-  assets,
-  tab,
-  setTab,
-}: {
-  assets: ReturnType<typeof holdings>;
-  tab: string;
-  setTab: (name: string) => void;
-}) {
-  const index = Math.max(0, views.indexOf(tab));
-  const title = views[index]!;
-  const subset = assets.filter((t) => matchesView(t.group, title));
-  const start = useRef<number | null>(null);
-  function move(step: number) {
-    const next = views[(index + step + views.length) % views.length]!;
-    setTab(next);
-  }
-  return (
-    <div
-      className="holdingSwitch"
-      role="region"
-      aria-label="Holdings views"
-      onPointerDown={(e) => {
-        start.current = e.clientX;
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerCancel={() => (start.current = null)}
-      onPointerUp={(e) => {
-        if (start.current !== null && Math.abs(e.clientX - start.current) > 40)
-          move(e.clientX < start.current ? 1 : -1);
-        start.current = null;
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-          e.preventDefault();
-          move(e.key === "ArrowLeft" ? -1 : 1);
-        }
-      }}
-    >
-      <button
-        aria-label="Previous holdings view"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => move(-1)}
-      >
-        <ChevronLeft />
-      </button>
-      <div className="switchContent" key={title} aria-live="polite">
-        <div>
-          <small>{title === "All" ? "All holdings" : title}</small>
-          <strong>
-            {title === "All"
-              ? subset.length + (subset.length === 1 ? " asset" : " assets")
-              : usd(subset.reduce((sum, t) => sum + t.value, 0))}
-          </strong>
-        </div>
-        <div className="coinStack">
-          {subset.slice(0, 4).map((t) => (
-            <Coin key={t.symbol} {...t} />
-          ))}
-          {subset.length > 4 && <span>+{subset.length - 4}</span>}
-        </div>
-      </div>
-      <button
-        aria-label="Next holdings view"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => move(1)}
-      >
-        <ChevronRight />
-      </button>
-      <div className="viewDots" aria-hidden>
-        {views.map((v) => (
-          <i key={v} className={v === title ? "current" : ""} />
-        ))}
-      </div>
-    </div>
-  );
-}
-function totalLabel(account: Account) {
-  return holdings(account).length
-    ? "No tokens match these filters"
-    : "No tokens in this account";
 }
