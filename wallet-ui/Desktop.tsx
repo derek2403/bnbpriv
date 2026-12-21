@@ -1,0 +1,355 @@
+"use client";
+// The desktop wallet: a sidebar (Home, Apps, Activity, Profile) and one page at a time beside it, in the style of
+// a full-screen web wallet. Phones and the extension keep the single-column wallet.
+import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  FileText,
+  History,
+  House,
+  LayoutGrid,
+  UserRound,
+} from "lucide-react";
+import type { Position } from "@snap/utils/mock";
+
+import ActivityList from "./Activity";
+import { holdings, performance, usd, type Account } from "./data";
+import Holdings from "./Holdings";
+import { MASK, mask, useHideBalances } from "./privacy";
+import { getSnap, sourceOf } from "./snap";
+
+const Portfolio = lazy(() => import("./Portfolio"));
+const Workspace = lazy(() => import("./Workspace"));
+
+export type DesktopPage = "Home" | "Apps" | "Activity" | "Profile";
+const pages: { name: DesktopPage; icon: typeof House }[] = [
+  { name: "Home", icon: House },
+  { name: "Apps", icon: LayoutGrid },
+  { name: "Activity", icon: History },
+  { name: "Profile", icon: UserRound },
+];
+
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+function CopyAddress({ account, className = "" }: { account: Account; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  const full = sourceOf(account)?.address ?? account.address;
+  return (
+    <button
+      className={`addrChip ${className}`}
+      title="Copy address"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(full);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1400);
+        } catch {}
+      }}
+    >
+      <span>{copied ? "Copied" : full.startsWith("0x") && full.length === 42 ? short(full) : account.address}</span>
+      {copied ? <Check size={15} /> : <Copy size={15} />}
+    </button>
+  );
+}
+
+/** Open positions in the native apps (perps, prediction markets). */
+function usePositions(refresh: number) {
+  const [positions, setPositions] = useState<Position[]>([]);
+  useEffect(() => {
+    let live = true;
+    void getSnap()
+      .then((s) => s.portfolio.positions())
+      .then((p) => live && setPositions(p), () => {});
+    return () => {
+      live = false;
+    };
+  }, [refresh]);
+  return positions;
+}
+
+function Home({
+  accounts,
+  account,
+  starred,
+  toggleStar,
+  open,
+  launch,
+  refresh,
+}: {
+  accounts: Account[];
+  account: Account;
+  starred: ReadonlySet<string>;
+  toggleStar: (symbol: string) => void;
+  open: (modal: string) => void;
+  launch: (appId: string) => void;
+  refresh: number;
+}) {
+  const { hidden, toggle } = useHideBalances();
+  const { balance, change, percent } = performance(holdings(...accounts));
+  const positions = usePositions(refresh);
+  const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
+  const assets = holdings(account);
+  return (
+    <div className="dkHome">
+      <section className="dkCard dkBalance">
+        <div className="dkCardTop">
+          <div>
+            <span className="dkLabel">Total balance</span>
+            <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd))}</strong>
+            <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
+              {hidden ? `${percent >= 0 ? "+" : ""}${percent.toFixed(2)}% today` : `${change >= 0 ? "+" : ""}${usd(change)} (${percent.toFixed(2)}%) today`}
+            </span>
+          </div>
+          <button className="dkRound" aria-label={hidden ? "Show balances" : "Hide balances"} aria-pressed={hidden} onClick={toggle}>
+            {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
+          </button>
+        </div>
+        <div className="dkActions">
+          <button onClick={() => launch("snap-swap")}>
+            <ArrowLeftRight size={20} />
+            Swap
+          </button>
+          <button onClick={() => open("Send")}>
+            <ArrowUpRight size={20} />
+            Send
+          </button>
+          <button onClick={() => open("Receive")}>
+            <ArrowDownLeft size={20} />
+            Receive
+          </button>
+          <button className="accent" onClick={() => open("Payment requests")}>
+            <FileText size={20} />
+            Request
+          </button>
+        </div>
+      </section>
+
+      <div className="dkColumns">
+        <section className="dkCard dkAssets">
+          <div className="dkCardHead">
+            <div>
+              <span className="dkLabel">Your assets · {account.name}</span>
+              <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+            </div>
+          </div>
+          <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />
+        </section>
+        <section className="dkCard dkAllocation">
+          <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
+            <Portfolio accounts={accounts} starred={starred} eye={false} />
+          </Suspense>
+        </section>
+      </div>
+
+      {positions.length > 0 && (
+        <section className="dkCard">
+          <div className="dkCardHead">
+            <div>
+              <span className="dkLabel">Your positions</span>
+              <strong>{mask(hidden, usd(positionsUsd))}</strong>
+            </div>
+            <button className="dkLink" onClick={() => launch("snap-perps")}>
+              Open perps
+            </button>
+          </div>
+          <div className="dkPositions">
+            {positions.map((p) => (
+              <div key={p.id} className="dkPosition">
+                <span className="dkPosMain">
+                  <strong>
+                    {p.market}
+                    {p.side && <em className={p.side}>{p.side}</em>}
+                  </strong>
+                  <small>
+                    {p.venue === "snap-perps" ? "SNAP! perps" : p.venue === "snap-markets" ? "SNAP! markets" : p.venue}
+                    {typeof p.holder === "object" ? " · sub-wallet" : " · encrypted"}
+                  </small>
+                </span>
+                <span className="dkPosRisk" title="How close to liquidation">
+                  <i style={{ width: `${Math.round(p.risk * 100)}%` }} className={p.risk > 0.6 ? "high" : ""} />
+                </span>
+                <span className="dkPosValue">
+                  <strong>{mask(hidden, usd(p.sizeUsd))}</strong>
+                  <small className={p.pnlUsd < 0 ? "loss" : p.pnlUsd > 0 ? "gain" : ""}>
+                    {hidden ? MASK : `${p.pnlUsd >= 0 ? "+" : ""}${usd(p.pnlUsd)}`}
+                  </small>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Profile({
+  accounts,
+  active,
+  select,
+}: {
+  accounts: Account[];
+  active: number;
+  select: (i: number) => void;
+}) {
+  const { hidden, toggle } = useHideBalances();
+  const account = accounts[active]!;
+  return (
+    <div className="dkPage">
+      <h1 className="dkTitle">Profile</h1>
+      <section className="dkCard">
+        <span className="dkLabel">Active account</span>
+        <div className="dkActive">
+          <strong>{account.name}</strong>
+          <CopyAddress account={account} />
+        </div>
+      </section>
+      <section className="dkCard">
+        <span className="dkLabel">Accounts</span>
+        <ul className="dkAccounts">
+          {accounts.map((a, i) => {
+            const kind = sourceOf(a)?.kind;
+            return (
+              <li key={a.address}>
+                <button aria-current={i === active} onClick={() => select(i)}>
+                  <span className="dkAvatar">{a.name[0]}</span>
+                  <span className="dkAccText">
+                    <strong>{a.name}</strong>
+                    <small>{kind === "sub-wallet" ? "Sub-wallet · not linked to you on-chain" : kind === "main" ? "Main account · private balance" : "Demo account"}</small>
+                  </span>
+                  <span className="dkAccValue">{mask(hidden, usd(a.values.reduce((t, v) => t + v, 0)))}</span>
+                  {i === active && <Check size={18} className="dkCheck" />}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+      <section className="dkCard dkSettings">
+        <span className="dkLabel">Privacy</span>
+        <button onClick={toggle}>
+          Hide balances
+          <span className={`dkSwitch ${hidden ? "on" : ""}`} aria-hidden />
+        </button>
+        <div>
+          Network privacy
+          <span className="dkMuted">Nym mixnet</span>
+        </div>
+      </section>
+      <section className="dkCard dkSettings">
+        <span className="dkLabel">Security</span>
+        <div>
+          Passcode lock
+          <span className="dkMuted">On</span>
+        </div>
+        <div>
+          Recovery phrase
+          <span className="dkMuted">12 words · restores every sub-wallet</span>
+        </div>
+      </section>
+      <section className="dkCard dkSettings">
+        <span className="dkLabel">Advanced</span>
+        <div>
+          Network
+          <span className="dkMuted">BNB Smart Chain testnet</span>
+        </div>
+        <div>
+          Wallet core
+          <span className="dkMuted">Demo wallet (mock mode)</span>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export default function Desktop({
+  accounts,
+  active,
+  select,
+  starred,
+  toggleStar,
+  open,
+  changed,
+}: {
+  accounts: Account[];
+  active: number;
+  select: (i: number) => void;
+  starred: ReadonlySet<string>;
+  toggleStar: (symbol: string) => void;
+  open: (modal: string) => void;
+  changed: () => void;
+}) {
+  const [page, setPage] = useState<DesktopPage>("Home");
+  const [launchApp, setLaunchApp] = useState<string | undefined>();
+  const [refresh, setRefresh] = useState(0);
+  const account = accounts[active]!;
+  const reload = () => {
+    changed();
+    setRefresh((n) => n + 1);
+  };
+  return (
+    <div className="dk">
+      <aside className="dkSide">
+        <div className="dkBrand">
+          {/* The logo goes here. */}
+          <span className="brand">Snap!</span>
+          <span className="dkNet">Testnet</span>
+        </div>
+        <nav className="dkNav">
+          {pages.map(({ name, icon: Icon }) => (
+            <button
+              key={name}
+              aria-current={page === name ? "page" : undefined}
+              onClick={() => {
+                setPage(name);
+                setLaunchApp(undefined);
+              }}
+            >
+              <Icon size={21} />
+              {name}
+            </button>
+          ))}
+        </nav>
+        <CopyAddress account={account} className="dkSideAddr" />
+      </aside>
+      <main className="dkStage">
+        {page === "Home" && (
+          <Home
+            accounts={accounts}
+            account={account}
+            starred={starred}
+            toggleStar={toggleStar}
+            open={open}
+            refresh={refresh}
+            launch={(id) => {
+              setLaunchApp(id);
+              setPage("Apps");
+            }}
+          />
+        )}
+        {page === "Apps" && (
+          <section className="dkCard dkApps">
+            <Suspense fallback={null}>
+              <Workspace key={launchApp ?? "gallery"} launch={launchApp} changed={reload} />
+            </Suspense>
+          </section>
+        )}
+        {page === "Activity" && (
+          <div className="dkPage">
+            <h1 className="dkTitle">Activity</h1>
+            <section className="dkCard">
+              <ActivityList refresh={refresh} />
+            </section>
+          </div>
+        )}
+        {page === "Profile" && <Profile accounts={accounts} active={active} select={select} />}
+      </main>
+    </div>
+  );
+}

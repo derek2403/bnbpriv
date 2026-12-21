@@ -228,9 +228,12 @@ function QuotePanel({
 export default function Portfolio({
   accounts,
   starred,
+  eye = true,
 }: {
   accounts: Account[];
   starred: ReadonlySet<string>;
+  /** Show the hide-balances button here (off where another control has it, e.g. the desktop balance card). */
+  eye?: boolean;
 }) {
   const [scope, setScope] = useState("all");
   /** A category shown on its own ("" for every category). */
@@ -281,6 +284,7 @@ export default function Portfolio({
         <div className="allocationScope">
           <h2>
             Asset allocation
+            {eye && (
             <button
               className="eyeToggle"
               aria-label={hidden ? "Show balances" : "Hide balances"}
@@ -289,6 +293,7 @@ export default function Portfolio({
             >
               {hidden ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
+            )}
           </h2>
           <Dropdown
             className="scopeDropdown"
