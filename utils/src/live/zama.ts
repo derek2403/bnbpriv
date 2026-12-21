@@ -11,7 +11,8 @@ import type { Address, Hex } from '../api.ts';
  * The SDK calls the global `fetch`; the apps replace it with the Nym-routed fetch before creating the core.
  */
 export interface Zama {
-  encrypt(contract: Address, user: Address, values: bigint[]): Promise<{ handles: Hex[]; inputProof: Hex }>;
+  /** Encrypts values for (contract, user) in one input proof: bigints as euint64, booleans as ebool. */
+  encrypt(contract: Address, user: Address, values: (bigint | boolean)[]): Promise<{ handles: Hex[]; inputProof: Hex }>;
   /** Decrypts handles of `contract` that `account` may read. Signs one permit per session for `contracts`. */
   decrypt(account: HDAccount, contract: Address, handles: Hex[]): Promise<bigint[]>;
   decryptPublic(handle: Hex): Promise<{ value: bigint; proof: Hex }>;
@@ -68,7 +69,7 @@ export function createZama(publicClient: PublicClient, contracts: () => Address[
       const fhevm = getEncryptor();
       await fhevm.ready;
       const { encryptedValues, inputProof } = await fhevm.encryptValues({
-        values: values.map((value) => ({ type: 'euint64' as const, value })),
+        values: values.map((value) => (typeof value === 'boolean' ? { type: 'ebool' as const, value } : { type: 'euint64' as const, value })) as never,
         contractAddress: contract,
         userAddress: user,
       });
