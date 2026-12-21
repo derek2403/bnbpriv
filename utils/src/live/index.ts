@@ -64,8 +64,11 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     ...(config.fetch ? { fetchFn: config.fetch } : {}),
     timeout: config.fetch ? 90_000 : 20_000,
     retryCount: 1,
+    // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
+    batch: { batchSize: 40, wait: 25 },
   });
-  const publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
+  // Plain contract reads (no sender, no gas) made together are folded into one Multicall3 call as well.
+  const publicClient = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { wait: 25 } } }) as PublicClient;
   // Contracts the session's decryption permit covers: the tokens and payment requests.
   const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS, PERPS, MARKETS];
   const zama: Zama = createZama(publicClient, permitContracts);
