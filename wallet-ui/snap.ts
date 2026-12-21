@@ -43,10 +43,12 @@ export function setCoreMode(mode: CoreMode) {
 }
 
 // Network privacy: in live mode every request to another host goes through the Nym mixnet (wallet-ui/nym), and a
-// Content-Security-Policy forbids the page any direct connection, so nothing can fall back to the clearnet. The
-// extension can't run the mixnet client's worker yet (MV3 forbids blob: workers), so it connects directly.
+// Content-Security-Policy forbids the page any direct connection, so nothing can fall back to the clearnet. This
+// works the same in the extension's side panel: Chrome lets an extension page start blob: workers (mix-fetch's
+// included) under its MV3 policy, and enforces the meta policy below on the page and on those workers (apps/ext).
 const NYM_KEY = "snap-nym";
-export const nymAvailable = () => typeof document !== "undefined" && document.documentElement.dataset.surface !== "extension";
+/** In any browser page, the extension included; never on the server. */
+export const nymAvailable = () => typeof document !== "undefined";
 export function nymEnabled(): boolean {
   if (coreMode() !== "live" || !nymAvailable()) return false;
   try {
