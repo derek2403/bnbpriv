@@ -2,11 +2,19 @@
 // moves. The swap batchers' minimum output (and later perps and rules) depend on these prices being fresh.
 import { priceFeedAbi } from '@snap/utils/generated/abis';
 
-import { contracts, markets, settings } from '../config.ts';
+import { contracts, markets, publicClient, settings } from '../config.ts';
 import { log, send } from '../tx.ts';
 
 const API = 'https://api.hyperliquid.xyz/info';
 const posted = new Map<number, { price: bigint; at: number }>();
+/**
+ * A move larger than this from the last posted price is posted only once two fetches in a row show it, so one
+ * bad answer from the source can't push a wild price on-chain (and fire every check and rule at it).
+ */
+const MAX_JUMP = Number(process.env.PRICE_MAX_JUMP || 0.2);
+/** The latest fetched price of a market whose jump from the last post is waiting to be confirmed. */
+const unconfirmed = new Map<number, bigint>();
+let seeded = false;
 
 async function allMids(dex?: string): Promise<Record<string, string>> {
   const response = await fetch(API, {
@@ -34,15 +42,49 @@ export async function fetchPrices(): Promise<Map<number, bigint>> {
   return prices;
 }
 
+/** Starts from the prices already on-chain, so the jump check also holds for the first post after a restart. */
+async function seed() {
+  await Promise.all(
+    markets.map(async (m) => {
+      // `latest` reverts for a market never posted (a fresh feed, a new market): ask for its round number first,
+      // so one such market can't stop every price from being posted.
+      const round = await publicClient.readContract({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'latestRound', args: [BigInt(m.id)] });
+      if (round === 0n) return;
+      const r = await publicClient.readContract({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'getRound', args: [BigInt(m.id), round] });
+      if (r.price > 0n) posted.set(m.id, { price: BigInt(r.price), at: 0 });
+    }),
+  );
+  seeded = true;
+}
+
+/** Whether a price may be posted: small moves always, a large jump only when the previous fetch showed it too. */
+function confirmed(id: number, price: bigint) {
+  const last = posted.get(id);
+  if (!last) return true;
+  const move = Number(price - last.price) / Number(last.price);
+  if (Math.abs(move) <= MAX_JUMP) {
+    unconfirmed.delete(id);
+    return true;
+  }
+  const before = unconfirmed.get(id);
+  unconfirmed.set(id, price);
+  const seenBefore = before !== undefined && Math.sign(Number(before - last.price)) === Math.sign(move) && Math.abs(Number(before - last.price)) / Number(last.price) > MAX_JUMP;
+  if (!seenBefore) log(`prices: ${markets[id]!.symbol} jumped ${(move * 100).toFixed(1)}% to ${Number(price) / 1e8}; waiting for the next fetch to confirm`);
+  return seenBefore;
+}
+
 export async function postPrices() {
+  if (!seeded) await seed();
   const prices = await fetchPrices();
   const due = [...prices].filter(([id, price]) => {
     const last = posted.get(id);
-    if (!last || Date.now() - last.at > settings.heartbeatMs) return true;
-    return Math.abs(Number(price - last.price)) / Number(last.price) >= settings.moveThreshold;
+    if (last && Date.now() - last.at <= settings.heartbeatMs && Math.abs(Number(price - last.price)) / Number(last.price) < settings.moveThreshold) return false;
+    return confirmed(id, price);
   });
   if (due.length === 0) return;
-  await send({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'post', args: [due.map(([id]) => BigInt(id)), due.map(([, p]) => p)] });
+  // Its own lane, drained before everything else: no backlog of user or keeper work can let a price go stale.
+  await send({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'post', args: [due.map(([id]) => BigInt(id)), due.map(([, p]) => p)] }, 'prices');
+  for (const id of due.map(([id]) => id)) unconfirmed.delete(id);
   for (const [id, price] of due) posted.set(id, { price, at: Date.now() });
   log(`prices ${due.map(([id, p]) => `${markets[id]!.symbol} ${Number(p) / 1e8}`).join(', ')}`);
 }
