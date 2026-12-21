@@ -1,0 +1,23 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.tsbuildinfo
+coverage/
+dist/
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Browser extension (WXT)
+.output/
+.wxt/
+stats.html
+
+# Hardhat
+contracts/artifacts/
+contracts/cache/
+contracts/types/
