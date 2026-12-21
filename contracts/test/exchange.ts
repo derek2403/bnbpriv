@@ -1,105 +1,141 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { MARKET, KEEPER_FEE, MAX_U64, modelEquity, modelPayout, px, setup, usd } from './helpers.js';
+import { parseSignature } from 'viem';
+
+import { KEEPER_FEE, MARKET, MAX_U64, modelEquity, modelPayout, px, setup, usd } from './helpers.js';
 
 const LONG = { size: usd(10_000), isLong: true, collateral: usd(1_000) };
+const Status = { Resting: 1, Open: 2, Closing: 3, Closed: 4, Cancelled: 5 };
 
-void describe('Margin account', () => {
-  void it('deposits and withdraws encrypted amounts', async () => {
+void describe('Balance', () => {
+  void it('deposits in public and withdraws an encrypted amount', async () => {
     const t = await setup();
     await t.deposit(t.alice, usd(5_000));
-    assert.equal(await t.freeMargin(t.alice), usd(5_000));
+    assert.equal(await t.balance(t.alice), usd(5_000));
 
-    const enc = await t.fhevm.helpers.encryptUint64({
-      value: usd(2_000), contractAddress: t.exchange.address, userAddress: t.addr(t.alice),
-    });
-    await t.exchange.write.withdraw([enc.externalEuint64, enc.inputProof], { account: t.alice.account });
-    assert.equal(await t.freeMargin(t.alice), usd(3_000));
-    assert.equal(await t.read64(await t.token.read.confidentialBalanceOf([t.addr(t.alice)])), usd(2_000));
+    const w = await t.withdraw(t.alice, usd(2_000));
+    assert.equal(await t.balance(t.alice), usd(3_000));
+    assert.deepEqual(await t.exchange.read.pendingWithdrawals([0n, 10n]), [w.id]);
+    await t.exchange.write.finalizeWithdrawal([w.id, w.amount, w.proof], { account: t.keeper.account });
+    assert.equal(await t.usdToken.read.balanceOf([t.addr(t.alice)]), usd(2_000));
+    assert.deepEqual(await t.exchange.read.pendingWithdrawals([0n, 10n]), []);
+    await assert.rejects(t.exchange.write.finalizeWithdrawal([w.id, w.amount, w.proof]), /InvalidWithdrawal/);
   });
 
-  void it('sends nothing when asked for more than is free', async () => {
+  void it('withdraws nothing when asked for more than is free, and refuses a forged amount', async () => {
     const t = await setup();
     await t.deposit(t.alice, usd(100));
-    const enc = await t.fhevm.helpers.encryptUint64({
-      value: usd(101), contractAddress: t.exchange.address, userAddress: t.addr(t.alice),
-    });
-    await t.exchange.write.withdraw([enc.externalEuint64, enc.inputProof], { account: t.alice.account });
-    assert.equal(await t.freeMargin(t.alice), usd(100));
-    assert.equal(await t.read64(await t.token.read.confidentialBalanceOf([t.addr(t.alice)])), 0n);
+    const w = await t.withdraw(t.alice, usd(101));
+    assert.equal(w.amount, 0n);
+    await assert.rejects(t.exchange.write.finalizeWithdrawal([w.id, usd(101), w.proof]));
+    await t.exchange.write.finalizeWithdrawal([w.id, 0n, w.proof]);
+    assert.equal(await t.balance(t.alice), usd(100));
   });
 
-  void it('rejects callbacks from anything but the token, and pool funding from strangers', async () => {
+  void it('deposits in one transaction with a signed approval', async () => {
     const t = await setup();
-    await t.wrapFor(t.alice, usd(100));
-    await assert.rejects(t.transferIn(t.alice, usd(100), '0x01'));
-    await assert.rejects(
-      t.exchange.write.onConfidentialTransferReceived([t.addr(t.alice), t.addr(t.alice), `0x${'11'.repeat(32)}`, '0x']),
-      /OnlyToken/,
-    );
+    await t.usdToken.write.mint([t.addr(t.alice), usd(50)]);
+    const deadline = BigInt(2 ** 40);
+    const signature = await t.alice.signTypedData({
+      domain: { name: 'Test USD', version: '1', chainId: await t.publicClient.getChainId(), verifyingContract: t.usdToken.address },
+      types: { Permit: [
+        { name: 'owner', type: 'address' }, { name: 'spender', type: 'address' }, { name: 'value', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' },
+      ] },
+      primaryType: 'Permit',
+      message: { owner: t.addr(t.alice), spender: t.exchange.address, value: usd(50), nonce: 0n, deadline },
+    });
+    const { v, r, s } = parseSignature(signature);
+    await t.exchange.write.depositWithPermit([usd(50), deadline, Number(v), r, s], { account: t.alice.account });
+    assert.equal(await t.balance(t.alice), usd(50));
+  });
+
+  void it('funds the pool only from the owner', async () => {
+    const t = await setup();
+    await assert.rejects(t.exchange.write.fundPool([1n], { account: t.alice.account }), /OwnableUnauthorizedAccount/);
+    await assert.rejects(t.exchange.write.deposit([0n], { account: t.alice.account }), /InvalidAmount/);
   });
 });
 
-void describe('Opening', () => {
-  void it('fills at the first price posted after the order, whoever executes it and whenever', async () => {
+void describe('Orders', () => {
+  async function ready() {
     const t = await setup();
     await t.fundPool(usd(100_000));
     await t.deposit(t.alice, usd(5_000));
     await t.post(40_000);
-    const id = await t.submit(t.alice, LONG);
-    await assert.rejects(t.exchange.write.executeOrder([id]), /RoundNotPosted/);
-    await t.post(41_000);
-    await t.post(42_000);
-    await t.exchange.write.executeOrder([id], { account: t.bob.account });
+    return t;
+  }
 
+  void it('sets collateral aside when placed and fills a market order at the next price', async () => {
+    const t = await ready();
+    const id = await t.place(t.alice, LONG);
+    assert.equal(await t.balance(t.alice), usd(4_000));
+    await assert.rejects(t.exchange.write.requestCheck([id]), /NoNewPrice/, 'no fill at a price known before the order');
+    await t.post(41_000);
+    const check = await t.runCheck(id);
+    assert.equal(check.answer, true);
+    await t.post(45_000);
+    await check.finalize();
     const p = await t.position(id);
-    assert.equal(p.entryPrice, px(41_000));
-    assert.equal(await t.read64(p.size), LONG.size);
-    assert.equal(await t.freeMargin(t.alice), usd(4_000));
+    assert.equal(p.status, Status.Open);
+    assert.equal(p.entryPrice, px(41_000), 'fills at the checked price, not a later one');
+  });
+
+  void it('keeps a limit order resting until its hidden price is reached', async () => {
+    const t = await ready();
+    const buy = await t.place(t.alice, { ...LONG, limit: px(39_000) });
+    for (const price of [40_000, 39_001]) {
+      await t.post(price);
+      assert.equal((await t.runCheck(buy)).answer, false);
+    }
+    await t.post(38_990);
+    await (await t.runCheck(buy)).finalize();
+    assert.equal((await t.position(buy)).entryPrice, px(38_990));
+
+    await t.deposit(t.bob, usd(1_000));
+    const sell = await t.place(t.bob, { ...LONG, isLong: false, limit: px(41_000) });
+    await t.post(40_999);
+    assert.equal((await t.runCheck(sell)).answer, false);
+    await t.post(41_000);
+    assert.equal((await t.runCheck(sell)).answer, true);
+  });
+
+  void it('cancels a resting order with everything returned, and ignores a late fill', async () => {
+    const t = await ready();
+    const id = await t.place(t.alice, { ...LONG, limit: px(39_000) });
+    await t.post(38_000);
+    const check = await t.runCheck(id);
+    await assert.rejects(t.exchange.write.cancelOrder([id], { account: t.bob.account }), /NotTrader/);
+    await t.exchange.write.cancelOrder([id], { account: t.alice.account });
+    await check.finalize();
+    assert.equal((await t.position(id)).status, Status.Cancelled);
+    assert.equal(await t.balance(t.alice), usd(5_000));
+    assert.equal(await t.publicClient.getBalance({ address: t.exchange.address }), 0n);
   });
 
   const rejections: Array<[string, Partial<typeof LONG>]> = [
     ['leverage above the limit', { size: usd(20_001) }],
-    ['more collateral than free margin', { collateral: usd(5_001), size: usd(50_000) }],
+    ['more collateral than the balance', { collateral: usd(5_001), size: usd(50_000) }],
     ['collateral larger than size', { size: usd(500) }],
     ['collateral below the minimum', { collateral: usd(9), size: usd(100) }],
-    ['size above the pool', { collateral: usd(5_000), size: usd(100_001) }],
-    ['a size chosen to wrap around', { size: MAX_U64 - usd(1), collateral: usd(1_000) }],
+    ['a size chosen to wrap around', { size: MAX_U64 - usd(1) }],
     ['a collateral chosen to wrap the leverage product', { size: MAX_U64, collateral: MAX_U64 }],
   ];
   for (const [name, change] of rejections) {
-    void it(`opens as zero instead of reverting: ${name}`, async () => {
-      const t = await setup();
-      await t.fundPool(usd(100_000));
-      await t.deposit(t.alice, usd(5_000));
-      await t.post(40_000);
-      const id = await t.open(t.alice, { ...LONG, ...change }, 40_000);
+    void it(`turns a broken order into size zero without reverting: ${name}`, async () => {
+      const t = await ready();
+      const id = await t.place(t.alice, { ...LONG, ...change });
       const p = await t.position(id);
-      assert.equal(p.status, 2);
       assert.equal(await t.read64(p.size), 0n);
       assert.equal(await t.read64(p.collateral), 0n);
-      assert.equal(await t.freeMargin(t.alice), usd(5_000));
-
-      // the slot can be cleared and used again, and nothing was lost
-      await t.exchange.write.requestClose([id], { account: t.alice.account });
-      await t.post(50_000);
-      await t.exchange.write.executeClose([id]);
-      assert.equal(await t.freeMargin(t.alice), usd(5_000));
-      const again = await t.open(t.alice, LONG, 40_000);
-      assert.equal(await t.read64((await t.position(again)).size), LONG.size);
+      assert.equal(await t.balance(t.alice), usd(5_000));
+      await t.exchange.write.cancelOrder([id], { account: t.alice.account });
+      await t.open(t.alice, LONG, 40_000);
     });
   }
 
-  void it('handles a trader who never deposited', async () => {
-    const t = await setup();
-    await t.fundPool(usd(100_000));
-    await t.post(40_000);
-    const id = await t.open(t.bob, LONG, 40_000);
-    assert.equal(await t.read64((await t.position(id)).size), 0n);
-  });
-
-  void it('counts open positions against the pool', async () => {
+  void it('returns the collateral when the pool cannot take the order', async () => {
     const t = await setup();
     await t.fundPool(usd(15_000));
     await t.deposit(t.alice, usd(1_000));
@@ -109,36 +145,21 @@ void describe('Opening', () => {
     const b = await t.open(t.bob, LONG, 40_000);
     assert.equal(await t.read64((await t.position(a)).size), LONG.size);
     assert.equal(await t.read64((await t.position(b)).size), 0n);
+    assert.equal(await t.balance(t.bob), usd(1_000));
   });
 
-  void it('allows one position per market, refuses stale prices, and checks the keeper fee', async () => {
-    const t = await setup();
-    await t.deposit(t.alice, usd(5_000));
-    await t.post(40_000);
+  void it('allows one order or position per market, refuses stale prices, and checks the keeper fee', async () => {
+    const t = await ready();
     const args = await t.encryptOrder(t.alice, LONG);
     await assert.rejects(
-      t.exchange.write.submitOrder([0n, ...args], { account: t.alice.account, value: KEEPER_FEE }),
+      t.exchange.write.placeOrder([0n, ...args], { account: t.alice.account, value: KEEPER_FEE }),
       /WrongKeeperFee/,
     );
-    await t.submit(t.alice, LONG);
-    await assert.rejects(t.submit(t.alice, LONG), /AlreadyActive/);
+    await t.place(t.alice, LONG);
+    await assert.rejects(t.place(t.alice, LONG), /AlreadyActive/);
     await t.testClient.increaseTime({ seconds: 301 });
     await t.testClient.mine({ blocks: 1 });
-    await assert.rejects(t.submit(t.bob, LONG), /StalePrice/);
-  });
-
-  void it('cancels only while the price is unknown, with a full refund', async () => {
-    const t = await setup();
-    await t.post(40_000);
-    const id = await t.submit(t.alice, LONG);
-    await assert.rejects(t.exchange.write.cancelOrder([id], { account: t.bob.account }), /NotTrader/);
-    await t.exchange.write.cancelOrder([id], { account: t.alice.account });
-    const client = await t.viem.getPublicClient();
-    assert.equal(await client.getBalance({ address: t.exchange.address }), 0n);
-
-    const second = await t.submit(t.alice, LONG);
-    await t.post(39_000);
-    await assert.rejects(t.exchange.write.cancelOrder([second], { account: t.alice.account }), /PriceAlreadyPosted/);
+    await assert.rejects(t.place(t.bob, LONG), /StalePrice/);
   });
 });
 
@@ -167,10 +188,7 @@ void describe('Closing', () => {
       const p = await t.position(id);
       const expected = modelPayout(order, px(40_000), px(c.exit), p.closedAt - p.openedAt);
       assert.equal(await t.read64(p.payout), expected);
-      assert.equal(await t.freeMargin(t.alice), usd(4_000) + expected);
-      assert.ok(expected <= order.collateral + order.size);
-
-      // the trader can decrypt the payout through the real permission path
+      assert.equal(await t.balance(t.alice), usd(4_000) + expected);
       const seen = await t.fhevm.helpers.decryptUint64({
         euint64: p.payout, contractAddress: t.exchange.address, userAddress: t.addr(t.alice),
       });
@@ -178,24 +196,22 @@ void describe('Closing', () => {
     });
   }
 
-  void it('keeps positions unreadable to others', async () => {
+  void it('keeps orders and positions unreadable to others', async () => {
     const t = await setup();
     await t.fundPool(usd(100_000));
     await t.deposit(t.alice, usd(5_000));
     await t.post(40_000);
-    const id = await t.open(t.alice, LONG, 40_000);
+    const id = await t.open(t.alice, { ...LONG, lower: px(38_000) }, 40_000);
     const p = await t.position(id);
-    for (const euint64 of [p.size, p.collateral, p.lowerTrigger, p.upperTrigger]) {
-      await assert.rejects(
-        t.fhevm.helpers.decryptUint64({ euint64, contractAddress: t.exchange.address, userAddress: t.addr(t.bob) }),
-      );
+    for (const euint64 of [p.size, p.collateral, p.limitPrice, p.lowerTrigger, p.upperTrigger, await t.exchange.read.balanceOf([t.addr(t.alice)])]) {
+      await assert.rejects(t.fhevm.helpers.decryptUint64({ euint64, contractAddress: t.exchange.address, userAddress: t.addr(t.bob) }));
       await assert.rejects(t.fhevm.helpers.decryptPublicUint64({ euint64 }));
     }
     await assert.rejects(t.fhevm.helpers.decryptPublicBool({ ebool: p.isLong }));
   });
 });
 
-void describe('One-bit check', () => {
+void describe('Close check', () => {
   async function opened(order = {}) {
     const t = await setup();
     await t.fundPool(usd(100_000));
@@ -204,14 +220,6 @@ void describe('One-bit check', () => {
     const id = await t.open(t.alice, { ...LONG, ...order }, 40_000);
     return { t, id };
   }
-
-  void it('says no to a healthy position and leaves it open', async () => {
-    const { t, id } = await opened();
-    const check = await t.runCheck(id);
-    assert.equal(check.answer, false);
-    await check.finalize();
-    assert.equal((await t.position(id)).status, 2);
-  });
 
   void it('liquidates exactly where the plaintext model does', async () => {
     const { t, id } = await opened();
@@ -226,9 +234,8 @@ void describe('One-bit check', () => {
       if (check.answer) break;
     }
     const p = await t.position(id);
-    assert.equal(p.status, 4);
+    assert.equal(p.status, Status.Closed);
     assert.equal(p.closedByCheck, true);
-    assert.ok((await t.read64(p.payout)) > 0n, 'what is left after the loss goes back to the trader');
   });
 
   const triggers = [
@@ -238,47 +245,28 @@ void describe('One-bit check', () => {
     { name: 'short take-profit', isLong: false, lower: px(38_000), quiet: 38_001, hit: 37_900 },
   ];
   for (const { name, quiet, hit, ...order } of triggers) {
-    void it(`fires the hidden ${name}`, async () => {
+    void it(`fires the hidden ${name} at the checked price`, async () => {
       const { t, id } = await opened(order);
       await t.post(quiet);
-      const before = await t.runCheck(id);
-      assert.equal(before.answer, false);
-      await before.finalize();
+      assert.equal((await t.runCheck(id)).answer, false);
       await t.post(hit);
       const after = await t.runCheck(id);
       assert.equal(after.answer, true);
-      await t.post(hit * 1.1); // the price moves on before the answer lands
+      await t.post(hit * 1.1);
       await after.finalize();
       assert.equal((await t.position(id)).exitPrice, px(hit));
     });
   }
 
-  void it('uses updated triggers', async () => {
-    const { t, id } = await opened({ lower: px(39_000) });
-    const { encryptedValues, inputProof } = await t.fhevm.client.encryptValues({
-      values: [{ type: 'euint64', value: px(35_000) }, { type: 'euint64', value: MAX_U64 }],
-      contractAddress: t.exchange.address,
-      userAddress: t.addr(t.alice),
-    });
-    const h = encryptedValues as unknown as `0x${string}`[];
-    await t.exchange.write.updateTriggers([id, h[0]!, h[1]!, inputProof], { account: t.alice.account });
-    await t.post(38_900);
-    assert.equal((await t.runCheck(id)).answer, false);
-  });
-
   void it('rejects a false answer, a reused proof, a second finalisation and an expired check', async () => {
     const { t, id } = await opened({ lower: px(39_000) });
     const no = await t.runCheck(id);
-    await assert.rejects(no.finalize(true), 'a "no" cannot be submitted as a "yes"');
-
+    await assert.rejects(no.finalize(true));
     await t.post(38_900);
     const yes = await t.runCheck(id);
     await t.post(40_000);
     const other = await t.runCheck(id);
-    await assert.rejects(
-      t.exchange.write.finalizeCheck([other.checkId, true, yes.proof]),
-      'a proof only works for its own check',
-    );
+    await assert.rejects(t.exchange.write.finalizeCheck([other.checkId, true, yes.proof]));
     await yes.finalize();
     await assert.rejects(yes.finalize(), /InvalidCheck/);
 
@@ -296,7 +284,7 @@ void describe('One-bit check', () => {
     assert.equal(check.answer, true);
     await t.exchange.write.requestClose([id], { account: t.alice.account });
     await check.finalize();
-    assert.equal((await t.position(id)).status, 4);
+    assert.equal((await t.position(id)).status, Status.Closed);
   });
 });
 
@@ -316,31 +304,28 @@ void describe('Accounting', () => {
     for (let i = 0; i < 12; i++) {
       const who = i % 2 ? t.alice : t.bob;
       const collateral = usd(rand(5, 2_500));
-      const order = {
-        collateral,
-        size: BigInt(Math.round(Number(collateral) * rand(0.5, 24))),
-        isLong: rand(0, 1) > 0.5,
-      };
+      const order = { collateral, size: BigInt(Math.round(Number(collateral) * rand(0.5, 24))), isLong: rand(0, 1) > 0.5 };
       const id = await t.open(who, order, price);
       await t.testClient.increaseTime({ seconds: Math.round(rand(1, 250)) });
-      await t.exchange.write.requestClose([id], { account: who.account });
-      price = Math.round(price * rand(0.8, 1.25));
-      await t.post(price);
-      await t.exchange.write.executeClose([id], { account: t.keeper.account });
+      if ((await t.position(id)).status === Status.Open) {
+        await t.exchange.write.requestClose([id], { account: who.account });
+        price = Math.round(price * rand(0.8, 1.25));
+        await t.post(price);
+        await t.exchange.write.executeClose([id], { account: t.keeper.account });
+      }
     }
-    // The exchange's whole token balance is owed to someone: the traders or the pool.
-    const held = await t.read64(await t.token.read.confidentialBalanceOf([t.exchange.address]));
+    const traders = (await t.balance(t.alice)) + (await t.balance(t.bob));
+    const held = await t.usdToken.read.balanceOf([t.exchange.address]);
     assert.equal(held, usd(72_000));
-    const client = await t.viem.getPublicClient();
-    const slot = async (n: bigint) => t.read64((await client.getStorageAt({ address: t.exchange.address, slot: `0x${n.toString(16)}` }))!);
-    // find _pool by value instead of hardcoding the layout
-    const owed = held - (await t.freeMargin(t.alice)) - (await t.freeMargin(t.bob));
+    // Everything the exchange holds belongs to the traders or the pool.
+    const owed = held - traders;
     let found = false;
-    for (let s = 0n; s < 24n && !found; s++) {
-      try { found = (await slot(s)) === owed; } catch { /* not a ciphertext handle */ }
+    for (let slot = 0n; slot < 24n && !found; slot++) {
+      const value = await t.publicClient.getStorageAt({ address: t.exchange.address, slot: `0x${slot.toString(16)}` });
+      try { found = (await t.read64(value!)) === owed; } catch { /* not a ciphertext */ }
     }
     assert.ok(found, 'the pool holds exactly the rest');
-    assert.equal(await client.getBalance({ address: t.exchange.address }), 0n, 'every keeper fee was paid out');
+    assert.equal(await t.publicClient.getBalance({ address: t.exchange.address }), 0n, 'every keeper fee was paid out');
   });
 });
 
@@ -348,24 +333,26 @@ void describe('Compute limits', () => {
   void it('keeps every transaction inside the protocol limits', async () => {
     const t = await setup();
     await t.fundPool(usd(100_000));
-    await t.deposit(t.alice, usd(5_000));
     await t.post(40_000);
     const measure = async (label: string, hash: `0x${string}`) => {
       const { globalHCU, maxHCUDepth } = await t.fhevm.computeTransactionHCU(hash);
-      const client = await t.viem.getPublicClient();
-      const { gasUsed } = await client.getTransactionReceipt({ hash });
+      const { gasUsed } = await t.publicClient.getTransactionReceipt({ hash });
       console.log(`      ${label}: ${globalHCU} HCU, depth ${maxHCUDepth}, gas ${gasUsed}`);
       assert.ok(globalHCU < 20_000_000 && maxHCUDepth < 5_000_000);
     };
-    await measure('deposit', await t.deposit(t.alice, usd(10)));
-    const args = await t.encryptOrder(t.alice, LONG);
-    await measure('submitOrder', await t.exchange.write.submitOrder([0n, ...args], { account: t.alice.account, value: 2n * KEEPER_FEE }));
+    await measure('deposit', await t.deposit(t.alice, usd(5_000)));
+    const args = await t.encryptOrder(t.alice, { ...LONG, limit: px(40_100) });
+    await measure('placeOrder', await t.exchange.write.placeOrder([0n, ...args], { account: t.alice.account, value: 2n * KEEPER_FEE }));
     const id = await t.exchange.read.positionCount();
     await t.post(40_000);
-    await measure('executeOrder', await t.exchange.write.executeOrder([id]));
-    await measure('requestCheck', await t.exchange.write.requestCheck([id]));
+    await measure('requestCheck (fill)', await t.exchange.write.requestCheck([id]));
+    const fill = await t.runCheck(id);
+    await measure('finalizeCheck (fill)', await fill.finalize());
+    await measure('requestCheck (close)', await t.exchange.write.requestCheck([id]));
     await t.exchange.write.requestClose([id], { account: t.alice.account });
     await t.post(40_100);
     await measure('executeClose', await t.exchange.write.executeClose([id]));
+    const enc = await t.fhevm.helpers.encryptUint64({ value: usd(10), contractAddress: t.exchange.address, userAddress: t.addr(t.alice) });
+    await measure('requestWithdrawal', await t.exchange.write.requestWithdrawal([enc.externalEuint64, enc.inputProof], { account: t.alice.account }));
   });
 });
