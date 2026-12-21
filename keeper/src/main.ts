@@ -28,8 +28,8 @@ function send(...call: Parameters<typeof sendNow>) {
 }
 
 async function sendNow(contract: { address: Hex; abi: Abi }, functionName: string, args: unknown[]) {
-  // Pay at least the network's quoted price: BNB testnet nodes refuse tips below their floor.
-  const gasPrice = await publicClient.getGasPrice();
+  // Offer twice the quoted price: busy BNB testnet nodes refuse transactions priced at the floor.
+  const gasPrice = (await publicClient.getGasPrice()) * 2n;
   const { request } = await publicClient.simulateContract({ ...contract, functionName, args, account, gasPrice });
   const hash = await walletClient.writeContract(request);
   const receipt = await publicClient.waitForTransactionReceipt({ hash });

@@ -4,10 +4,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { BaseError, ContractFunctionRevertedError, type Abi, type Address, type TransactionReceipt } from "viem";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
-import { simulateContract, waitForTransactionReceipt, writeContract } from "wagmi/actions";
+import { getGasPrice, simulateContract, waitForTransactionReceipt, writeContract } from "wagmi/actions";
 
 import { blindspotExchangeAbi, priceFeedAbi, testUSDAbi } from "@/generated/abis";
-import { chainId, deployment, MARKETS, type Market } from "./deployment";
+import { chainId, deployment, isLocal, MARKETS, type Market } from "./deployment";
 import { config } from "./wagmi";
 
 export const exchange = { address: deployment.exchange, abi: blindspotExchangeAbi, chainId } as const;
@@ -119,7 +119,9 @@ export function useSend() {
   const { address } = useConnection();
   return useCallback(
     async (call: Call): Promise<TransactionReceipt> => {
-      const { request } = await simulateContract(config, { ...call, account: address, chainId });
+      // Busy BNB testnet nodes refuse transactions priced at the floor, so offer twice the quote.
+      const gasPrice = isLocal ? undefined : (await getGasPrice(config, { chainId })) * 2n;
+      const { request } = await simulateContract(config, { ...call, account: address, chainId, gasPrice });
       const hash = await writeContract(config, request);
       const receipt = await waitForTransactionReceipt(config, { hash, chainId });
       if (receipt.status !== "success") throw new Error("The transaction failed.");
