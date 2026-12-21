@@ -29,7 +29,7 @@ const ZERO_HANDLE = `0x${'0'.repeat(64)}`;
 /** The least fee the backend sweeps for, in the relay token's units (0.2 USDC): its gas, with some margin. */
 const MIN_FEE = BigInt(process.env.SWEEP_MIN_FEE || 200_000);
 /** Gas limit when the node can't estimate a sweep: only gas used is paid, so a generous limit costs nothing. */
-const FALLBACK_GAS = 3_000_000n;
+const FALLBACK_GAS = 5_000_000n;
 /** Intrinsic gas of one authorization (EIP-7702), which estimates under a state override don't include. */
 const AUTH_GAS = 25_000n;
 
@@ -211,15 +211,28 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
     const call = { address, abi: snapSubAccountAbi, functionName: 'sweepToRelay', args: [order, fee, b.inputProof!, b.signature!] } as const;
     delegateCode ??= await publicClient.getCode({ address: delegate });
     const stateOverride = delegated ? undefined : [{ address, code: delegateCode }];
-    try {
-      await publicClient.simulateContract({ ...call, account, stateOverride });
-    } catch (error) {
-      throw new RequestError(`The sweep would fail: ${(error as { shortMessage?: string }).shortMessage ?? String(error)}`);
+    // Some public nodes ignore state overrides: a call to a not-yet-delegated address then reaches an empty
+    // account and "succeeds" doing nothing, and its gas estimate is just the calldata. Check the override took
+    // effect (a view of the delegate code answers) before trusting the simulation.
+    const overrideWorks = delegated
+      ? true
+      : await publicClient
+          .readContract({ address, abi: snapSubAccountAbi, functionName: 'nonceUsed', args: [0n], stateOverride })
+          .then(() => true, () => false);
+    if (overrideWorks) {
+      try {
+        await publicClient.simulateContract({ ...call, account, stateOverride });
+      } catch (error) {
+        throw new RequestError(`The sweep would fail: ${(error as { shortMessage?: string }).shortMessage ?? String(error)}`);
+      }
+    } else {
+      log(`sweep for ${address.slice(0, 8)}…: this RPC ignores state overrides, sending without a simulation`);
     }
     let gas: bigint | undefined;
     if (authorization) {
-      const estimate = await publicClient.estimateContractGas({ ...call, account, stateOverride }).catch(() => undefined);
-      gas = estimate ? (estimate * 13n) / 10n + AUTH_GAS : FALLBACK_GAS;
+      // Estimates can't be trusted here (see above), and only gas used is paid: a generous limit costs nothing.
+      const estimate = overrideWorks ? await publicClient.estimateContractGas({ ...call, account, stateOverride }).catch(() => undefined) : undefined;
+      gas = estimate && estimate > 500_000n ? (estimate * 13n) / 10n + AUTH_GAS : FALLBACK_GAS;
     }
 
     recent.push(now);
