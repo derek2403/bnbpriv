@@ -53,7 +53,7 @@ export function classify(url: URL, local: boolean): RouteKind {
   if (host === new URL(SEPOLIA_RPC_URL).host || /sepolia/.test(host)) return "keycheck";
   if (host === new URL(RPC_URL).host || /(^|\.)bnbchain\.org(:\d+)?$/.test(host) || /bsc-testnet|prebsc/.test(host)) return "rpc";
   if (PRICE_HOSTS.test(url.hostname)) return "prices";
-  if (/(^|\.)snapwallet\.xyz$/.test(url.hostname)) return "backend";
+  if (/(^|\.)snapwallet\.xyz$/.test(url.hostname)) return url.pathname === "/api/quotes" ? "prices" : "backend";
   if (host === new URL(IP_ECHO_URL).host) return "ipecho";
   return "other";
 }
