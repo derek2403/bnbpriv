@@ -203,7 +203,12 @@ export async function emptyMainAccount(): Promise<Account[]> {
 
 export async function loadAccounts(): Promise<Account[]> {
   const snap = await getSnap();
-  const [balances, subWallets] = await Promise.all([snap.balances.private(), snap.subWallets.list()]);
+  const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), snap.subWallets.list(), snap.balances.prices()]);
+  // The UI turns dollar values back into amounts with each token's price: use the chain's prices, not the samples.
+  for (const t of tokens) {
+    const price = prices[t.symbol as AssetSymbol];
+    if (price) t.price = price;
+  }
   const main = snap.keys.address();
   const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(balances) }];
   sources.set(short(main), { kind: "main", address: main });

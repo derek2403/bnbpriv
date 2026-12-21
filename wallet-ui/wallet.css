@@ -4937,3 +4937,52 @@ button.nymAction:disabled {
 .dk.narrow .nymTable td:nth-child(5) {
   display: none;
 }
+/* Buy on testnet: the faucet's steps */
+.ttList {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.ttList li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+}
+.ttList i {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  color: var(--muted);
+}
+.ttList li[data-state="done"] i {
+  border-color: var(--up);
+  background: var(--up);
+  color: white;
+}
+.ttList li[data-state="failed"] i {
+  border-color: var(--down);
+  background: var(--down);
+  color: white;
+}
+.ttList i svg {
+  margin: 0;
+}
+.ttSpin {
+  animation: ttSpin 0.9s linear infinite;
+}
+@keyframes ttSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+dialog .ttDone {
+  margin-top: 16px;
+  color: var(--up);
+  font-weight: 600;
+}

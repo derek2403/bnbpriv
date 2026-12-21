@@ -7,6 +7,7 @@ import {
   LayoutGrid,
 } from "lucide-react";
 import { explanations } from "./FeatureBanner";
+import TestTokens from "./TestTokens";
 import Dialog from "./Dialog";
 
 import { Address } from "./Accounts";
@@ -96,6 +97,10 @@ function WalletApp() {
   useEffect(() => {
     if (coreMode() === "live") void emptyMainAccount().then(setAccounts, () => {});
     void reload();
+    if (coreMode() !== "live") return;
+    // Live balances change on their own (incoming payments, settled swaps): refresh while the wallet is in view.
+    const t = setInterval(() => document.visibilityState === "visible" && void reload(), 45_000);
+    return () => clearInterval(t);
   }, []);
   const [active, setActive] = useState(0);
   const [info] = useState(0);
@@ -197,7 +202,11 @@ function WalletApp() {
               </button>
             </>
           )}
-          {Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>}
+          {modal === "Buy" && coreMode() === "live" ? (
+            <TestTokens done={() => void reload()} />
+          ) : (
+            Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>
+          )}
           {category && (
             <>
               <p>{category.mode} &middot; Preview only</p>
