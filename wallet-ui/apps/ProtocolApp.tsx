@@ -31,6 +31,7 @@ import {
 import Dropdown from "../Dropdown";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
+import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
 import { getSnap } from "../snap";
 import type { AppViewProps } from "./catalog";
 
@@ -254,9 +255,16 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     setAction({ kind: "fund" });
     try {
       const snap = await getSnap();
+      // USDC, so dollars are the amount. Limits from Profile: the main account's, then the sub-wallet's.
+      const dollars = Number(value) / 1e6;
+      const held = current.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
+      checkOutgoing(snap.keys.address(), dollars);
+      checkIncoming(current.address, dollars, held);
       const ticket = await snap.subWallets.fund(current.index, ASSET, value, {
         onProgress: (progress) => setAction({ kind: "fund", progress }),
       });
+      recordSpend(snap.keys.address(), dollars);
+      recordSpend(current.address, dollars);
       setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
       setAmount("");
       setNotice(`Sent into the relay. ${current.label} receives it once the batch clears.`);
