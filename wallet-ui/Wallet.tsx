@@ -1,5 +1,5 @@
 "use client";
-import { lazy, Suspense, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -24,6 +24,7 @@ import {
   usd,
   type Account,
 } from "./data";
+import { loadAccounts, sendable, sendPrivately, sourceOf } from "./snap";
 
 const Portfolio = lazy(() => import("./Portfolio"));
 
@@ -32,19 +33,35 @@ const nav = [
   { name: "Apps", icon: LayoutGrid },
 ];
 
-function Send({ account }: { account: Account }) {
+function Send({ account, sent }: { account: Account; sent: () => void }) {
   const assets = holdings(account).filter((t) => t.group !== "Positions");
   const [index, setIndex] = useState(0);
   const [review, setReview] = useState(false);
+  const [status, setStatus] = useState("");
   const asset = assets[index];
   if (!asset) return <p>This account has no tokens to send.</p>;
+  // The main account sends through the wallet core (a demo wallet for now); other accounts stay a preview.
+  const live = sourceOf(account)?.kind === "main" && sendable(asset.symbol);
   return (
     <form
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        setReview(true);
+        if (!live) return setReview(true);
+        const form = new FormData(e.currentTarget);
+        try {
+          await sendPrivately(asset.symbol as "USDC", String(form.get("to")), String(form.get("amount")), (p) =>
+            setStatus(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
+          );
+          setStatus("Sent privately. The amount is encrypted on-chain (demo wallet).");
+          sent();
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error));
+        }
       }}
-      onChange={() => setReview(false)}
+      onChange={() => {
+        setReview(false);
+        setStatus("");
+      }}
     >
       <label>
         Token
@@ -61,11 +78,12 @@ function Send({ account }: { account: Account }) {
       </label>
       <label>
         Recipient
-        <input placeholder="Name or demo address" required />
+        <input name="to" placeholder={live ? "0x address" : "Name or demo address"} required />
       </label>
       <label>
         Amount in {asset.symbol}
         <input
+          name="amount"
           type="number"
           step="any"
           min="0.00000001"
@@ -74,8 +92,9 @@ function Send({ account }: { account: Account }) {
           placeholder="0.00"
         />
       </label>
-      <button className="primary">Preview transfer</button>
+      <button className="primary">{live ? "Send privately" : "Preview transfer"}</button>
       {review && <p>Preview only. No funds were sent.</p>}
+      {status && <p>{status}</p>}
     </form>
   );
 }
@@ -124,6 +143,11 @@ export default function Wallet() {
   const [page, setPage] = useState("Home");
   const [picker, setPicker] = useState(false);
   const [accounts, setAccounts] = useState(samples);
+  // Accounts from the wallet core: the main account and its sub-wallets. Samples show until it answers.
+  const reload = () => loadAccounts().then(setAccounts, () => {});
+  useEffect(() => {
+    void reload();
+  }, []);
   const [active, setActive] = useState(0);
   const [info, setInfo] = useState(0);
   const [modal, open] = useState("");
@@ -419,7 +443,7 @@ export default function Wallet() {
               <button className="primary">Create</button>
             </form>
           )}
-          {modal === "Send" && <Send account={account} />}
+          {modal === "Send" && <Send account={account} sent={reload} />}
           {modal === "Receive" && (
             <>
               <h3>{account.name}</h3>

@@ -182,6 +182,15 @@ export const tokens = [
     change: 2.1,
     color: "#754188",
   },
+  {
+    name: "Tesla",
+    symbol: "TSLA",
+    group: "RWA",
+    price: 250,
+    network: "BNB Chain",
+    change: 0,
+    color: "#cc2936",
+  },
 ];
 
 // These deliberately incomplete identifiers cannot receive real transfers.

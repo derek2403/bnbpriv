@@ -11,6 +11,7 @@ import {
   Copy,
 } from "lucide-react";
 import { total, usd, type Account } from "./data";
+import { sourceOf } from "./snap";
 
 export function Address({
   account,
@@ -159,7 +160,7 @@ export default function Accounts({
             </div>
             {expanded === a.id && (
               <div className="sub">
-                Demo account · {a.values.filter(Boolean).length} tokens
+                {sourceOf(a)?.kind === "sub-wallet" ? "Sub-wallet" : sourceOf(a) ? "Main account" : "Demo account"} · {a.values.filter(Boolean).length} tokens
               </div>
             )}
           </section>
