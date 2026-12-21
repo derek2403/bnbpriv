@@ -13,7 +13,7 @@ import { priceFeedAbi, snapPerpsAbi } from '@snap/utils/generated/abis';
 import { getAddress, type Address, type Hex } from 'viem';
 
 import { contracts, fhevm, publicClient, snapDeployment } from '../config.ts';
-import { log, queued, reason, send } from '../tx.ts';
+import { log, queuedTagged, reason, send } from '../tx.ts';
 
 const Status = { None: 0, Resting: 1, Open: 2, Closing: 3, Closed: 4, Cancelled: 5 } as const;
 
@@ -24,8 +24,10 @@ const MAX_PRICE_AGE = 280n;
 const env = (name: string, fallback: number) => Number(process.env[name] || fallback);
 /** Least time between two checks of one position, even when prices move faster (one check per round anyway). */
 const CHECK_SPACING = BigInt(Math.round(env('PERPS_CHECK_SPACING_MS', 20_000) / 1000));
-/** Routine transactions allowed in the queue before new checks wait for the next tick. */
+/** Check requests of ours allowed in the queue before new checks wait for the next tick. */
 const MAX_QUEUED = env('PERPS_MAX_QUEUED', 6);
+/** Tag of our check requests in the transaction queue: the budget counts only these, not others' routine work. */
+const CHECK_TAG = 'perps-check';
 const PAGE = 200n;
 
 const perps = snapDeployment?.perps ? ({ address: getAddress(snapDeployment.perps), abi: snapPerpsAbi } as const) : null;
@@ -117,7 +119,7 @@ export async function runPerps() {
   });
 
   // Fill the free room, oldest-checked first, so a long list of positions takes turns.
-  let room = MAX_QUEUED - queued('routine');
+  let room = MAX_QUEUED - queuedTagged(CHECK_TAG);
   candidates.sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
   for (const { id } of candidates) {
     if (room-- <= 0) break;
@@ -134,7 +136,7 @@ function launch(id: bigint, step: () => Promise<void>) {
 
 async function requestCheck(id: bigint) {
   // The answer is decrypted on a later tick, once the coprocessor has computed it.
-  await send({ ...perps!, functionName: 'requestCheck', args: [id] }, 'routine');
+  await send({ ...perps!, functionName: 'requestCheck', args: [id] }, 'routine', CHECK_TAG);
   hold(id);
 }
 
