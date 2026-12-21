@@ -21,6 +21,7 @@ import {
 import { loadAccounts } from "./snap";
 
 import Desktop from "./Desktop";
+import WalletGate from "./Onboarding";
 
 /** Wide screens get the split layout: the wallet on the left, the apps workspace on the right. */
 const wideQuery = "(min-width: 1100px)";
@@ -80,7 +81,7 @@ function useTokenStars() {
   return { starred, toggleStar };
 }
 
-export default function Wallet() {
+function WalletApp() {
   const { starred, toggleStar } = useTokenStars();
   const [, setPage] = useState("Home");
   const wide = useWide();
@@ -286,5 +287,14 @@ export default function Wallet() {
       />
       {dialogs}
     </>
+  );
+}
+
+/** The wallet, behind the way in: create, restore or unlock first. */
+export default function Wallet() {
+  return (
+    <WalletGate>
+      <WalletApp />
+    </WalletGate>
   );
 }

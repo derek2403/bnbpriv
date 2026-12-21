@@ -3977,3 +3977,321 @@ dialog .asPair select {
     display: none;
   }
 }
+
+/* ---- Getting in: welcome, create (passcode, phrase, check), restore and unlock (Onboarding.tsx) ---- */
+.ob {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 24px 16px;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--wallet-font);
+}
+.obCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(420px, 100%);
+  box-sizing: border-box;
+  padding: 32px 24px 28px;
+  border-radius: 28px;
+  background: var(--card);
+  box-shadow: 0 10px 40px rgb(40 10 40 / 8%);
+}
+@media (max-width: 520px) {
+  .ob {
+    place-items: stretch;
+    padding: 0;
+  }
+  .obCard {
+    min-height: 100dvh;
+    padding: calc(28px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+.obBrand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 6px;
+}
+.obBrand img {
+  display: block;
+}
+.obBrand .brand {
+  padding: 0;
+  font-size: 34px;
+}
+.obCard h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.obBrand ~ h1,
+.obBrand ~ .obLead {
+  text-align: center;
+}
+.obLead {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.obPrimary,
+.obSecondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 52px;
+  border: 0;
+  border-radius: 16px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obPrimary {
+  background: var(--primary);
+  color: white;
+}
+.obPrimary:hover {
+  background: var(--primary-hover);
+}
+.obSecondary {
+  background: var(--soft);
+  color: var(--ink);
+}
+.obSecondary:hover {
+  background: var(--soft-hover);
+}
+.obPrimary:disabled,
+.obSecondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.obPrimary svg,
+.obSecondary svg {
+  margin: 0;
+}
+.obBack {
+  position: absolute;
+  top: 18px;
+  left: 16px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+.obBack svg {
+  margin: 0;
+}
+.obBack + h1 {
+  margin-top: 44px;
+}
+@media (max-width: 520px) {
+  .obBack {
+    top: calc(14px + env(safe-area-inset-top));
+  }
+}
+.obForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.obForm label,
+.obPhrase {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+.ob input:not([type="checkbox"]),
+.ob textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.ob textarea {
+  resize: none;
+  line-height: 1.5;
+}
+.ob input.bad {
+  border-color: var(--down);
+}
+.ob input.good {
+  border-color: var(--up);
+}
+.obPhrase small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.obHint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.obHint.bad {
+  color: var(--down);
+}
+.obWords {
+  position: relative;
+}
+.obWords ol,
+.secWords {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--soft);
+  list-style: none;
+}
+.obWords li,
+.secWords li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 15px;
+  font-weight: 600;
+}
+.obWords li span,
+.secWords li span {
+  min-width: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.obWords.hidden ol {
+  filter: blur(7px);
+  user-select: none;
+}
+.obReveal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 35%, transparent);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.obReveal svg {
+  margin: 0;
+}
+.obCheck,
+.secCheck {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.obCheck input,
+.secCheck input {
+  flex-shrink: 0;
+  margin: 0;
+}
+.obFoot {
+  margin: 4px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+  text-align: center;
+}
+.obLink {
+  align-self: center;
+  padding: 8px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obWarn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: 14px;
+  background: var(--warn-soft);
+}
+.obWarn p {
+  margin: 0;
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.obError {
+  margin: 0;
+  color: var(--down);
+  font-size: 14px;
+}
+/* Profile > Security */
+dialog .secWords {
+  margin-top: 12px;
+}
+dialog .secCheck {
+  margin-top: 14px;
+}
+.secDanger {
+  background: var(--down);
+  color: white;
+}
+.dkSettings > .secDangerRow {
+  color: var(--down);
+}
+.obCard .obLead,
+.obCard .obHint,
+.obCard .obError,
+.obWarn p {
+  text-align: left;
+}
+.obCard .obBrand ~ .obLead,
+.obCard .obBrand ~ .obError {
+  text-align: center;
+}
+@media (max-width: 520px) {
+  .obCard:has(.obBrand) {
+    justify-content: center;
+  }
+}

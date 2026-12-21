@@ -1,24 +1,49 @@
-// The wallet UI's link to the SNAP! wallet core (@snap/utils). For now the preview runs the core in mock mode:
-// a demo wallet with real keys, sample balances and sub-wallets, and a private send that walks through every
-// step. Live mode on BNB testnet needs onboarding (create or restore, passcode) and the Nym-routed fetch with the
-// cross-origin headers Zama needs; those come with the apps' next step. Until the core answers, the UI shows its
-// built-in samples.
-import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type Progress, type Snap } from "@snap/utils/mock";
+// The wallet UI's link to the SNAP! wallet core (@snap/utils). The preview runs the core in mock mode: real keys
+// (a recovery phrase, encrypted with the passcode and kept in this browser), with sample balances, sub-wallets and
+// a private send that walks through every step. Live mode on BNB testnet also needs the Nym-routed fetch and the
+// cross-origin headers Zama needs.
+import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type Snap } from "@snap/utils/mock";
 
 import { tokens, type Account } from "./data";
 import { checkOutgoing, recordSpend } from "./limits";
 
-/** The preview's demo wallet lives in memory only; this passcode protects nothing real. */
-const DEMO_PASSCODE = "snap-preview-demo";
+/** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
+const browserStore: KeyValueStore = {
+  async get(key) {
+    return localStorage.getItem(`snap-wallet:${key}`);
+  },
+  async set(key, value) {
+    localStorage.setItem(`snap-wallet:${key}`, value);
+  },
+  async delete(key) {
+    localStorage.removeItem(`snap-wallet:${key}`);
+  },
+};
 
-let ready: Promise<Snap> | undefined;
+let snap: Snap | undefined;
+/** The core. Its keys may be locked: the onboarding gate (Onboarding.tsx) only shows the wallet once unlocked. */
 export function getSnap(): Promise<Snap> {
-  ready ??= (async () => {
-    const snap = createMockSnap({});
-    await snap.keys.create(DEMO_PASSCODE);
-    return snap;
-  })();
-  return ready;
+  snap ??= createMockSnap({ storage: browserStore });
+  return Promise.resolve(snap);
+}
+
+export type WalletState = "new" | "locked" | "ready";
+/** Whether this browser has no wallet yet, has one that is locked, or has one unlocked. */
+export async function walletState(): Promise<WalletState> {
+  const s = await getSnap();
+  if (s.keys.isUnlocked()) return "ready";
+  return (await s.keys.hasWallet()) ? "locked" : "new";
+}
+
+const LOCK_EVENT = "snap-wallet-locked";
+/** Locks the wallet; the gate hears it and shows the unlock screen. */
+export async function lockWallet() {
+  (await getSnap()).keys.lock();
+  window.dispatchEvent(new Event(LOCK_EVENT));
+}
+export function onLock(handler: () => void) {
+  window.addEventListener(LOCK_EVENT, handler);
+  return () => window.removeEventListener(LOCK_EVENT, handler);
 }
 
 /** What the core knows about each account the UI shows, by the account's displayed address. */

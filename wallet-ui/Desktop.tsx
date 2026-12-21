@@ -26,6 +26,7 @@ import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import CopyAddress from "./CopyAddress";
+import SecurityCard from "./Security";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
@@ -360,17 +361,7 @@ function Profile({
           <span className="dkMuted">Nym mixnet</span>
         </div>
       </section>
-      <section className="dkCard dkSettings">
-        <span className="dkLabel">Security</span>
-        <div>
-          Passcode lock
-          <span className="dkMuted">On</span>
-        </div>
-        <div>
-          Recovery phrase
-          <span className="dkMuted">12 words · restores every sub-wallet</span>
-        </div>
-      </section>
+      <SecurityCard />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Advanced</span>
         <div>
