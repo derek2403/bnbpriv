@@ -1,0 +1,594 @@
+"use client";
+// A shielded app: a public protocol on BNB Chain, reached through a fresh sub-wallet that the relay funds, so
+// nothing on-chain links it back to the main account. Pick or create the app's sub-wallet, fund it, open the app.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  Check,
+  CircleAlert,
+  Copy,
+  ExternalLink,
+  Fuel,
+  Globe,
+  LoaderCircle,
+  Plus,
+  Shuffle,
+  Undo2,
+  Wallet,
+} from "lucide-react";
+import {
+  formatAmount,
+  parseAmount,
+  type AssetSymbol,
+  type Progress,
+  type Protocol,
+  type RelayStatus,
+  type RelayTicket,
+  type Step,
+  type SubWallet,
+} from "@snap/utils/mock";
+
+import Dropdown from "../Dropdown";
+import { usd } from "../data";
+import { mask, useHideBalances } from "../privacy";
+import { getSnap } from "../snap";
+import type { AppViewProps } from "./catalog";
+
+const ASSET: AssetSymbol = "USDC";
+const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "fourmeme"];
+const protocolOf = (id: string): Protocol => (PROTOCOLS.includes(id as Protocol) ? (id as Protocol) : "other");
+
+const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+
+/** The steps a relay transfer passes through, in order. */
+const STAGES: { state: RelayStatus["state"]; label: string }[] = [
+  { state: "depositing", label: "Deposit" },
+  { state: "waiting-bucket", label: "Batch" },
+  { state: "waiting-delay", label: "Delay" },
+  { state: "withdrawing", label: "Withdraw" },
+  { state: "unwrapping", label: "Release" },
+  { state: "done", label: "Done" },
+];
+
+const ACTION_STEPS: { step: Step; label: string }[] = [
+  { step: "encrypting", label: "Encrypt" },
+  { step: "signing", label: "Sign" },
+  { step: "sending", label: "Send" },
+  { step: "confirming", label: "Confirm" },
+];
+
+type Action = { kind: "create" } | { kind: "fund"; progress?: Progress } | { kind: "return"; index: number; progress?: Progress };
+
+/** Where a transfer stands, in plain words. */
+function describe(status: RelayStatus | undefined, ticket: RelayTicket, walletLabel: string) {
+  const toSub = ticket.direction === "to-sub-wallet";
+  switch (status?.state) {
+    case undefined:
+      return "Checking…";
+    case "depositing":
+      return "Depositing the encrypted amount into the relay";
+    case "waiting-bucket":
+      return "Waiting for the batch to fill with other people's deposits";
+    case "waiting-delay": {
+      const left = status.readyAt ? Math.max(0, Math.round((status.readyAt - Date.now()) / 1000)) : undefined;
+      return `Random delay before withdrawing${left !== undefined ? ` (about ${left} s left)` : ""}`;
+    }
+    case "withdrawing":
+      return toSub ? `Withdrawing to ${walletLabel}` : "Withdrawing to your private balance";
+    case "unwrapping":
+      return "Releasing the tokens after decryption";
+    case "done":
+      return toSub ? `Arrived in ${walletLabel}` : "Back in your private balance";
+    case "failed":
+      return status.detail ?? "This transfer failed. Your funds stay where they were.";
+  }
+}
+
+function ActionSteps({ progress }: { progress?: Progress }) {
+  const at = progress ? ACTION_STEPS.findIndex((s) => s.step === progress.step) : 0;
+  const current = at < 0 ? ACTION_STEPS.length : at;
+  return (
+    <div className="prSteps" role="status" aria-live="polite">
+      <ol>
+        {ACTION_STEPS.map((s, i) => (
+          <li key={s.step} className={i < current ? "done" : i === current ? "now" : ""}>
+            <i>{i < current ? <Check size={11} strokeWidth={3} /> : i === current ? <LoaderCircle size={11} className="prSpin" /> : null}</i>
+            {s.label}
+          </li>
+        ))}
+      </ol>
+      {progress?.detail && <small>{progress.detail}</small>}
+    </div>
+  );
+}
+
+export default function ProtocolApp({ app, changed }: AppViewProps) {
+  const { hidden } = useHideBalances();
+  const protocol = protocolOf(app.id);
+
+  const [wallets, setWallets] = useState<SubWallet[] | null>(null);
+  const [privateUsdc, setPrivateUsdc] = useState<bigint | null>(null);
+  const [price, setPrice] = useState(1);
+  const [tickets, setTickets] = useState<RelayTicket[]>([]);
+  const [statuses, setStatuses] = useState<Record<string, RelayStatus>>({});
+  const [selected, setSelected] = useState<number | null>(null);
+  const [amount, setAmount] = useState("");
+  const [action, setAction] = useState<Action | null>(null);
+  const [error, setError] = useState<{ where: "list" | "fund"; text: string } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const changedRef = useRef(changed);
+  changedRef.current = changed;
+
+  const mine = useCallback(
+    (w: SubWallet) =>
+      (protocol !== "other" && w.protocol === protocol) || w.label.toLowerCase().includes(app.name.toLowerCase()),
+    [protocol, app.name],
+  );
+
+  /** Reloads this app's sub-wallets, the private USDC balance and the relay transfers that touch them. */
+  const load = useCallback(async () => {
+    try {
+      const snap = await getSnap();
+      const [all, balances, prices, transfers] = await Promise.all([
+        snap.subWallets.list(),
+        snap.balances.private(),
+        snap.balances.prices(),
+        snap.subWallets.transfers(),
+      ]);
+      const list = all.filter(mine);
+      const indexes = new Set(list.map((w) => w.index));
+      setWallets(list);
+      setPrivateUsdc(balances.find((b) => b.asset === ASSET)?.amount ?? 0n);
+      setPrice(prices[ASSET]);
+      setTickets(transfers.filter((t) => t.subWallet !== undefined && indexes.has(t.subWallet)));
+      setSelected((s) => (s !== null && indexes.has(s) ? s : (list[0]?.index ?? null)));
+    } catch (e) {
+      setError({ where: "list", text: plain(e) });
+    }
+  }, [mine]);
+
+  // A new app starts clean.
+  useEffect(() => {
+    setWallets(null);
+    setTickets([]);
+    setStatuses({});
+    statusesRef.current = {};
+    setSelected(null);
+    setAmount("");
+    setError(null);
+    setNotice("");
+    void load();
+  }, [app.id, load]);
+
+  // Follow every unfinished relay transfer every 2 s. When one finishes, balances have moved: reload.
+  const active = tickets.filter((t) => !["done", "failed"].includes(statuses[t.id]?.state ?? "")).map((t) => t.id);
+  const activeKey = active.join(",");
+  const ticketsRef = useRef(tickets);
+  ticketsRef.current = tickets;
+  const statusesRef = useRef(statuses);
+  useEffect(() => {
+    if (!activeKey) return;
+    const ids = activeKey.split(",");
+    let stopped = false;
+    const poll = async () => {
+      const snap = await getSnap();
+      const pending = ticketsRef.current.filter((t) => ids.includes(t.id));
+      const results = await Promise.all(pending.map((t) => snap.subWallets.relayStatus(t).catch(() => undefined)));
+      if (stopped) return;
+      const prev = statusesRef.current;
+      const next = { ...prev };
+      let finished = false;
+      pending.forEach((t, i) => {
+        const r = results[i];
+        if (!r) return;
+        if (r.state === "done" && prev[t.id]?.state !== "done") finished = true;
+        next[t.id] = r;
+      });
+      statusesRef.current = next;
+      setStatuses(next);
+      if (finished) {
+        // Give the core a moment to credit the balance, then refresh this screen and the wallet.
+        await new Promise((r) => setTimeout(r, 400));
+        if (stopped) return;
+        await load();
+        changedRef.current();
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 2000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [activeKey, load]);
+
+  const current = wallets?.find((w) => w.index === selected);
+  const usdcOf = (w: SubWallet) => w.balances.find((b) => b.asset === ASSET)?.amount ?? 0n;
+  const money = (amount: bigint, symbol: string = ASSET) => mask(hidden, `${formatAmount(amount, 6, 2)} ${symbol}`);
+  const labelOf = (index?: number) => wallets?.find((w) => w.index === index)?.label ?? "the sub-wallet";
+
+  const options = useMemo(
+    () =>
+      (wallets ?? []).map((w) => ({
+        value: String(w.index),
+        label: w.label,
+        hint: mask(hidden, `${formatAmount(w.balances.find((b) => b.asset === ASSET)?.amount ?? 0n, 6, 2)} USDC`),
+      })),
+    [wallets, hidden],
+  );
+
+  async function create() {
+    setAction({ kind: "create" });
+    setError(null);
+    try {
+      const snap = await getSnap();
+      const count = (wallets?.length ?? 0) + 1;
+      const w = await snap.subWallets.create(`${app.name} ${count}`, protocol);
+      await load();
+      setSelected(w.index);
+      setNotice(`Created ${w.label}. Nothing is on-chain until you fund it.`);
+      changedRef.current();
+    } catch (e) {
+      setError({ where: "list", text: plain(e) });
+    } finally {
+      setAction(null);
+    }
+  }
+
+  async function fund() {
+    if (!current) return;
+    setError(null);
+    setNotice("");
+    let value: bigint;
+    try {
+      value = parseAmount(amount);
+      if (value <= 0n) throw new Error("Enter an amount above zero");
+      if (privateUsdc !== null && value > privateUsdc) throw new Error("That's more USDC than your private balance holds");
+    } catch (e) {
+      setError({ where: "fund", text: plain(e) });
+      return;
+    }
+    setAction({ kind: "fund" });
+    try {
+      const snap = await getSnap();
+      const ticket = await snap.subWallets.fund(current.index, ASSET, value, {
+        onProgress: (progress) => setAction({ kind: "fund", progress }),
+      });
+      setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
+      setAmount("");
+      setNotice(`Sent into the relay. ${current.label} receives it once the batch clears.`);
+      changedRef.current();
+      await load();
+    } catch (e) {
+      setError({ where: "fund", text: plain(e) });
+    } finally {
+      setAction(null);
+    }
+  }
+
+  async function giveBack(w: SubWallet) {
+    setError(null);
+    setNotice("");
+    setAction({ kind: "return", index: w.index });
+    try {
+      const snap = await getSnap();
+      const ticket = await snap.subWallets.returnFunds(w.index, ASSET, {
+        onProgress: (progress) => setAction({ kind: "return", index: w.index, progress }),
+      });
+      setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
+      setNotice(`Returning ${w.label}'s USDC to your private balance through the relay.`);
+      changedRef.current();
+      await load();
+    } catch (e) {
+      setError({ where: "list", text: plain(e) });
+    } finally {
+      setAction(null);
+    }
+  }
+
+  async function copy() {
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(current.address);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setError({ where: "list", text: "Couldn't copy. Select the address and copy it by hand." });
+    }
+  }
+
+  const busy = action !== null;
+
+  return (
+    <div className="pr">
+      <div className="prIntro">
+        <h3>How it works</h3>
+        <span className="prBadge">
+          <Globe size={13} /> {app.name} runs on BNB Chain mainnet
+        </span>
+      </div>
+
+      <ol className="prFlow" aria-label="How it works">
+        <li>
+          <i>
+            <Wallet size={18} />
+          </i>
+          <div>
+            <b>1. A fresh sub-wallet</b>
+            <span>Just for {app.name}. Derived from your phrase, never used before.</span>
+          </div>
+        </li>
+        <li>
+          <i>
+            <Shuffle size={18} />
+          </i>
+          <div>
+            <b>2. Fund it through the relay</b>
+            <span>Encrypted in, batched out with others. No on-chain link to you.</span>
+          </div>
+        </li>
+        <li>
+          <i>
+            <ExternalLink size={18} />
+          </i>
+          <div>
+            <b>3. Open {app.name}</b>
+            <span>Connected as that sub-wallet. {app.name} only sees the sub-wallet.</span>
+          </div>
+        </li>
+      </ol>
+
+      {notice && (
+        <div className="prNotice" role="status">
+          <Check size={15} /> {notice}
+        </div>
+      )}
+
+      <div className="prGrid">
+        <section className="prCard prWallets">
+          <div className="prCardHead">
+            <h3>Sub-wallets for {app.name}</h3>
+            <button type="button" className="prGhost" onClick={create} disabled={busy}>
+              {action?.kind === "create" ? <LoaderCircle size={15} className="prSpin" /> : <Plus size={15} />}
+              New
+            </button>
+          </div>
+
+          {error?.where === "list" && (
+            <div className="prError" role="alert">
+              <CircleAlert size={15} /> {error.text}
+            </div>
+          )}
+
+          {wallets === null ? (
+            <div className="prEmpty">
+              <LoaderCircle size={18} className="prSpin" /> Loading sub-wallets…
+            </div>
+          ) : wallets.length === 0 ? (
+            <div className="prEmpty column">
+              <span>No sub-wallet for {app.name} yet.</span>
+              <button type="button" className="prPrimary" onClick={create} disabled={busy}>
+                {action?.kind === "create" ? <LoaderCircle size={16} className="prSpin" /> : <Plus size={16} />}
+                Create a sub-wallet for {app.name}
+              </button>
+              <small>Nothing goes on-chain until you fund it.</small>
+            </div>
+          ) : (
+            <ul className="prList" role="listbox" aria-label={`Sub-wallets for ${app.name}`}>
+              {wallets.map((w) => {
+                const held = usdcOf(w);
+                const returning = action?.kind === "return" && action.index === w.index;
+                return (
+                  <li key={w.index}>
+                    <div
+                      role="option"
+                      tabIndex={0}
+                      aria-selected={w.index === selected}
+                      className="prWallet"
+                      onClick={() => setSelected(w.index)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelected(w.index);
+                        }
+                      }}
+                    >
+                      <span className="prRadio" aria-hidden />
+                      <div className="prWalletName">
+                        <b>{w.label}</b>
+                        <code>{short(w.address)}</code>
+                      </div>
+                      <div className="prWalletBal">
+                        <b>{money(held)}</b>
+                        <span>
+                          {mask(hidden, usd((Number(held) / 1e6) * price))}
+                          <Fuel size={12} aria-label="Gas" />
+                          {mask(hidden, `${formatAmount(w.gas, 18, 4)} BNB`)}
+                        </span>
+                      </div>
+                    </div>
+                    {held > 0n && (
+                      <div className="prWalletActions">
+                        {returning ? (
+                          <ActionSteps progress={action.progress} />
+                        ) : (
+                          <button type="button" className="prLink" onClick={() => giveBack(w)} disabled={busy}>
+                            <Undo2 size={14} /> Return funds to private balance
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {tickets.length > 0 && (
+            <div className="prTransfers">
+              <h4>Relay transfers</h4>
+              {tickets.map((t) => {
+                const status = statuses[t.id];
+                const at = STAGES.findIndex((s) => s.state === status?.state);
+                const failed = status?.state === "failed";
+                const label = labelOf(t.subWallet);
+                return (
+                  <div key={t.id} className={`prTransfer ${failed ? "failed" : ""}`}>
+                    <div className="prTransferHead">
+                      <b>
+                        {t.direction === "to-sub-wallet" ? `To ${label}` : `From ${label} to private balance`}
+                      </b>
+                      <span>{money(t.amount, t.asset)}</span>
+                    </div>
+                    <ol className="prTrack" aria-label="Relay progress">
+                      {STAGES.map((s, i) => (
+                        <li key={s.state} className={at > i || status?.state === "done" ? "done" : at === i ? "now" : ""}>
+                          <i />
+                          <span>{s.label}</span>
+                        </li>
+                      ))}
+                    </ol>
+                    <p className="prTransferNote">{describe(status, t, label)}</p>
+                    {status?.state === "waiting-bucket" && status.bucketFill && (
+                      <div className="prBucket">
+                        <div className="prBar" aria-hidden>
+                          <span style={{ width: `${Math.min(100, (status.bucketFill.have / status.bucketFill.need) * 100)}%` }} />
+                        </div>
+                        <small>
+                          {status.bucketFill.have} of {status.bucketFill.need} deposits
+                          {status.crowd && ` · ${status.crowd.have} of ${status.crowd.need} people`}
+                        </small>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <div className="prSide">
+          <section className="prCard">
+            <div className="prCardHead">
+              <h3>Fund a sub-wallet</h3>
+            </div>
+            <p className="prHint">
+              <Shuffle size={13} /> The amount is encrypted on the way in. The relay pays out in batches, so the
+              sub-wallet can&apos;t be traced to you.
+            </p>
+            <form
+              className="prForm"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void fund();
+              }}
+            >
+              <div className="prField">
+                <span className="prLabel">To</span>
+                {wallets && wallets.length > 0 ? (
+                  <Dropdown
+                    className="prDropdown"
+                    ariaLabel="Sub-wallet to fund"
+                    value={selected === null ? "" : String(selected)}
+                    options={options}
+                    onChange={(v) => setSelected(Number(v))}
+                  />
+                ) : (
+                  <span className="prMuted">Create a sub-wallet first</span>
+                )}
+              </div>
+              <div className="prField">
+                <span className="prLabel">
+                  Amount
+                  {privateUsdc !== null && <em>Private balance {money(privateUsdc)}</em>}
+                </span>
+                <div className="prAmount">
+                  <input
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    disabled={busy}
+                    aria-label="Amount of USDC"
+                  />
+                  {privateUsdc !== null && privateUsdc > 0n && (
+                    <button
+                      type="button"
+                      className="prMax"
+                      onClick={() => setAmount(formatAmount(privateUsdc, 6, 6).replace(/,/g, ""))}
+                      disabled={busy}
+                    >
+                      Max
+                    </button>
+                  )}
+                  <span className="prAsset">USDC</span>
+                </div>
+              </div>
+              {error?.where === "fund" && (
+                <div className="prError" role="alert">
+                  <CircleAlert size={15} /> {error.text}
+                </div>
+              )}
+              {action?.kind === "fund" && <ActionSteps progress={action.progress} />}
+              <button type="submit" className="prPrimary" disabled={busy || !current || !amount.trim()}>
+                {action?.kind === "fund" ? (
+                  <>
+                    <LoaderCircle size={16} className="prSpin" /> Funding…
+                  </>
+                ) : (
+                  <>
+                    Fund {current ? current.label : "sub-wallet"} <ArrowRight size={16} />
+                  </>
+                )}
+              </button>
+            </form>
+          </section>
+
+          <section className="prCard prOpen">
+            <div className="prCardHead">
+              <h3>Open {app.name}</h3>
+            </div>
+            {current ? (
+              <>
+                <div className="prAddress">
+                  <div>
+                    <span className="prLabel">Connect as {current.label}</span>
+                    <code title={current.address}>{current.address}</code>
+                  </div>
+                  <button type="button" className="prIcon" onClick={copy} aria-label="Copy the sub-wallet address">
+                    {copied ? <Check size={16} /> : <Copy size={16} />}
+                  </button>
+                </div>
+                <p className="prHint">Connect with the SNAP! extension as {current.label}.</p>
+              </>
+            ) : (
+              <p className="prHint">Create or pick a sub-wallet to connect with.</p>
+            )}
+            <a
+              className={`prPrimary ${current ? "" : "off"}`}
+              href={app.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-disabled={!current}
+              onClick={(e) => {
+                if (!current) e.preventDefault();
+              }}
+            >
+              Open {app.name} <ExternalLink size={15} />
+            </a>
+            <div className="prMainnet">
+              <Globe size={14} />
+              <span>
+                {app.name} runs on BNB Chain mainnet. This testnet demo funds the sub-wallet, but {app.name} itself
+                only works on mainnet.
+              </span>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
