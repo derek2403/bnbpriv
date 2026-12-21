@@ -1258,6 +1258,9 @@ input[type="checkbox"] {
   font-size: clamp(13px, 4.6cqi, 17px);
   font-weight: 480;
 }
+:root[data-theme="dark"] .pieName {
+  fill: #c6e278;
+}
 .fundTotal i,
 .quotePanel i {
   display: inline-block;
