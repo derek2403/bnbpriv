@@ -3,6 +3,7 @@
 @import "./apps/perps.css";
 @import "./apps/markets.css";
 @import "./apps/protocol.css";
+@import "./send.css";
 * {
   box-sizing: border-box;
 }

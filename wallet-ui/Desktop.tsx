@@ -26,6 +26,7 @@ import Holdings from "./Holdings";
 import { LiveTag, QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
+import SendPage from "./SendPage";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
@@ -349,7 +350,7 @@ export default function Desktop({
   /** wide: a sidebar beside the page (desktop). narrow: a top bar and a bottom tab bar (phone, extension). */
   layout?: "wide" | "narrow";
 }) {
-  const [page, setPage] = useState<DesktopPage>("Home");
+  const [page, setPage] = useState<DesktopPage | "Send">("Home");
   const [launchApp, setLaunchApp] = useState<string | undefined>();
   const [refresh, setRefresh] = useState(0);
   const account = accounts[active]!;
@@ -363,7 +364,7 @@ export default function Desktop({
   };
   const narrow = layout === "narrow";
   return (
-    <div className={narrow ? "dk narrow" : "dk"}>
+    <div className={`dk ${narrow ? "narrow" : ""} ${page === "Send" ? "full" : ""}`}>
       {narrow ? (
         <header className="dkTop">
           <div className="dkBrand">
@@ -408,13 +409,16 @@ export default function Desktop({
             account={account}
             starred={starred}
             toggleStar={toggleStar}
-            open={open}
+            open={(name) => (name === "Send" ? setPage("Send") : open(name))}
             refresh={refresh}
             launch={(id) => {
               setLaunchApp(id);
               setPage("Apps");
             }}
           />
+        )}
+        {page === "Send" && (
+          <SendPage key={account.address} accounts={accounts} active={active} select={select} sent={reload} back={() => go("Home")} />
         )}
         {page === "Apps" && (
           <section className="dkCard dkApps">

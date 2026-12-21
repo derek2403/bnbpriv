@@ -1,0 +1,426 @@
+"use client";
+// Send, as a full page: who it goes to, how much of which token, and one button. Choosing the recipient or the
+// token opens a list in place of the form. Balances and the transfer come from the wallet core.
+import { useEffect, useState, type ReactNode } from "react";
+import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, Search, UserRound, Wallet } from "lucide-react";
+import { formatAmount, parseAmount, type AssetSymbol } from "@snap/utils/mock";
+
+import { signedPct, tokens, usd, type Account } from "./data";
+import Dropdown from "./Dropdown";
+import { TokenIcon } from "./Icons";
+import { mask, useHideBalances } from "./privacy";
+import { priceText, type Quotes } from "./quotes";
+import { getSnap, sendPrivately, sourceOf } from "./snap";
+import { useQuotes } from "./useQuotes";
+
+interface Held {
+  symbol: AssetSymbol;
+  name: string;
+  /** In the token's smallest unit (6 decimals). */
+  amount: bigint;
+  /** Dollars per token: the live price, or the core's own when there is none. */
+  price?: number;
+}
+const isAddress = (text: string) => /^0x[0-9a-fA-F]{40}$/.test(text);
+const units = (amount: bigint) => Number(amount) / 1e6;
+const worth = (h: Held) => units(h.amount) * (h.price ?? 0);
+
+/** What the account holds, most valuable first. `null` while loading. */
+function useHeld(account: Account, quotes: Quotes | null): Held[] | null {
+  const source = sourceOf(account);
+  const kind = source?.kind;
+  const subWallet = source?.subWallet;
+  const [balances, setBalances] = useState<{ asset: AssetSymbol; amount: bigint; usd: number | null }[] | null>(null);
+  useEffect(() => {
+    if (!kind) return;
+    let live = true;
+    void getSnap()
+      .then(async (snap) =>
+        kind === "main"
+          ? snap.balances.private()
+          : ((await snap.subWallets.list()).find((w) => w.index === subWallet)?.balances ?? []),
+      )
+      .then((b) => live && setBalances(b), () => live && setBalances([]));
+    return () => {
+      live = false;
+    };
+  }, [kind, subWallet]);
+  if (!balances) return null;
+  return balances
+    .map((b) => ({
+      symbol: b.asset,
+      name: tokens.find((t) => t.symbol === b.asset)?.name ?? b.asset,
+      amount: b.amount,
+      price: quotes?.[b.asset]?.price ?? (b.usd && b.amount ? b.usd / units(b.amount) : undefined),
+    }))
+    .sort((a, b) => worth(b) - worth(a));
+}
+
+/** Addresses this wallet has sent to, latest first. */
+function useRecent() {
+  const [recent, setRecent] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    void getSnap()
+      .then((snap) => snap.activity.list({ limit: 50 }))
+      .then(
+        (items) => live && setRecent([...new Set(items.flatMap((a) => (a.kind === "send" && a.counterparty) || []))].slice(0, 6)),
+        () => {},
+      );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return recent;
+}
+
+/** A token's icon with the network it is on. */
+function NetworkIcon({ symbol, size }: { symbol: string; size: number }) {
+  return (
+    <span className="sndIcon">
+      <TokenIcon symbol={symbol} size={size} color={tokens.find((t) => t.symbol === symbol)?.color} />
+      <span className="sndNet" title="BNB Smart Chain testnet">
+        <TokenIcon symbol="BNB" size={Math.round(size * 0.42)} />
+      </span>
+    </span>
+  );
+}
+
+function Head({ title, back, disabled, children }: { title: string; back: () => void; disabled?: boolean; children?: ReactNode }) {
+  return (
+    <header className="sndHead">
+      <button type="button" className="sndBack" aria-label="Back" onClick={back} disabled={disabled}>
+        <ArrowLeft size={22} />
+      </button>
+      <div>
+        <h1>{title}</h1>
+        {children}
+      </div>
+    </header>
+  );
+}
+
+function RecipientList({ value, choose, back }: { value: string; choose: (address: string) => void; back: () => void }) {
+  const [text, setText] = useState(value);
+  const recent = useRecent();
+  const address = text.trim();
+  const wrong = address !== "" && !isAddress(address);
+  return (
+    <form
+      className="sndBody"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (isAddress(address)) choose(address);
+      }}
+    >
+      <Head title="Select address" back={back} />
+      <input
+        className="sndField"
+        aria-label="Recipient address"
+        placeholder="Paste a 0x address"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-invalid={wrong}
+        autoComplete="off"
+        spellCheck={false}
+        autoFocus
+      />
+      {wrong && (
+        <p className="sndError" role="alert">
+          Enter a full address: 0x and 40 characters
+        </p>
+      )}
+      {recent.length > 0 && (
+        <>
+          <h2>Recent</h2>
+          <div className="sndList">
+            {recent.map((a) => (
+              <button type="button" className="sndRow" key={a} onClick={() => choose(a)}>
+                <span className="sndPerson">
+                  <UserRound size={18} />
+                </span>
+                <span className="sndAddress">{a}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <footer className="sndFoot">
+        <button className="primary" disabled={!isAddress(address)}>
+          Use this address
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+function TokenList({ held, quotes, choose, back }: { held: Held[]; quotes: Quotes | null; choose: (symbol: AssetSymbol) => void; back: () => void }) {
+  const [query, setQuery] = useState("");
+  const { hidden } = useHideBalances();
+  const words = query.trim().toLowerCase();
+  const found = held.filter((h) => `${h.symbol} ${h.name}`.toLowerCase().includes(words));
+  return (
+    <div className="sndBody">
+      <Head title="Select token" back={back} />
+      <label className="sndField sndSearch">
+        <Search size={18} />
+        <input type="search" aria-label="Search tokens" placeholder="Search token name" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </label>
+      <div className="sndList">
+        {found.map((h) => {
+          const change = quotes?.[h.symbol]?.change;
+          return (
+            <button type="button" className="sndRow" key={h.symbol} onClick={() => choose(h.symbol)}>
+              <NetworkIcon symbol={h.symbol} size={40} />
+              <span>
+                <strong>{h.symbol}</strong>
+                <small>{mask(hidden, formatAmount(h.amount))}</small>
+              </span>
+              <span className="sndWorth">
+                <strong>{h.price === undefined ? "—" : mask(hidden, usd(worth(h)))}</strong>
+                {h.price !== undefined && (
+                  <small>
+                    {priceText({ price: h.price, currency: "USD" })}
+                    {change !== undefined && (
+                      <b className={change >= 0.005 ? "up" : change <= -0.005 ? "down" : ""}> ({signedPct(change)})</b>
+                    )}
+                  </small>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {!found.length && <p className="sndNote">No token matches “{query.trim()}”</p>}
+    </div>
+  );
+}
+
+export default function SendPage({
+  accounts,
+  active,
+  select,
+  sent,
+  back,
+}: {
+  accounts: Account[];
+  active: number;
+  select: (i: number) => void;
+  /** Called once a transfer has gone through, so balances reload. */
+  sent: () => void;
+  back: () => void;
+}) {
+  const account = accounts[active]!;
+  const { quotes } = useQuotes();
+  const { hidden } = useHideBalances();
+  const held = useHeld(account, quotes);
+  const [view, setView] = useState<"form" | "to" | "token">("form");
+  const [to, setTo] = useState("");
+  const [chosen, setChosen] = useState<AssetSymbol>();
+  const [text, setText] = useState("");
+  const [inDollars, setInDollars] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<{ amount: string; to: string; demo: boolean } | null>(null);
+
+  const token = held?.find((h) => h.symbol === chosen) ?? held?.[0];
+  const price = token?.price;
+  // The amount in tokens, whichever way it was typed. Dollars round down, so they never exceed what was typed.
+  const typed = Number(text) || 0;
+  const tokenText = inDollars ? (price ? (Math.floor((typed / price) * 1e6) / 1e6).toFixed(6) : "0") : text;
+  const amount = typed > 0 ? parseAmount(tokenText) : 0n;
+  const short = !!token && amount > token.amount;
+  // The core sends privately from the main account only.
+  const canSend = sourceOf(account)?.kind === "main";
+  const ready = canSend && !!token && isAddress(to) && amount > 0n && !short && !progress;
+
+  async function submit() {
+    if (!ready || !token) return;
+    setError("");
+    setProgress("Sending…");
+    try {
+      await sendPrivately(token.symbol, to, formatAmount(amount), (p) =>
+        setProgress(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
+      );
+      const demo = (await getSnap()).config.mode === "mock";
+      setDone({ amount: `${formatAmount(amount)} ${token.symbol}`, to, demo });
+      sent();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setProgress("");
+  }
+
+  if (done)
+    return (
+      <section className="dkCard snd">
+        <div className="sndBody sndDone" role="status">
+          <span className="sndTick">
+            <Check size={34} />
+          </span>
+          <h1>Sent {done.amount}</h1>
+          <p className="sndAddress">{done.to}</p>
+          <p className="sndNote">
+            Only you and the recipient can see the amount.{done.demo && " This is the demo wallet, so no real funds moved."}
+          </p>
+          <footer className="sndFoot">
+            <button type="button" className="primary" onClick={back}>
+              Done
+            </button>
+          </footer>
+        </div>
+      </section>
+    );
+
+  if (view === "to")
+    return (
+      <section className="dkCard snd">
+        <RecipientList
+          value={to}
+          back={() => setView("form")}
+          choose={(a) => {
+            setTo(a);
+            setError("");
+            setView("form");
+          }}
+        />
+      </section>
+    );
+
+  if (view === "token" && held)
+    return (
+      <section className="dkCard snd">
+        <TokenList
+          held={held}
+          quotes={quotes}
+          back={() => setView("form")}
+          choose={(symbol) => {
+            if (symbol !== token?.symbol) setText("");
+            setChosen(symbol);
+            setError("");
+            setView("form");
+          }}
+        />
+      </section>
+    );
+
+  return (
+    <section className="dkCard snd">
+      <form
+        className="sndBody"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <Head title="Send" back={back} disabled={!!progress}>
+          <Dropdown
+            className="scopeDropdown"
+            ariaLabel="Account to send from"
+            value={String(active)}
+            onChange={(v) => select(Number(v))}
+            options={accounts.map((a, i) => ({ value: String(i), label: a.name }))}
+          />
+        </Head>
+
+        <h2>To</h2>
+        <button type="button" className="sndTo" onClick={() => setView("to")} disabled={!!progress}>
+          <span className="sndPerson">
+            <UserRound size={21} />
+          </span>
+          {to ? <span className="sndAddress">{to}</span> : <b>Select address</b>}
+          <ChevronRight size={20} />
+        </button>
+
+        <h2 id="send-amount">Amount</h2>
+        <div className="sndBox">
+          <div>
+            <label className="sndAmount">
+              {inDollars && <span>$</span>}
+              <input
+                inputMode="decimal"
+                aria-labelledby="send-amount"
+                placeholder="0"
+                autoComplete="off"
+                value={text}
+                disabled={!!progress}
+                aria-invalid={short}
+                onChange={(e) => {
+                  const next = e.target.value.replace(/,/g, "");
+                  if ((inDollars ? /^\d{0,12}(\.\d{0,2})?$/ : /^\d{0,12}(\.\d{0,6})?$/).test(next)) setText(next);
+                  setError("");
+                }}
+              />
+            </label>
+            <button type="button" className="sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => setView("token")} disabled={!held?.length || !!progress}>
+              {token ? (
+                <>
+                  <NetworkIcon symbol={token.symbol} size={30} />
+                  {token.symbol}
+                </>
+              ) : held ? (
+                "No tokens"
+              ) : (
+                "Loading…"
+              )}
+              <ChevronDown size={18} />
+            </button>
+          </div>
+          <div className="sndUnder">
+            <span>
+              {inDollars ? `${formatAmount(amount)} ${token?.symbol ?? ""}` : usd(typed * (price ?? 0))}
+              <button
+                type="button"
+                className="sndFlip"
+                aria-label={inDollars ? `Enter the amount in ${token?.symbol}` : "Enter the amount in dollars"}
+                title={inDollars ? `Enter the amount in ${token?.symbol}` : "Enter the amount in dollars"}
+                disabled={!price || !!progress}
+                onClick={() => {
+                  setText(typed > 0 ? (inDollars ? formatAmount(amount).replace(/,/g, "") : (typed * price!).toFixed(2)) : "");
+                  setInDollars(!inDollars);
+                }}
+              >
+                <ArrowDownUp size={13} />
+              </button>
+            </span>
+            {token && (
+              <button
+                type="button"
+                className="sndMax"
+                title="Use the whole balance"
+                aria-label={`Balance ${mask(hidden, formatAmount(token.amount))} ${token.symbol}. Use all of it`}
+                disabled={!!progress || !token.amount}
+                onClick={() => {
+                  setInDollars(false);
+                  setText(formatAmount(token.amount).replace(/,/g, ""));
+                }}
+              >
+                <Wallet size={15} />
+                {mask(hidden, formatAmount(token.amount))}
+              </button>
+            )}
+          </div>
+        </div>
+        {short && (
+          <p className="sndError" role="alert">
+            Not enough {token.symbol} in this account
+          </p>
+        )}
+        {error && (
+          <p className="sndError" role="alert">
+            {error}
+          </p>
+        )}
+        {!canSend && sourceOf(account) && (
+          <p className="sndNote">Sub-wallets can’t send yet. Switch to your main account above.</p>
+        )}
+
+        <footer className="sndFoot">
+          <button className="primary" disabled={!ready} aria-live="polite">
+            {progress || "Send"}
+          </button>
+        </footer>
+      </form>
+    </section>
+  );
+}

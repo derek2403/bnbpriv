@@ -8,7 +8,6 @@ import {
 } from "lucide-react";
 import { explanations } from "./FeatureBanner";
 import Dialog from "./Dialog";
-import Dropdown from "./Dropdown";
 
 import { Address } from "./Accounts";
 import { customize } from "./Apps";
@@ -18,9 +17,8 @@ import {
   holdings,
   total,
   usd,
-  type Account,
 } from "./data";
-import { loadAccounts, sendable, sendPrivately, sourceOf } from "./snap";
+import { loadAccounts } from "./snap";
 
 import Desktop from "./Desktop";
 
@@ -44,77 +42,6 @@ const nav = [
   { name: "Apps", icon: LayoutGrid },
   { name: "Activity", icon: History },
 ];
-
-function Send({ account, sent }: { account: Account; sent: () => void }) {
-  const assets = holdings(account).filter((t) => t.group !== "Positions");
-  const [index, setIndex] = useState(0);
-  const [review, setReview] = useState(false);
-  const [status, setStatus] = useState("");
-  const asset = assets[index];
-  if (!asset) return <p>This account has no tokens to send.</p>;
-  // The main account sends through the wallet core (a demo wallet for now); other accounts stay a preview.
-  const live = sourceOf(account)?.kind === "main" && sendable(asset.symbol);
-  return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!live) return setReview(true);
-        const form = new FormData(e.currentTarget);
-        try {
-          await sendPrivately(asset.symbol as "USDC", String(form.get("to")), String(form.get("amount")), (p) =>
-            setStatus(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
-          );
-          setStatus("Sent privately. Only you and the recipient can see the amount (demo wallet).");
-          sent();
-        } catch (error) {
-          setStatus(error instanceof Error ? error.message : String(error));
-        }
-      }}
-      onChange={() => {
-        setReview(false);
-        setStatus("");
-      }}
-    >
-      <div className="field">
-        <span>Token</span>
-        <Dropdown
-          className="fieldDropdown"
-          ariaLabel="Token to send"
-          value={String(index)}
-          onChange={(v) => {
-            setIndex(Number(v));
-            setReview(false);
-            setStatus("");
-          }}
-          options={assets.map((a, i) => ({
-            value: String(i),
-            label: `${a.name} (${a.symbol})`,
-            hint: `${a.amount.toLocaleString("en-US", { maximumFractionDigits: 5 })} ${a.symbol}`,
-          }))}
-        />
-      </div>
-      <label>
-        Recipient
-        <input name="to" placeholder={live ? "0x address" : "Name or demo address"} required />
-      </label>
-      <label>
-        Amount in {asset.symbol}
-        <input
-          name="amount"
-          type="number"
-          step="any"
-          min="0.00000001"
-          max={asset.amount}
-          required
-          placeholder="0.00"
-        />
-      </label>
-      <button className="primary">{live ? "Send privately" : "Preview transfer"}</button>
-      {review && <p>Preview only. No funds were sent.</p>}
-      {status && <p>{status}</p>}
-    </form>
-  );
-}
 
 const starKey = "snap-starred-tokens";
 function subscribeStars(update: () => void) {
@@ -334,7 +261,6 @@ export default function Wallet() {
               <button className="primary">Create</button>
             </form>
           )}
-          {modal === "Send" && <Send account={account} sent={reload} />}
           {modal === "Receive" && (
             <>
               <h3>{account.name}</h3>
