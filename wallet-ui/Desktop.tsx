@@ -8,7 +8,6 @@ import {
   ArrowUpRight,
   Check,
   CircleDollarSign,
-  Copy,
   Eye,
   EyeOff,
   History,
@@ -23,6 +22,7 @@ import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
+import CopyAddress from "./CopyAddress";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
 
@@ -60,29 +60,6 @@ function AppIcon({ app }: { app: AppEntry }) {
     <svg className="dkPosIcon" viewBox="0 0 80 80" aria-hidden style={{ background: c.background }}>
       <path fill={c.ink} fillRule="evenodd" d={c.mark} />
     </svg>
-  );
-}
-
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
-
-function CopyAddress({ account, className = "" }: { account: Account; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  const full = sourceOf(account)?.address ?? account.address;
-  return (
-    <button
-      className={`addrChip ${className}`}
-      title="Copy address"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(full);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
-        } catch {}
-      }}
-    >
-      <span>{copied ? "Copied" : full.startsWith("0x") && full.length === 42 ? short(full) : account.address}</span>
-      {copied ? <Check size={15} /> : <Copy size={15} />}
-    </button>
   );
 }
 
