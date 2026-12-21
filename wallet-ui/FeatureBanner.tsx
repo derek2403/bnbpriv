@@ -67,34 +67,34 @@ const features = [
   },
   {
     title: "Network privacy",
-    description: "Learn how Snap plans to route wallet requests through Nym.",
+    description: "See how every wallet request goes through the Nym mixnet.",
     action: "Explore network privacy",
     target: "Network privacy",
   },
   {
     title: "One portfolio",
-    description: "See allocation and market prices across your demo accounts.",
+    description: "See allocation and market prices across all your accounts.",
     action: "View portfolio",
     target: "Portfolio",
   },
 ];
 
 export const explanations: Record<string, string> = {
-  Buy: "Buying with a card or bank transfer comes with mainnet. On BNB testnet, get free test USDC instead: it lands in your public balance, and you shield it to make it private.",
+  Buy: "Buying with a card or bank transfer comes with mainnet. On BNB testnet, Get test tokens sends you a little tBNB for gas and puts test USDC, NVDA and TSLA straight into your private balance.",
   "Shield and unshield":
-    "Snap is designed to keep balances inside the vault private. The amounts you put in or take out would remain public. This preview cannot move funds.",
+    "Shielding moves tokens into your private balance, where Zama's encryption keeps the amounts readable only by you. The amount you shield or unshield is public as it crosses; everything you do inside is not.",
   "Payment requests":
-    "A request would specify an amount and display a QR code for the payer. Your wallet would track progress privately. The preview does not create payment links.",
+    "A request has an amount and a link to pay it. The payer sees your address, and only you can see whether it was paid in full.",
   "Account visibility":
-    "Public view would show addresses and times with private amounts hidden. Accountant view would share read access for a period you choose. Sharing is disabled in this preview.",
+    "The public view shows addresses and times with every amount hidden. Read access for an accountant, until a date you choose, is built into the contracts and comes to the testnet wallet next.",
   "Network privacy":
-    "Snap plans to route requests through the Nym mixnet and stop them if that route fails. This preview uses ordinary network connections.",
+    "Every request the wallet makes goes through the Nym mixnet, and the page is locked so a direct connection is impossible: nothing falls back to the open internet. Profile shows the route, the exit address websites see, and a self-test.",
   "Private receive":
-    "A payer would send funds to a fresh address. Snap would then move the payment through a shared relay to your private balance. One-time addresses are planned and cannot receive funds in this demo.",
+    "A payer pays a fresh one-time address that has no link to you. The payment then moves through a shared relay into your private balance, so the payer never learns your main address.",
   "Secret rules":
-    "Set a price threshold to close a trade or add margin. The proposed keeper would see when a rule triggers without seeing the threshold. This demo does not execute rules.",
+    "Stop-losses, take-profits and liquidation protection are stored encrypted. The keeper only learns when to act, never your numbers, so no one can hunt your stops.",
   "Shielded sub-wallets":
-    "Each app would connect to its own address and have access only to funds you allocate. Public protocols could still see the position. The shared relay and sub-wallets are planned.",
+    "Each public app connects through its own sub-wallet, funded through a shared relay, so the app sees a position but nothing on-chain links it to you. It can only reach what you moved into it.",
 };
 
 function Mark({ target }: { target: string }) {
