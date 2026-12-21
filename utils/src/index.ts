@@ -1,11 +1,11 @@
-import { formatUnits, parseUnits } from 'viem';
-
 import type { KeysApi, Snap, SnapConfig } from './api.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createLive } from './live/index.ts';
 import { createMock } from './mock.ts';
+import { createMockSnap } from './mock-entry.ts';
 
 export * from './api.ts';
+export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, ZAMA_RELAYER_URL, bscTestnet } from './chain.ts';
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
 export { createZama, type Zama } from './live/zama.ts';
@@ -29,7 +29,7 @@ export function createSnap(config: SnapConfig): Snap {
   const session = () => keys.session();
   const mock = createMock({ session, speed: config.mockSpeed ?? 1 });
   const { session: _session, storedAddress, ...publicKeys } = keys;
-  if (config.mode === 'mock') return { config: Object.freeze({ ...config }), keys: publicKeys, ...mock };
+  if (config.mode === 'mock') return createMockSnap(config);
 
   // Live: the areas connected to BNB testnet so far, over the shape of the rest (which throws until connected).
   const pending = notLiveYet(mock);
@@ -83,21 +83,4 @@ function notLiveYet<T extends Record<string, object>>(areas: T): T {
     );
   }
   return out as T;
-}
-
-/** Formats an amount for display: `formatAmount(1234500000n, 6)` gives "1,234.5". */
-export function formatAmount(amount: bigint, decimals = 6, maxFractionDigits = 6): string {
-  const [whole, fraction = ''] = formatUnits(amount, decimals).split('.');
-  const grouped = BigInt(whole!).toLocaleString('en-US');
-  const trimmed = fraction.slice(0, maxFractionDigits).replace(/0+$/, '');
-  return trimmed ? `${grouped}.${trimmed}` : grouped;
-}
-
-/** Parses user input ("1,234.5") into an amount. Throws on anything that is not a plain number. */
-export function parseAmount(input: string, decimals = 6): bigint {
-  const clean = input.replace(/,/g, '').trim();
-  if (!/^\d*\.?\d*$/.test(clean) || clean === '' || clean === '.') throw new Error('Enter a number');
-  const [, fraction = ''] = clean.split('.');
-  if (fraction.length > decimals) throw new Error(`At most ${decimals} decimal places`);
-  return parseUnits(clean, decimals);
 }
