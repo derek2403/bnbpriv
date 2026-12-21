@@ -1,16 +1,16 @@
 {
   "97": {
     "chainId": 97,
-    "testUsd": "0x99fb1fc47c7f62f818db492b12471f16941211b6",
-    "priceFeed": "0x48c1bf7bdb506dda9cec4a334134032face4658e",
-    "exchange": "0xfe4140724c3174a8a5f39e07c0ef8dcf6138fd6a",
+    "testUsd": "0x556e28a2ded49f4c2fda4e840cf5d29bbce301f1",
+    "priceFeed": "0xa8b1c1c13dade03e5b987d88550966e9bb6056c4",
+    "exchange": "0x9409ba2f5df277884e8ebac72128fcdc137fb5d0",
     "keeperFee": "500000000000000"
   },
   "31337": {
     "chainId": 31337,
-    "testUsd": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
-    "priceFeed": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
-    "exchange": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+    "testUsd": "0xa51c1fc2f0d1a1b8494ed1fe312d7c3a78ed91c0",
+    "priceFeed": "0x0dcd1bf9a1b36ce34237eeafef220932846bcd82",
+    "exchange": "0x9a676e781a523b5d0c0e43731313a708cb607508",
     "keeperFee": "500000000000000",
     "fhevmChain": {
       "id": 31337,
