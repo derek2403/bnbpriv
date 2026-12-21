@@ -2872,3 +2872,130 @@ p.actEmpty {
 .actAmount.move {
   color: var(--ink);
 }
+
+/* ---- Home cards, second pass: equal heights, calmer type, cleaner positions ---- */
+.dkColumns {
+  align-items: stretch;
+}
+.dkAssets,
+.dkAllocation {
+  display: flex;
+  flex-direction: column;
+}
+.dkAllocation .portfolio {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.dkAllocation .pieArea {
+  margin: auto;
+}
+.dkCardHead strong,
+.dkAllocation .allocationScope h2 {
+  letter-spacing: -0.01em;
+}
+.dkCardHead strong {
+  margin-top: 6px;
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+/* The allocation title reads like the other card labels. */
+.dkAllocation .allocationScope h2 {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.dkAssets .assetChips {
+  margin: 18px 0 4px;
+}
+.dkAssets .assetChips button {
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.dkAssets .groupLabel {
+  margin-top: 18px;
+  font-size: 11px;
+}
+.dkAssets .assetRow {
+  padding: 11px 0;
+}
+.dkAssets .coin {
+  width: 36px;
+  height: 36px;
+}
+.dkAssets .assetText strong,
+.dkAssets .assetValue strong {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dkAssets .assetText small,
+.dkAssets .assetValue small {
+  margin-top: 1px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+/* Positions: icon, market and side, then the amount with its gain or loss under it. */
+.dkPosition {
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 14px;
+  padding: 14px 0;
+}
+.dkPosIcon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.dkPosMain strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dkPosMain small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dkPosMain b {
+  font-weight: 600;
+}
+.dkPosMain b.bull {
+  color: #12805c;
+}
+.dkPosMain b.bear {
+  color: #d92d3a;
+}
+.dkPosValue strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.dkPosValue small {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dkAllocation .fundTotal {
+  width: 100%;
+  max-width: none;
+  margin: 0 0 8px;
+  align-items: flex-start;
+}
+.assetMain:hover,
+.assetMain:active {
+  background: none;
+}
