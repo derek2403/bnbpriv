@@ -6,6 +6,7 @@ import { snapRelayAbi } from '@snap/utils/generated/abis';
 import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
 
 import { account, publicClient, snapDeployment } from './config.ts';
+import { RequestError } from './errors.ts';
 import { log, neverSent, queuedTagged, send } from './tx.ts';
 
 export interface SignedWithdrawal {
@@ -26,13 +27,7 @@ const MAX_PER_HOUR = 120;
  */
 const perBucket = new Map<string, number>();
 
-export class RequestError extends Error {
-  readonly status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.status = status;
-  }
-}
+export { RequestError };
 
 /** Tag of the transactions users asked for (relayed withdrawals and sweeps), so their backlog can be capped. */
 export const USER_TAG = 'user';

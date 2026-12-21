@@ -9,7 +9,8 @@ import { isAddress } from 'viem';
 
 import { account, settings, snapDeployment } from './config.ts';
 import { activityOf } from './jobs/activity.ts';
-import { RequestError, submitWithdrawal, type SignedWithdrawal } from './relay.ts';
+import { RequestError } from './errors.ts';
+import { submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { submitSweep } from './sweep.ts';
 import { roundAge, STALE_MS } from './liveness.ts';
 import { log, queued } from './tx.ts';
@@ -75,7 +76,8 @@ export function startApi() {
       } catch (error) {
         const status = error instanceof RequestError ? error.status : 500;
         if (status === 500) log(`api error: ${error instanceof Error ? error.message : String(error)}`);
-        reply(res, status, { error: status === 500 ? 'Internal error' : (error as Error).message });
+        const details = error instanceof RequestError ? error.details : undefined;
+        reply(res, status, { ...details, error: status === 500 ? 'Internal error' : (error as Error).message });
       }
     })();
   });
