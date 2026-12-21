@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+**/.output
+**/.wxt
+**/.env
+**/.env.*
+contracts/artifacts
+contracts/cache
+contracts/types
+.git
