@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fhevm/sdk": "^0.14.9",
     "@snap/utils": "*",
     "viem": "2.55.19"
   },
