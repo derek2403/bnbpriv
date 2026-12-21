@@ -29,6 +29,10 @@ export const fhevm = createFhevmBaseClient({ chain: fhevmBscTestnet, publicClien
 interface SnapDeployment {
   relay: Record<string, { address: Address; bucketSize: number; submitter: Address }>;
   paymentRequests: Address;
+  perps?: Address;
+  markets?: Address;
+  rules?: Address;
+  subAccount?: Address;
 }
 const deploymentFile = new URL('../../utils/src/generated/deployment-97.json', import.meta.url);
 export const snapDeployment: SnapDeployment | null = existsSync(deploymentFile)
