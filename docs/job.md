@@ -9,7 +9,7 @@ Two people until submission on **15 January 2027**. Section numbers refer to [AR
 | Architecture | A§8 Apps, A§9 Nym routing, UI side of A§1 | A§2–A§7, A§10 contract and backend tests |
 | Tracks | Nym (all of it) | Zama (the core of it) |
 
-## Progress (21 December 2026)
+## Progress (21 December 2026, evening)
 
 **Person 2** is ahead of the timeline: every contract is built, tested, reviewed and live on BNB testnet, and the backend runs on the home server.
 
@@ -17,10 +17,11 @@ Two people until submission on **15 January 2027**. Section numbers refer to [AR
 |---|---|
 | Contracts | All built: relay, swaps, payment requests, perps, prediction markets, rules, sub-account. 96 tests pass. Independent reviews done; their fixes are in |
 | Testnet | Everything deployed (addresses in `contracts/deployments/snap-97.json` and `utils/src/generated/`). EIP-7702 confirmed working with sponsored gas |
-| Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index. Old Blindspot containers stopped. Public hostname `api.snapwallet.xyz` added to the Cloudflare tunnel; live once the new domain finishes activating |
+| Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index, perps keeper, rule checks, prediction market settlement, sponsored private-receive sweeps. Old Blindspot containers stopped. `api.snapwallet.xyz` is set up in the Cloudflare tunnel and on the server; it goes live once the registry picks up the Cloudflare nameservers (still showing GoDaddy's) |
 | Wallet core, live | Keys, balances, shield, unshield, send, swaps, sub-wallets and relay, payment requests, private-receive links, activity: tested end to end on testnet |
 | Just connected | Perps, prediction markets, the private-receive sweep, sub-wallet rules and a live portfolio, in the backend (deployed) and the live wallet core. Perps, prediction markets and private receive tested end to end on testnet |
-| Not started | Protocol adapters beyond PancakeSwap (mainnet-only protocols), sub-wallet approvals list, accountant access, final security review |
+| Final security review | Done for the backend and the wallet core. Findings (backend: ways to waste the hot key's gas or stall its job loop; wallet core: a bucket of mostly cover deposits linking a user, tickets lost on a dropped response or a restore, private-receive links paying the wrong asset) are being fixed now, then a re-run of the testnet flows and a redeploy |
+| Not started | Protocol adapters beyond PancakeSwap (mainnet-only protocols), sub-wallet approvals list, accountant access |
 
 **Person 1**: not started yet. Everything needed to start is ready: `createSnap({ mode: 'mock' })` returns sample data for every screen (see `utils/README.md`).
 
@@ -126,7 +127,7 @@ The `utils` API, as a starting point:
 ### Tests and security (A§10)
 - [x] Hardhat tests for every contract, including relay matching, double-spend and window behaviour (96 tests).
 - [x] Scripted end-to-end runs on testnet.
-- [ ] Security review of contracts and backend before submission, with fixes. Done so far: independent reviews of every contract, with fixes; a final pass over everything is still to come.
+- [ ] Security review of contracts and backend before submission, with fixes. Done: independent reviews of every contract, with fixes; a final review of the backend and the wallet core. In progress: fixing that final review's findings.
 
 ### Submission
 - [ ] README and docs kept in step with what is built; label anything simulated (kept up to date so far).
