@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { mnemonicToAccount } from 'viem/accounts';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { createSnap, formatAmount, memoryStore, parseAmount, voucherSecret, WrongPasscodeError, type KeyValueStore } from '../src/index.ts';
 import { createKeys } from '../src/keys.ts';
@@ -42,6 +42,19 @@ void describe('keys', () => {
     await again.keys.changePasscode('correct horse', 'battery staple');
     await assert.rejects(again.keys.unlock('correct horse'), WrongPasscodeError);
     await again.keys.unlock('battery staple');
+  });
+
+  void it('reveals one account\'s private key, only with the passcode', async () => {
+    const snap = createSnap({ mode: 'mock', mockSpeed: 0 });
+    await snap.keys.restore(PHRASE, 'pass1234');
+    const main = await snap.keys.revealPrivateKey('pass1234', { kind: 'main' });
+    assert.equal(privateKeyToAccount(main).address, mnemonicToAccount(PHRASE).address);
+    const sub = await snap.keys.revealPrivateKey('pass1234', { kind: 'subWallet', index: 2 });
+    assert.equal(privateKeyToAccount(sub).address, mnemonicToAccount(PHRASE, { accountIndex: 1, addressIndex: 2 }).address);
+    const receive = await snap.keys.revealPrivateKey('pass1234', { kind: 'receive', index: 0 });
+    assert.equal(privateKeyToAccount(receive).address, mnemonicToAccount(PHRASE, { accountIndex: 2, addressIndex: 0 }).address);
+    await assert.rejects(snap.keys.revealPrivateKey('wrong pass', { kind: 'main' }), WrongPasscodeError);
+    await assert.rejects(snap.keys.revealPrivateKey('pass1234', { kind: 'subWallet', index: -1 }), /No such account/);
   });
 
   void it('derives the documented paths and restores the same addresses', async () => {

@@ -125,6 +125,12 @@ export interface KeysApi {
   address(): Address;
   /** The recovery phrase, after checking the passcode again. */
   revealPhrase(passcode: string): Promise<string>;
+  /**
+   * One account's private key, after checking the passcode again: the main account, a sub-wallet or a receive
+   * address. It lets that single account be used in another wallet; restoring still needs the phrase, which is the
+   * only thing that derives every sub-wallet and receive address.
+   */
+  revealPrivateKey(passcode: string, account: { kind: 'main' } | { kind: 'subWallet' | 'receive'; index: number }): Promise<Hex>;
   /** The new passcode needs at least 8 characters. */
   changePasscode(oldPasscode: string, newPasscode: string): Promise<void>;
   /** Removes the wallet, and in live mode its local records (transfers, requests, sub-wallet names), from this device. */

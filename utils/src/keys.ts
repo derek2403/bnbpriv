@@ -194,6 +194,13 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
     async revealPhrase(passcode) {
       return open(await load(), passcode);
     },
+    async revealPrivateKey(passcode, account) {
+      const phrase = await open(await load(), passcode);
+      if (account.kind !== 'main' && !(Number.isInteger(account.index) && account.index >= 0)) throw new Error('No such account');
+      const key = (account.kind === 'main' ? deriveAccount(phrase, 'main') : deriveAccount(phrase, account.kind, account.index)).getHdKey().privateKey;
+      if (!key) throw new Error('No private key');
+      return bytesToHex(key);
+    },
     async changePasscode(oldPasscode, newPasscode) {
       checkPasscode(newPasscode);
       const phrase = await open(await load(), oldPasscode);
