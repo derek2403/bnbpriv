@@ -2450,6 +2450,10 @@ input[type="checkbox"] {
 .dkChange.loss {
   color: #d92d3a;
 }
+.dkCardHead .dkChange {
+  display: block;
+  margin-top: 4px;
+}
 .dkRound {
   display: grid;
   place-items: center;
@@ -2978,6 +2982,7 @@ button.dkPosition:hover + button.dkPosition {
 button.dkPosition:disabled {
   cursor: default;
 }
+
 /* ---- Narrow layout (phone, extension popup): top bar, one page, bottom tab bar ---- */
 .dk.narrow {
   flex-direction: column;

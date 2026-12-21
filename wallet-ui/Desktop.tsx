@@ -48,6 +48,11 @@ const venueApp: Record<string, string> = {
 };
 const appForVenue = (venue: string) => apps.find((a) => a.id === venueApp[venue]);
 
+/** Profit or loss as "+4.10% (+$12.30)", measured against what was put in. */
+function pnlLine(pnl: number, cost: number) {
+  return `${signedPct(cost > 0 ? (pnl / cost) * 100 : 0)} (${pnl > 0 ? "+" : ""}${usd(pnl)})`;
+}
+
 function AppIcon({ app }: { app: AppEntry }) {
   if (hasAppImage(app.id)) return <AppImage id={app.id} name={app.name} size={40} />;
   const c = categoryOf(app);
@@ -117,6 +122,7 @@ function Home({
   const { balance, change, percent } = performance(holdings(...accounts));
   const positions = usePositions(refresh);
   const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
+  const positionsPnl = positions.reduce((t, p) => t + p.pnlUsd, 0);
   const assets = holdings(account);
   return (
     <div className="dkHome">
@@ -176,6 +182,9 @@ function Home({
             <div>
               <span className="dkLabel">Your positions</span>
               <strong>{mask(hidden, usd(positionsUsd))}</strong>
+              <small className={`dkChange ${positionsPnl > 0 ? "gain" : positionsPnl < 0 ? "loss" : ""}`}>
+                {hidden ? MASK : pnlLine(positionsPnl, positionsUsd - positionsPnl)}
+              </small>
             </div>
           </div>
           <div className="dkPositions">
@@ -184,6 +193,10 @@ function Home({
               const side = p.side ? p.side[0]!.toUpperCase() + p.side.slice(1) : "";
               const up = p.pnlUsd > 0;
               const down = p.pnlUsd < 0;
+              // What the position is worth to you: the money put in plus profit or loss.
+              // These add up to the card's total; the leveraged size shows as e.g. 5x.
+              const cost = p.marginUsd ?? p.sizeUsd;
+              const leverage = p.marginUsd ? Math.round(p.sizeUsd / p.marginUsd) : 1;
               return (
                 <button
                   key={p.id}
@@ -197,14 +210,15 @@ function Home({
                     <strong>{p.market}</strong>
                     <small>
                       {side && <b className={p.side === "long" || p.side === "yes" ? "bull" : "bear"}>{side}</b>}
+                      {leverage > 1 && ` ${leverage}x`}
                       {side && " · "}
                       {app?.name ?? p.venue}
                     </small>
                   </span>
                   <span className="dkPosValue">
-                    <strong>{mask(hidden, usd(p.sizeUsd))}</strong>
+                    <strong>{mask(hidden, usd(cost + p.pnlUsd))}</strong>
                     <small className={up ? "gain" : down ? "loss" : ""}>
-                      {hidden ? MASK : `${up ? "+" : ""}${usd(p.pnlUsd)}`}
+                      {hidden ? MASK : pnlLine(p.pnlUsd, cost)}
                     </small>
                   </span>
                 </button>
