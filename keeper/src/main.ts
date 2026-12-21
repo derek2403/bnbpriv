@@ -1,14 +1,15 @@
-// Posts prices, fills orders, settles closes, and runs the one-bit close check on open positions.
-// It never sees a position: the only thing it can decrypt is the yes/no answer of a check.
+// Posts prices, runs the one-bit checks that fill orders and close positions, settles closes the
+// traders asked for, and sends withdrawals. It never sees an order or a position: all it can decrypt
+// is the yes/no answer of a check and the amount of a withdrawal, which leaves in public anyway.
 import { writeFile } from 'node:fs/promises';
 
-import type { Abi, Hex } from 'viem';
+import { parseEventLogs, type Abi, type Hex } from 'viem';
 
 import { blindspotExchangeAbi, priceFeedAbi } from '../../app/src/generated/abis.ts';
 import { account, deployment, fhevm, markets, publicClient, settings, walletClient } from './config.ts';
 import { fetchPrices } from './prices.ts';
 
-const Status = { Pending: 1, Open: 2, Closing: 3 } as const;
+const Status = { Resting: 1, Open: 2, Closing: 3 } as const;
 const exchange = { address: deployment.exchange, abi: blindspotExchangeAbi } as const;
 const feed = { address: deployment.priceFeed, abi: priceFeedAbi } as const;
 
@@ -27,7 +28,9 @@ function send(...call: Parameters<typeof sendNow>) {
 }
 
 async function sendNow(contract: { address: Hex; abi: Abi }, functionName: string, args: unknown[]) {
-  const { request } = await publicClient.simulateContract({ ...contract, functionName, args, account });
+  // Pay at least the network's quoted price: BNB testnet nodes refuse tips below their floor.
+  const gasPrice = await publicClient.getGasPrice();
+  const { request } = await publicClient.simulateContract({ ...contract, functionName, args, account, gasPrice });
   const hash = await walletClient.writeContract(request);
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== 'success') throw new Error(`${functionName} failed in ${hash}`);
@@ -54,8 +57,20 @@ type Active = Awaited<ReturnType<typeof activePositions>>;
 
 async function postPrices(active: Active) {
   const prices = await fetchPrices();
+  // Markets where an order or a close waits for a price newer than the latest one.
+  const rounds = new Map<number, bigint>();
+  for (const { position } of active) {
+    if (!rounds.has(position.marketId)) {
+      rounds.set(position.marketId, await publicClient.readContract({ ...feed, functionName: 'latestRound', args: [BigInt(position.marketId)] }));
+    }
+  }
   const waiting = new Set(
-    active.filter(({ position }) => position.status !== Status.Open).map(({ position }) => position.marketId),
+    active
+      .filter(({ position }) => {
+        const round = rounds.get(position.marketId)!;
+        return position.status === Status.Closing || (position.status === Status.Resting && position.submitRound >= round);
+      })
+      .map(({ position }) => position.marketId),
   );
   const due = [...prices].filter(([id, price]) => {
     const last = posted.get(id);
@@ -70,23 +85,35 @@ async function postPrices(active: Active) {
 
 async function runCheck(id: bigint) {
   const started = Date.now();
-  await send(exchange, 'requestCheck', [id]);
-  // Anyone may request checks at the same time, so find ours by position.
-  const count = await publicClient.readContract({ ...exchange, functionName: 'checkCount' });
-  for (let checkId = count; checkId > 0n && checkId > count - 50n; checkId--) {
-    const [positionId, , , , flag] = await publicClient.readContract({ ...exchange, functionName: 'checks', args: [checkId] });
-    if (positionId !== id) continue;
-    const { clearValues, checkSignaturesArgs } = await fhevm.decryptPublicValuesWithSignatures({ encryptedValues: [flag] });
-    const shouldClose = clearValues[0].value === true;
-    log(`check #${checkId} on position #${id}: ${shouldClose ? 'close' : 'keep'} (${Date.now() - started} ms)`);
-    // A "no" changes nothing on-chain, so it is not worth a transaction.
-    if (shouldClose) await send(exchange, 'finalizeCheck', [checkId, true, checkSignaturesArgs.decryptionProof]);
-    return;
-  }
-  throw new Error(`no check found for position #${id}`);
+  const receipt = await send(exchange, 'requestCheck', [id]);
+  const [event] = parseEventLogs({ abi: blindspotExchangeAbi, eventName: 'CheckRequested', logs: receipt.logs });
+  if (!event) throw new Error(`no check event for position #${id}`);
+  const { checkId, kind, answer } = event.args;
+  const { clearValues, checkSignaturesArgs } = await fhevm.decryptPublicValuesWithSignatures({ encryptedValues: [answer] });
+  const yes = clearValues[0].value === true;
+  const label = kind === 0 ? (yes ? 'fill' : 'wait') : yes ? 'close' : 'keep';
+  log(`check #${checkId} on #${id}: ${label} (${Date.now() - started} ms)`);
+  // A "no" changes nothing on-chain, so it is not worth a transaction.
+  if (yes) await send(exchange, 'finalizeCheck', [checkId, true, checkSignaturesArgs.decryptionProof]);
 }
 
-/** Positions being worked on. Decrypting takes seconds, so work overlaps ticks and other positions. */
+async function sendWithdrawals() {
+  const ids = await publicClient.readContract({ ...exchange, functionName: 'pendingWithdrawals', args: [0n, 50n] });
+  for (const id of ids) {
+    if (busy.has(-id)) continue;
+    busy.add(-id);
+    void (async () => {
+      const [, , , amount] = await publicClient.readContract({ ...exchange, functionName: 'withdrawals', args: [id] });
+      const { clearValues, checkSignaturesArgs } = await fhevm.decryptPublicValuesWithSignatures({ encryptedValues: [amount] });
+      await send(exchange, 'finalizeWithdrawal', [id, clearValues[0].value, checkSignaturesArgs.decryptionProof]);
+      log(`sent withdrawal #${id}`);
+    })()
+      .catch((error: unknown) => log(`withdrawal #${id}: ${reason(error)}`))
+      .finally(() => busy.delete(-id));
+  }
+}
+
+/** Positions (and, negated, withdrawals) being worked on. Decrypting takes seconds, so work overlaps. */
 const busy = new Set<bigint>();
 
 async function tick() {
@@ -94,6 +121,7 @@ async function tick() {
   const active = await activePositions();
   const ids = new Set(active.map(({ id }) => id));
   for (const id of lastCheckedRound.keys()) if (!ids.has(id)) lastCheckedRound.delete(id);
+  await sendWithdrawals();
   for (const entry of active) {
     if (busy.has(entry.id)) continue;
     busy.add(entry.id);
@@ -104,13 +132,12 @@ async function tick() {
 async function handle({ id, position }: Active[number]) {
   try {
     const round = await publicClient.readContract({ ...feed, functionName: 'latestRound', args: [BigInt(position.marketId)] });
-    if (position.status === Status.Pending && round >= position.openRound) {
-      await send(exchange, 'executeOrder', [id]);
-      log(`filled order #${id}`);
-    } else if (position.status === Status.Closing && round >= position.closeRound) {
+    const checkable =
+      (position.status === Status.Resting && round > position.submitRound) || position.status === Status.Open;
+    if (position.status === Status.Closing && round >= position.closeRound) {
       await send(exchange, 'executeClose', [id]);
       log(`closed position #${id}`);
-    } else if (position.status === Status.Open && lastCheckedRound.get(id) !== round) {
+    } else if (checkable && lastCheckedRound.get(id) !== round) {
       await runCheck(id);
       lastCheckedRound.set(id, round);
     }
