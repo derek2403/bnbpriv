@@ -8,7 +8,10 @@ import { account, fhevm, settings, snapDeployment, walletClient } from './config
 import { runActivity } from './jobs/activity.ts';
 import { runBatches } from './jobs/batches.ts';
 import { runCover } from './jobs/cover.ts';
+import { runMarkets } from './jobs/markets.ts';
+import { runPerps } from './jobs/perps.ts';
 import { postPrices } from './jobs/prices.ts';
+import { runRules } from './jobs/rules.ts';
 import { runUnwraps } from './jobs/unwraps.ts';
 import { log, reason } from './tx.ts';
 
@@ -19,6 +22,9 @@ const api = startApi();
 
 const jobs: [string, () => Promise<void>][] = [
   ['prices', postPrices],
+  ['perps', runPerps],
+  ['rules', runRules],
+  ['markets', runMarkets],
   ['batches', runBatches],
   ['unwraps', runUnwraps],
   ['cover', runCover],
