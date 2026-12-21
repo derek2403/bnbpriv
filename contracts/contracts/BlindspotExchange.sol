@@ -71,6 +71,7 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
         uint64 exitPrice;
         uint96 keeperFee; // native fee per keeper action, fixed when the order is placed
         bool closedByCheck;
+        uint256 lastCheckId; // only the latest check of a position can be acted on
         euint64 size;
         ebool isLong;
         euint64 collateral;
@@ -100,7 +101,7 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
     uint64 public constant MAX_SIZE = 1 << 42; // about 4.4 million USD
     uint64 public constant MIN_COLLATERAL = 10e6;
     uint64 public constant MAX_PRICE_AGE = 5 minutes;
-    uint64 public constant MAX_CHECK_AGE = 10 minutes;
+    uint64 public constant MAX_CHECK_AGE = 3 minutes;
     /// @dev Keeps every encrypted balance, and their sum, below 2**64.
     uint256 public constant MAX_TOTAL_DEPOSITS = 1 << 62;
 
@@ -158,6 +159,7 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
     error InvalidAmount();
     error DepositCapReached();
     error InvalidCheck(uint256 checkId);
+    error FillCheckPending(uint256 checkId);
     error InvalidWithdrawal(uint256 withdrawalId);
     error NativeTransferFailed();
 
@@ -340,10 +342,22 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
     }
 
     /// @notice Cancels an order that has not filled and returns its collateral and keeper fees.
-    function cancelOrder(uint256 positionId) external nonReentrant {
+    /// @dev If the latest fill check is still open, the trader must prove its answer was no, so that an
+    ///      order cannot be withdrawn after the chain has already decided it fills. A yes is filled with
+    ///      {finalizeCheck} instead. `answerProof` is ignored when no check is open.
+    function cancelOrder(uint256 positionId, bytes calldata answerProof) external nonReentrant {
         Position storage p = _positions[positionId];
         _requireTrader(positionId, p);
         _requireStatus(positionId, p, Status.Resting);
+        uint256 checkId = p.lastCheckId;
+        if (checkId != 0 && _isOpen(checks[checkId])) {
+            bytes32[] memory handles = new bytes32[](1);
+            handles[0] = ebool.unwrap(checks[checkId].answer);
+            if (!FHE.isPublicDecryptionResultValid(handles, abi.encode(false), answerProof)) {
+                revert FillCheckPending(checkId);
+            }
+            checks[checkId].finalized = true;
+        }
         p.status = Status.Cancelled;
         _setBalance(p.trader, FHE.add(_balance[p.trader], p.collateral));
         _deactivate(positionId, p);
@@ -363,6 +377,8 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (p.status != Status.Open && p.status != Status.Resting) revert WrongStatus(positionId, p.status);
         p.lowerTrigger = _store(FHE.fromExternal(lowerTrigger, inputProof), msg.sender);
         p.upperTrigger = _store(FHE.fromExternal(upperTrigger, inputProof), msg.sender);
+        // A check computed with the old triggers must not be used.
+        p.lastCheckId = 0;
         emit TriggersUpdated(positionId);
     }
 
@@ -414,17 +430,18 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
 
         checkId = ++checkCount;
         checks[checkId] = Check(positionId, kind, round, uint64(block.timestamp), false, answer);
+        p.lastCheckId = checkId;
         emit CheckRequested(checkId, positionId, kind, answer);
     }
 
     /// @notice Submits the decrypted answer of a check. A yes fills the order, or closes the position,
     ///         at the price the check used.
     /// @dev The signatures cover this check's own ciphertext, so an answer cannot be reused elsewhere.
+    ///      Only the latest check of a position counts, and only while it is fresh: a saved yes cannot be
+    ///      cashed in after a newer check, a trigger change, or a few minutes.
     function finalizeCheck(uint256 checkId, bool answer, bytes calldata decryptionProof) external nonReentrant {
         Check storage c = checks[checkId];
-        if (c.positionId == 0 || c.finalized || block.timestamp > c.requestedAt + MAX_CHECK_AGE) {
-            revert InvalidCheck(checkId);
-        }
+        if (!_isOpen(c) || _positions[c.positionId].lastCheckId != checkId) revert InvalidCheck(checkId);
         bytes32[] memory handles = new bytes32[](1);
         handles[0] = ebool.unwrap(c.answer);
         FHE.checkSignatures(handles, abi.encode(answer), decryptionProof);
@@ -478,6 +495,10 @@ contract BlindspotExchange is ZamaBscConfig, Ownable, ReentrancyGuard {
     // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
+
+    function _isOpen(Check storage c) private view returns (bool) {
+        return c.positionId != 0 && !c.finalized && block.timestamp <= c.requestedAt + MAX_CHECK_AGE;
+    }
 
     function _fill(uint256 positionId, Position storage p, PriceFeed.Round memory price) private {
         Market storage m = markets[p.marketId];

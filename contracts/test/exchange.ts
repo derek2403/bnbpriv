@@ -101,17 +101,44 @@ void describe('Orders', () => {
     assert.equal((await t.runCheck(sell)).answer, true);
   });
 
-  void it('cancels a resting order with everything returned, and ignores a late fill', async () => {
+  void it('cancels a resting order with everything returned', async () => {
     const t = await ready();
     const id = await t.place(t.alice, { ...LONG, limit: px(39_000) });
-    await t.post(38_000);
-    const check = await t.runCheck(id);
-    await assert.rejects(t.exchange.write.cancelOrder([id], { account: t.bob.account }), /NotTrader/);
-    await t.exchange.write.cancelOrder([id], { account: t.alice.account });
-    await check.finalize();
+    await assert.rejects(t.exchange.write.cancelOrder([id, '0x'], { account: t.bob.account }), /NotTrader/);
+    await t.post(39_500);
+    const no = await t.runCheck(id);
+    assert.equal(no.answer, false);
+    await assert.rejects(t.exchange.write.cancelOrder([id, '0x'], { account: t.alice.account }), 'an open check needs its proof');
+    await t.exchange.write.cancelOrder([id, no.proof], { account: t.alice.account });
     assert.equal((await t.position(id)).status, Status.Cancelled);
     assert.equal(await t.balance(t.alice), usd(5_000));
     assert.equal(await t.publicClient.getBalance({ address: t.exchange.address }), 0n);
+  });
+
+  void it('cannot be cancelled once a fill check has said yes', async () => {
+    const t = await ready();
+    const id = await t.place(t.alice, LONG);
+    await t.post(40_100);
+    const yes = await t.runCheck(id);
+    assert.equal(yes.answer, true);
+    // Zama's verifier refuses the proof of a yes presented as a no.
+    await assert.rejects(t.exchange.write.cancelOrder([id, yes.proof], { account: t.alice.account }), /KMSInvalidSigner|FillCheckPending/);
+    await yes.finalize();
+    assert.equal((await t.position(id)).status, Status.Open);
+
+    const late = await t.place(t.alice, { ...LONG, limit: px(30_000) }, 0n).catch(() => null);
+    assert.equal(late, null, 'still one position per market');
+  });
+
+  void it('can be cancelled after an unanswered check expires', async () => {
+    const t = await ready();
+    const id = await t.place(t.alice, LONG);
+    await t.post(40_100);
+    await t.exchange.write.requestCheck([id]);
+    await t.testClient.increaseTime({ seconds: 181 });
+    await t.testClient.mine({ blocks: 1 });
+    await t.exchange.write.cancelOrder([id, '0x'], { account: t.alice.account });
+    assert.equal((await t.position(id)).status, Status.Cancelled);
   });
 
   const rejections: Array<[string, Partial<typeof LONG>]> = [
@@ -130,7 +157,7 @@ void describe('Orders', () => {
       assert.equal(await t.read64(p.size), 0n);
       assert.equal(await t.read64(p.collateral), 0n);
       assert.equal(await t.balance(t.alice), usd(5_000));
-      await t.exchange.write.cancelOrder([id], { account: t.alice.account });
+      await t.exchange.write.cancelOrder([id, '0x'], { account: t.alice.account });
       await t.open(t.alice, LONG, 40_000);
     });
   }
@@ -258,23 +285,48 @@ void describe('Close check', () => {
     });
   }
 
-  void it('rejects a false answer, a reused proof, a second finalisation and an expired check', async () => {
+  void it('rejects a false answer, a proof from another check, a second finalisation and an expired check', async () => {
     const { t, id } = await opened({ lower: px(39_000) });
     const no = await t.runCheck(id);
-    await assert.rejects(no.finalize(true));
+    await assert.rejects(no.finalize(true), 'a "no" cannot be submitted as a "yes"');
     await t.post(38_900);
     const yes = await t.runCheck(id);
-    await t.post(40_000);
-    const other = await t.runCheck(id);
-    await assert.rejects(t.exchange.write.finalizeCheck([other.checkId, true, yes.proof]));
+    await assert.rejects(t.exchange.write.finalizeCheck([yes.checkId, false, no.proof]), 'a proof only works for its own check');
     await yes.finalize();
     await assert.rejects(yes.finalize(), /InvalidCheck/);
 
     const second = await opened({ lower: px(39_000) });
     await second.t.post(38_900);
     const late = await second.t.runCheck(second.id);
-    await second.t.testClient.increaseTime({ seconds: 601 });
+    await second.t.testClient.increaseTime({ seconds: 181 });
     await assert.rejects(late.finalize(), /InvalidCheck/);
+  });
+
+  void it('ignores a saved yes once a newer check or a trigger change exists', async () => {
+    const { t, id } = await opened();
+    const triggers = async (lower: bigint) => {
+      const { encryptedValues, inputProof } = await t.fhevm.client.encryptValues({
+        values: [{ type: 'euint64', value: lower }, { type: 'euint64', value: MAX_U64 }],
+        contractAddress: t.exchange.address, userAddress: t.addr(t.alice),
+      });
+      const h = encryptedValues as unknown as `0x${string}`[];
+      return t.exchange.write.updateTriggers([id, h[0]!, h[1]!, inputProof], { account: t.alice.account });
+    };
+    // The trader makes a check say yes at a good price, then turns the trigger off again.
+    await t.post(44_000);
+    await triggers(MAX_U64);
+    const saved = await t.runCheck(id);
+    assert.equal(saved.answer, true);
+    await triggers(0n);
+    await assert.rejects(saved.finalize(), /InvalidCheck/, 'a trigger change voids it');
+
+    await triggers(MAX_U64);
+    const again = await t.runCheck(id);
+    await triggers(0n);
+    await t.post(40_000);
+    await t.runCheck(id);
+    await assert.rejects(again.finalize(), /InvalidCheck/, 'a newer check voids it');
+    assert.equal((await t.position(id)).status, Status.Open);
   });
 
   void it('cannot be escaped by asking to close', async () => {
