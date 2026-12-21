@@ -1767,3 +1767,223 @@ input[type="checkbox"] {
   color: var(--muted);
   font-size: 14px;
 }
+
+/* ---- Dropdown: the wallet's own menu in place of the browser's select ---- */
+.dropdown {
+  position: relative;
+  min-width: 0;
+}
+.dropdownTrigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.dropdownTrigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dropdownTrigger[aria-expanded="true"] .dropdownChevron {
+  transform: rotate(180deg);
+}
+.dropdownChevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.dropdown .swatch {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.dropdownMenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 190px;
+  max-width: min(280px, 90cqw);
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 12px 32px #14151826, 0 2px 6px #1415180f;
+  animation: dropdownIn 0.12s ease-out;
+}
+.dropdownMenu.left {
+  left: 0;
+}
+.dropdownMenu.right {
+  right: 0;
+}
+@keyframes dropdownIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.dropdownMenu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.dropdownMenu button:hover,
+.dropdownMenu button:focus-visible {
+  background: var(--soft);
+  outline: none;
+}
+.dropdownMenu button[aria-selected="true"] {
+  font-weight: 600;
+}
+.dropdownLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dropdownMenu small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.dropdownCheck {
+  flex-shrink: 0;
+  color: var(--blue);
+}
+/* The chart's account picker reads as a quiet subtitle, not a button. */
+.scopeDropdown .dropdownTrigger {
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  gap: 3px;
+}
+.allocationScope h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 2px;
+}
+.eyeToggle {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.eyeToggle:hover,
+.eyeToggle[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--ink);
+}
+/* A labelled field holding a dropdown (the Send form). */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fieldDropdown .dropdownTrigger {
+  width: 100%;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.fieldDropdown .dropdownMenu {
+  width: 100%;
+  max-width: none;
+}
+
+/* ---- Allocation popover: a light card in the wallet's type ---- */
+.quotePanel {
+  background: white;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 16px 40px #1415182b, 0 2px 8px #14151810;
+  padding: 14px 16px 10px;
+  font-family: var(--wallet-font);
+}
+.quotePanel h2 {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+}
+.quotePanel h2 i {
+  width: 10px;
+  height: 10px;
+}
+.quoteShare {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.quoteValue {
+  margin: 4px 0 2px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.quotePanel .quoteLine {
+  color: var(--ink);
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.quotePanel .quoteLine b {
+  font-weight: 600;
+}
+.quotePanel .quoteLabels {
+  margin-top: 10px;
+  border: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.quotePanel .quoteLine time {
+  color: var(--muted);
+}
+.quotePanel .quoteLine .positive {
+  color: #12805c;
+}
+.quotePanel .quoteLine .negative {
+  color: #d92d3a;
+}
+.quotePanel .unquoted {
+  color: var(--muted);
+}
+.quotePanel footer {
+  margin: 8px 0 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
