@@ -1,6 +1,6 @@
 "use client";
 // The desktop wallet: a sidebar (Home, Apps, Activity, Profile) and one page at a time beside it, in the style of
-// a full-screen web wallet. Phones and the extension keep the single-column wallet.
+// a full-screen web wallet. Phones and the extension get the same pages with a top bar and bottom tabs.
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ArrowDownLeft,
@@ -304,6 +304,7 @@ export default function Desktop({
   toggleStar,
   open,
   changed,
+  layout = "wide",
 }: {
   accounts: Account[];
   active: number;
@@ -312,6 +313,8 @@ export default function Desktop({
   toggleStar: (symbol: string) => void;
   open: (modal: string) => void;
   changed: () => void;
+  /** wide: a sidebar beside the page (desktop). narrow: a top bar and a bottom tab bar (phone, extension). */
+  layout?: "wide" | "narrow";
 }) {
   const [page, setPage] = useState<DesktopPage>("Home");
   const [launchApp, setLaunchApp] = useState<string | undefined>();
@@ -321,8 +324,23 @@ export default function Desktop({
     changed();
     setRefresh((n) => n + 1);
   };
+  const go = (name: DesktopPage) => {
+    setPage(name);
+    setLaunchApp(undefined);
+  };
+  const narrow = layout === "narrow";
   return (
-    <div className="dk">
+    <div className={narrow ? "dk narrow" : "dk"}>
+      {narrow ? (
+        <header className="dkTop">
+          <div className="dkBrand">
+            {/* The logo goes here. */}
+            <span className="brand">Snap!</span>
+            <span className="dkNet">Testnet</span>
+          </div>
+          <CopyAddress account={account} />
+        </header>
+      ) : (
       <aside className="dkSide">
         <div className="dkBrand">
           {/* The logo goes here. */}
@@ -334,10 +352,7 @@ export default function Desktop({
             <button
               key={name}
               aria-current={page === name ? "page" : undefined}
-              onClick={() => {
-                setPage(name);
-                setLaunchApp(undefined);
-              }}
+              onClick={() => go(name)}
             >
               <Icon size={21} />
               {name}
@@ -346,6 +361,7 @@ export default function Desktop({
         </nav>
         <CopyAddress account={account} className="dkSideAddr" />
       </aside>
+      )}
       <main className="dkStage">
         {page === "Home" && (
           <Home
@@ -378,6 +394,16 @@ export default function Desktop({
         )}
         {page === "Profile" && <Profile accounts={accounts} active={active} select={select} />}
       </main>
+      {narrow && (
+        <nav className="dkTabs">
+          {pages.map(({ name, icon: Icon }) => (
+            <button key={name} aria-current={page === name ? "page" : undefined} onClick={() => go(name)}>
+              <Icon size={22} />
+              {name}
+            </button>
+          ))}
+        </nav>
+      )}
     </div>
   );
 }

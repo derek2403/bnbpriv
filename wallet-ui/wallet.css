@@ -2978,6 +2978,145 @@ button.dkPosition:hover + button.dkPosition {
 button.dkPosition:disabled {
   cursor: default;
 }
+/* ---- Narrow layout (phone, extension popup): top bar, one page, bottom tab bar ---- */
+.dk.narrow {
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  font-size: 14px;
+}
+.dkTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: white;
+}
+.dkTop .dkBrand {
+  padding: 0;
+  gap: 8px;
+}
+.dkTop .brand {
+  font-size: 24px;
+}
+.dkTop .addrChip {
+  padding: 6px 11px;
+  font-size: 13px;
+}
+.dk.narrow .dkStage {
+  border-radius: 0;
+  padding: 12px 12px 18px;
+}
+.dk.narrow .dkHome,
+.dk.narrow .dkPage {
+  gap: 12px;
+}
+.dk.narrow .dkCard {
+  padding: 18px;
+  border-radius: 20px;
+}
+.dk.narrow .dkTitle {
+  margin: 4px 4px 0;
+  font-size: 24px;
+}
+.dk.narrow .dkTotal {
+  font-size: 34px;
+}
+.dk.narrow .dkActions {
+  gap: 8px;
+  margin-top: 16px;
+}
+.dk.narrow .dkActions button {
+  padding: 12px 0;
+  border-radius: 14px;
+  font-size: 12px;
+}
+.dk.narrow .dkColumns {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.dk.narrow .dkCardHead strong {
+  font-size: 22px;
+}
+.dk.narrow .dkPosition {
+  gap: 12px;
+}
+.dk.narrow .dkApps {
+  margin: -12px -12px -18px;
+  width: auto;
+  min-height: calc(100% + 30px);
+  border-radius: 0;
+  box-shadow: none;
+}
+.dk.narrow .wsAppBar {
+  gap: 10px;
+  padding: 10px 14px;
+}
+.dk.narrow .wsOpen,
+.dk.narrow .wsAppBar .wsBadge {
+  display: none;
+}
+.dk.narrow .wsAppTitle h1 {
+  font-size: 16px;
+}
+.dk.narrow .wsGallery {
+  padding: 16px 14px 28px;
+}
+.dk.narrow .wsHead h1 {
+  font-size: 24px;
+}
+.dk.narrow .wsSectionHead {
+  flex-direction: column;
+  gap: 2px;
+}
+.dk.narrow .wsCard .wsMark {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+}
+.dk.narrow .wsCardFoot {
+  display: none;
+}
+.dk.narrow .wsCardText strong {
+  font-size: 15px;
+}
+.dk.narrow .wsCardText small {
+  font-size: 13px;
+}
+.dk.narrow .wsFilters {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.dk.narrow .wsFilters button {
+  flex-shrink: 0;
+}
+.dkTabs {
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: white;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.dkTabs button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+  padding: 9px 0 10px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dkTabs button[aria-current="page"] {
+  color: var(--ink);
+}
+
 /* ---- Type: Inter, one scale, sentence case everywhere ---- */
 body {
   -webkit-font-smoothing: antialiased;
@@ -3014,6 +3153,14 @@ body {
 .allocationScope h2 {
   color: var(--ink);
   font-weight: 600;
+}
+/* Apps tab on a phone: no inset around the full-width gallery and app screens. */
+.dk.narrow .dkStage:has(> .dkApps) {
+  padding: 0;
+}
+.dk.narrow .dkApps {
+  margin: 0;
+  min-height: 100%;
 }
 .pieValue {
   font-size: clamp(24px, 10cqi, 40px);

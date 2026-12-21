@@ -1,12 +1,7 @@
 "use client";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  Check,
   ChevronRight,
-  CircleUserRound,
-  Copy,
   History,
   House,
   LayoutGrid,
@@ -15,9 +10,8 @@ import { explanations } from "./FeatureBanner";
 import Dialog from "./Dialog";
 import Dropdown from "./Dropdown";
 
-import Accounts, { Address } from "./Accounts";
-import Holdings from "./Holdings";
-import Apps, { customize } from "./Apps";
+import { Address } from "./Accounts";
+import { customize } from "./Apps";
 import {
   accounts as samples,
   categories,
@@ -28,9 +22,7 @@ import {
 } from "./data";
 import { loadAccounts, sendable, sendPrivately, sourceOf } from "./snap";
 
-const Portfolio = lazy(() => import("./Portfolio"));
 import Desktop from "./Desktop";
-import ActivityList from "./Activity";
 
 /** Wide screens get the split layout: the wallet on the left, the apps workspace on the right. */
 const wideQuery = "(min-width: 1100px)";
@@ -46,23 +38,6 @@ function useWide() {
   );
 }
 
-/** The account's name in the header; clicking copies its full address. */
-function AccountCopy({ account }: { account: Account }) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(sourceOf(account)?.address ?? account.address);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {}
-  }
-  return (
-    <button className="accountCopy" onClick={copy} title="Copy address">
-      <span aria-live="polite">{copied ? "Copied" : account.name}</span>
-      {copied ? <Check size={18} /> : <Copy size={18} />}
-    </button>
-  );
-}
 
 const nav = [
   { name: "Home", icon: House },
@@ -180,10 +155,9 @@ function useTokenStars() {
 
 export default function Wallet() {
   const { starred, toggleStar } = useTokenStars();
-  const allocationRef = useRef<HTMLDivElement>(null);
-  const [page, setPage] = useState("Home");
+  const [, setPage] = useState("Home");
   const wide = useWide();
-  const [picker, setPicker] = useState(false);
+  const [, setPicker] = useState(false);
   const [accounts, setAccounts] = useState(samples);
   // Accounts from the wallet core: the main account and its sub-wallets. Samples show until it answers.
   const reload = () => loadAccounts().then(setAccounts, () => {});
@@ -191,7 +165,7 @@ export default function Wallet() {
     void reload();
   }, []);
   const [active, setActive] = useState(0);
-  const [info, setInfo] = useState(0);
+  const [info] = useState(0);
   const [modal, open] = useState("");
   const [query, setQuery] = useState("");
   const [excluded, setExcluded] = useState<string[]>(() => {
@@ -372,107 +346,10 @@ export default function Wallet() {
       )}
     </>
   );
-  const wallet = (
-    <div className="walletFrame">
-    <div className="wallet">
-      {picker ? (
-        <Accounts
-          accounts={accounts}
-          active={active}
-          select={select}
-          back={() => setPicker(false)}
-          add={(wallet) => open(wallet ? "Add wallet" : "Add account")}
-          details={(id) => {
-            setInfo(id);
-            open("Account details");
-          }}
-        />
-      ) : (
-        <>
-          {!wide && page === "Home" && (
-            <header className="topbar">
-              {/* The logo goes here. */}
-              <div className="brand">Snap!</div>
-              <AccountCopy account={account} />
-            </header>
-          )}
-          <main key={wide ? "Home" : page}>
-            {wide || page === "Home" ? (
-              <>
-                <div ref={allocationRef} className="homeAllocation">
-                  <Suspense
-                    fallback={
-                      <div
-                        className="pieArea"
-                        aria-label="Loading asset allocation"
-                      />
-                    }
-                  >
-                    <Portfolio accounts={accounts} starred={starred} />
-                  </Suspense>
-                </div>
-                <section className="summary" aria-label="Wallet actions">
-                  <div className="actions">
-                    <button onClick={() => open("Send")}>
-                      <ArrowUpRight />
-                      Send
-                    </button>
-                    <button onClick={() => open("Receive")}>
-                      <ArrowDownLeft />
-                      Receive
-                    </button>
-                  </div>
-                </section>
-                <Holdings
-                  key={account.address}
-                  account={account}
-                  open={open}
-                  starred={starred}
-                  toggleStar={toggleStar}
-                />
-              </>
-            ) : page === "Activity" ? (
-              <section className="mobileActivity">
-                <h1>Activity</h1>
-                <ActivityList />
-              </section>
-            ) : (
-              <Apps excluded={excluded} open={open} />
-            )}
-          </main>
-          {!wide && (
-          <nav>
-            {nav.map(({ name, icon: Icon }) => (
-              <button
-                key={name}
-                aria-current={name === page ? "page" : undefined}
-                onClick={() => go(name)}
-              >
-                <Icon
-                  size={26}
-                  fill={
-                    name === page && name === "Home" ? "currentColor" : "none"
-                  }
-                />
-                {name}
-              </button>
-            ))}
-            <button onClick={showPicker}>
-              <CircleUserRound size={26} />
-              Account
-            </button>
-          </nav>
-          )}
-        </>
-      )}
-      {dialogs}
-    </div>
-    </div>
-  );
-  if (!wide) return wallet;
   return (
     <>
       <Desktop
+        layout={wide ? "wide" : "narrow"}
         accounts={accounts}
         active={active}
         select={setActive}
