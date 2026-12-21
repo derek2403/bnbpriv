@@ -194,6 +194,11 @@ export interface PaymentsApi {
   /** A fresh one-time address for private receive. */
   newReceiveAddress(label?: string): Promise<ReceiveAddress>;
   receiveAddresses(): Promise<ReceiveAddress[]>;
+  /**
+   * Live only: moves what one-time receive address `index` holds into the private balance through the relay.
+   * The backend pays the gas (EIP-7702) and takes a 0.3 USDC fee.
+   */
+  sweepReceive?(index: number, opts?: ActionOptions): Promise<TxResult>;
 }
 
 // ------------------------------------------------------------------ swaps
@@ -294,6 +299,27 @@ export interface SubWalletsApi {
   transfers(): Promise<RelayTicket[]>;
   approvals(index: number): Promise<Approval[]>;
   revokeApproval(index: number, token: Address, spender: Address, opts?: ActionOptions): Promise<TxResult>;
+  /**
+   * Live only: a secret stop on a sub-wallet. When PriceFeed market `marketId` reaches `price` (at or below it if
+   * `below`), the keeper makes one call as the sub-wallet (`action`, e.g. close a position). The price and the
+   * direction stay encrypted; only "fired" becomes public.
+   */
+  setStopLoss?(index: number, marketId: number, price: number, below: boolean, action: { target: Address; data: Hex }, opts?: ActionOptions): Promise<{ ruleId: bigint } & TxResult>;
+  rules?(index: number): Promise<SubWalletRule[]>;
+  cancelRule?(index: number, ruleId: bigint, opts?: ActionOptions): Promise<TxResult>;
+}
+
+export interface SubWalletRule {
+  ruleId: bigint;
+  subWallet: number;
+  marketId: number;
+  price: number;
+  below: boolean;
+  target: Address;
+  /** fired: the action ran. cancelled: ended by the sub-wallet. */
+  state: 'active' | 'fired' | 'cancelled';
+  createdAt: number;
+  hash: Hex;
 }
 
 // ------------------------------------------------------------------ portfolio
