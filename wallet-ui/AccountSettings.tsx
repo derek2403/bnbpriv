@@ -3,7 +3,7 @@
 // The main account adds read access for an accountant and its one-time receive addresses; a sub-wallet adds its
 // name, what it holds, the approvals it has given and its secret rules.
 import { useEffect, useState } from "react";
-import { formatAmount, type AccessGrant, type Approval, type ReceiveAddress, type SubWallet, type SubWalletRule } from "@snap/utils/mock";
+import { formatAmount, WrongPasscodeError, type AccessGrant, type Approval, type ReceiveAddress, type SubWallet, type SubWalletRule } from "@snap/utils/mock";
 
 import CopyAddress from "./CopyAddress";
 import type { Account } from "./data";
@@ -343,6 +343,75 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
   );
 }
 
+/** One account's private key, behind the passcode, to use that single account in another wallet. */
+function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "subWallet"; index: number }; isSub: boolean }) {
+  const [asking, setAsking] = useState(false);
+  const [passcode, setPasscode] = useState("");
+  const [key, setKey] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <Section
+      title="Private key"
+      note={
+        isSub
+          ? "Opens just this sub-wallet in another wallet, like MetaMask. Your other accounts stay out of it."
+          : "Opens just your main account in another wallet. Sub-wallets have their own keys; your recovery phrase restores them all."
+      }
+    >
+      {key ? (
+        <>
+          <code className="asKey">{key}</code>
+          <p className="asWarn">Anyone with this key controls this account. Never share it or paste it into a website.</p>
+          <div className="asKeyActions">
+            <button
+              className="asSmallButton"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(key);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                } catch {}
+              }}
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button className="asSmallButton" onClick={() => setKey("")}>
+              Hide
+            </button>
+          </div>
+        </>
+      ) : asking ? (
+        <form
+          className="asGrant"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setError("");
+            try {
+              const snap = await getSnap();
+              setKey(await snap.keys.revealPrivateKey(passcode, account));
+              setPasscode("");
+              setAsking(false);
+            } catch (err) {
+              setError(err instanceof WrongPasscodeError ? "That passcode isn't right." : plain(err));
+            }
+          }}
+        >
+          <input type="password" autoFocus autoComplete="current-password" placeholder="Passcode" aria-label="Passcode" value={passcode} onChange={(e) => setPasscode(e.target.value)} />
+          <button type="submit" className="asSmallButton dark" disabled={!passcode}>
+            Show key
+          </button>
+        </form>
+      ) : (
+        <button className="asWide" onClick={() => setAsking(true)}>
+          Show private key
+        </button>
+      )}
+      {error && <p className="asError">{error}</p>}
+    </Section>
+  );
+}
+
 export default function AccountSettingsDialog({ account, close, changed }: { account: Account; close: () => void; changed: () => void }) {
   const source = sourceOf(account);
   const isSub = source?.kind === "sub-wallet";
@@ -438,6 +507,10 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
       <Section title="Alerts">
         <Switch on={settings.alerts} label="When a position nears liquidation or a rule fires" onChange={(alerts) => save({ alerts })} />
       </Section>
+
+      {(isSub ? source?.subWallet !== undefined : source?.kind === "main") && (
+        <PrivateKey isSub={isSub} account={isSub ? { kind: "subWallet", index: source!.subWallet! } : { kind: "main" }} />
+      )}
     </Dialog>
   );
 }
