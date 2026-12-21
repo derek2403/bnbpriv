@@ -3,10 +3,23 @@ import { describe, it } from 'node:test';
 
 import { mnemonicToAccount } from 'viem/accounts';
 
-import { createSnap, formatAmount, memoryStore, parseAmount, voucherSecret, WrongPasscodeError } from '../src/index.ts';
+import { createSnap, formatAmount, memoryStore, parseAmount, voucherSecret, WrongPasscodeError, type KeyValueStore } from '../src/index.ts';
+import { createKeys } from '../src/keys.ts';
+import { createRecords } from '../src/live/records.ts';
 
 // The standard Hardhat test phrase: public, never use it for real funds.
 const PHRASE = 'test test test test test test test test test test test junk';
+
+/** A store whose raw contents the test can inspect. */
+function mapStore(): KeyValueStore & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    get: async (k) => map.get(k) ?? null,
+    set: async (k, v) => void map.set(k, v),
+    delete: async (k) => void map.delete(k),
+  };
+}
 
 void describe('keys', () => {
   void it('creates, locks, unlocks and rejects a wrong passcode', async () => {
@@ -45,6 +58,30 @@ void describe('keys', () => {
     await assert.rejects(snap.keys.restore('not a real phrase at all', 'pass1234'), /not valid/);
   });
 
+  void it('requires passcodes of at least 8 characters', async () => {
+    const snap = createSnap({ mode: 'mock', mockSpeed: 0 });
+    await assert.rejects(snap.keys.create('short'), /at least 8 characters/);
+    await assert.rejects(snap.keys.restore(PHRASE, '1234567'), /at least 8 characters/);
+    assert.equal(await snap.keys.hasWallet(), false, 'nothing stored');
+    await snap.keys.restore(PHRASE, 'pass1234');
+    await assert.rejects(snap.keys.changePasscode('pass1234', 'pass'), /at least 8 characters/);
+    snap.keys.lock();
+    await snap.keys.unlock('pass1234');
+  });
+
+  void it('refuses to create or restore over a stored wallet until it is forgotten', async () => {
+    const store = memoryStore();
+    const snap = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    const { address } = await snap.keys.create('pass1234');
+    await assert.rejects(snap.keys.create('pass1234'), /already stored/);
+    await assert.rejects(snap.keys.restore(PHRASE, 'pass1234'), /already stored/);
+    snap.keys.lock();
+    await assert.rejects(createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.restore(PHRASE, 'pass1234'), /already stored/);
+    assert.equal((await snap.keys.unlock('pass1234')).address, address, 'the stored wallet is untouched');
+    await snap.keys.forget();
+    assert.equal((await snap.keys.restore(PHRASE, 'pass1234')).address, mnemonicToAccount(PHRASE).address);
+  });
+
   void it('derives stable, distinct, non-zero 64-bit voucher secrets', () => {
     const a = voucherSecret(PHRASE, 0);
     assert.equal(a, voucherSecret(PHRASE, 0));
@@ -79,6 +116,62 @@ void describe('mock wallet', () => {
     const snap = createSnap({ mode: 'live' });
     await assert.rejects(snap.access.list(), /not connected to BNB testnet yet/);
     assert.equal(snap.balances.assets().length, 4, 'connected areas work');
+  });
+});
+
+void describe('live local records', () => {
+  void it('encrypts records at rest and deletes them on forget, even while locked', async () => {
+    const store = mapStore();
+    const snap = createSnap({ mode: 'live', storage: store });
+    const { address } = await snap.keys.create('pass1234');
+    const receive = await snap.payments.newReceiveAddress('dinner with Alice');
+    const request = await snap.payments.createRequest({ asset: 'USDC', amount: parseAmount('45'), memo: 'Dinner', privateReceive: true });
+    assert.equal((await snap.payments.requests())[0]!.id, request.id);
+
+    const records = [...store.map.entries()].filter(([k]) => k !== 'snap:wallet');
+    assert.ok(records.length >= 3, 'receive, requests and the index are stored');
+    for (const [k, v] of records) {
+      assert.ok(k.endsWith(address), 'records are per wallet');
+      assert.equal((JSON.parse(v) as { sealed: number }).sealed, 1);
+      assert.ok(!v.includes('Alice') && !v.includes(receive.address.slice(2)) && !v.includes('Dinner'), `${k} is not plain text`);
+    }
+
+    snap.keys.lock();
+    await snap.keys.forget();
+    assert.deepEqual([...store.map.keys()], [], 'nothing is left on the device');
+  });
+
+  void it('serializes concurrent updates and seals plain-text records from earlier versions', async () => {
+    const store = mapStore();
+    const keys = createKeys(store);
+    const { address } = await keys.create('pass1234');
+    const records = createRecords(store, () => keys.session());
+    const vouchers = await Promise.all(Array.from({ length: 20 }, () => records.update<number>('voucher', 0, (n) => n + 1)));
+    assert.deepEqual([...vouchers].sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 1), 'no update is lost');
+
+    store.map.set(`snap:subwallets:${address}`, JSON.stringify([{ index: 0, label: 'Old', createdAt: 1 }]));
+    assert.equal((await records.load<{ label: string }[]>('subwallets', []))[0]!.label, 'Old');
+    assert.ok(!store.map.get(`snap:subwallets:${address}`)!.includes('Old'), 'sealed on first read');
+
+    // A sealed value moved to another record name does not open.
+    store.map.set(`snap:requests:${address}`, store.map.get(`snap:subwallets:${address}`)!);
+    await assert.rejects(records.load('requests', []), /could not be decrypted/);
+  });
+
+  void it('checks private receive requests and links before touching the chain', async () => {
+    const snap = createSnap({ mode: 'live' });
+    await snap.keys.create('pass1234');
+    await assert.rejects(snap.payments.createRequest({ asset: 'BNB', amount: 1n, privateReceive: true }), /USDC only/);
+    await assert.rejects(snap.payments.payRequest('0x000000000000000000000000000000000000dEaD', 1n), /Open the payment link first/);
+
+    const other = createSnap({ mode: 'live' });
+    await other.keys.create('pass1234');
+    const req = await other.payments.createRequest({ asset: 'USDC', amount: parseAmount('6'), privateReceive: true });
+    const parsed = await snap.payments.parseRequestLink(req.link);
+    assert.equal(parsed.asset, 'USDC');
+    assert.equal(parsed.payee, req.payee);
+    const forged = `snap:pay?r=${Buffer.from(JSON.stringify({ v: 1, id: req.payee, asset: 'BNB', amount: '1', payee: req.payee, p: true })).toString('base64url')}`;
+    await assert.rejects(snap.payments.parseRequestLink(forged), /USDC only/);
   });
 });
 
