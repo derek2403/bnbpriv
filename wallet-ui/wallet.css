@@ -4986,3 +4986,85 @@ dialog .ttDone {
   color: var(--up);
   font-weight: 600;
 }
+/* Alerts on Home, and liquidation protection in account settings (Alerts.tsx, protection.ts) */
+.alCard {
+  padding: 18px 24px;
+}
+.alHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.alNotify {
+  padding: 5px 10px;
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.alList {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.alItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.alItem:first-child {
+  border-top: 0;
+}
+.alDot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.alItem.warning .alDot {
+  background: var(--warn);
+}
+.alItem.danger .alDot {
+  background: var(--down);
+}
+.alText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.alText small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.alDismiss {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.prList {
+  margin-top: 10px;
+}
+.prList .asItem {
+  padding: 8px 0;
+}
+.prList .asStatus.failed {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.prList .asStatus.covered {
+  background: var(--up-soft);
+  color: var(--up);
+}
