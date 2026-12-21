@@ -1,9 +1,13 @@
 // The backend's HTTP API, reached by the apps through the Nym mixnet.
 //   GET  /health                  liveness and what the backend runs
 //   POST /relay/withdraw          submit a withdrawal a sub-wallet signed (body: SignedWithdrawal)
+//   GET  /activity/:address       confidential transfers touching an address (amounts as encrypted handles)
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
+import { isAddress } from 'viem';
+
 import { account, settings, snapDeployment } from './config.ts';
+import { activityOf } from './jobs/activity.ts';
 import { RequestError, submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { log, queued } from './tx.ts';
 
@@ -48,6 +52,11 @@ export function startApi() {
             relays: snapDeployment?.relay ?? {},
             queued: { urgent: queued('urgent'), routine: queued('routine') },
           });
+        }
+        const activity = /^\/activity\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname);
+        if (req.method === 'GET' && activity) {
+          if (!isAddress(activity[1]!, { strict: false })) throw new RequestError('Not an address');
+          return reply(res, 200, { items: activityOf(activity[1] as `0x${string}`, Number(url.searchParams.get('limit') ?? 50)) });
         }
         if (req.method === 'POST' && url.pathname === '/relay/withdraw') {
           return reply(res, 200, await submitWithdrawal((await readJson(req)) as SignedWithdrawal));

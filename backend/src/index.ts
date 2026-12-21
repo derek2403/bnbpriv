@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises';
 
 import { startApi } from './api.ts';
 import { account, fhevm, settings, snapDeployment, walletClient } from './config.ts';
+import { runActivity } from './jobs/activity.ts';
 import { runBatches } from './jobs/batches.ts';
 import { runCover } from './jobs/cover.ts';
 import { postPrices } from './jobs/prices.ts';
@@ -21,6 +22,7 @@ const jobs: [string, () => Promise<void>][] = [
   ['batches', runBatches],
   ['unwraps', runUnwraps],
   ['cover', runCover],
+  ['activity', runActivity],
 ];
 
 let running = true;
