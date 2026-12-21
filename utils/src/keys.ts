@@ -22,11 +22,12 @@ import { BRANCH } from './chain.ts';
  *   relay voucher secrets come from m/44'/60'/3'/0/i (never used as an address)
  *
  * At rest the phrase is encrypted with AES-256-GCM under a key derived from the passcode with scrypt.
- * Note: a short numeric passcode can be brute-forced offline by someone who copies the device's storage;
- * the app should ask for at least 8 characters.
+ * A short passcode can be brute-forced offline by someone who copies the device's storage, so new passcodes need
+ * at least MIN_PASSCODE characters (unlock still accepts an older, shorter one).
  */
 
 const STORE_KEY = 'snap:wallet';
+export const MIN_PASSCODE = 8;
 const SCRYPT: ScryptParams = { N: 2 ** 17, r: 8, p: 1 };
 
 interface ScryptParams {
@@ -66,6 +67,12 @@ export function voucherSecret(phrase: string, index: number): bigint {
 
 export function isValidPhrase(phrase: string): boolean {
   return validateMnemonic(normalizePhrase(phrase), english);
+}
+
+function checkPasscode(passcode: string) {
+  if (passcode.normalize('NFKC').length < MIN_PASSCODE) {
+    throw new Error(`Choose a passcode of at least ${MIN_PASSCODE} characters`);
+  }
 }
 
 function normalizePhrase(phrase: string): string {
@@ -127,7 +134,7 @@ export interface Session {
   voucherSecret(index: number): bigint;
 }
 
-export function createKeys(store: KeyValueStore): KeysApi & { session(): Session } {
+export function createKeys(store: KeyValueStore): KeysApi & { session(): Session; storedAddress(): Promise<Address | null> } {
   let session: Session | null = null;
 
   const start = (phrase: string): Session => ({
@@ -143,21 +150,33 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
     return JSON.parse(raw) as StoredWallet;
   };
   const save = async (phrase: string, passcode: string) => {
+    checkPasscode(passcode);
     const s = start(phrase);
     await store.set(STORE_KEY, JSON.stringify(await seal(phrase, passcode, s.main.address)));
     session = s;
     return s.main.address;
   };
 
+  /** Creating or restoring over a stored wallet would lose it if its phrase wasn't backed up: forget() it first. */
+  const assertNoWallet = async () => {
+    if ((await store.get(STORE_KEY)) !== null) {
+      throw new Error('A wallet is already stored on this device. Make sure its recovery phrase is backed up, remove it with forget(), then try again');
+    }
+  };
+
   return {
     hasWallet: async () => (await store.get(STORE_KEY)) !== null,
     async create(passcode) {
+      checkPasscode(passcode);
+      await assertNoWallet();
       const phrase = generateMnemonic(english);
       return { phrase, address: await save(phrase, passcode) };
     },
     async restore(phrase, passcode) {
+      checkPasscode(passcode);
       const normalized = normalizePhrase(phrase);
       if (!isValidPhrase(normalized)) throw new Error('That recovery phrase is not valid');
+      await assertNoWallet();
       return { address: await save(normalized, passcode) };
     },
     async unlock(passcode) {
@@ -176,6 +195,7 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
       return open(await load(), passcode);
     },
     async changePasscode(oldPasscode, newPasscode) {
+      checkPasscode(newPasscode);
       const phrase = await open(await load(), oldPasscode);
       await save(phrase, newPasscode);
     },
@@ -186,6 +206,11 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
     session() {
       if (!session) throw new LockedError();
       return session;
+    },
+    /** The stored wallet's main address, readable while locked (forget() uses it to find the wallet's records). */
+    async storedAddress() {
+      const raw = await store.get(STORE_KEY);
+      return raw ? (JSON.parse(raw) as StoredWallet).address : null;
     },
   };
 }
