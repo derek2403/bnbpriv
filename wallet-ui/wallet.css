@@ -1,3 +1,7 @@
+@import "./apps/swap.css";
+@import "./apps/perps.css";
+@import "./apps/markets.css";
+@import "./apps/protocol.css";
 * {
   box-sizing: border-box;
 }
@@ -1986,4 +1990,885 @@ input[type="checkbox"] {
   margin: 8px 0 2px;
   color: var(--muted);
   font-size: 11px;
+}
+
+/* ---- Desktop: the wallet on the left, the apps workspace on the right ---- */
+.desktop {
+  display: flex;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: #f4f4f6;
+}
+.desktop .walletPane {
+  width: clamp(360px, 30%, 480px);
+  flex-shrink: 0;
+  padding: 0;
+  margin: 0;
+  border-right: 1px solid var(--border);
+}
+.desktop .walletPane .wallet {
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+.paneToggle {
+  display: flex;
+  gap: 4px;
+  margin: 10px var(--pad) 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.paneToggle button {
+  flex: 1;
+  padding: 7px 0;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.paneToggle button[aria-selected="true"] {
+  background: white;
+  color: var(--ink);
+  box-shadow: 0 1px 3px #1415181a;
+}
+.workspace {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  container: workspace / inline-size;
+  font-size: 15px;
+}
+.wsGallery {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 34px 40px 56px;
+}
+.wsHead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+.wsHead h1 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.wsHead p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+.wsSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(320px, 40%);
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white;
+  color: var(--muted);
+}
+.wsSearch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  font-size: 14px;
+}
+.wsFilters {
+  display: flex;
+  gap: 8px;
+  margin: 22px 0 6px;
+}
+.wsFilters button {
+  padding: 7px 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: white;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.wsFilters button[aria-selected="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: white;
+}
+.wsSection {
+  margin-top: 28px;
+}
+.wsSectionHead {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.wsSectionHead h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.wsSectionHead span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.wsFeatured {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+.wsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+.wsCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: white;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+.wsCard:hover {
+  transform: translateY(-2px);
+  border-color: #d3d3d8;
+  box-shadow: 0 10px 28px #14151814;
+}
+.wsCard.featured {
+  padding: 20px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tint) 55%, white) 0%, white 62%);
+}
+.wsMark {
+  flex-shrink: 0;
+  border-radius: 14px;
+}
+.wsCardText {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wsCardText strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+.wsCardText small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.wsCardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: auto;
+  gap: 8px;
+}
+.wsBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.wsBadge.native {
+  background: #e7f4ee;
+  color: #12805c;
+}
+.wsBadge.shielded {
+  background: #eceefe;
+  color: #3846c8;
+}
+.wsNet,
+.wsCat {
+  color: var(--muted);
+  font-size: 12px;
+}
+.wsEmpty {
+  margin-top: 40px;
+  color: var(--muted);
+}
+/* A launched app */
+.wsApp {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.wsAppBar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 32px;
+  border-bottom: 1px solid var(--border);
+  background: #f4f4f6ee;
+  backdrop-filter: blur(8px);
+}
+.wsBack {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: white;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wsAppTitle {
+  display: flex;
+  flex-direction: column;
+}
+.wsAppTitle h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+}
+.wsAppTitle span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.wsOpen {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+.wsAppBody {
+  flex: 1;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+.wsLoading {
+  color: var(--muted);
+}
+@container workspace (max-width: 720px) {
+  .wsGallery {
+    padding: 22px 20px 40px;
+  }
+  .wsHead {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .wsSearch {
+    width: 100%;
+  }
+  .wsAppBar,
+  .wsAppBody {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+}
+
+/* ---- Desktop shell: sidebar and one page at a time ---- */
+.dk {
+  display: flex;
+  gap: 20px;
+  height: 100vh;
+  height: 100dvh;
+  padding: 20px;
+  background: #f1f1f3;
+  font-size: 15px;
+}
+.dkSide {
+  display: flex;
+  flex-direction: column;
+  width: 248px;
+  flex-shrink: 0;
+  padding: 26px 18px 18px;
+  border-radius: 28px;
+  background: white;
+  box-shadow: 0 1px 3px #1415180d;
+}
+.dkBrand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+}
+.dkBrand .brand {
+  font-size: 30px;
+  text-align: left;
+  padding: 0;
+}
+.dkNet {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #dff5e9;
+  color: #12805c;
+  font-size: 12px;
+  font-weight: 700;
+}
+.dkNav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 34px;
+}
+.dkNav button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.dkNav button:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.dkNav button[aria-current="page"] {
+  background: var(--ink);
+  color: white;
+}
+.addrChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.addrChip svg {
+  color: var(--muted);
+}
+.dkSideAddr {
+  margin-top: auto;
+  align-self: flex-start;
+  background: var(--ink);
+  color: white;
+}
+.dkSideAddr svg {
+  color: #ffffffaa;
+}
+.dkStage {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  border-radius: 28px;
+  scrollbar-width: thin;
+}
+.dkHome,
+.dkPage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1240px;
+}
+.dkTitle {
+  margin: 8px 4px 0;
+  font-size: 30px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.dkCard {
+  padding: 22px 24px;
+  border-radius: 24px;
+  background: white;
+  box-shadow: 0 1px 3px #1415180d;
+}
+.dkCard p {
+  text-align: left;
+  font-size: 15px;
+  margin: 0;
+}
+.dkLabel {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.dkMuted {
+  color: var(--muted);
+  font-size: 13px;
+}
+.dkCardTop,
+.dkCardHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.dkCardHead strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 22px;
+  font-weight: 750;
+}
+.dkTotal {
+  display: block;
+  margin: 6px 0 2px;
+  font-size: 44px;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.dkChange {
+  color: var(--muted);
+  font-size: 14px;
+}
+.dkChange.gain {
+  color: #12805c;
+}
+.dkChange.loss {
+  color: #d92d3a;
+}
+.dkRound {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dkActions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-top: 22px;
+}
+.dkActions button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 0;
+  border: 0;
+  border-radius: 18px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dkActions button:hover {
+  background: #e8e8ea;
+}
+.dkActions button.accent {
+  background: var(--ink);
+  color: white;
+}
+.dkColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 1380px) {
+  .dkColumns {
+    grid-template-columns: 1fr;
+  }
+}
+.dkAssets .assets {
+  padding: 0;
+}
+.dkAssets .assetHead h2 {
+  display: none;
+}
+.dkAllocation {
+  container: wallet / inline-size;
+}
+.dkAllocation .fundTotal {
+  margin-top: 0;
+}
+.dkLink {
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dkPositions {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+}
+.dkPosition {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px auto;
+  align-items: center;
+  gap: 18px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.dkPosMain strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.dkPosMain em {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: var(--soft);
+  color: var(--muted);
+}
+.dkPosMain em.long,
+.dkPosMain em.yes {
+  background: #e7f4ee;
+  color: #12805c;
+}
+.dkPosMain em.short,
+.dkPosMain em.no {
+  background: #fdecee;
+  color: #d92d3a;
+}
+.dkPosMain small,
+.dkPosValue small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.dkPosRisk {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.dkPosRisk i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #9aa3b2;
+}
+.dkPosRisk i.high {
+  background: #d92d3a;
+}
+.dkPosValue {
+  text-align: right;
+}
+.dkPosValue small.gain {
+  color: #12805c;
+}
+.dkPosValue small.loss {
+  color: #d92d3a;
+}
+.dkApps {
+  padding: 0;
+  min-height: 100%;
+  overflow: hidden;
+  container: workspace / inline-size;
+}
+/* Inside the desktop's Apps card the gallery and app bar sit on white. */
+.dkApps .wsAppBar {
+  background: #ffffffee;
+}
+.wsAppBody .swHead,
+.wsAppBody .pmHead {
+  display: none;
+}
+/* Profile */
+.dkActive {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 20px;
+}
+.dkAccounts {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.dkAccounts button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 8px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.dkAccounts button:hover {
+  background: var(--soft);
+}
+.dkAvatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: white;
+  font-weight: 700;
+}
+.dkAccText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.dkAccText small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.dkAccValue {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dkCheck {
+  color: var(--blue);
+}
+.dkSettings > button,
+.dkSettings > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  font-size: 15px;
+  text-align: left;
+}
+.dkSettings > span + * {
+  margin-top: 8px;
+  border-top: 0;
+}
+.dkSettings > button {
+  cursor: pointer;
+}
+.dkSwitch {
+  position: relative;
+  width: 40px;
+  height: 24px;
+  border-radius: 999px;
+  background: #d6d6da;
+  transition: background 0.15s ease;
+}
+.dkSwitch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 0.15s ease;
+}
+.dkSwitch.on {
+  background: var(--ink);
+}
+.dkSwitch.on::after {
+  transform: translateX(16px);
+}
+
+/* ---- Apps gallery as rows (one app per line, big mark), like a store list ---- */
+.wsFeatured,
+.wsGrid {
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+.wsCard,
+.wsCard.featured {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px 12px 12px;
+  border-radius: 20px;
+  background: var(--soft);
+  border-color: transparent;
+}
+.wsCard:hover {
+  transform: none;
+  background: #ebebee;
+  border-color: transparent;
+  box-shadow: none;
+}
+.wsCard .wsMark {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+}
+.wsCardText {
+  flex: 1;
+  min-width: 0;
+}
+.wsCardText strong {
+  font-size: 17px;
+}
+.wsCardText small {
+  font-size: 14px;
+}
+.wsCardFoot {
+  width: auto;
+  margin: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+/* ---- Activity ---- */
+.actList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.actRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.actRow:first-child {
+  border-top: 0;
+}
+.actIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+}
+.actText {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+.actText strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.actText small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.actAmount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.actAmount.in {
+  color: #12805c;
+}
+p.actEmpty {
+  margin: 8px 0;
+  text-align: left;
+  font-size: 15px;
+}
+.mobileActivity {
+  padding: 18px var(--pad);
+}
+.mobileActivity h1 {
+  margin: 0 0 8px;
+  font-size: 26px;
+  font-weight: 750;
+}
+
+/* ---- Desktop fixes: keep the phone bottom-bar styles out of the sidebar, center pages, size details ---- */
+.dkNav {
+  border-top: 0;
+  padding: 0;
+}
+.dkNav button {
+  flex-direction: row;
+  flex: none;
+  justify-content: flex-start;
+  height: auto;
+  gap: 14px;
+  font-size: 16px;
+}
+.dkSide header,
+.dkBrand {
+  border: 0;
+}
+.dkHome,
+.dkPage,
+.dkApps {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+}
+.dkAssets {
+  position: relative;
+}
+.dkAssets .assetHead {
+  position: absolute;
+  top: 20px;
+  right: 22px;
+  margin: 0;
+}
+.dkPosValue strong {
+  font-size: 15px;
+  font-weight: 700;
+}
+.dkAccText strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+.dkActive strong {
+  font-size: 20px;
+  font-weight: 700;
+}
+.actMonth {
+  margin: 18px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.actMonths section:first-child .actMonth {
+  margin-top: 0;
+}
+.actAmount.move {
+  color: var(--ink);
 }
