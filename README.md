@@ -192,12 +192,23 @@ npm test
 | Part | State |
 |---|---|
 | Repository structure: contracts, utils, backend, web, mobile, extension | Set up; apps are starter pages |
-| Vault with secret rules, private PancakeSwap swaps, payment requests | Prototyped and tested in the previous layout (31 tests), deployed on BNB testnet; being moved into `contracts/` |
+| Private swaps through PancakeSwap (batches with noise) | Built, tested, live on BNB testnet; a private swap ran end to end in about a minute |
+| Relay and sub-wallets | Built, tested (24 contract tests), reviewed twice independently, live on BNB testnet; a full sub-wallet round trip ran end to end |
+| Payment requests | Built, tested, live on BNB testnet |
+| Wallet core (`utils`): keys, balances, shield, send, swaps, sub-wallets | Live on BNB testnet; the rest runs in mock mode for the apps |
+| Backend: prices, swap batches, relay withdrawals, unwraps, cover deposits | Running against BNB testnet; not yet deployed to the server |
 | Nym routing in the browser alongside Zama | Proven in a spike; to be built into the apps |
 | Native private perps | Prototyped earlier in this project (the Blindspot exchange); to be rebuilt as a module |
-| Relay pool, sub-wallets, external protocol connectors | Designed; not built |
-| Native prediction markets and options | Planned |
-| Portfolio, position management and alerts | Planned |
+| Native prediction markets, secret rules on public protocols, private receive | Designed; not built |
+| Portfolio and protocol connectors | Mock data in `utils`; not connected |
+
+### Live on BNB testnet
+
+| Contract | Address |
+|---|---|
+| SnapRelay (cUSDC, buckets of 8) | `0x249949ae20734f570fa28824d69bcd7c964aeef3` |
+| PaymentRequests | `0xdee42b47cc4e3d7f00d947483aba58dec2ba4712` |
+| Swap batchers, wrappers, oracle | See `contracts/deployments/snap-97.json` |
 
 ## Disclaimer
 
