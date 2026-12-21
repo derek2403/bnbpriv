@@ -8,27 +8,31 @@ import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { useQuotes } from "./useQuotes";
 
-// Symbol-specific shades keep stars recognizable across account and filter changes.
+// Each category runs from its base to a deeper tone of the same colour. Symbol-specific shades keep stars
+// recognizable across account and filter changes.
 const palette = {
   Tokens: {
-    base: "#006b50",
+    base: "#ded384",
+    deep: "#8f7c2a",
     shades: {
-      ETH: "#049568",
-      BTC: "#25b584",
-      BNB: "#59ce9b",
-      PEPE: "#88dfae",
-      SHIB: "#b1ebd2",
+      ETH: "#cec272",
+      BTC: "#beb060",
+      BNB: "#af9f4e",
+      PEPE: "#9f8d3c",
+      SHIB: "#8f7c2a",
     },
   },
   RWA: {
-    base: "#c35422",
-    shades: { PAXG: "#eb7329", NVDA: "#ff9956", UUUU: "#ffbf84" },
+    base: "#84bdb3",
+    deep: "#2f7a6e",
+    shades: { PAXG: "#6faca2", NVDA: "#5a9c91", UUUU: "#448b7f", TSLA: "#2f7a6e" },
   },
   Stablecoins: {
-    base: "#2656b4",
-    shades: { USDC: "#4185e9", USDT: "#81baff" },
+    base: "#ac99c7",
+    deep: "#7a62a6",
+    shades: { USDC: "#937eb7", USDT: "#7a62a6" },
   },
-  Positions: { base: "#9a3fa8", shades: {} },
+  Positions: { base: "#9a3fa8", deep: "#5c1f66", shades: {} },
 };
 
 function allocation(accounts: Account[], starred: ReadonlySet<string>) {
@@ -40,7 +44,7 @@ function allocation(accounts: Account[], starred: ReadonlySet<string>) {
       .filter((t) => (t.group === "Memecoins" ? "Tokens" : t.group) === group)
       .sort((a, b) => b.value - a.value);
     const shades: Record<string, string> = colors.shades;
-    // Follow the palette from dark to light regardless of account balance.
+    // Follow the palette from light to deep regardless of account balance.
     const order = Object.keys(shades);
     const individual = members
       .filter((t) => starred.has(t.symbol) && shades[t.symbol])
@@ -80,16 +84,17 @@ function allocation(accounts: Account[], starred: ReadonlySet<string>) {
 /** The palette group an asset's chart group belongs to (memecoins sit with tokens). */
 const groupOf = (group: string) => (group === "Memecoins" ? "Tokens" : group);
 
-/** Mixes a hex colour towards white: 0 keeps it, 1 is white. */
-function lighten(hex: string, amount: number) {
-  const n = parseInt(hex.slice(1), 16);
-  const mix = (c: number) => Math.round(c + (255 - c) * amount);
-  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(mix);
-  return `#${((r! << 16) | (g! << 8) | b!).toString(16).padStart(6, "0")}`;
+/** Mixes two hex colours: 0 is the first, 1 is the second. */
+function mix(from: string, to: string, amount: number) {
+  const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const end = channels(to);
+  return `#${channels(from)
+    .map((c, i) => Math.round(c + (end[i]! - c) * amount).toString(16).padStart(2, "0"))
+    .join("")}`;
 }
 
 /**
- * One category on its own: a slice per asset, largest first, from the category's colour (largest) to lighter
+ * One category on its own: a slice per asset, largest first, from the category's colour (largest) to deeper
  * shades (smaller), so the allocation inside the category reads at a glance.
  */
 function breakdown(accounts: Account[], group: keyof typeof palette) {
@@ -97,7 +102,7 @@ function breakdown(accounts: Account[], group: keyof typeof palette) {
     .filter((t) => groupOf(t.group) === group)
     .sort((a, b) => b.value - a.value);
   const { balance: total, change, percent } = performance(members);
-  const base = palette[group].base;
+  const { base, deep } = palette[group];
   let offset = 0;
   const slices = members.map((t, i) => {
     const share = total ? t.value / total : 0;
@@ -107,7 +112,7 @@ function breakdown(accounts: Account[], group: keyof typeof palette) {
       group,
       name: t.symbol,
       label: t.name,
-      fill: lighten(base, members.length > 1 ? (i / (members.length - 1)) * 0.62 : 0),
+      fill: mix(base, deep, members.length > 1 ? i / (members.length - 1) : 0),
       items: [t],
       individual: true,
       value: t.value,
