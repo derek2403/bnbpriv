@@ -21,7 +21,15 @@ const t0 = Date.now();
 const log = (m: string) => console.log(`${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s  ${m}`);
 const usdc = ASSETS.USDC.underlying;
 
-const snap = createSnap({ mode: 'live', rpcUrl: rpc, backendUrl: process.env.BACKEND_URL ?? 'http://localhost:8787', relayDelayMs: { min: 1_000, max: 3_000 } });
+// Testnet has few users, so buckets fill mostly with the backend's cover deposits: accept a crowd of one here.
+// Never do this in the apps (the default, 3, keeps a withdrawal from pointing straight at its depositor).
+const snap = createSnap({
+  mode: 'live',
+  rpcUrl: rpc,
+  backendUrl: process.env.BACKEND_URL ?? 'http://localhost:8787',
+  relayDelayMs: { min: 1_000, max: 3_000 },
+  relayMinCrowd: 1,
+});
 const payments = snap.payments as typeof snap.payments & { sweepReceive?: (index: number, opts?: ActionOptions) => Promise<TxResult> };
 if (!payments.sweepReceive) throw new Error('payments.sweepReceive is not wired in yet (utils/src/live/receive.ts)');
 
@@ -50,13 +58,13 @@ const { hash } = await payments.sweepReceive(receive.index, { onProgress: (p) =>
 const code = await pc.getCode({ address: req.payee });
 log(`swept in ${hash}; the address is delegated (${code?.slice(0, 8)}…), holds ${formatAmount(await pc.readContract({ address: usdc, abi: erc20Abi, functionName: 'balanceOf', args: [req.payee] }))} public USDC and ${formatAmount(await pc.getBalance({ address: req.payee }), 18)} BNB`);
 
-const ticket = (await snap.subWallets.transfers()).find((t) => t.id === hash);
+const ticket = (await snap.subWallets.transfers()).find((t) => t.hash === hash);
 if (!ticket) throw new Error('No relay ticket for the sweep');
 let last = '';
 for (let i = 0; ; i++) {
   if (i >= 90) throw new Error('returning: timed out');
   const st = await snap.subWallets.relayStatus(ticket);
-  const line = `${st.state}${st.bucketFill ? ` (${st.bucketFill.have}/${st.bucketFill.need})` : ''}`;
+  const line = `${st.state}${st.bucketFill ? ` (${st.bucketFill.have}/${st.bucketFill.need})` : ''}${st.detail ? `: ${st.detail}` : ''}`;
   if (line !== last) log(`relay: ${line}`);
   last = line;
   if (st.state === 'failed') throw new Error('The relay transfer failed');

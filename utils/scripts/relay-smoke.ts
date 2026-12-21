@@ -19,7 +19,15 @@ const fw = createWalletClient({ chain: bscTestnet, transport: http(rpc), account
 const t0 = Date.now();
 const log = (m: string) => console.log(`${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s  ${m}`);
 
-const snap = createSnap({ mode: 'live', rpcUrl: rpc, backendUrl: process.env.BACKEND_URL ?? 'http://localhost:8787', relayDelayMs: { min: 1_000, max: 3_000 } });
+// Testnet has few users, so buckets fill mostly with the backend's cover deposits: accept a crowd of one here.
+// Never do this in the apps (the default, 3, keeps a withdrawal from pointing straight at its depositor).
+const snap = createSnap({
+  mode: 'live',
+  rpcUrl: rpc,
+  backendUrl: process.env.BACKEND_URL ?? 'http://localhost:8787',
+  relayDelayMs: { min: 1_000, max: 3_000 },
+  relayMinCrowd: 1,
+});
 const { address } = await snap.keys.create('smoke-test-passcode');
 log(`throwaway wallet ${address}`);
 const gasPrice = (await pc.getGasPrice()) * 2n;
@@ -38,7 +46,7 @@ async function waitDone(ticket: Awaited<ReturnType<typeof snap.subWallets.fund>>
   let last = '';
   for (let i = 0; i < 60; i++) {
     const st = await snap.subWallets.relayStatus(ticket);
-    const line = `${st.state}${st.bucketFill ? ` (${st.bucketFill.have}/${st.bucketFill.need})` : ''}`;
+    const line = `${st.state}${st.bucketFill ? ` (${st.bucketFill.have}/${st.bucketFill.need})` : ''}${st.detail ? `: ${st.detail}` : ''}`;
     if (line !== last) log(`${label}: ${line}`);
     last = line;
     if (st.state === 'done' || st.state === 'failed') return st.state;
