@@ -19,6 +19,7 @@ import {
 import type { Position } from "@snap/utils/mock";
 
 import ActivityList from "./Activity";
+import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import { MASK, mask, useHideBalances } from "./privacy";
@@ -34,6 +35,26 @@ const pages: { name: DesktopPage; icon: typeof House }[] = [
   { name: "Activity", icon: History },
   { name: "Profile", icon: UserRound },
 ];
+
+/** The app a position lives in, for its icon and name. */
+const venueApp: Record<string, string> = {
+  "snap-perps": "snap-perps",
+  "snap-markets": "snap-markets",
+  aster: "aster",
+  venus: "venus",
+  predictfun: "predictfun",
+  pancakeswap: "pancakeswap",
+};
+const appForVenue = (venue: string) => apps.find((a) => a.id === venueApp[venue]);
+
+function AppIcon({ app }: { app: AppEntry }) {
+  const c = categoryOf(app);
+  return (
+    <svg className="dkPosIcon" viewBox="0 0 80 80" aria-hidden style={{ background: c.background }}>
+      <path fill={c.ink} fillRule="evenodd" d={c.mark} />
+    </svg>
+  );
+}
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
@@ -159,29 +180,31 @@ function Home({
             </button>
           </div>
           <div className="dkPositions">
-            {positions.map((p) => (
-              <div key={p.id} className="dkPosition">
-                <span className="dkPosMain">
-                  <strong>
-                    {p.market}
-                    {p.side && <em className={p.side}>{p.side}</em>}
-                  </strong>
-                  <small>
-                    {p.venue === "snap-perps" ? "SNAP! perps" : p.venue === "snap-markets" ? "SNAP! markets" : p.venue}
-                    {typeof p.holder === "object" ? " · sub-wallet" : " · encrypted"}
-                  </small>
-                </span>
-                <span className="dkPosRisk" title="How close to liquidation">
-                  <i style={{ width: `${Math.round(p.risk * 100)}%` }} className={p.risk > 0.6 ? "high" : ""} />
-                </span>
-                <span className="dkPosValue">
-                  <strong>{mask(hidden, usd(p.sizeUsd))}</strong>
-                  <small className={p.pnlUsd < 0 ? "loss" : p.pnlUsd > 0 ? "gain" : ""}>
-                    {hidden ? MASK : `${p.pnlUsd >= 0 ? "+" : ""}${usd(p.pnlUsd)}`}
-                  </small>
-                </span>
-              </div>
-            ))}
+            {positions.map((p) => {
+              const app = appForVenue(p.venue);
+              const side = p.side ? p.side[0]!.toUpperCase() + p.side.slice(1) : "";
+              const up = p.pnlUsd > 0;
+              const down = p.pnlUsd < 0;
+              return (
+                <div key={p.id} className="dkPosition">
+                  {app ? <AppIcon app={app} /> : <span className="dkPosIcon" />}
+                  <span className="dkPosMain">
+                    <strong>{p.market}</strong>
+                    <small>
+                      {side && <b className={p.side === "long" || p.side === "yes" ? "bull" : "bear"}>{side}</b>}
+                      {side && " · "}
+                      {app?.name ?? p.venue}
+                    </small>
+                  </span>
+                  <span className="dkPosValue">
+                    <strong>{mask(hidden, usd(p.sizeUsd))}</strong>
+                    <small className={up ? "gain" : down ? "loss" : ""}>
+                      {hidden ? MASK : `${up ? "+" : ""}${usd(p.pnlUsd)}`}
+                    </small>
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
