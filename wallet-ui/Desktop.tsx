@@ -20,7 +20,7 @@ import type { Position } from "@snap/utils/mock";
 
 import ActivityList from "./Activity";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
-import { holdings, performance, usd, type Account } from "./data";
+import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
@@ -124,7 +124,7 @@ function Home({
             <span className="dkLabel">Total balance</span>
             <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd))}</strong>
             <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
-              {hidden ? `${percent >= 0 ? "+" : ""}${percent.toFixed(2)}% today` : `${change >= 0 ? "+" : ""}${usd(change)} (${percent.toFixed(2)}%) today`}
+              {hidden ? `${signedPct(percent)} today` : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)}) today`}
             </span>
           </div>
           <button className="dkRound" aria-label={hidden ? "Show balances" : "Hide balances"} aria-pressed={hidden} onClick={toggle}>

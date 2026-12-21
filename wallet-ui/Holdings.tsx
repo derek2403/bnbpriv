@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowDownWideNarrow, ArrowUpWideNarrow, SlidersHorizontal, Star } from "lucide-react";
-import { holdings, tokens, usd, type Account } from "./data";
+import { holdings, signedPct, tokens, usd, type Account } from "./data";
 import { mask, useHideBalances } from "./privacy";
 
 // The same categories as the allocation chart, so "Tokens" means the same thing in both.
@@ -145,8 +145,7 @@ export default function Holdings({
                 <span className="assetValue">
                   <strong>{mask(hidden, usd(t.value))}</strong>
                   <small className={t.change < 0 ? "loss" : t.change > 0 ? "gain" : ""}>
-                    {t.change > 0 && "+"}
-                    {t.change.toFixed(2)}%
+                    {signedPct(t.change)}
                   </small>
                 </span>
               </div>

@@ -1,3 +1,4 @@
+@import "@fontsource-variable/inter";
 @import "./apps/swap.css";
 @import "./apps/perps.css";
 @import "./apps/markets.css";
@@ -6,7 +7,7 @@
   box-sizing: border-box;
 }
 :root {
-  --wallet-font: Helvetica, "Helvetica Neue", Arial, sans-serif;
+  --wallet-font: "Inter Variable", Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
   --ink: #141518;
   --muted: #686a6e;
   --soft: #f3f3f4;
@@ -1689,12 +1690,10 @@ input[type="checkbox"] {
 .groupLabel {
   display: flex;
   justify-content: space-between;
-  margin: 14px 0 2px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  margin: 16px 0 2px;
   color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
 }
 .assetRow {
   display: flex;
@@ -1969,10 +1968,9 @@ input[type="checkbox"] {
   margin-top: 10px;
   border: 0;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 500;
+  margin-top: 10px;
 }
 .quotePanel .quoteLine time {
   color: var(--muted);
@@ -2413,11 +2411,9 @@ input[type="checkbox"] {
 }
 .dkLabel {
   display: block;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
 }
 .dkMuted {
   color: var(--muted);
@@ -2545,10 +2541,9 @@ input[type="checkbox"] {
 .dkPosMain em {
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
-  font-weight: 700;
-  text-transform: uppercase;
+  font-weight: 600;
   background: var(--soft);
   color: var(--muted);
 }
@@ -2846,25 +2841,15 @@ p.actEmpty {
   right: 22px;
   margin: 0;
 }
-.dkPosValue strong {
-  font-size: 15px;
-  font-weight: 700;
-}
-.dkAccText strong {
-  font-size: 15px;
-  font-weight: 650;
-}
 .dkActive strong {
   font-size: 20px;
   font-weight: 700;
 }
 .actMonth {
-  margin: 18px 0 4px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  margin: 20px 0 6px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
 }
 .actMonths section:first-child .actMonth {
   margin-top: 0;
@@ -2902,11 +2887,9 @@ p.actEmpty {
 }
 /* The allocation title reads like the other card labels. */
 .dkAllocation .allocationScope h2 {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
 }
 .dkAssets .assetChips {
   margin: 18px 0 4px;
@@ -2918,26 +2901,9 @@ p.actEmpty {
 }
 .dkAssets .groupLabel {
   margin-top: 18px;
-  font-size: 11px;
 }
 .dkAssets .assetRow {
   padding: 11px 0;
-}
-.dkAssets .coin {
-  width: 36px;
-  height: 36px;
-}
-.dkAssets .assetText strong,
-.dkAssets .assetValue strong {
-  font-size: 15px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.dkAssets .assetText small,
-.dkAssets .assetValue small {
-  margin-top: 1px;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
 }
 /* Positions: icon, market and side, then the amount with its gain or loss under it. */
 .dkPosition {
@@ -2953,17 +2919,13 @@ p.actEmpty {
 }
 .dkPosMain strong {
   display: block;
-  font-size: 15px;
-  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .dkPosMain small {
   display: block;
-  margin-top: 2px;
   color: var(--muted);
-  font-size: 13px;
 }
 .dkPosMain b {
   font-weight: 600;
@@ -2974,20 +2936,9 @@ p.actEmpty {
 .dkPosMain b.bear {
   color: #d92d3a;
 }
-.dkPosValue strong {
-  display: block;
-  font-size: 18px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
+.dkPosValue strong,
 .dkPosValue small {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-top: 2px;
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  display: block;
 }
 .dkAllocation .fundTotal {
   width: 100%;
@@ -3026,4 +2977,98 @@ button.dkPosition:hover + button.dkPosition {
 }
 button.dkPosition:disabled {
   cursor: default;
+}
+/* ---- Type: Inter, one scale, sentence case everywhere ---- */
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.dkTitle,
+.wsHead h1 {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.dkTotal {
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.dkCardHead strong,
+.dkActive strong {
+  letter-spacing: -0.015em;
+}
+.dkCardHead strong {
+  font-weight: 650;
+}
+.brand {
+  letter-spacing: -0.04em;
+}
+.dkNav button,
+.dkTabs button,
+.dkActions button {
+  letter-spacing: -0.005em;
+}
+.wsSectionHead h2,
+.wsCardText strong {
+  letter-spacing: -0.01em;
+}
+.allocationScope h2 {
+  color: var(--ink);
+  font-weight: 600;
+}
+.pieValue {
+  font-size: clamp(24px, 10cqi, 40px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+/* ---- List rows: one scale for assets, positions, activity and accounts ----
+   Every row: a 40px icon, a 15px title and value, a 13px line under each. */
+.assetText strong,
+.assetValue strong,
+.dkPosMain strong,
+.dkPosValue strong,
+.actText strong,
+.actAmount,
+.dkAccText strong,
+.dkAccValue {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+.assetText small,
+.assetValue small,
+.dkPosMain small,
+.dkPosValue small,
+.actText small,
+.dkAccText small {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+.assetValue,
+.dkPosValue,
+.actAmount,
+.dkAccValue {
+  font-variant-numeric: tabular-nums;
+}
+.assetValue small.gain,
+.dkPosValue small.gain,
+.actAmount.in {
+  color: #12805c;
+}
+.assetValue small.loss,
+.dkPosValue small.loss {
+  color: #d92d3a;
+}
+.dkAvatar {
+  width: 40px;
+  height: 40px;
+}
+.dkPosMain strong,
+.dkPosMain small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

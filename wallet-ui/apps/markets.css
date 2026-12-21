@@ -82,10 +82,8 @@
 .pmLabel {
   display: block;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 13px;
+  font-weight: 500;
 }
 .pmEmpty {
   padding: 18px 0;
@@ -646,10 +644,8 @@
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--soft);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 600;
 }
 .pmSidePill.yes {
   background: var(--pm-yes-soft);

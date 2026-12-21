@@ -2,7 +2,7 @@
 import { Label, Pie, PieChart, ResponsiveContainer, Sector } from "recharts";
 import { useEffect, useState, useMemo } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import { holdings, performance, usd, type Account } from "./data";
+import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Dropdown from "./Dropdown";
 import { mask, useHideBalances } from "./privacy";
 import { loadQuotes, type Quotes } from "./quotes";
@@ -396,8 +396,8 @@ export default function Portfolio({
                           {focus
                             ? focusShare
                             : hidden
-                              ? `${percent > 0 ? "+" : ""}${percent.toFixed(2)}% today`
-                              : `${usd(change)} (${percent.toFixed(2)}%)`}
+                              ? `${signedPct(percent)} today`
+                              : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)})`}
                         </tspan>
                       </text>
                     );

@@ -213,8 +213,14 @@ export const accounts = [
 ];
 export type Account = (typeof accounts)[number];
 export const total = (a: Account) => a.values.reduce((sum, n) => sum + n, 0);
+/** Dollars, with a true minus sign (−) so negative amounts line up with tabular figures. */
 export const usd = (n: number) =>
-  n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+  n.toLocaleString("en-US", { style: "currency", currency: "USD" }).replace("-", "−");
+/** A change in percent, always signed: "+3.16%", "−2.04%", "0.00%". */
+export const signedPct = (n: number) => {
+  const r = Math.round(n * 100) / 100;
+  return `${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r).toFixed(2)}%`;
+};
 export function holdings(...accounts: Account[]) {
   return tokens
     .map((t, i) => {
