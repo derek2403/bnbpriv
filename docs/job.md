@@ -80,8 +80,8 @@ The `utils` API, as a starting point:
 ## Person 2: contracts, backend and wallet core
 
 ### Contracts (A§3)
-- [ ] Move the tested prototypes from the old layout into `contracts/`, renamed from Quiet to Snap: `ConfidentialAsset`, `ConfidentialBatcher`, `PancakeSwapBatcher`, `SnapOracle`, `PaymentRequests`. Drop `QuietVault` and `QuietHub`.
-- [ ] `SnapRelay` (A§4): deposits with encrypted vouchers, withdrawals over a window, payouts with a gas allowance, signed withdrawal requests submitted by the backend. Measure compute per deposit and set the window size.
+- [x] Move the tested prototypes from the old layout into `contracts/`, renamed from Quiet to Snap: `ConfidentialAsset`, `ConfidentialBatcher`, `PancakeSwapBatcher`, `SnapOracle`, `PaymentRequests`. Drop `QuietVault` and `QuietHub`.
+- [x] `SnapRelay` (A§4): deposits with encrypted vouchers, withdrawals over a window, payouts with a gas allowance, signed withdrawal requests submitted by the backend. Measure compute per deposit and set the window size.
 - [ ] `SnapSubAccount` (A§5): EIP-7702 delegate code; first check that EIP-7702 works on BNB testnet.
 - [ ] Private receive sweep (A§5.1), with the shared gas drip as the fallback.
 - [ ] `SnapPerps` (A§6.2): adapt the Blindspot exchange to confidential tokens and keep its review fixes.
@@ -90,25 +90,26 @@ The `utils` API, as a starting point:
 - [ ] Deploy everything to BNB testnet and publish the addresses in `utils`.
 
 ### Backend (A§7)
-- [ ] Price posting (Hyperliquid API).
+- [x] Price posting (Hyperliquid API).
 - [ ] One-bit checks for perps and rules.
-- [ ] Swap batches: dispatch, noise, decryption, PancakeSwap trade, claims.
-- [ ] Relay withdrawals and private receive sweeps, with rate limits.
-- [ ] Unwrap finalization.
+- [x] Swap batches: dispatch, noise, decryption, PancakeSwap trade, claims.
+- [x] Relay withdrawals, with rate limits, and cover deposits for stalled buckets.
+- [ ] Private receive sweeps.
+- [x] Unwrap finalization.
 - [ ] Event index and its API for activity history.
 - [ ] Deployment on the home server (Docker Compose, Traefik, Cloudflare Tunnel; do not touch the old Blindspot stack in `/srv/projects/blindspot`).
 
 ### Wallet core in `utils/` (A§2, A§5, A§8)
-- [ ] The API above: stubs first, then real code.
-- [ ] Keys: BIP-39 phrase, sub-wallets at `m/44'/60'/1'/0/i`, receive addresses at `m/44'/60'/2'/0/i`, scrypt and AES-GCM storage.
-- [ ] Zama SDK wrapper: encryption, decryption, one session permit.
-- [ ] Contract addresses and ABIs.
+- [x] The API above: stubs first, then real code.
+- [x] Keys: BIP-39 phrase, sub-wallets at `m/44'/60'/1'/0/i`, receive addresses at `m/44'/60'/2'/0/i`, scrypt and AES-GCM storage.
+- [x] Zama SDK wrapper: encryption, decryption, one session permit.
+- [x] Contract addresses and ABIs.
 - [ ] Protocol adapters that read sub-wallet balances and positions (PancakeSwap first).
 - [ ] Portfolio maths: profit and loss, margin, liquidation price.
 
 ### Tests and security (A§10)
 - [ ] Hardhat tests for every contract, including relay matching, double-spend and window behaviour.
-- [ ] Scripted end-to-end runs on testnet.
+- [x] Scripted end-to-end runs on testnet.
 - [ ] Security review of contracts and backend before submission, with fixes.
 
 ### Submission
