@@ -12,6 +12,7 @@ import Dialog from "./Dialog";
 import { AppImage, hasAppImage } from "./Icons";
 import { useAccountSettings, type AccountSettings } from "./limits";
 import { mask, useHideBalances } from "./privacy";
+import { requestAlertPermission, useProtection } from "./protection";
 import { getSnap, sourceOf } from "./snap";
 
 const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
@@ -88,12 +89,20 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
-/** Liquidation protection: top up margin or reduce a position before it is liquidated. */
-function Protection({ settings, save }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void }) {
+/**
+ * Liquidation protection for SNAP! perps on the main account (protection.ts): a hidden stop-loss at the price where a
+ * position's health would fall to the chosen level, which the keeper enforces. SnapPerps can't add margin or close
+ * part of a position, so the only action is closing it. Sub-wallet positions live on public protocols, where a stop
+ * needs that protocol's own close action: those are set from the position in its app.
+ */
+function Protection({ settings, save, isSub }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; isSub?: boolean }) {
+  const watcher = useProtection();
+  if (isSub) return <p className="asEmpty">Automatic liquidation protection covers SNAP! perps on your main account.</p>;
   return (
     <>
         <Switch on={settings.protection} label="Liquidation protection" onChange={(protection) => save({ protection })} />
         {settings.protection && (
+          <>
           <div className="asPair">
             <label>
               Act when health falls to
@@ -106,12 +115,40 @@ function Protection({ settings, save }: { settings: AccountSettings; save: (p: P
             </label>
             <label>
               Then
-              <select value={settings.protectBy} onChange={(e) => save({ protectBy: e.target.value as AccountSettings["protectBy"] })}>
-                <option value="top-up">Top up margin</option>
-                <option value="reduce">Reduce the position</option>
+              <select value="reduce" onChange={(e) => save({ protectBy: e.target.value as AccountSettings["protectBy"] })}>
+                <option value="reduce">Close the position</option>
+                <option value="top-up" disabled>
+                  Top up margin — not supported on SNAP! perps yet
+                </option>
               </select>
             </label>
           </div>
+          <p className="asNote">
+            Health is a position&apos;s equity over what it needs to stay open; 1.0 is liquidation. Each SNAP! perps position gets a hidden
+            stop-loss where its health would be {settings.protectAt.toFixed(1)}, and the keeper closes it there. Stops it sets stay until you
+            change them.
+          </p>
+          {watcher.positions.length > 0 && (
+            <div className="prList">
+              {watcher.positions.map((p) => (
+                <div className="asItem" key={p.id}>
+                  <span className="asItemText">
+                    <strong>{p.label}</strong>
+                    <small>
+                      Health {p.health.toFixed(2)}
+                      {p.stop !== null && ` · stop-loss at $${p.stop.toLocaleString("en-US", { maximumFractionDigits: p.stop < 10 ? 4 : 2 })}`}
+                    </small>
+                  </span>
+                  <span className={`asStatus ${p.state}`}>
+                    {p.state === "covered" ? "Protected" : p.state === "setting" ? "Setting stop" : p.state === "closing" ? "Closing" : "Failed"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {watcher.detail && <p className="asNote">{watcher.detail[0]!.toUpperCase() + watcher.detail.slice(1)}…</p>}
+          {watcher.error && <p className="asError">{watcher.error}</p>}
+          </>
         )}
     </>
   );
@@ -323,7 +360,7 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
       </Section>
       )}
       <Section title="Secret rules" note="The keeper only learns when to act, never your numbers.">
-        <Protection settings={settings} save={save} />
+        <Protection settings={settings} save={save} isSub />
         <div className="asSub">
           <strong>Stop-losses</strong>
           {rules === undefined ? null : rules === null || !rules.length ? (
@@ -511,8 +548,15 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
 
       {isSub && source?.subWallet !== undefined ? <SubSections index={source.subWallet} settings={settings} save={save} changed={changed} /> : <MainSections settings={settings} save={save} />}
 
-      <Section title="Alerts">
-        <Switch on={settings.alerts} label="When a position nears liquidation or a rule fires" onChange={(alerts) => save({ alerts })} />
+      <Section title="Alerts" note="Shown on Home, and as browser notifications if you allow them.">
+        <Switch
+          on={settings.alerts}
+          label={isSub ? "When a position here nears liquidation" : "When a position nears liquidation or protection acts"}
+          onChange={(alerts) => {
+            save({ alerts });
+            if (alerts) void requestAlertPermission();
+          }}
+        />
       </Section>
 
       {(isSub ? source?.subWallet !== undefined : source?.kind === "main") && (
