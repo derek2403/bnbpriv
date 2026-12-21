@@ -29,6 +29,7 @@
     "concurrently": "^9.2.5"
   },
   "dependencies": {
+    "@snap/utils": "*",
     "lucide-react": "^1.91.0",
     "react-is": "^19.3.1",
     "recharts": "^3.11.3"
