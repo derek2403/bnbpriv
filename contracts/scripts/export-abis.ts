@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 
 import { artifacts } from 'hardhat';
 
-const CONTRACTS = ['SnapRelay', 'PaymentRequests', 'PancakeSwapBatcher', 'ConfidentialAsset', 'SnapOracle', 'PriceFeed'] as const;
+const CONTRACTS = ['SnapRelay', 'PaymentRequests', 'PancakeSwapBatcher', 'ConfidentialAsset', 'SnapOracle', 'PriceFeed', 'SnapPerps', 'SnapMarkets', 'SnapRules', 'SnapSubAccount'] as const;
 
 async function exportAbis() {
   const dir = new URL('../../utils/src/generated/', import.meta.url);
