@@ -6,7 +6,7 @@ import { ASSETS, CHAIN_ID, CONTRACTS } from '../chain.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, priceFeedAbi, snapRelayAbi, snapRulesAbi, snapSubAccountAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
-import { bindingOf, relayInfo } from './relay.ts';
+import { bindingOf, depositIn, relayInfo, relayTickets, type StoredTicket } from './relay.ts';
 import type { Zama } from './zama.ts';
 
 /**
@@ -55,26 +55,11 @@ const sweepTypes = {
 } as const;
 
 /**
- * A relay ticket for a sweep, stored in the same list and format as relay.ts's tickets (`snap:relay:<main>`), so
+ * A relay ticket for a sweep: relay.ts's StoredTicket (same list, `snap:relay:<main>`, same format), so
  * relayStatus() and transfers() handle it unchanged: direction 'to-main', withdrawn by the main account with the
  * voucher's secret. It has `receive` (the receive address index) where a sub-wallet return has `subWallet`.
  */
-export interface ReceiveTicket {
-  id: string;
-  direction: 'to-main';
-  receive: number;
-  asset: AssetSymbol;
-  amount: string;
-  createdAt: number;
-  relay: Address;
-  recipient: Address;
-  voucher: number;
-  depositIndex: string;
-  readyAt?: number;
-  withdrawHash?: Hex;
-  done?: boolean;
-  error?: string;
-}
+export type ReceiveTicket = StoredTicket & { direction: 'to-main'; receive: number };
 
 export type { SubWalletRule } from '../api.ts';
 
@@ -110,14 +95,6 @@ function authorize(account: HDAccount, nonce: number) {
 const json = (v: unknown) => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? x.toString() : x));
 const randomNonce = () => crypto.getRandomValues(new BigUint64Array(1))[0]!;
 
-/** Local records, keyed by the main address as relay.ts and requests.ts do. */
-function records(d: LiveModuleDeps) {
-  const key = (what: string) => `snap:${what}:${d.session().main.address}`;
-  const load = async <T>(what: string, fallback: T): Promise<T> => JSON.parse((await d.store.get(key(what))) ?? JSON.stringify(fallback)) as T;
-  const save = (what: string, value: unknown) => d.store.set(key(what), JSON.stringify(value));
-  return { load, save };
-}
-
 /** Whether `address` runs SnapSubAccount; throws if it runs other code. */
 async function isDelegated(d: LiveModuleDeps, address: Address) {
   const code = ((await d.publicClient.getCode({ address })) ?? '0x').toLowerCase();
@@ -127,16 +104,10 @@ async function isDelegated(d: LiveModuleDeps, address: Address) {
 }
 
 export function createReceive(d: LiveModuleDeps) {
-  const { load, save } = records(d);
+  const tickets = relayTickets(d);
   const a = ASSETS[ASSET];
   const rate = 10n ** BigInt(a.underlyingDecimals - a.decimals);
-
-  /** The voucher counter shared with relay.ts (same key, same format). */
-  async function nextVoucher() {
-    const n = await load<number>('voucher', 0);
-    await save('voucher', n + 1);
-    return n;
-  }
+  const isReceive = (t: StoredTicket, index?: number): t is ReceiveTicket => t.receive !== undefined && (index === undefined || t.receive === index);
 
   /** What a receive address holds: public underlying units and (decrypted, it reads its own) confidential units. */
   async function holdings(account: HDAccount) {
@@ -146,6 +117,21 @@ export function createReceive(d: LiveModuleDeps) {
     ]);
     const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, a.confidential, [handle]))[0]!;
     return { pub, confidential };
+  }
+
+  /** The other assets a receive address holds (public or confidential): they have no relay, so a sweep can't move them. */
+  async function otherHoldings(account: HDAccount): Promise<AssetSymbol[]> {
+    const out: AssetSymbol[] = [];
+    for (const other of Object.values(ASSETS)) {
+      if (other.symbol === ASSET) continue;
+      const [pub, handle] = await Promise.all([
+        d.publicClient.readContract({ address: other.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
+        d.publicClient.readContract({ address: other.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
+      ]);
+      const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, other.confidential, [handle]))[0]!;
+      if (pub > 0n || confidential > 0n) out.push(other.symbol);
+    }
+    return out;
   }
 
   /** One sweep of the address's public funds (wrapped on the way) or of its confidential funds. */
@@ -160,7 +146,7 @@ export function createReceive(d: LiveModuleDeps) {
     if (deposit <= 0n) throw new Error('Too little to sweep: the amount does not cover the fee');
 
     const submitter = (await d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address;
-    const voucher = await nextVoucher();
+    const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay, main);
     opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the amount and the voucher' });
     const { handles, inputProof } = await d.zama.encrypt(relay, account.address, [deposit, lock]);
@@ -190,6 +176,14 @@ export function createReceive(d: LiveModuleDeps) {
       message: order,
     });
 
+    // Recorded before the backend sends it: if its answer is lost, relayStatus finds the deposit from this record.
+    const fromBlock = await d.publicClient.getBlockNumber();
+    const t: ReceiveTicket = {
+      id: `relay-${voucher}`, direction: 'to-main', receive: index, asset: ASSET, amount: deposit.toString(), createdAt: Date.now(),
+      relay, recipient: main, voucher, depositor: account.address, fromBlock: fromBlock.toString(),
+    };
+    await tickets.add(t);
+
     opts?.onProgress?.({ step: 'sending', detail: 'The SNAP! backend sends the sweep and pays its gas' });
     const res = await d.fetch(`${d.backendUrl}/receive/sweep`, {
       method: 'POST',
@@ -197,21 +191,19 @@ export function createReceive(d: LiveModuleDeps) {
       body: json({ address: account.address, authorization, sweep: order, inputProof, signature }),
     });
     const body = (await res.json().catch(() => ({}))) as { hash?: Hex; error?: string };
-    if (!res.ok || !body.hash) throw new Error(body.error ?? `The backend answered ${res.status}`);
+    if (!res.ok || !body.hash) {
+      // A 4xx is the backend refusing the order, so nothing was sent. Otherwise it may have been: relayStatus finds out.
+      if (res.status >= 400 && res.status < 500) await tickets.remove(t.id);
+      throw new Error(body.error ?? `The backend answered ${res.status}`);
+    }
+    await tickets.patch(t.id, { hash: body.hash });
 
     opts?.onProgress?.({ step: 'confirming' });
     const receipt = await d.publicClient.waitForTransactionReceipt({ hash: body.hash });
     if (receipt.status !== 'success') throw new Error(`The sweep failed: ${body.hash}`);
-    const ev = parseEventLogs({ abi: snapSubAccountAbi, eventName: 'Swept', logs: receipt.logs }).find(
-      (l) => getAddress(l.address) === account.address,
-    );
+    const ev = depositIn(receipt.logs, t);
     if (!ev) throw new Error('The sweep did not record a relay deposit');
-
-    const ticket: ReceiveTicket = {
-      id: body.hash, direction: 'to-main', receive: index, asset: ASSET, amount: deposit.toString(), createdAt: Date.now(),
-      relay, recipient: main, voucher, depositIndex: (ev.args as { depositIndex: bigint }).depositIndex.toString(),
-    };
-    await save('relay', [ticket, ...(await load<ReceiveTicket[]>('relay', []))]);
+    await tickets.patch(t.id, { depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
     opts?.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the bucket to fill and a random delay' });
     return { hash: body.hash };
   }
@@ -221,16 +213,24 @@ export function createReceive(d: LiveModuleDeps) {
      * Moves what receive address `index` holds into the relay, locked to the main account: public USDC (wrapped
      * on the way) and confidential cUSDC, one sweep each. Resolves when the last sweep is confirmed; the relay
      * ticket (see subWallets.transfers / relayStatus) then brings the funds to the private balance.
+     * Only USDC has a relay: other assets at the address are left where they are.
      */
     async sweep(index: number, opts?: ActionOptions): Promise<TxResult> {
       const account = d.session().receive(index);
       opts?.onProgress?.({ step: 'decrypting', detail: 'Reading what the address received' });
       const { pub, confidential } = await holdings(account);
+      const others = await otherHoldings(account);
       const kinds: [boolean, bigint][] = [];
       if (pub > SWEEP_FEE * rate) kinds.push([true, pub]);
       if (confidential > SWEEP_FEE) kinds.push([false, confidential]);
       if (kinds.length === 0) {
+        if (others.length > 0) {
+          throw new Error(`This address received ${others.join(' and ')}, which private receive can't move yet: only USDC goes through the relay so far`);
+        }
         throw new Error(pub + confidential > 0n ? 'Too little to sweep: the amount does not cover the fee' : 'Nothing has arrived at this address yet');
+      }
+      if (others.length > 0) {
+        opts?.onProgress?.({ step: 'decrypting', detail: `Moving the USDC only: ${others.join(' and ')} can't go through the relay yet` });
       }
       let last: TxResult | undefined;
       for (const [wrap, held] of kinds) last = await sweepOne(index, account, wrap, held, opts);
@@ -239,21 +239,17 @@ export function createReceive(d: LiveModuleDeps) {
 
     /** waiting: nothing yet. paid: funds to sweep. moving: in the relay. arrived: withdrawn to the main account. */
     async statusOf(index: number): Promise<ReceiveAddress['status']> {
-      const tickets = (await load<(ReceiveTicket | { receive?: number })[]>('relay', [])).filter(
-        (t): t is ReceiveTicket => 'receive' in t && t.receive === index,
-      );
+      const mine = (await tickets.all()).filter((t) => isReceive(t, index));
       const { pub, confidential } = await holdings(d.session().receive(index));
       const left = pub / rate + confidential;
-      if (tickets.length === 0) return left > 0n ? 'paid' : 'waiting';
-      if (tickets.some((t) => !t.done && !t.error)) return 'moving';
+      if (mine.length === 0) return left > 0n ? 'paid' : 'waiting';
+      if (mine.some((t) => !t.done && !t.error)) return 'moving';
       return left > SWEEP_FEE ? 'paid' : 'arrived';
     },
 
     /** The relay tickets of receive address `index` (all of them when omitted). */
     async tickets(index?: number): Promise<ReceiveTicket[]> {
-      return (await load<(ReceiveTicket | { receive?: number })[]>('relay', [])).filter(
-        (t): t is ReceiveTicket => 'receive' in t && (index === undefined || t.receive === index),
-      );
+      return (await tickets.all()).filter((t) => isReceive(t, index));
     },
   };
 }
@@ -265,7 +261,6 @@ export function createReceive(d: LiveModuleDeps) {
  * as ebool (the same change live/perps.ts needs). Without either, createRule fails in simulation and nothing is sent.
  */
 export function createSubWalletRules(d: LiveModuleDeps) {
-  const { load, save } = records(d);
 
   /** Delegates sub-wallet `sub` to SnapSubAccount with its own type-4 transaction (it pays: a few cents of BNB). */
   async function ensureDelegated(sub: HDAccount, opts?: ActionOptions) {
@@ -342,14 +337,14 @@ export function createSubWalletRules(d: LiveModuleDeps) {
         ruleId: ruleId.toString(), subWallet: subWalletIndex, marketId, price, below, target: getAddress(action.target), data: action.data,
         createdAt: Date.now(), hash,
       };
-      await save('subrules', [stored, ...(await load<StoredRule[]>('subrules', []))]);
+      await d.records.update<StoredRule[]>('subrules', [], (list) => [stored, ...list]);
       return { ruleId, hash };
     },
 
     /** Rules this wallet created on sub-wallet `subWalletIndex`, newest first, with their state on-chain. */
     async listRules(subWalletIndex: number): Promise<SubWalletRule[]> {
       const sub = d.session().subWallet(subWalletIndex).address;
-      const mine = (await load<StoredRule[]>('subrules', [])).filter((r) => r.subWallet === subWalletIndex);
+      const mine = (await d.records.load<StoredRule[]>('subrules', [])).filter((r) => r.subWallet === subWalletIndex);
       return Promise.all(
         mine.map(async (r): Promise<SubWalletRule> => {
           const ruleId = BigInt(r.ruleId);
