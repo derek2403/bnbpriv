@@ -425,7 +425,7 @@ export default function Desktop({
       {narrow ? (
         <header className="dkTop">
           <div className="dkBrand">
-            {/* The logo goes here. */}
+            <img className="brandLogo" src="/snap-logo.png" alt="" width={34} height={34} />
             <span className="brand">Snap!</span>
             <span className="dkNet">Testnet</span>
           </div>
@@ -437,7 +437,7 @@ export default function Desktop({
       ) : (
       <aside className="dkSide">
         <div className="dkBrand">
-          {/* The logo goes here. */}
+          <img className="brandLogo" src="/snap-logo.png" alt="" width={44} height={44} />
           <span className="brand">Snap!</span>
           <span className="dkNet">Testnet</span>
         </div>

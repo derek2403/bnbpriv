@@ -3970,3 +3970,26 @@ dialog .asPair select {
 .dk.narrow .dkAssets {
   height: 440px;
 }
+/* The logo beside the name (public/snap-logo.png in each app). */
+.brandLogo {
+  display: block;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.dkBrand:has(.brandLogo) {
+  gap: 8px;
+  padding-left: 4px;
+}
+.dkTop .dkBrand:has(.brandLogo) {
+  gap: 6px;
+  padding-left: 0;
+}
+.dkTop .addrChip,
+.dkTop .addrChip span {
+  white-space: nowrap;
+}
+@media (max-width: 420px) {
+  .dkTop .dkNet {
+    display: none;
+  }
+}
