@@ -3,6 +3,7 @@
 @import "./apps/perps.css";
 @import "./apps/markets.css";
 @import "./apps/protocol.css";
+@import "./send.css";
 * {
   box-sizing: border-box;
 }
@@ -2762,25 +2763,27 @@ input[type="checkbox"] {
   transform: translateX(16px);
 }
 
-/* ---- Apps gallery as rows (one app per line, big mark), like a store list ---- */
+/* ---- Apps gallery as rows (one app per line, big mark), like a store list. Plain until hovered; the rows reach
+   past the text column so their icons line up with the headings. ---- */
 .wsFeatured,
 .wsGrid {
   grid-template-columns: 1fr;
-  gap: 10px;
+  gap: 4px;
+  margin: 0 -13px;
 }
 .wsCard,
 .wsCard.featured {
   flex-direction: row;
   align-items: center;
   gap: 16px;
-  padding: 12px 18px 12px 12px;
+  padding: 12px;
   border-radius: 20px;
-  background: var(--soft);
+  background: none;
   border-color: transparent;
 }
 .wsCard:hover {
   transform: none;
-  background: var(--soft-hover);
+  background: var(--soft);
   border-color: transparent;
   box-shadow: none;
 }
