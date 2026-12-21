@@ -514,6 +514,8 @@ export interface Snap {
   markets: MarketsApi;
   activity: ActivityApi;
   access: AccessApi;
+  /** Live only: start fetching Zama's encryption key and parameters now, so the first private action doesn't wait. */
+  prewarm?(): void;
 }
 
 export class LockedError extends Error {

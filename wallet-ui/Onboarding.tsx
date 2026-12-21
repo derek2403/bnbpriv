@@ -360,6 +360,10 @@ export default function WalletGate({ children }: { children: React.ReactNode }) 
     return onLock(() => walletState().then(setState, () => setState("new")));
   }, []);
   useAutoLock(state === "ready");
+  // Once unlocked, start loading Zama's encryption key (live only), so the first private action doesn't wait for it.
+  useEffect(() => {
+    if (state === "ready") void getSnap().then((s) => s.prewarm?.());
+  }, [state]);
   if (state === null) return <div className="ob" aria-busy="true" />;
   if (state === "ready") return <>{children}</>;
   return (
