@@ -91,7 +91,8 @@ function WalletApp() {
   const [accounts, setAccounts] = useState(() =>
     coreMode() === "demo" ? samples : [{ name: "Main account", address: "", values: samples[0]!.values.map(() => 0) }],
   );
-  const reload = () => loadAccounts().then(setAccounts, () => {});
+  // Live, a first load can fail while the mixnet tunnel is still coming up: try again shortly instead of giving up.
+  const reload = (): Promise<void> => loadAccounts().then(setAccounts, () => void setTimeout(() => void reload(), 15_000));
   useEffect(() => {
     if (coreMode() === "live") void emptyMainAccount().then(setAccounts, () => {});
     void reload();

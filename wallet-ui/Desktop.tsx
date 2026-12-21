@@ -30,10 +30,11 @@ import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
+import NetworkPanel from "./NetworkPanel";
 import SecurityCard from "./Security";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
-import { coreMode, getSnap, setCoreMode, sourceOf } from "./snap";
+import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
 import SendPage from "./SendPage";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
@@ -463,11 +464,14 @@ function Profile({
           Hide balances
           <span className={`dkSwitch ${hidden ? "on" : ""}`} aria-hidden />
         </button>
-        <div>
+        <button onClick={() => nymAvailable() && coreMode() === "live" && setNymEnabled(!nymEnabled())} disabled={!nymAvailable() || coreMode() !== "live"}>
           Network privacy
-          <span className="dkMuted">Nym mixnet</span>
-        </div>
+          <span className="dkMuted">
+            {!nymAvailable() ? "Direct · the mixnet isn't available in the extension yet" : coreMode() !== "live" ? "Demo mode makes no network requests" : nymEnabled() ? "Nym mixnet · on" : "Direct · turn on the Nym mixnet"}
+          </span>
+        </button>
       </section>
+      {nymEnabled() && <NetworkPanel />}
       <SecurityCard />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Advanced</span>

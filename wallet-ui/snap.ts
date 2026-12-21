@@ -42,6 +42,48 @@ export function setCoreMode(mode: CoreMode) {
   location.reload();
 }
 
+// Network privacy: in live mode every request to another host goes through the Nym mixnet (wallet-ui/nym), and a
+// Content-Security-Policy forbids the page any direct connection, so nothing can fall back to the clearnet. The
+// extension can't run the mixnet client's worker yet (MV3 forbids blob: workers), so it connects directly.
+const NYM_KEY = "snap-nym";
+export const nymAvailable = () => typeof document !== "undefined" && document.documentElement.dataset.surface !== "extension";
+export function nymEnabled(): boolean {
+  if (coreMode() !== "live" || !nymAvailable()) return false;
+  try {
+    return localStorage.getItem(NYM_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+/** Turning the mixnet on or off reloads the page: its security policy can only be added, never removed. */
+export function setNymEnabled(on: boolean) {
+  try {
+    localStorage.setItem(NYM_KEY, on ? "on" : "off");
+  } catch {}
+  location.reload();
+}
+/** Allow connections only to this origin and Nym (the directory, and the entry gateway over WebSocket). */
+function lockToMixnet(fastMode: boolean) {
+  const meta = document.createElement("meta");
+  meta.httpEquiv = "Content-Security-Policy";
+  meta.content = `connect-src 'self' data: blob: https://validator.nymtech.net wss:${fastMode ? " https://relayer.testnet.zama.org" : ""}`;
+  document.head.prepend(meta);
+}
+
+/** The fetch the live core uses: through the mixnet when network privacy is on. */
+async function networkFetch(): Promise<typeof fetch | undefined> {
+  if (!nymEnabled()) return undefined;
+  const nym = await import("./nym");
+  lockToMixnet(nym.isFastMode());
+  nym.installGlobalFetch(); // the Zama SDK uses the global fetch
+  nym.registerHost(new URL(BACKEND_URL).host, "backend");
+  void nym
+    .ensureTunnel()
+    .then(() => nym.warmHosts([...nym.WARM_TARGETS, `${BACKEND_URL}/health`]))
+    .catch(() => nym.reconnectIfFailed(3));
+  return nym.routedFetch;
+}
+
 let snap: Promise<Snap> | undefined;
 /**
  * The core. Its keys may be locked: the onboarding gate (Onboarding.tsx) only shows the wallet once unlocked. The live
@@ -51,7 +93,11 @@ export function getSnap(): Promise<Snap> {
   snap ??=
     coreMode() === "demo"
       ? Promise.resolve(createMockSnap({ storage: browserStore }))
-      : import("@snap/utils").then(({ createSnap }) => createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL }));
+      : (async () => {
+          const fetch = await networkFetch();
+          const { createSnap } = await import("@snap/utils");
+          return createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL, fetch });
+        })();
   return snap;
 }
 
