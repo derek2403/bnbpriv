@@ -1,0 +1,60 @@
+{
+  "chainId": 97,
+  "demoDelaysSeconds": {
+    "hold": 180,
+    "fastChange": 300,
+    "slowChange": 900,
+    "rotation": 300
+  },
+  "priceFeed": "0xa8b1c1c13dade03e5b987d88550966e9bb6056c4",
+  "router": "0xD99D1c33F9fC3444f8101754aBC46c52416550D1",
+  "hub": "0x7d41b30600aeaf080480d150e2ff9d6671025565",
+  "oracle": "0x84faf39fe20b22edc9805f5d79ea1a26309b8b8a",
+  "paymentRequests": "0x839df85052cb0d8d1f5cd121b87aa21ed08595a0",
+  "tokens": [
+    {
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "confidential": "0xbD875FBC6048461f703691793049Da082CeF9e78",
+      "underlying": "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC",
+      "decimals": 6,
+      "market": null,
+      "official": true
+    },
+    {
+      "symbol": "BNB",
+      "name": "BNB",
+      "confidential": "0x773d2292ef3e49084102ca5c2530f4d2b8f503a3",
+      "underlying": "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd",
+      "decimals": 18,
+      "market": 2,
+      "official": false
+    },
+    {
+      "symbol": "NVDA",
+      "name": "Test NVIDIA",
+      "confidential": "0x17a9704f035bc3c66e08694f3a382ede6fabf1f5",
+      "underlying": "0xb80ab786cd778bc6773e64e2f8f2c01e07fe4d11",
+      "decimals": 18,
+      "market": 3,
+      "official": false
+    },
+    {
+      "symbol": "TSLA",
+      "name": "Test Tesla",
+      "confidential": "0x3936dbc1ad6fd00c5e2fb56792be3195ae254c95",
+      "underlying": "0xa5c0b5a93382e30ed42084d0ca5841c0e09cd432",
+      "decimals": 18,
+      "market": 4,
+      "official": false
+    }
+  ],
+  "batchers": {
+    "USDC->BNB": "0x1cc1b0a457056023f64c910ab4acab6288a08a8a",
+    "BNB->USDC": "0x68595474f54ed3105953d81ea7a6132b684639f4",
+    "USDC->NVDA": "0xff2d6df9b014c1ca0dfe73da273f1a5d3f5873eb",
+    "NVDA->USDC": "0x65714899af838e8ca7b781d97da7580d7ff1a3ec",
+    "USDC->TSLA": "0x5847d0bb05b935b96e97e91842b1ab0e3b0db327",
+    "TSLA->USDC": "0x98da080976faef5f60e5a2f1a87ae8a776519374"
+  }
+}

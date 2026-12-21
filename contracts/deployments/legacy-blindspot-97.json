@@ -1,0 +1,7 @@
+{
+  "chainId": 97,
+  "testUsd": "0x556e28a2ded49f4c2fda4e840cf5d29bbce301f1",
+  "priceFeed": "0xa8b1c1c13dade03e5b987d88550966e9bb6056c4",
+  "exchange": "0x9409ba2f5df277884e8ebac72128fcdc137fb5d0",
+  "keeperFee": "500000000000000"
+}
