@@ -4350,21 +4350,12 @@ dialog .secCheck {
 .dk.narrow .pieArea {
   width: min(100%, 250px);
 }
-/* Bottom tab bar: the current tab in the accent colour with a soft pill behind its icon. */
+/* Bottom tab bar: the current tab in the accent colour. */
 .dkTabs button {
   font-size: 12px;
 }
-.dkTabs button svg {
-  box-sizing: content-box;
-  padding: 3px 16px;
-  border-radius: 999px;
-  transition: background 0.15s ease;
-}
 .dkTabs button[aria-current="page"] {
   color: var(--accent);
-}
-.dkTabs button[aria-current="page"] svg {
-  background: var(--accent-soft);
 }
 /* Top bar: room for the notch and thumb-sized controls. */
 .dk.narrow .dkTop {
