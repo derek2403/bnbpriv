@@ -17,10 +17,10 @@ Two people until submission on **15 January 2027**. Section numbers refer to [AR
 |---|---|
 | Contracts | All built: relay, swaps, payment requests, perps, prediction markets, rules, sub-account. 96 tests pass. Independent reviews done; their fixes are in |
 | Testnet | Everything deployed (addresses in `contracts/deployments/snap-97.json` and `utils/src/generated/`). EIP-7702 confirmed working with sponsored gas |
-| Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index. Old Blindspot containers stopped. Public hostname `api.snapwallet.xyz` routed by Traefik; still to be added to the Cloudflare tunnel |
+| Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index. Old Blindspot containers stopped. Public hostname `api.snapwallet.xyz` added to the Cloudflare tunnel; live once the new domain finishes activating |
 | Wallet core, live | Keys, balances, shield, unshield, send, swaps, sub-wallets and relay, payment requests, private-receive links, activity: tested end to end on testnet |
-| In progress | Connecting perps, prediction markets, the private-receive sweep and sub-wallet rules to the backend and the live wallet core; then testnet runs |
-| Not started | Protocol adapters beyond PancakeSwap, portfolio maths, final security review |
+| Just connected | Perps, prediction markets, the private-receive sweep, sub-wallet rules and a live portfolio, in the backend (deployed) and the live wallet core. Perps, prediction markets and private receive tested end to end on testnet |
+| Not started | Protocol adapters beyond PancakeSwap (mainnet-only protocols), sub-wallet approvals list, accountant access, final security review |
 
 **Person 1**: not started yet. Everything needed to start is ready: `createSnap({ mode: 'mock' })` returns sample data for every screen (see `utils/README.md`).
 
@@ -39,12 +39,12 @@ The `utils` API, as a starting point:
 |---|---|---|---|
 | Keys | create wallet, unlock with passcode, restore from phrase, derive sub-wallet, derive receive address | 28 Dec | Yes |
 | Balances | private balance per asset, sub-wallet balances, decrypt with one session permit | 30 Dec | Yes |
-| Payments | shield, unshield, send, create payment request, check paid, private receive address | 1 Jan | Yes (private-receive sweep in progress) |
+| Payments | shield, unshield, send, create payment request, check paid, private receive address | 1 Jan | Yes, including the sweep |
 | Swaps | quote, join batch, batch status, claim | 1 Jan | Yes |
 | Relay and sub-wallets | fund sub-wallet, return funds, list sub-wallets | 6 Jan | Yes (approvals not yet) |
-| Portfolio | all assets and positions with profit and loss, margin and liquidation price | 6 Jan | Mock only |
-| Perps | open, close, set stop-loss and take-profit, list positions | 6 Jan | In progress |
-| Prediction markets | list markets, stake, claim | 12 Jan | In progress |
+| Portfolio | all assets and positions with profit and loss, margin and liquidation price | 6 Jan | Yes (native positions and sub-wallet balances) |
+| Perps | open, close, set stop-loss and take-profit, list positions | 6 Jan | Yes |
+| Prediction markets | list markets, stake, claim | 12 Jan | Yes |
 | Activity | history for an address (from the backend index) | 1 Jan | Yes |
 
 ## Person 1: Nym and UI
@@ -106,14 +106,14 @@ The `utils` API, as a starting point:
 
 ### Backend (A§7)
 - [x] Price posting (Hyperliquid API).
-- [ ] One-bit checks for perps and rules (in progress).
+- [x] One-bit checks for perps and rules.
 - [x] Swap batches: dispatch, noise, decryption, PancakeSwap trade, claims.
 - [x] Relay withdrawals, with rate limits, and cover deposits for stalled buckets.
-- [ ] Private receive sweeps, sponsored with EIP-7702 (in progress).
-- [ ] Prediction markets: resolve demo markets from oracle prices, settle, pay winners (in progress).
+- [x] Private receive sweeps, sponsored with EIP-7702.
+- [x] Prediction markets: resolve demo markets from oracle prices, settle, pay winners.
 - [x] Unwrap finalization.
 - [x] Event index and its API for activity history.
-- [x] Deployment on the home server (Docker Compose, Traefik; old Blindspot stack stopped). Still to do: the Cloudflare public hostname for the API.
+- [x] Deployment on the home server (Docker Compose, Traefik; old Blindspot stack stopped). API hostname `api.snapwallet.xyz` added to the tunnel.
 
 ### Wallet core in `utils/` (A§2, A§5, A§8)
 - [x] The API above: stubs first, then real code.
@@ -121,7 +121,7 @@ The `utils` API, as a starting point:
 - [x] Zama SDK wrapper: encryption, decryption, one session permit.
 - [x] Contract addresses and ABIs.
 - [ ] Protocol adapters that read sub-wallet balances and positions (PancakeSwap first). Sub-wallet USDC and gas balances are read already.
-- [ ] Portfolio maths: profit and loss, margin, liquidation price (perps part in progress).
+- [x] Portfolio maths: profit and loss, margin, liquidation price.
 
 ### Tests and security (A§10)
 - [x] Hardhat tests for every contract, including relay matching, double-spend and window behaviour (96 tests).

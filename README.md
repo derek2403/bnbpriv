@@ -192,15 +192,13 @@ npm test
 | Part | State |
 |---|---|
 | Repository structure: contracts, utils, backend, web, mobile, extension | Set up; apps are starter pages |
-| Private swaps through PancakeSwap (batches with noise) | Built, tested, live on BNB testnet; a private swap ran end to end in about a minute |
-| Relay and sub-wallets | Built, tested (24 contract tests), reviewed twice independently, live on BNB testnet; a full sub-wallet round trip ran end to end |
-| Payment requests | Built, tested, live on BNB testnet |
-| Wallet core (`utils`): keys, balances, shield, send, swaps, sub-wallets | Live on BNB testnet; the rest runs in mock mode for the apps |
-| Backend: prices, swap batches, relay withdrawals, unwraps, cover deposits | Running against BNB testnet; not yet deployed to the server |
+| Contracts: relay, private swaps, payment requests, perps, prediction markets, rules, sub-wallet account | Built, 96 tests, independently reviewed with fixes, live on BNB testnet |
+| Wallet core (`utils`) live on testnet | Keys, balances, shield, send, swaps, sub-wallets and relay, payment requests, private receive, activity, perps, prediction markets, sub-wallet rules, portfolio; mock mode for everything |
+| Backend | Running on the home server: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, sub-wallet rules, prediction market settlement, sponsored private-receive sweeps. API at `https://api.snapwallet.xyz` |
+| EIP-7702 on BNB testnet | Checked with real transactions; works with gas paid by the backend |
 | Nym routing in the browser alongside Zama | Proven in a spike; to be built into the apps |
-| Native private perps | Prototyped earlier in this project (the Blindspot exchange); to be rebuilt as a module |
-| Native prediction markets, secret rules on public protocols, private receive | Designed; not built |
-| Portfolio and protocol connectors | Mock data in `utils`; not connected |
+| Apps (web, mobile, extension) | Not started; build on mock mode first |
+| Protocol connectors beyond PancakeSwap (Aster, Venus, …) | Mainnet only; on the roadmap |
 
 ### Live on BNB testnet
 
@@ -208,6 +206,10 @@ npm test
 |---|---|
 | SnapRelay (cUSDC, buckets of 8) | `0x249949ae20734f570fa28824d69bcd7c964aeef3` |
 | PaymentRequests | `0xdee42b47cc4e3d7f00d947483aba58dec2ba4712` |
+| SnapPerps | `0xa433d936768feaf940c06f426ec735bfd84db4c7` |
+| SnapMarkets | `0xad71ecb630a2cbe6128c5d1014376e63224e617b` |
+| SnapRules | `0x5bc4c52b484fccade4a8258a679d243d741d3abb` |
+| SnapSubAccount (EIP-7702 delegate) | `0x3596da42a72bb78caf31f9295c2d9373141958db` |
 | Swap batchers, wrappers, oracle | See `contracts/deployments/snap-97.json` |
 
 ## Disclaimer
