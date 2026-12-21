@@ -6,7 +6,9 @@
   "scripts": {
     "build": "hardhat build",
     "test": "hardhat test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "deploy:testnet": "hardhat run scripts/deploy-snap.ts --network bscTestnet",
+    "abis": "hardhat run scripts/export-abis.ts"
   },
   "dependencies": {
     "@fhevm/solidity": "0.14.9",
@@ -20,6 +22,8 @@
     "@fhevm/sdk": "0.14.9",
     "@nomicfoundation/hardhat-toolbox-viem": "^5.0.7",
     "@types/node": "^22.20.5",
+    "@uniswap/v2-core": "^1.0.1",
+    "@uniswap/v2-periphery": "^1.1.0-beta.0",
     "hardhat": "^3.20.0",
     "typescript": "^6.0.3",
     "viem": "2.55.19"
