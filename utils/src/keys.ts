@@ -27,6 +27,15 @@ import { BRANCH } from './chain.ts';
  */
 
 const STORE_KEY = 'snap:wallet';
+/** A remembered session: the phrase sealed with a random key the app holds, and when it stops working. */
+const SESSION_KEY = 'snap:wallet:session';
+interface StoredSession {
+  v: 1;
+  address: Address;
+  until: number;
+  iv: Hex;
+  data: Hex;
+}
 export const MIN_PASSCODE = 8;
 const SCRYPT: ScryptParams = { N: 2 ** 17, r: 8, p: 1 };
 
@@ -185,6 +194,7 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
     },
     lock() {
       session = null;
+      void store.delete(SESSION_KEY);
     },
     isUnlocked: () => session !== null,
     address() {
@@ -208,7 +218,54 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
     },
     async forget() {
       await store.delete(STORE_KEY);
+      await store.delete(SESSION_KEY);
       session = null;
+    },
+    async rememberSession(ms) {
+      if (!session) throw new LockedError();
+      if (!(ms > 0)) throw new Error('Choose how long to stay unlocked');
+      const raw = crypto.getRandomValues(new Uint8Array(32));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+      const address = session.main.address;
+      const data = new Uint8Array(
+        await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: buf(toBytes(address)) }, key, new TextEncoder().encode(session.phrase)),
+      );
+      const stored: StoredSession = { v: 1, address, until: Date.now() + ms, iv: bytesToHex(iv), data: bytesToHex(data) };
+      await store.set(SESSION_KEY, JSON.stringify(stored));
+      return bytesToHex(raw);
+    },
+    async resumeSession(token) {
+      const raw = await store.get(SESSION_KEY);
+      if (!raw) return null;
+      const stored = JSON.parse(raw) as StoredSession;
+      const wallet = await store.get(STORE_KEY);
+      const drop = async () => {
+        await store.delete(SESSION_KEY);
+        return null;
+      };
+      if (Date.now() > stored.until || !wallet || (JSON.parse(wallet) as StoredWallet).address !== stored.address) return drop();
+      try {
+        const key = await crypto.subtle.importKey('raw', buf(hexToBytes(token as Hex)), 'AES-GCM', false, ['decrypt']);
+        const plain = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: buf(hexToBytes(stored.iv)), additionalData: buf(toBytes(stored.address)) },
+          key,
+          buf(hexToBytes(stored.data)),
+        );
+        session = start(new TextDecoder().decode(plain));
+        return { address: session.main.address };
+      } catch {
+        return drop();
+      }
+    },
+    async extendSession(ms) {
+      const raw = await store.get(SESSION_KEY);
+      if (!raw || !(ms > 0)) return;
+      const stored = JSON.parse(raw) as StoredSession;
+      await store.set(SESSION_KEY, JSON.stringify({ ...stored, until: Date.now() + ms }));
+    },
+    async forgetSession() {
+      await store.delete(SESSION_KEY);
     },
     session() {
       if (!session) throw new LockedError();

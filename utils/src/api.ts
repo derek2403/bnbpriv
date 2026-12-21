@@ -131,6 +131,18 @@ export interface KeysApi {
    * only thing that derives every sub-wallet and receive address.
    */
   revealPrivateKey(passcode: string, account: { kind: 'main' } | { kind: 'subWallet' | 'receive'; index: number }): Promise<Hex>;
+  /**
+   * Keeps the wallet openable without the passcode for `ms`, e.g. across reloads: the phrase is sealed with a fresh
+   * random key, stored with an expiry, and the key is returned for the app to keep. Anyone with both, on this
+   * device, can open the wallet until it expires; `lock()` and `forget()` remove it.
+   */
+  rememberSession(ms: number): Promise<string>;
+  /** Unlocks with a key from `rememberSession`, if it hasn't expired. Returns null (and clears it) otherwise. */
+  resumeSession(key: string): Promise<{ address: Address } | null>;
+  /** Pushes a remembered session's expiry to `ms` from now, e.g. while the wallet is in use. */
+  extendSession(ms: number): Promise<void>;
+  /** Ends a remembered session without locking the wallet now. */
+  forgetSession(): Promise<void>;
   /** The new passcode needs at least 8 characters. */
   changePasscode(oldPasscode: string, newPasscode: string): Promise<void>;
   /** Removes the wallet, and in live mode its local records (transfers, requests, sub-wallet names), from this device. */

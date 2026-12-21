@@ -44,6 +44,34 @@ void describe('keys', () => {
     await again.keys.unlock('battery staple');
   });
 
+  void it('remembers an unlocked session until it expires, is locked, or the key is wrong', async () => {
+    const store = memoryStore();
+    const snap = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    const { address } = await snap.keys.create('correct horse');
+    const token = await snap.keys.rememberSession(60_000);
+
+    // A reload: a new instance on the same storage opens with the key, no passcode.
+    const reloaded = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    assert.equal(reloaded.keys.isUnlocked(), false);
+    assert.equal((await reloaded.keys.resumeSession(token))?.address, address);
+    assert.equal(reloaded.keys.address(), address);
+
+    // A wrong key opens nothing and clears the remembered session.
+    const other = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    assert.equal(await other.keys.resumeSession('0x' + '11'.repeat(32)), null);
+    assert.equal(await createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.resumeSession(token), null);
+
+    // Locking ends it; so does running out of time.
+    const again = await snap.keys.rememberSession(60_000);
+    snap.keys.lock();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(await createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.resumeSession(again), null);
+    await snap.keys.unlock('correct horse');
+    const brief = await snap.keys.rememberSession(1);
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(await createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.resumeSession(brief), null);
+  });
+
   void it('reveals one account\'s private key, only with the passcode', async () => {
     const snap = createSnap({ mode: 'mock', mockSpeed: 0 });
     await snap.keys.restore(PHRASE, 'pass1234');
