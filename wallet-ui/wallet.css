@@ -3896,3 +3896,77 @@ dialog .asPair select {
   width: 32px;
   height: 32px;
 }
+
+/* ---- Your assets: a card of fixed height; the list scrolls inside it with no scrollbar ---- */
+.dkAssets {
+  height: 470px;
+}
+.dkAssets .assets {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.assetScrollArea {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.assetScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.assetScroll::-webkit-scrollbar {
+  display: none;
+}
+/* While more is below: the last rows fade out and a round arrow sits over them. */
+.assetScrollArea:has(.assetMore)::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 56px;
+  background: linear-gradient(to bottom, transparent, var(--card));
+  pointer-events: none;
+}
+.assetMore {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+.assetMore:hover {
+  background: var(--soft);
+}
+.assetMore svg {
+  margin: 0;
+}
+/* The chip row scrolls sideways, which clipped the focus ring: give it room, and draw the ring inside the edge. */
+.dkAssets .assetChips {
+  margin: 15px -4px 1px;
+  padding: 3px 4px;
+}
+.assetChips button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.dk.narrow .dkAssets {
+  height: 440px;
+}
