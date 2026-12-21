@@ -3,8 +3,22 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc --noEmit" },
-  "dependencies": { "viem": "2.55.19" },
-  "devDependencies": { "typescript": "^6.0.3" }
+  "exports": {
+    ".": "./src/index.ts",
+    "./generated/abis": "./src/generated/abis.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@fhevm/sdk": "^0.14.9",
+    "@noble/hashes": "^2.0.1",
+    "@scure/bip39": "^1.6.0",
+    "viem": "2.55.19"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^6.0.3"
+  }
 }
