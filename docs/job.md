@@ -23,7 +23,7 @@ Two people until submission on **15 January 2027**. Section numbers refer to [AR
 | Final security review | Done for the backend and the wallet core. Findings (backend: ways to waste the hot key's gas or stall its job loop; wallet core: a bucket of mostly cover deposits linking a user, tickets lost on a dropped response or a restore, private-receive links paying the wrong asset) are being fixed now, then a re-run of the testnet flows and a redeploy |
 | Not started | Protocol adapters beyond PancakeSwap (mainnet-only protocols), sub-wallet approvals list, accountant access |
 
-**Person 1**: not started yet. Everything needed to start is ready: `createSnap({ mode: 'mock' })` returns sample data for every screen (see `utils/README.md`).
+**Person 1**: the shared wallet UI is in (`wallet-ui/`, from the `hansen` branch): home, holdings, portfolio with the allocation chart, accounts and apps, used by web, mobile and the extension, with live quotes. It's partly connected to the wallet core in mock mode: accounts are the core's main account and sub-wallets, and Send does a real private send through the core (`wallet-ui/snap.ts`, `@snap/utils/mock`). Next: onboarding (create, restore, passcode), live mode with the Nym-routed fetch and Zama's cross-origin headers, and the remaining screens.
 
 ## How the two halves meet
 
@@ -62,10 +62,10 @@ The `utils` API, as a starting point:
 - [ ] **Routing report** for the Nym track: every outbound flow listed as mixnet or clearnet, with a reason for each clearnet exception; IP comparison; bypass check; latency for at least three real flows.
 
 ### Web app (`apps/web`, A§8)
-- [ ] Design system: colours, type, components; one look shared with mobile and the extension.
+- [x] Design system: colours, type, components; one look shared with mobile and the extension (`wallet-ui/`).
 - [ ] Onboarding: create wallet, back up the recovery phrase, set passcode, restore (S§4.1, S§4.2).
 - [ ] Lock screen and passcode.
-- [ ] Home: private balance, assets, reveal or hide amounts.
+- [ ] Home: private balance, assets, reveal or hide amounts. (Home, holdings and portfolio built on mock data.)
 - [ ] Send, Receive, Private receive (one-time address and QR), payment requests (S§4.1, S§4.5).
 - [ ] Shield and unshield.
 - [ ] Swap screen with batch progress (S§4.3).
