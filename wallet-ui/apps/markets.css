@@ -136,7 +136,7 @@
 }
 .pm .pmCard:hover {
   background: white;
-  border-color: #c9c9cc;
+  border-color: #d3c2cd;
 }
 .pm .pmCard[aria-pressed="true"] {
   border-color: var(--ink);
@@ -148,7 +148,7 @@
 }
 .pmSkeleton {
   height: 132px;
-  background: linear-gradient(90deg, var(--soft), #fafafa, var(--soft)) 0 0 / 200% 100%;
+  background: linear-gradient(90deg, var(--soft), #fdf7fb, var(--soft)) 0 0 / 200% 100%;
   animation: pmShimmer 1.2s linear infinite;
 }
 @keyframes pmShimmer {
@@ -183,8 +183,8 @@
   color: white;
 }
 .pmYours {
-  background: #e2eaff;
-  color: #2c57cc;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .pmWhen {
   display: flex;
@@ -258,7 +258,7 @@
   height: 4px;
   margin-top: 2px;
   border-radius: 2px;
-  background: #e2e2e3;
+  background: var(--border);
   overflow: hidden;
 }
 .pmShareBar i {
@@ -427,7 +427,7 @@
   font-weight: 600;
 }
 .pm .pmQuick button:hover {
-  background: #e6e6e8;
+  background: var(--soft-hover);
 }
 .pm .pmQuick button:disabled {
   cursor: default;
@@ -459,16 +459,16 @@
   height: 48px;
   padding: 0 20px;
   border-radius: 40px;
-  background: var(--ink);
+  background: var(--primary);
   color: white;
   font-size: 15px;
   font-weight: 600;
 }
 .pm .pmPrimary:hover {
-  background: #35363a;
+  background: var(--primary-hover);
 }
 .pm .pmPrimary:disabled {
-  background: #c9c9cc;
+  background: #d3c2cd;
   cursor: default;
   opacity: 1;
 }

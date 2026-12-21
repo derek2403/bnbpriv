@@ -84,8 +84,8 @@
   left: -8px;
   width: 6px;
   height: 6px;
-  border-top: 1.5px solid #b9babd;
-  border-right: 1.5px solid #b9babd;
+  border-top: 1.5px solid #bcaab5;
+  border-right: 1.5px solid #bcaab5;
   transform: translateY(-50%) rotate(45deg);
 }
 .prFlow i {
@@ -181,7 +181,7 @@
   height: 44px;
   padding: 0 20px;
   border-radius: 999px;
-  background: var(--ink);
+  background: var(--primary);
   color: white;
   font-size: 14px;
   font-weight: 600;
@@ -189,7 +189,7 @@
   cursor: pointer;
 }
 .pr .prPrimary:hover {
-  background: #35363a;
+  background: var(--primary-hover);
 }
 .pr .prPrimary.off {
   opacity: 0.45;
@@ -206,7 +206,7 @@
   font-weight: 600;
 }
 .pr .prGhost:hover {
-  background: #e7e7e9;
+  background: var(--soft-hover);
 }
 .pr .prLink {
   gap: 5px;
@@ -226,7 +226,7 @@
   color: var(--ink);
 }
 .pr .prIcon:hover {
-  background: #e7e7e9;
+  background: var(--soft-hover);
 }
 
 /* Messages */
@@ -297,13 +297,13 @@
   cursor: pointer;
 }
 .prWallet:hover {
-  background: #fafafa;
+  background: #fdf7fb;
 }
 .prRadio {
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-  border: 1.5px solid #c4c5c8;
+  border: 1.5px solid #d3c2cd;
   border-radius: 50%;
 }
 .prWallet[aria-selected="true"] .prRadio {
@@ -344,7 +344,7 @@
 .prWalletActions {
   padding: 8px 14px 10px 42px;
   border-top: 1px solid var(--border);
-  background: #fcfcfc;
+  background: #fdf7fb;
 }
 
 /* Action progress: encrypt, sign, send, confirm */
@@ -454,14 +454,14 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: #a3a4a8;
+  color: #a8959f;
   font-size: 11px;
   font-weight: 600;
 }
 .prTrack i {
   height: 4px;
   border-radius: 2px;
-  background: #dcdcde;
+  background: #dfd0da;
 }
 .prTrack li.done {
   color: var(--muted);
@@ -497,7 +497,7 @@
   display: block;
   height: 100%;
   border-radius: 3px;
-  background: var(--blue);
+  background: var(--accent);
   transition: width 0.4s ease;
 }
 .prBucket small {
@@ -537,7 +537,7 @@
   background: var(--soft);
 }
 .prAmount:focus-within {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 0;
 }
 .prAmount input {
@@ -561,7 +561,7 @@
   font-weight: 600;
 }
 .pr .prMax:hover {
-  background: #e7e7e9;
+  background: var(--soft-hover);
 }
 .prAsset {
   padding: 0 6px;

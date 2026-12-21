@@ -150,7 +150,7 @@
   color: white;
 }
 .ppMarket[aria-pressed="true"] small:not(.ppUp):not(.ppDown) {
-  color: #b9babd;
+  color: #bcaab5;
 }
 .ppMarket[aria-pressed="true"] .ppUp {
   color: #6fe0b0;
@@ -235,8 +235,8 @@
   width: 42px;
   height: 42px;
   border-radius: 12px;
-  background: #e2eaff;
-  color: #2c57cc;
+  background: var(--accent-soft);
+  color: var(--accent);
   font-size: 12px;
   font-weight: 700;
 }
@@ -287,7 +287,7 @@
   font-weight: 600;
 }
 .pp .ppSegment button:hover {
-  background: #e8e8ea;
+  background: var(--soft-hover);
   color: var(--ink);
 }
 .pp .ppSegment button.ppLong[aria-checked="true"] {
@@ -347,7 +347,7 @@
   font-weight: 600;
 }
 .ppInput input::placeholder {
-  color: #a3a4a8;
+  color: #a8959f;
   font-weight: 500;
 }
 .ppInput input:disabled {
@@ -386,7 +386,7 @@
   font-weight: 600;
 }
 .pp .ppChips button:hover {
-  border-color: #c9cacc;
+  border-color: #d3c2cd;
   background: white;
   color: var(--ink);
 }
@@ -506,7 +506,7 @@
   align-items: baseline;
   gap: 10px;
   padding: 8px 0;
-  border-top: 1px solid #e6e6e8;
+  border-top: 1px solid var(--soft-hover);
 }
 .ppSummary > div:first-child {
   border-top: 0;
@@ -550,8 +550,8 @@
   background: #bf2330;
 }
 .pp .ppOpen:disabled {
-  background: #d9d9dc;
-  color: #6f7175;
+  background: #dfd0da;
+  color: var(--muted);
   opacity: 1;
 }
 .ppFoot {
@@ -578,7 +578,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #a3a4a8;
+  color: #a8959f;
   font-size: 12px;
   font-weight: 600;
 }
@@ -593,7 +593,7 @@
   place-items: center;
   width: 18px;
   height: 18px;
-  border: 1.5px solid #d4d5d8;
+  border: 1.5px solid #dfd0da;
   border-radius: 50%;
 }
 .ppSteps li.ppDone .ppStepMark {
@@ -764,7 +764,7 @@
   font-weight: 600;
 }
 .ppRules em {
-  color: #a3a4a8;
+  color: #a8959f;
   font-style: normal;
   font-weight: 500;
 }
@@ -819,7 +819,7 @@
   white-space: nowrap;
 }
 .pp .ppSoft:hover:not(:disabled) {
-  background: #e6e6e8;
+  background: var(--soft-hover);
 }
 .pp .ppDanger {
   height: 30px;
@@ -844,13 +844,13 @@
   height: 44px;
   padding: 0 18px;
   border-radius: 999px;
-  background: var(--ink);
+  background: var(--primary);
   color: white;
   font-size: 13px;
   font-weight: 700;
 }
 .pp .ppPrimary:hover:not(:disabled) {
-  background: #2c2d31;
+  background: var(--primary-hover);
 }
 .ppTable tr.ppExtra td {
   padding: 0 16px 14px;

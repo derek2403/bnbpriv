@@ -8,18 +8,24 @@
 }
 :root {
   --wallet-font: "Inter Variable", Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --ink: #141518;
-  --muted: #686a6e;
-  --soft: #f3f3f4;
-  --border: #e2e2e3;
-  --blue: #465bff;
+  /* Plum Smoke, light: a plum-tinted page, white cards, plum accents and a mulberry main button. */
+  --bg: #faeff7;
+  --ink: #151319;
+  --muted: #695361;
+  --soft: #faeff7;
+  --soft-hover: #f3e2ed;
+  --border: #ebdde6;
+  --accent: #8b306f;
+  --accent-soft: #f6e4ef;
+  --primary: #99537d;
+  --primary-hover: #87496e;
   --pad: 20px;
   --small: 18px;
 }
 body {
   margin: 0;
   color: var(--ink);
-  background: #fafafa;
+  background: var(--bg);
   font: 500 20px/1.4 var(--wallet-font);
   letter-spacing: 0;
 }
@@ -43,13 +49,13 @@ button {
   border-radius: 10px;
 }
 button:hover {
-  background-color: #ededee;
+  background-color: var(--soft-hover);
 }
 button:active {
   opacity: 0.72;
 }
 :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 svg {
@@ -106,7 +112,7 @@ main {
   overflow: auto;
   flex: 1;
   scrollbar-width: thin;
-  scrollbar-color: #babbbe transparent;
+  scrollbar-color: #bcaab5 transparent;
 }
 header {
   padding: 0 var(--pad) 10px;
@@ -266,7 +272,7 @@ header.topbar .brand {
 .network:hover,
 .round:hover,
 .addWallet button:hover {
-  background: #e9e9ea;
+  background: var(--soft-hover);
 }
 .actions svg {
   color: var(--muted);
@@ -280,7 +286,7 @@ strong {
   margin-top: 5px;
 }
 .primary {
-  background: var(--ink);
+  background: var(--primary);
   color: white;
   border-radius: 40px;
   font-size: 20px;
@@ -288,7 +294,7 @@ strong {
   height: 50px;
 }
 .primary:hover {
-  background: #35363a;
+  background: var(--primary-hover);
 }
 .holdings {
   padding: 0 var(--pad) 17px;
@@ -331,7 +337,7 @@ strong {
   cursor: pointer;
 }
 .network:focus-within {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
 }
 .filters button {
   height: 40px;
@@ -527,7 +533,7 @@ nav svg {
 .search {
   margin: 5px var(--pad) 10px;
   background: var(--soft);
-  border: 1px solid #dadadc;
+  border: 1px solid #dfd0da;
   height: 60px;
   border-radius: 50px;
   padding: 0 var(--pad);
@@ -535,7 +541,7 @@ nav svg {
   color: var(--muted);
 }
 .search:focus-within {
-  border-color: var(--blue);
+  border-color: var(--accent);
 }
 .search input {
   background: none;
@@ -571,7 +577,7 @@ input::placeholder {
 }
 .accountSelect:hover {
   background: none;
-  color: var(--blue);
+  color: var(--accent);
 }
 .avatar {
   border-radius: 10px;
@@ -664,10 +670,10 @@ input::placeholder {
   height: 80px;
   padding-left: 24px;
   gap: 22px;
-  color: var(--blue);
+  color: var(--accent);
 }
 .addAccount svg {
-  background: #eceeff;
+  background: var(--accent-soft);
   border-radius: 7px;
   padding: 3px;
   stroke-width: 1.2;
@@ -730,7 +736,7 @@ input::placeholder {
   gap: 8px;
 }
 .appSearch:focus-within {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
 }
 .appSearch input {
   min-width: 0;
@@ -815,7 +821,7 @@ input::placeholder {
 }
 .noResults button {
   margin: 12px auto;
-  color: var(--blue);
+  color: var(--accent);
   padding: 8px 12px;
 }
 @container wallet (max-width: 600px) {
@@ -934,7 +940,7 @@ dialog select {
   margin-top: 5px;
 }
 input[type="checkbox"] {
-  accent-color: var(--blue);
+  accent-color: var(--accent);
   width: 20px;
   height: 20px;
 }
@@ -1136,7 +1142,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .fundTotal label:focus-within {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
 }
 
 .fundTotal {
@@ -1387,7 +1393,7 @@ input[type="checkbox"] {
   width: 5px;
   height: 5px;
   border-radius: 10px;
-  background: #ccced3;
+  background: #d3c2cd;
 }
 .viewDots .current {
   width: 13px;
@@ -1462,7 +1468,7 @@ input[type="checkbox"] {
     opacity: 0;
   }
   .moreTabs:focus-within {
-    outline: 2px solid var(--blue);
+    outline: 2px solid var(--accent);
   }
 }
 
@@ -1870,7 +1876,7 @@ input[type="checkbox"] {
 }
 .dropdownCheck {
   flex-shrink: 0;
-  color: var(--blue);
+  color: var(--accent);
 }
 /* The chart's account picker reads as a quiet subtitle, not a button. */
 .scopeDropdown .dropdownTrigger {
@@ -1996,7 +2002,7 @@ input[type="checkbox"] {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
-  background: #f4f4f6;
+  background: var(--bg);
 }
 .desktop .walletPane {
   width: clamp(360px, 30%, 480px);
@@ -2145,7 +2151,7 @@ input[type="checkbox"] {
 }
 .wsCard:hover {
   transform: translateY(-2px);
-  border-color: #d3d3d8;
+  border-color: #dfd0da;
   box-shadow: 0 10px 28px #14151814;
 }
 .wsCard.featured {
@@ -2192,8 +2198,8 @@ input[type="checkbox"] {
   color: #12805c;
 }
 .wsBadge.shielded {
-  background: #eceefe;
-  color: #3846c8;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .wsNet,
 .wsCat {
@@ -2219,7 +2225,7 @@ input[type="checkbox"] {
   gap: 14px;
   padding: 14px 32px;
   border-bottom: 1px solid var(--border);
-  background: #f4f4f6ee;
+  background: #faeff7ee;
   backdrop-filter: blur(8px);
 }
 .wsBack {
@@ -2292,7 +2298,7 @@ input[type="checkbox"] {
   height: 100vh;
   height: 100dvh;
   padding: 20px;
-  background: #f1f1f3;
+  background: var(--bg);
   font-size: 15px;
 }
 .dkSide {
@@ -2486,7 +2492,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .dkActions button:hover {
-  background: #e8e8ea;
+  background: var(--soft-hover);
 }
 .dkActions button.accent {
   background: var(--ink);
@@ -2518,7 +2524,7 @@ input[type="checkbox"] {
 .dkLink {
   border: 0;
   background: none;
-  color: var(--blue);
+  color: var(--accent);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -2657,7 +2663,7 @@ input[type="checkbox"] {
   font-variant-numeric: tabular-nums;
 }
 .dkCheck {
-  color: var(--blue);
+  color: var(--accent);
 }
 .dkSettings > button,
 .dkSettings > div {
@@ -2684,7 +2690,7 @@ input[type="checkbox"] {
   width: 40px;
   height: 24px;
   border-radius: 999px;
-  background: #d6d6da;
+  background: #dfd0da;
   transition: background 0.15s ease;
 }
 .dkSwitch::after {
@@ -2699,7 +2705,7 @@ input[type="checkbox"] {
   transition: transform 0.15s ease;
 }
 .dkSwitch.on {
-  background: var(--ink);
+  background: var(--primary);
 }
 .dkSwitch.on::after {
   transform: translateX(16px);
@@ -2723,7 +2729,7 @@ input[type="checkbox"] {
 }
 .wsCard:hover {
   transform: none;
-  background: #ebebee;
+  background: var(--soft-hover);
   border-color: transparent;
   box-shadow: none;
 }
