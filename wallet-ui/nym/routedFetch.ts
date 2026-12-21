@@ -1,0 +1,215 @@
+// The wallet's fetch. data:, blob: and this app's own origin use the browser's fetch; every other request goes
+// through the Nym mixnet and must be https. There is no fallback to the clearnet: if the tunnel is down the request
+// fails. The one exception is fast mode, which the user turns on: then only Zama's encryption proof upload goes
+// direct (see FAST_MODE_PATH), and only if the page's Content Security Policy allows the relayer.
+import { classify, FAST_MODE_HOST, FAST_MODE_PATH, rpcMethod } from "./hosts";
+import { errorText, recordRoute, type RouteEntry, type RouteTag } from "./routeLog";
+import { ensureTunnel } from "./tunnel";
+
+/** Mixnet requests without their own signal give up after this long (the tunnel's own request still finishes). */
+export const DEFAULT_TIMEOUT_MS = 120_000;
+
+let native: typeof fetch | undefined;
+/** The browser's own fetch, saved before installGlobalFetch replaced it. Only for local requests and the self-test. */
+export function nativeFetch(): typeof fetch {
+  return native ?? globalThis.fetch.bind(globalThis);
+}
+
+// ---- Same-origin mirrors (e.g. Zama's key bucket, too big for the mixnet) -------------------------------------
+
+const mirrors = new Map<string, string>();
+/** Serve GET requests for `host` from this origin under `localPrefix` instead, e.g. mirrorHost(ZAMA_KEY_HOST, "/zama-keys"). */
+export function mirrorHost(host: string, localPrefix: string) {
+  mirrors.set(host.toLowerCase(), localPrefix.replace(/\/$/, ""));
+}
+
+// ---- Fast mode ---------------------------------------------------------------------------------------------------
+
+const FAST_KEY = "snap-fast-mode";
+const FAST_EVENT = "snap-fast-mode";
+
+/** Off unless the user turned it on on this device. */
+export function isFastMode(): boolean {
+  try {
+    return localStorage.getItem(FAST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+export function setFastMode(on: boolean) {
+  try {
+    if (on) localStorage.setItem(FAST_KEY, "1");
+    else localStorage.removeItem(FAST_KEY);
+  } catch {}
+  window.dispatchEvent(new Event(FAST_EVENT));
+}
+export function subscribeFastMode(update: () => void) {
+  window.addEventListener("storage", update);
+  window.addEventListener(FAST_EVENT, update);
+  return () => {
+    window.removeEventListener("storage", update);
+    window.removeEventListener(FAST_EVENT, update);
+  };
+}
+const isFastModeRequest = (url: URL) => url.host === FAST_MODE_HOST && url.pathname.startsWith(FAST_MODE_PATH);
+
+// ---- The routed fetch ----------------------------------------------------------------------------------------------
+
+/** Refused before anything was sent: not https, or a direct request the leak guard caught. */
+export class RouteRefusedError extends TypeError {
+  override name = "RouteRefusedError";
+}
+
+const pageOrigin = () => (typeof location === "undefined" ? undefined : location.origin);
+const isLocal = (url: URL) => url.protocol === "data:" || url.protocol === "blob:" || url.origin === pageOrigin();
+const since = (t: number) => Math.round(performance.now() - t);
+
+function urlOf(input: RequestInfo | URL): URL | undefined {
+  const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  try {
+    return new URL(raw, typeof location === "undefined" ? undefined : location.href);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The caller's signal, else the default timeout (a Request always carries a signal, so combine it with the timeout). */
+function signalFor(input: RequestInfo | URL, init?: RequestInit): AbortSignal {
+  if (init?.signal) return init.signal;
+  const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  if (init?.signal === undefined && input instanceof Request && typeof AbortSignal.any === "function") return AbortSignal.any([input.signal, timeout]);
+  return timeout;
+}
+
+/** Rejects as soon as `signal` aborts, so a caller isn't kept waiting on a tunnel that is still connecting. */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag?: RouteTag): Promise<Response> {
+  const url = urlOf(input);
+  if (!url) return nativeFetch()(input, init); // not a URL at all: let the browser throw its usual TypeError
+  const local = isLocal(url);
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  const base: Omit<RouteEntry, "id" | "at" | "via" | "ms" | "ok"> = {
+    host: url.protocol === "data:" || url.protocol === "blob:" ? url.protocol : url.host,
+    path: url.protocol === "data:" ? "" : url.pathname,
+    method,
+    kind: classify(url, local),
+    rpc: rpcMethod(init?.body),
+    tag,
+  };
+  const t0 = performance.now();
+  const run = async (via: RouteEntry["via"], go: () => Promise<Response>) => {
+    try {
+      const res = await go();
+      recordRoute({ ...base, via, ms: since(t0), ok: res.ok, status: res.status });
+      return res;
+    } catch (e) {
+      recordRoute({ ...base, via, ms: since(t0), ok: false, error: errorText(e) });
+      throw e;
+    }
+  };
+
+  if (local) return run("local", () => nativeFetch()(input, init));
+
+  const mirror = mirrors.get(url.host.toLowerCase());
+  if (mirror !== undefined && method === "GET") {
+    const target = `${mirror}${url.pathname}${url.search}`;
+    return run("local", () => nativeFetch()(input instanceof Request ? new Request(target, input) : target, init));
+  }
+
+  if (url.protocol !== "https:") {
+    const error = new RouteRefusedError(`Refused a ${url.protocol} request to ${url.host}: only https can go through the mixnet.`);
+    recordRoute({ ...base, via: "blocked", ms: 0, ok: false, error: error.message });
+    throw error;
+  }
+
+  if (isFastModeRequest(url) && isFastMode()) {
+    try {
+      const res = await nativeFetch()(input, init);
+      recordRoute({ ...base, via: "direct", ms: since(t0), ok: res.ok, status: res.status });
+      return res;
+    } catch (e) {
+      // Blocked by the page's CSP (or offline). Going through the mixnet instead is still private, so do that.
+      if (!(e instanceof TypeError)) throw e;
+      recordRoute({ ...base, via: "blocked", ms: since(t0), ok: false, error: `Fast mode: ${errorText(e)}; sent through the mixnet instead` });
+    }
+  }
+
+  const signal = signalFor(input, init);
+  return run("mixnet", async () => {
+    const mixFetch = await abortable(ensureTunnel(), signal);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    // mix-fetch would otherwise send a browser's HTML Accept header, and some APIs answer that with a web page.
+    if (!headers.has("accept")) headers.set("accept", "application/json");
+    return mixFetch(input, { ...init, headers, signal });
+  });
+}
+
+/** A drop-in fetch: pass it as the wallet core's `config.fetch` and viem's `fetchFn`. */
+export function routedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return send(input, init);
+}
+
+/** routedFetch with its log entries tagged (the self-test's own requests). */
+export const taggedFetch =
+  (tag: RouteTag): typeof fetch =>
+  (input, init) =>
+    send(input, init, tag);
+
+// ---- Installing it for the whole page ----------------------------------------------------------------------------
+
+let installed = false;
+
+/**
+ * Replaces window.fetch with routedFetch, for code that calls the global fetch (the Zama SDK does). Keeps the
+ * browser's fetch for local requests, and installs the leak guard. Safe to call more than once; does nothing on
+ * the server.
+ */
+export function installGlobalFetch() {
+  if (installed || typeof window === "undefined") return;
+  installed = true;
+  native = window.fetch.bind(window);
+  window.fetch = routedFetch as typeof window.fetch;
+  installLeakGuard();
+}
+
+let guarded = false;
+
+/**
+ * Blocks the direct request paths that don't go through fetch: XMLHttpRequest and navigator.sendBeacon to any
+ * other origin are refused here and logged as blocked. (The CSP blocks them too; this says so in the route log.)
+ */
+export function installLeakGuard() {
+  if (guarded || typeof window === "undefined") return;
+  guarded = true;
+
+  const open = XMLHttpRequest.prototype.open as (this: XMLHttpRequest, ...args: unknown[]) => void;
+  XMLHttpRequest.prototype.open = function guardedOpen(this: XMLHttpRequest, ...args: unknown[]) {
+    const url = urlOf(String(args[1]));
+    if (url && !isLocal(url)) {
+      const message = `Blocked a direct XMLHttpRequest to ${url.host}: requests leave only through the mixnet.`;
+      recordRoute({ host: url.host, path: url.pathname, method: String(args[0]).toUpperCase(), kind: classify(url, false), via: "blocked", ms: 0, ok: false, error: message });
+      throw new DOMException(message, "SecurityError");
+    }
+    return open.apply(this, args);
+  } as typeof XMLHttpRequest.prototype.open;
+
+  if (typeof navigator.sendBeacon === "function") {
+    const beacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = (target: string | URL, data?: BodyInit | null) => {
+      const url = urlOf(target);
+      if (url && !isLocal(url)) {
+        recordRoute({ host: url.host, path: url.pathname, method: "POST", kind: classify(url, false), via: "blocked", ms: 0, ok: false, error: "sendBeacon bypasses the mixnet" });
+        return false;
+      }
+      return beacon(target, data);
+    };
+  }
+}
