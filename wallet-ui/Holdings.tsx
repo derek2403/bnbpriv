@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { ArrowDownWideNarrow, ArrowUpWideNarrow, SlidersHorizontal, Star } from "lucide-react";
 import { holdings, tokens, usd, type Account } from "./data";
+import { mask, useHideBalances } from "./privacy";
 
-const tokenGroups = ["Tokens", "Stablecoins", "Memecoins"];
-const groups = ["Tokens", "RWA", "Positions"];
+// The same categories as the allocation chart, so "Tokens" means the same thing in both.
+const tokenGroups = ["Tokens", "Memecoins"];
+const groups = ["Tokens", "Stablecoins", "RWA", "Positions"];
 
-/** Stablecoins and memecoins count as tokens in the filters. */
+/** Memecoins count as tokens. */
 function category(group: string) {
   return tokenGroups.includes(group) ? "Tokens" : group;
 }
@@ -59,6 +61,7 @@ export default function Holdings({
   const [asc, setAsc] = useState(false);
   const [options, setOptions] = useState(false);
   const [hideSmall, setHideSmall] = useState(false);
+  const { hidden } = useHideBalances();
 
   const all = holdings(account);
   const present = groups.filter((g) => all.some((t) => category(t.group) === g));
@@ -113,7 +116,7 @@ export default function Holdings({
           {group && (
             <div className="groupLabel">
               <span>{group}</span>
-              <span>{usd(assets.reduce((sum, t) => sum + t.value, 0))}</span>
+              <span>{mask(hidden, usd(assets.reduce((sum, t) => sum + t.value, 0)))}</span>
             </div>
           )}
           {assets.map((t) => {
@@ -124,7 +127,7 @@ export default function Holdings({
                   <Coin {...t} />
                   <span className="assetText">
                     <strong>{t.name}</strong>
-                    <small>{t.group === "Positions" ? "Collateral" : `${amount(t.amount)} ${t.symbol}`}</small>
+                    <small>{t.group === "Positions" ? "Collateral" : `${mask(hidden, amount(t.amount))} ${t.symbol}`}</small>
                   </span>
                 </button>
                 {t.group !== "Positions" && (
@@ -140,7 +143,7 @@ export default function Holdings({
                   </button>
                 )}
                 <span className="assetValue">
-                  <strong>{usd(t.value)}</strong>
+                  <strong>{mask(hidden, usd(t.value))}</strong>
                   <small className={t.change < 0 ? "loss" : t.change > 0 ? "gain" : ""}>
                     {t.change > 0 && "+"}
                     {t.change.toFixed(2)}%
