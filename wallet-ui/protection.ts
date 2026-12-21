@@ -322,7 +322,14 @@ async function tick() {
       if (!firstSeen.has(id)) firstSeen.set(id, a.at);
       items.push({ id, level: a.level, message: a.message.replace(/\s+/g, " ").trim(), at: firstSeen.get(id)!, positionId: a.positionId });
     }
-    if (mine.alerts) items.push(...load<AlertItem[]>("log", []).filter((e) => e.at > Date.now() - LOG_FOR_MS));
+    if (mine.alerts) {
+      // What protection did in the last day, only the latest per position (a newer stop replaces the older one).
+      const latest = new Map<string, AlertItem>();
+      for (const e of load<AlertItem[]>("log", [])) {
+        if (e.at > Date.now() - LOG_FOR_MS && !latest.has(e.positionId ?? e.id)) latest.set(e.positionId ?? e.id, e);
+      }
+      items.push(...latest.values());
+    }
     const hidden = dismissed();
     const alerts = items.filter((a) => !hidden.has(a.id)).sort((a, b) => b.at - a.at);
     notify(alerts);

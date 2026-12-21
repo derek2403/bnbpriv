@@ -5054,6 +5054,9 @@ dialog .ttDone {
   border-radius: 50%;
   color: var(--muted);
 }
+dialog .prNote {
+  margin-top: 10px;
+}
 .prList {
   margin-top: 10px;
 }

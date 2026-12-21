@@ -123,7 +123,7 @@ function Protection({ settings, save, isSub }: { settings: AccountSettings; save
               </select>
             </label>
           </div>
-          <p className="asNote">
+          <p className="asNote prNote">
             Health is a position&apos;s equity over what it needs to stay open; 1.0 is liquidation. Each SNAP! perps position gets a hidden
             stop-loss where its health would be {settings.protectAt.toFixed(1)}, and the keeper closes it there. Stops it sets stay until you
             change them.
