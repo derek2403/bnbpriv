@@ -1,4 +1,4 @@
-import type { Abi, Address, TransactionReceipt } from 'viem';
+import { parseGwei, type Abi, type Address, type SignedAuthorizationList, type TransactionReceipt } from 'viem';
 
 import { account, publicClient, walletClient } from './config.ts';
 
@@ -22,7 +22,18 @@ export interface Call {
   functionName: string;
   args?: readonly unknown[];
   value?: bigint;
+  /**
+   * EIP-7702 authorizations to carry (a sponsored type-4 transaction). The target usually has no code until
+   * they apply, so such a call is not simulated here: the caller simulates it first (with a state override)
+   * and passes `gas`.
+   */
+  authorizationList?: SignedAuthorizationList;
+  /** Gas limit; estimated when omitted. */
+  gas?: bigint;
 }
+
+/** BNB testnet nodes refuse a tip below 0.1 gwei (contracts/scripts/check-7702.ts). */
+const MIN_TIP = parseGwei('0.2');
 
 export function send(call: Call, lane: Lane = 'urgent'): Promise<TransactionReceipt> {
   return new Promise((resolve, reject) => {
@@ -54,8 +65,22 @@ const next = () => lanes.urgent.shift() ?? lanes.routine.shift();
 async function sendNow(call: Call): Promise<TransactionReceipt> {
   // Offer twice the quoted price: BNB testnet nodes refuse tips at the floor.
   const gasPrice = (await publicClient.getGasPrice()) * 2n;
-  const { request } = await publicClient.simulateContract({ ...call, args: call.args ?? [], account, gasPrice } as never);
-  const hash = await walletClient.writeContract(request as never);
+  let hash;
+  if (call.authorizationList?.length) {
+    // Type 4 is EIP-1559 priced: the fees that worked on BNB testnet in check-7702.ts.
+    const { authorizationList, gas, ...rest } = call;
+    hash = await walletClient.writeContract({
+      ...rest,
+      args: rest.args ?? [],
+      authorizationList,
+      gas,
+      maxFeePerGas: gasPrice > MIN_TIP ? gasPrice : MIN_TIP,
+      maxPriorityFeePerGas: MIN_TIP,
+    } as never);
+  } else {
+    const { request } = await publicClient.simulateContract({ ...call, args: call.args ?? [], account, gasPrice } as never);
+    hash = await walletClient.writeContract(request as never);
+  }
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== 'success') throw new Error(`${call.functionName} failed in ${hash}`);
   return receipt;
