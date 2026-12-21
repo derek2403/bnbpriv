@@ -38,9 +38,9 @@ BNB Smart Chain testnet, chain ID 97:
 
 | Contract | Address |
 |---|---|
-| BlindspotExchange | [`0xfe4140724c3174a8a5f39e07c0ef8dcf6138fd6a`](https://testnet.bscscan.com/address/0xfe4140724c3174a8a5f39e07c0ef8dcf6138fd6a) |
-| PriceFeed | [`0x48c1bf7bdb506dda9cec4a334134032face4658e`](https://testnet.bscscan.com/address/0x48c1bf7bdb506dda9cec4a334134032face4658e) |
-| TestUSD | [`0x99fb1fc47c7f62f818db492b12471f16941211b6`](https://testnet.bscscan.com/address/0x99fb1fc47c7f62f818db492b12471f16941211b6) |
+| BlindspotExchange | [`0x9409ba2f5df277884e8ebac72128fcdc137fb5d0`](https://testnet.bscscan.com/address/0x9409ba2f5df277884e8ebac72128fcdc137fb5d0) |
+| PriceFeed | [`0xa8b1c1c13dade03e5b987d88550966e9bb6056c4`](https://testnet.bscscan.com/address/0xa8b1c1c13dade03e5b987d88550966e9bb6056c4) |
+| TestUSD | [`0x556e28a2ded49f4c2fda4e840cf5d29bbce301f1`](https://testnet.bscscan.com/address/0x556e28a2ded49f4c2fda4e840cf5d29bbce301f1) |
 
 Times measured on testnet on 20 December 2026, from a handful of runs, with the first version of the contracts:
 
@@ -103,9 +103,11 @@ Nothing needs a backup except the keys: all state is on-chain. Run only one keep
 |---|---|
 | Balance | Only the trader |
 | Position and order size | Only the trader |
-| Direction (long or short) | Only the trader |
+| Direction (long or short) | Only the trader, except that a limit order that waits before it fills gives its side away (see below) |
 | Margin in each order and position | Only the trader |
-| Limit price, and whether an order is a market or limit order | Only the trader |
+| Limit price | Only the trader. Its fill shows that it lies between the last price it waited through and the price it filled at |
+| Whether an order is a market or limit order | Only the trader, until a check answers no: a market order never waits |
+| That a trader changed the stop-loss or take-profit of an open position | Public, but not the new prices |
 | Stop-loss and take-profit prices | Only the trader |
 | Liquidation price | Only the trader, because it follows from the hidden values |
 | Profit, loss and payout | Only the trader |
@@ -171,9 +173,10 @@ sequenceDiagram
 
 - **Only the flag is decrypted.** Size, direction, collateral and trigger prices stay encrypted before, during and after the close.
 - **The reason stays hidden.** A liquidation and a stop-loss look the same on-chain. The payout differs, but it is added to an encrypted balance.
-- **The price is the checked price.** A yes settles at the price the check used, not at whatever the price is when the answer arrives. An answer expires after 10 minutes.
+- **The price is the checked price.** A yes settles at the price the check used, not at whatever the price is when the answer arrives.
 - **Every position has trigger fields.** They are filled with never-reached values when unused, so nobody can tell who has set a stop.
-- **Each answer is tied to one check.** The contract binds the signed answer to the position and to the price used, so an old answer cannot be replayed at a different price.
+- **Only the latest answer counts.** The signed answer is bound to its own check. A newer check of the same position, or a change to its triggers, voids older answers, and an answer expires after three minutes. A trader cannot save a favourable yes and cash it in later.
+- **No cancelling after a yes.** While an order's latest fill check is open, cancelling it needs the signed proof that the answer was no.
 - **Anyone can run a keeper.** A check reveals nothing the keeper could exploit, so checks do not need to be permissioned.
 
 ### Liquidity pool
@@ -213,6 +216,9 @@ This is the question the Zama track asks. For Blindspot the answer is yes:
 - **Public metadata.** An observer sees which wallet trades which market, when, and at what entry price. They do not see how much or which way. A fresh wallet gives more privacy.
 - **Public deposits and withdrawals.** Amounts deposited and withdrawn are visible, which puts an upper bound on what a wallet can have at stake. Depositing more than you trade loosens that bound.
 - **What a "no" reveals.** Each failed check shows that an order's limit, or a position's liquidation and trigger prices, lie outside the prices seen so far. The levels still ahead stay hidden.
+- **Limit orders reveal their side when they fill.** Every check answer is public, including the noes. A long fills when the price falls to its limit and a short when it rises to it, so a no followed by a yes at a different price shows which it was, and roughly where the limit sat. Market orders fill at their first check and give nothing away this way.
+- **Changing triggers is visible.** Updating the take-profit or stop-loss of an open position is a public transaction, though the new prices stay encrypted. Setting them with the order avoids this.
+- **Orders that never fill cost the keeper.** A resting order that never reaches its price, or a rejected one, is still checked, at most every 20 seconds, at the keeper's expense. The keeper limits how many checks it queues, and puts prices and answers that fill or close ahead of routine checks.
 - **Not a matching engine.** Orders are filled by the pool at the oracle price, not matched against each other. Matching encrypted orders between traders needs many encrypted comparisons and no encrypted sorting is available, so a continuous private order book is not practical on-chain today.
 - **Totals on quiet markets.** Once totals are published, the pool value can hint at a single trader's result when few traders are active. Longer publication intervals reduce this.
 - **Closes are not instant.** A close needs a check, a decryption and a second transaction. Prices also arrive in steps, so a fast market can jump past a stop or a liquidation price, and the position then closes at the worse price. On testnet a hidden stop closed 11 seconds after its price was posted.
