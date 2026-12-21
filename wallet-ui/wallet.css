@@ -4494,3 +4494,85 @@ dialog .asWarn,
 .dkTop .dkAddrRow {
   gap: 12px;
 }
+
+/* ---- Phones: the assets list and the allocation chart share one card, switched with a List / Chart toggle ---- */
+.dkViewToggle {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.dkViewToggle button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.dkViewToggle button svg {
+  margin: 0;
+}
+.dkViewToggle button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+.dk.narrow .dkAllocation {
+  position: relative;
+  height: 440px;
+}
+/* The other top-right controls move left of the toggle. */
+.dk.narrow .dkAssets:has(.dkViewToggle) .assetHead {
+  top: 16px;
+  right: 108px;
+}
+.dk.narrow .dkAllocation:has(.dkViewToggle) .fundTotal {
+  padding-right: 96px;
+}
+.dk.narrow .dkAllocation .portfolio {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  container-type: size;
+}
+.dk.narrow .dkAllocation .pieArea {
+  width: min(100cqw, 100cqh - 64px, 300px);
+  margin: auto;
+}
+.dk.narrow .dkAllocation .portfolio:has(.starKey) .pieArea {
+  width: min(100cqw, 100cqh - 64px - 50px, 300px);
+}
+/* Chart view on a phone: the title stays on one line beside the toggle; the category menu goes under it. */
+.dk.narrow .dkAllocation:has(.dkViewToggle) .fundTotal {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-right: 0;
+}
+.dk.narrow .dkAllocation:has(.dkViewToggle) .allocationScope {
+  padding-right: 96px;
+}
+.dk.narrow .dkAllocation .allocationScope h2 {
+  white-space: nowrap;
+}
+.dk.narrow .dkAllocation .pieArea {
+  width: min(100cqw, 100cqh - 112px, 300px);
+}
+.dk.narrow .dkAllocation .portfolio:has(.starKey) .pieArea {
+  width: min(100cqw, 100cqh - 112px - 50px, 300px);
+}
+/* Phones: no sort/filter options button on the assets card. */
+.dk.narrow .dkAssets .assetHead {
+  display: none;
+}

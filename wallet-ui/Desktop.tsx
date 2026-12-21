@@ -13,6 +13,8 @@ import {
   History,
   House,
   LayoutGrid,
+  List,
+  ChartPie,
   Plus,
   Settings,
   UserRound,
@@ -94,6 +96,39 @@ function usePositions(refresh: number) {
   return { positions, sample };
 }
 
+const VIEW_KEY = "snap-assets-view";
+/** Which half of the assets card a phone shows, remembered on this device. */
+function useAssetsView(): ["list" | "chart", (v: "list" | "chart") => void] {
+  const [view, setView] = useState<"list" | "chart">("list");
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(VIEW_KEY) === "chart") setView("chart");
+    } catch {}
+  }, []);
+  return [
+    view,
+    (v) => {
+      setView(v);
+      try {
+        localStorage.setItem(VIEW_KEY, v);
+      } catch {}
+    },
+  ];
+}
+
+function ViewToggle({ view, set }: { view: "list" | "chart"; set: (v: "list" | "chart") => void }) {
+  return (
+    <div className="dkViewToggle" role="group" aria-label="Show assets as">
+      <button aria-pressed={view === "list"} aria-label="List" title="List" onClick={() => set("list")}>
+        <List size={17} />
+      </button>
+      <button aria-pressed={view === "chart"} aria-label="Chart" title="Chart" onClick={() => set("chart")}>
+        <ChartPie size={17} />
+      </button>
+    </div>
+  );
+}
+
 function Home({
   accounts,
   account,
@@ -102,6 +137,7 @@ function Home({
   open,
   launch,
   refresh,
+  compact,
 }: {
   accounts: Account[];
   account: Account;
@@ -110,8 +146,14 @@ function Home({
   open: (modal: string) => void;
   launch: (appId: string) => void;
   refresh: number;
+  /** Phone and extension: the assets list and the allocation chart share one card, with a toggle. */
+  compact: boolean;
 }) {
   const { hidden, toggle } = useHideBalances();
+  const [view, setView] = useAssetsView();
+  const showList = !compact || view === "list";
+  const showChart = !compact || view === "chart";
+  const viewToggle = compact && <ViewToggle view={view} set={setView} />;
   const { balance, change, percent } = performance(holdings(...accounts));
   const { positions, sample } = usePositions(refresh);
   const { quotes } = useQuotes();
@@ -155,20 +197,26 @@ function Home({
       </section>
 
       <div className="dkColumns">
-        <section className="dkCard dkAssets">
-          <div className="dkCardHead">
-            <div>
-              <span className="dkLabel">Your assets · {account.name}</span>
-              <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+        {showList && (
+          <section className="dkCard dkAssets">
+            {viewToggle}
+            <div className="dkCardHead">
+              <div>
+                <span className="dkLabel">Your assets · {account.name}</span>
+                <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+              </div>
             </div>
-          </div>
-          <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />
-        </section>
-        <section className="dkCard dkAllocation">
-          <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
-            <Portfolio accounts={accounts} starred={starred} eye={false} />
-          </Suspense>
-        </section>
+            <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />
+          </section>
+        )}
+        {showChart && (
+          <section className="dkCard dkAllocation">
+            {viewToggle}
+            <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
+              <Portfolio accounts={accounts} starred={starred} eye={false} />
+            </Suspense>
+          </section>
+        )}
       </div>
 
       {positions.length > 0 && (
@@ -468,6 +516,7 @@ export default function Desktop({
               pushBack(() => setPage("Home"));
             }}
             refresh={refresh}
+            compact={narrow}
             launch={(id) => {
               setLaunchApp(id);
               setPage("Apps");
