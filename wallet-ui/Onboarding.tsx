@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, Copy, Eye, KeyRound, Plus } from "lucide-react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
-import { autoLockMinutes, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
+import { autoLockMinutes, coreMode, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
 
 const plain = (e: unknown) => {
   if (e instanceof WrongPasscodeError) return "That passcode isn't right.";
@@ -193,7 +193,7 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
             <button className="obSecondary" onClick={() => go("restore")}>
               <KeyRound size={18} />I already have a wallet
             </button>
-            <p className="obFoot">BNB testnet preview. Balances shown are sample data.</p>
+            <p className="obFoot">{coreMode() === "live" ? "Runs on BNB testnet. Test tokens only, no real money." : "Demo mode: balances shown are sample data."}</p>
           </>
         )}
 

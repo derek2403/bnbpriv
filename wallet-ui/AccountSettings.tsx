@@ -118,7 +118,7 @@ function Protection({ settings, save }: { settings: AccountSettings; save: (p: P
 }
 
 function MainSections({ settings, save }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void }) {
-  const [grants, setGrants] = useState<AccessGrant[] | null>(null);
+  const [grants, setGrants] = useState<AccessGrant[] | null | undefined>(null);
   const [receives, setReceives] = useState<ReceiveAddress[] | null>(null);
   const [viewer, setViewer] = useState("");
   const [days, setDays] = useState(30);
@@ -127,9 +127,11 @@ function MainSections({ settings, save }: { settings: AccountSettings; save: (p:
 
   async function load() {
     const snap = await getSnap();
-    const [g, r] = await Promise.all([snap.access.list(), snap.payments.receiveAddresses()]);
-    setGrants(g);
-    setReceives(r);
+    // Read access isn't live on testnet yet: its section hides rather than breaking the panel.
+    const [g, r] = await Promise.allSettled([snap.access.list(), snap.payments.receiveAddresses()]);
+    setGrants(g.status === "fulfilled" ? g.value : undefined);
+    if (r.status === "fulfilled") setReceives(r.value);
+    else throw r.reason;
   }
   useEffect(() => {
     load().catch((e) => setError(plain(e)));
@@ -164,6 +166,7 @@ function MainSections({ settings, save }: { settings: AccountSettings; save: (p:
 
   return (
     <>
+      {grants !== undefined && (
       <Section title="Read access" note="Let an accountant see your balances and activity until a date you choose. They can't move anything.">
         {grants?.map((g) => (
           <div className="asItem" key={g.viewer}>
@@ -191,6 +194,7 @@ function MainSections({ settings, save }: { settings: AccountSettings; save: (p:
           </button>
         </form>
       </Section>
+      )}
       <Section title="Secret rules" note="The keeper only learns when to act, never your numbers.">
         <Protection settings={settings} save={save} />
         <p className="asEmpty">Stop-loss and take-profit for SNAP! perps are set on each position.</p>
@@ -215,7 +219,7 @@ function MainSections({ settings, save }: { settings: AccountSettings; save: (p:
 function SubSections({ index, settings, save, changed }: { index: number; settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; changed: () => void }) {
   const { hidden } = useHideBalances();
   const [wallet, setWallet] = useState<SubWallet | null>(null);
-  const [approvals, setApprovals] = useState<Approval[] | null>(null);
+  const [approvals, setApprovals] = useState<Approval[] | null | undefined>(null);
   const [rules, setRules] = useState<SubWalletRule[] | null | undefined>(undefined);
   const [working, setWorking] = useState("");
   const [notice, setNotice] = useState("");
@@ -223,7 +227,8 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
 
   async function load() {
     const snap = await getSnap();
-    const [list, a] = await Promise.all([snap.subWallets.list(), snap.subWallets.approvals(index)]);
+    // Approvals aren't live on testnet yet: the section hides rather than breaking the panel.
+    const [list, a] = await Promise.all([snap.subWallets.list(), snap.subWallets.approvals(index).catch(() => undefined)]);
     setWallet(list.find((w) => w.index === index) ?? null);
     setApprovals(a);
     setRules(snap.subWallets.rules ? (await snap.subWallets.rules(index)).filter((r) => r.state === "active") : null);
@@ -299,6 +304,7 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
         </button>
         {notice && <p className="asNote">{notice}</p>}
       </Section>
+      {approvals !== undefined && (
       <Section title="Approvals" note="What this sub-wallet has allowed a protocol to spend.">
         {approvals && !approvals.length && <p className="asEmpty">None.</p>}
         {approvals?.map((a) => (
@@ -315,6 +321,7 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
           </div>
         ))}
       </Section>
+      )}
       <Section title="Secret rules" note="The keeper only learns when to act, never your numbers.">
         <Protection settings={settings} save={save} />
         <div className="asSub">

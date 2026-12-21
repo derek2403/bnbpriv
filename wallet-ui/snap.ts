@@ -1,7 +1,7 @@
-// The wallet UI's link to the SNAP! wallet core (@snap/utils). The preview runs the core in mock mode: real keys
-// (a recovery phrase, encrypted with the passcode and kept in this browser), with sample balances, sub-wallets and
-// a private send that walks through every step. Live mode on BNB testnet also needs the Nym-routed fetch and the
-// cross-origin headers Zama needs.
+// The wallet UI's link to the SNAP! wallet core (@snap/utils). By default it runs live on BNB testnet: real keys
+// (a recovery phrase, encrypted with the passcode and kept in this browser), real encrypted balances through Zama,
+// and the SNAP! backend at api.snapwallet.xyz. Demo mode, chosen in Profile, keeps the same keys but shows sample
+// balances, sub-wallets and positions instead.
 import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type Snap } from "@snap/utils/mock";
 
 import { tokens, type Account } from "./data";
@@ -20,11 +20,39 @@ const browserStore: KeyValueStore = {
   },
 };
 
-let snap: Snap | undefined;
-/** The core. Its keys may be locked: the onboarding gate (Onboarding.tsx) only shows the wallet once unlocked. */
+/** BNB testnet, and the SNAP! backend (activity index, relay withdrawals, sponsored sweeps, test tokens). */
+export const BACKEND_URL = "https://api.snapwallet.xyz";
+const RPC_URL = "https://bsc-testnet-rpc.publicnode.com";
+
+export type CoreMode = "live" | "demo";
+const MODE_KEY = "snap-core-mode";
+/** Live on BNB testnet unless demo mode was chosen on this device. */
+export function coreMode(): CoreMode {
+  try {
+    return localStorage.getItem(MODE_KEY) === "demo" ? "demo" : "live";
+  } catch {
+    return "live";
+  }
+}
+/** Switching cores reloads the page, so nothing from the other core lingers. */
+export function setCoreMode(mode: CoreMode) {
+  try {
+    localStorage.setItem(MODE_KEY, mode);
+  } catch {}
+  location.reload();
+}
+
+let snap: Promise<Snap> | undefined;
+/**
+ * The core. Its keys may be locked: the onboarding gate (Onboarding.tsx) only shows the wallet once unlocked. The live
+ * core (with Zama's SDK, about 7.5 MB) loads only when used, so demo mode stays light.
+ */
 export function getSnap(): Promise<Snap> {
-  snap ??= createMockSnap({ storage: browserStore });
-  return Promise.resolve(snap);
+  snap ??=
+    coreMode() === "demo"
+      ? Promise.resolve(createMockSnap({ storage: browserStore }))
+      : import("@snap/utils").then(({ createSnap }) => createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL }));
+  return snap;
 }
 
 // Auto-lock: how long the wallet stays open without the passcode, across reloads and while idle. 0 means it asks
@@ -120,6 +148,13 @@ function toValues(balances: Balance[]): number[] {
 }
 
 /** The main account (private balances) followed by each sub-wallet, as the UI's accounts. */
+/** The main account with nothing loaded yet: its real address at once, while balances decrypt. */
+export async function emptyMainAccount(): Promise<Account[]> {
+  const main = (await getSnap()).keys.address();
+  sources.set(short(main), { kind: "main", address: main });
+  return [{ name: "Main account", address: short(main), values: tokens.map(() => 0) }];
+}
+
 export async function loadAccounts(): Promise<Account[]> {
   const snap = await getSnap();
   const [balances, subWallets] = await Promise.all([snap.balances.private(), snap.subWallets.list()]);

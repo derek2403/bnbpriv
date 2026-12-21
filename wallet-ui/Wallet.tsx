@@ -18,7 +18,7 @@ import {
   total,
   usd,
 } from "./data";
-import { loadAccounts } from "./snap";
+import { coreMode, emptyMainAccount, loadAccounts } from "./snap";
 
 import Desktop from "./Desktop";
 import WalletGate from "./Onboarding";
@@ -86,10 +86,14 @@ function WalletApp() {
   const [, setPage] = useState("Home");
   const wide = useWide();
   const [, setPicker] = useState(false);
-  const [accounts, setAccounts] = useState(samples);
-  // Accounts from the wallet core: the main account and its sub-wallets. Samples show until it answers.
+  // Accounts from the wallet core: the main account and its sub-wallets. Until it answers, demo mode shows samples
+  // and live mode shows an empty main account, so no made-up balance ever flashes up.
+  const [accounts, setAccounts] = useState(() =>
+    coreMode() === "demo" ? samples : [{ name: "Main account", address: "", values: samples[0]!.values.map(() => 0) }],
+  );
   const reload = () => loadAccounts().then(setAccounts, () => {});
   useEffect(() => {
+    if (coreMode() === "live") void emptyMainAccount().then(setAccounts, () => {});
     void reload();
   }, []);
   const [active, setActive] = useState(0);
@@ -266,7 +270,11 @@ function WalletApp() {
             <>
               <h3>{account.name}</h3>
               <Address account={account} />
-              <p>Demo identifier only. This wallet cannot receive funds.</p>
+              <p>
+                {coreMode() === "live"
+                  ? "Your address on BNB testnet. Payers see this address; for a private receive, use a one-time address from a payment request."
+                  : "Demo identifier only. This wallet cannot receive funds."}
+              </p>
             </>
           )}
         </Dialog>

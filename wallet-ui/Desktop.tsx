@@ -33,7 +33,7 @@ import CopyAddress from "./CopyAddress";
 import SecurityCard from "./Security";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
-import { getSnap, sourceOf } from "./snap";
+import { coreMode, getSnap, setCoreMode, sourceOf } from "./snap";
 import SendPage from "./SendPage";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
@@ -475,10 +475,10 @@ function Profile({
           Network
           <span className="dkMuted">BNB Smart Chain testnet</span>
         </div>
-        <div>
+        <button onClick={() => setCoreMode(coreMode() === "live" ? "demo" : "live")}>
           Wallet core
-          <span className="dkMuted">Demo wallet (mock mode)</span>
-        </div>
+          <span className="dkMuted">{coreMode() === "live" ? "Live on BNB testnet · switch to demo" : "Demo with sample data · switch to live"}</span>
+        </button>
       </section>
       {editing && <AccountSettingsDialog key={editing.address} account={editing} close={() => setSettingsFor(null)} changed={changed} />}
     </div>
