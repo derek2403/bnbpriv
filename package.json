@@ -12,6 +12,7 @@
     "backend"
   ],
   "scripts": {
+    "dev": "concurrently --names web,mobile,backend --prefix-colors cyan,magenta,yellow --kill-others-on-fail \"npm run dev -w @quiet/web\" \"npm run dev -w @quiet/mobile\" \"npm run dev -w @quiet/backend\"",
     "dev:web": "npm run dev -w @quiet/web",
     "dev:mobile": "npm run dev -w @quiet/mobile",
     "dev:ext": "npm run dev -w @quiet/ext",
@@ -23,5 +24,8 @@
     "@openzeppelin/confidential-contracts": {
       "@fhevm/solidity": "0.14.9"
     }
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5"
   }
 }
