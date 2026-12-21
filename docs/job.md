@@ -17,7 +17,7 @@ Two people until submission on **15 January 2027**. Section numbers refer to [AR
 |---|---|
 | Contracts | All built: relay, swaps, payment requests, perps, prediction markets, rules, sub-account. 96 tests pass. Independent reviews done; their fixes are in |
 | Testnet | Everything deployed (addresses in `contracts/deployments/snap-97.json` and `utils/src/generated/`). EIP-7702 confirmed working with sponsored gas |
-| Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index. Old Blindspot containers stopped. Public hostname `snap-api.derek2403.win` still to be added in Cloudflare |
+| Backend | Live on the home server (`/srv/projects/snap`): prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index. Old Blindspot containers stopped. Public hostname `api.snapwallet.xyz` routed by Traefik; still to be added to the Cloudflare tunnel |
 | Wallet core, live | Keys, balances, shield, unshield, send, swaps, sub-wallets and relay, payment requests, private-receive links, activity: tested end to end on testnet |
 | In progress | Connecting perps, prediction markets, the private-receive sweep and sub-wallet rules to the backend and the live wallet core; then testnet runs |
 | Not started | Protocol adapters beyond PancakeSwap, portfolio maths, final security review |
