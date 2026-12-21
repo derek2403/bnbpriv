@@ -3,6 +3,8 @@
 //   POST /relay/withdraw          submit a withdrawal a sub-wallet signed (body: SignedWithdrawal)
 //   POST /receive/sweep           sponsor a one-time receive address's signed sweep into the relay (EIP-7702)
 //   GET  /activity/:address       confidential transfers touching an address (amounts as encrypted handles)
+//   POST /faucet                  "Get test tokens" for an address (body: { address }): tBNB, then cUSDC, cNVDA, cTSLA
+//   GET  /faucet/:address         that claim's progress: { state, steps, txs, error?, nextAllowedAt }
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
 import { isAddress } from 'viem';
@@ -10,6 +12,7 @@ import { isAddress } from 'viem';
 import { account, settings, snapDeployment } from './config.ts';
 import { activityOf } from './jobs/activity.ts';
 import { RequestError } from './errors.ts';
+import { faucetStatus, requestFaucet } from './faucet.ts';
 import { submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { submitSweep } from './sweep.ts';
 import { roundAge, STALE_MS } from './liveness.ts';
@@ -66,6 +69,12 @@ export function startApi() {
           if (!isAddress(activity[1]!, { strict: false })) throw new RequestError('Not an address');
           return reply(res, 200, { items: activityOf(activity[1] as `0x${string}`, Number(url.searchParams.get('limit') ?? 50)) });
         }
+        if (req.method === 'POST' && url.pathname === '/faucet') {
+          const { status, body } = await requestFaucet(await readJson(req));
+          return reply(res, status, body);
+        }
+        const faucet = /^\/faucet\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname);
+        if (req.method === 'GET' && faucet) return reply(res, 200, faucetStatus(faucet[1] as `0x${string}`));
         if (req.method === 'POST' && url.pathname === '/receive/sweep') {
           return reply(res, 200, await submitSweep(await readJson(req)));
         }
