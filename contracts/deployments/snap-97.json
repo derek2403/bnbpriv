@@ -59,5 +59,10 @@
       "USDC->TSLA": "0x5847d0bb05b935b96e97e91842b1ab0e3b0db327",
       "TSLA->USDC": "0x98da080976faef5f60e5a2f1a87ae8a776519374"
     }
-  }
+  },
+  "perps": "0xa433d936768feaf940c06f426ec735bfd84db4c7",
+  "markets": "0xad71ecb630a2cbe6128c5d1014376e63224e617b",
+  "rules": "0x5bc4c52b484fccade4a8258a679d243d741d3abb",
+  "subAccount": "0x3596da42a72bb78caf31f9295c2d9373141958db",
+  "modulesDeployedAt": "2026-12-21T12:59:38.240Z"
 }
