@@ -175,9 +175,6 @@ function Home({
               <span className="dkLabel">Your positions</span>
               <strong>{mask(hidden, usd(positionsUsd))}</strong>
             </div>
-            <button className="dkLink" onClick={() => launch("snap-perps")}>
-              Open perps
-            </button>
           </div>
           <div className="dkPositions">
             {positions.map((p) => {
@@ -186,7 +183,13 @@ function Home({
               const up = p.pnlUsd > 0;
               const down = p.pnlUsd < 0;
               return (
-                <div key={p.id} className="dkPosition">
+                <button
+                  key={p.id}
+                  className="dkPosition"
+                  disabled={!app}
+                  title={app ? `Open ${app.name}` : undefined}
+                  onClick={() => app && launch(app.id)}
+                >
                   {app ? <AppIcon app={app} /> : <span className="dkPosIcon" />}
                   <span className="dkPosMain">
                     <strong>{p.market}</strong>
@@ -202,7 +205,7 @@ function Home({
                       {hidden ? MASK : `${up ? "+" : ""}${usd(p.pnlUsd)}`}
                     </small>
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>

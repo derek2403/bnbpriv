@@ -2999,3 +2999,31 @@ p.actEmpty {
 .assetMain:active {
   background: none;
 }
+/* Each position opens its app. */
+button.dkPosition {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.dkPosition:hover {
+  background: var(--soft);
+  margin: 0 -12px;
+  padding-left: 12px;
+  padding-right: 12px;
+  width: calc(100% + 24px);
+  border-radius: 14px;
+  border-top-color: transparent;
+}
+button.dkPosition:hover + button.dkPosition {
+  border-top-color: transparent;
+}
+button.dkPosition:disabled {
+  cursor: default;
+}
