@@ -1,4 +1,4 @@
-# Quiet Wallet
+# SNAP!
 
 **One wallet for everything you do on BNB Chain (paying, swapping, trading perps, betting on predictions, buying tokenized stocks, earning yield), and nobody can see what you own, what you hold, or where you get liquidated.**
 
@@ -10,7 +10,7 @@ Built on [Zama](https://docs.zama.org/protocol)'s fully homomorphic encryption (
 
 A normal wallet is a public bank statement. Anyone with your address sees your balance, every payment, every trade, and every open position with its liquidation price. People get phished, followed, copied, front-run, liquidation-hunted and robbed because of it.
 
-Quiet Wallet keeps your money in an **encrypted vault** and lets you use the protocols you already use, from one app, without exposing yourself:
+SNAP! keeps your money in an **encrypted vault** and lets you use the protocols you already use, from one app, without exposing yourself:
 
 - **Native private modules** run on encrypted data, so the position itself is hidden: size, side, entry and liquidation price.
 - **Shielded sub-wallets** let you use any public protocol through a fresh address that can't be traced back to you. The protocol sees a position; nobody can tell it is yours.
@@ -39,7 +39,7 @@ flowchart TB
 For products we can run on Zama's FHE, every number in the position is encrypted on-chain. The contracts compute profit, loss, margin and triggers without decrypting them, and reveal only what must be public, such as "this position must close now", as a single yes or no. Liquidity comes from real BNB venues: swaps, for example, are batched and executed on PancakeSwap, and only the batch total is ever decrypted.
 
 ### Mode 2: shielded sub-wallets
-Public protocols can't run on encrypted data, so their positions are visible. What Quiet Wallet hides is **who owns them**:
+Public protocols can't run on encrypted data, so their positions are visible. What SNAP! hides is **who owns them**:
 - **A fresh address per protocol or position.** Its key is derived from your main wallet's secret, so only you can find your sub-wallets, and nothing on-chain connects them to you or to each other.
 - **Funded through a shared relay.** Money moves from your vault into an encrypted relay pool that every user shares, and from there to the sub-wallet in batches. There is no direct transfer from you to it.
 - **Read authority stays with you.** Your main wallet knows every sub-wallet's address, so it can read their positions on any protocol, and Zama's decryption delegation lets it read anything encrypted that a sub-wallet holds.
@@ -74,8 +74,8 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 | Category | What you can do | Mode | Protocols |
 |---|---|---|---|
 | **Swaps** | Swap any listed asset; hidden limit orders and buy-the-dip rules | Native: batched encrypted swaps executed on PancakeSwap | PancakeSwap |
-| **Perpetuals** | Long or short crypto and stocks with leverage; hidden size, side, stop-loss, take-profit and liquidation price | Native private perps; or shielded sub-wallets on public perp DEXs | Quiet perps, Aster |
-| **Prediction markets** | Bet on outcomes; your positions stay hidden until resolution | Native private markets; or shielded sub-wallets | Quiet markets, Predict Fun |
+| **Perpetuals** | Long or short crypto and stocks with leverage; hidden size, side, stop-loss, take-profit and liquidation price | Native private perps; or shielded sub-wallets on public perp DEXs | SNAP! perps, Aster |
+| **Prediction markets** | Bet on outcomes; your positions stay hidden until resolution | Native private markets; or shielded sub-wallets | SNAP! markets, Predict Fun |
 | **Options** | Buy and sell calls and puts without revealing your strategy | Shielded sub-wallets; native module planned | SOFA |
 | **Tokenized stocks** | Buy and hold stocks like NVDA and TSLA privately, 24/7 | Native confidential versions of stock tokens | bStocks, xStocks, Ondo |
 | **Treasuries and yield** | Hold tokenized T-bills or lend for yield without showing your cash position | Shielded sub-wallets; native fund shares planned | USYC, BUIDL, Venus, Lista DAO |
@@ -119,7 +119,7 @@ Honest limits:
 - **Unlinkability depends on the crowd:** a sub-wallet funded right after you deposit, with a matching amount, can be correlated. The relay batches and delays payouts to make this hard; it can't make it impossible with few users.
 - **Public protocols see their own positions:** a sub-wallet's position on Aster is public; it's just not yours as far as anyone can tell.
 - **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances, as a compliance feature.
-- **Testnet first:** Zama on BNB Chain runs on testnet until its mainnet launch, planned for Q1 2027. Protocols that only exist on mainnet are connected through sub-wallets once Quiet Wallet runs there.
+- **Testnet first:** Zama on BNB Chain runs on testnet until its mainnet launch, planned for Q1 2027. Protocols that only exist on mainnet are connected through sub-wallets once SNAP! runs there.
 
 ## Repository layout
 

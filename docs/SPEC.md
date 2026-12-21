@@ -1,4 +1,4 @@
-# Quiet Wallet: spec
+# SNAP!: spec
 
 **The wallet with secret rules. A phishing site can't drain you, a robber can't rob you, and nobody can see what you hold.**
 
@@ -6,7 +6,7 @@ Status: draft for review, 21 December 2026. Nothing in this spec is built yet. P
 
 ## 1. What makes it different
 
-Confidential wallets already exist, and Zama has rewarded several. They hide balances. Quiet Wallet adds what only fully homomorphic encryption (FHE) can do: **rules that the contract enforces on numbers nobody can read, including the attacker.**
+Confidential wallets already exist, and Zama has rewarded several. They hide balances. SNAP! adds what only fully homomorphic encryption (FHE) can do: **rules that the contract enforces on numbers nobody can read, including the attacker.**
 
 | Rule | What it stops | Why it must be secret |
 |---|---|---|
@@ -37,21 +37,21 @@ To confirm with the organisers: whether one project can win in several tracks.
 ## 4. Features
 
 ### 4.1 Private vault (base layer)
-- Quiet Wallet has its **own built-in account**: a key created in the browser and protected by her passcode. It signs everything, so every request can go through the Nym mixnet (section 9). MetaMask can be connected instead, as an option with weaker network privacy.
+- SNAP! has its **own built-in account**: a key created in the browser and protected by her passcode. It signs everything, so every request can go through the Nym mixnet (section 9). MetaMask can be connected instead, as an option with weaker network privacy.
 - Linh's money lives in her **vault**, a contract that holds ERC-7984 confidential tokens. Every balance is encrypted. Only she can decrypt it in her browser, after one signature.
 - Assets: dollars as Zama's official **cUSDCMock**, plus confidential versions of test BNB and test stock tokens (NVDA, TSLA).
 - Shield (public token into the vault) and unshield (vault to a public address). The amounts crossing that boundary are public; everything inside is hidden.
 - **"What do others see?"** shows the wallet as the world sees it: addresses, times and blacked-out amounts. Reused from the exchange.
 
 ### 4.2 Safe Connect: site wallets with secret limits
-1. Linh wants to claim an airdrop on a site she doesn't fully trust. In Quiet Wallet she taps **Connect to a site**.
-2. Quiet creates a **site wallet**: a fresh address used only for that site, with its key kept in her browser. It connects to the site through WalletConnect.
+1. Linh wants to claim an airdrop on a site she doesn't fully trust. In SNAP! she taps **Connect to a site**.
+2. SNAP! creates a **site wallet**: a fresh address used only for that site, with its key kept in her browser. It connects to the site through WalletConnect.
 3. She sets a **secret limit** for it (say $50) and an expiry (say 24 hours). The limit is encrypted and stored in her vault.
 4. The site wallet pulls what it needs from the vault. Each pull is checked, encrypted, against the remaining limit. A pull over the limit **moves nothing**, and it silently **locks the site wallet** with an encrypted flag. A drainer can't tell whether it hit a limit or a lock, so it can't probe its way up.
 5. If the site is a drainer, it can take at most what is already in the site wallet. Her vault is never connected anywhere.
 6. When she is done, she sweeps what's left back into the vault and the site wallet is retired.
 
-**Airdrop eligibility:** a site that checks her main address sees the site wallet instead. Where the project supports delegation (for example delegate.xyz, which many claims use), Quiet links the site wallet to her main identity without giving it any authority. Otherwise the app tells her plainly that the site needs her main address.
+**Airdrop eligibility:** a site that checks her main address sees the site wallet instead. Where the project supports delegation (for example delegate.xyz, which many claims use), SNAP! links the site wallet to her main identity without giving it any authority. Otherwise the app tells her plainly that the site needs her main address.
 
 ### 4.3 Duress mode
 - Linh sets two PINs: her normal PIN and a **duress PIN**. Both are stored encrypted in the vault. Every send from the app asks for a PIN, which is encrypted in the browser before it is sent.
@@ -133,7 +133,7 @@ Known limits, stated openly:
 
 | Contract | Purpose | New or reused |
 |---|---|---|
-| `QuietVault` (one per user, from `VaultFactory`) | Holds confidential tokens; enforces site limits, duress, delayed sends; sends and pulls | New |
+| `SnapVault` (one per user, from `VaultFactory`) | Holds confidential tokens; enforces site limits, duress, delayed sends; sends and pulls | New |
 | `ConfidentialAsset` wrappers | ERC-7984 versions of test BNB, NVDA and TSLA | New, from OpenZeppelin's wrapper |
 | `SwapBatcher` (one per pair) | Batches encrypted swaps and executes them on PancakeSwap V2 | New, extends `BatcherConfidential` |
 | `PriceRules` | Encrypted triggers with one-bit checks | Adapted from the exchange |
@@ -154,7 +154,7 @@ The home server, as today.
 ## 8. Demo (3 minutes)
 
 1. **The problem.** A block explorer on an ordinary wallet: everything visible. A fake airdrop site drains it.
-2. **The vault.** Linh's money in Quiet Wallet: on the explorer, only blacked-out amounts.
+2. **The vault.** Linh's money in SNAP!: on the explorer, only blacked-out amounts.
 3. **Safe Connect.** She connects to the same fake airdrop site through a site wallet with a secret $50 limit. The site tries to pull $5,000: nothing moves, the site wallet locks, and the site can't tell why.
 4. **Duress.** She is "forced" to send money and enters the duress PIN. The attacker sees $200 arrive and a normal transaction. Her guardian's phone shows the freeze alert.
 5. **Delayed send.** A $2,000 send waits 24 hours, and she cancels it. On-chain it looks identical to a normal send.
@@ -199,7 +199,7 @@ Effort: about 5 days, plus about 1 day for the built-in account.
 | Days | Work |
 |---|---|
 | 22 Dec | Zama office hours: confirm multi-track entries; feedback on the idea. Half-day spike: Nym tunnel and Zama SDK together in the browser. |
-| 22–27 Dec | `QuietVault` with site limits, duress and delayed sends; built-in account; tests |
+| 22–27 Dec | `SnapVault` with site limits, duress and delayed sends; built-in account; tests |
 | 28 Dec–1 Jan | `SwapBatcher` on PancakeSwap testnet, test pools, price rules, payment requests; tests |
 | 2–6 Jan | Keeper changes; app screens |
 | 7–11 Jan | Nym routing, Network panel and the routing report |

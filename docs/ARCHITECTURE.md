@@ -1,4 +1,4 @@
-# Quiet Wallet: architecture and build plan
+# SNAP!: architecture and build plan
 
 Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: draft, 21 December 2026, revised after an independent design review (section 13 lists what changed).
 
@@ -8,7 +8,7 @@ Targets: Zama track (main) and Nym track, both on BNB Smart Chain testnet (chain
 
 ```mermaid
 flowchart LR
-    subgraph Browser["Quiet app (browser)"]
+    subgraph Browser["SNAP! app (browser)"]
         UI[Screens]
         ACC[Built-in account<br/>key encrypted with passcode]
         SITE[Site wallets<br/>one key per site]
@@ -17,7 +17,7 @@ flowchart LR
     end
     subgraph Chain["BNB testnet"]
         F[VaultFactory]
-        V[QuietVault<br/>one per user]
+        V[SnapVault<br/>one per user]
         T[Confidential tokens<br/>cUSDCMock, cWBNB, cNVDA, cTSLA]
         B[SwapBatchers<br/>one per pair and direction]
         PS[PancakeSwap V2]
@@ -72,7 +72,7 @@ All contracts use `@fhevm/solidity` 0.14.9 with the BNB coprocessor configuratio
 - `isVault(address)` lets other contracts (payment requests) check that a caller is a real vault.
 - `vaultOf(owner)` for lookups.
 
-### 3.2 `QuietVault`
+### 3.2 `SnapVault`
 
 **State.** Public values are plain; encrypted values are `euint64` or `ebool`.
 
@@ -202,8 +202,8 @@ It holds three keys, each in `.env` on the server: the keeper key, the house vau
 
 ### 5.2 Site wallets and WalletConnect
 - Each site wallet is a fresh key, stored like the main key.
-- The app acts as a **wallet** on WalletConnect (Reown WalletKit). The user scans a site's WalletConnect QR code or pastes its link, and Quiet connects the site wallet for that site.
-- Requests from the site (transactions, signatures) are shown to the user with the site wallet's balance. If a transaction needs more funds, Quiet asks the vault for a top-up within the secret cap.
+- The app acts as a **wallet** on WalletConnect (Reown WalletKit). The user scans a site's WalletConnect QR code or pastes its link, and SNAP! connects the site wallet for that site.
+- Requests from the site (transactions, signatures) are shown to the user with the site wallet's balance. If a transaction needs more funds, SNAP! asks the vault for a top-up within the secret cap.
 - Requires a **Reown project ID**, which needs a free Reown account (Derek's action). WalletConnect's relay uses WebSockets, which mix-fetch does not carry; it is listed in the Nym report as a clearnet exception. Each site wallet gets its own WalletConnect client with separate storage, so the relay can't link site wallets to each other.
 - We build a **demo drainer site** ("Free Airdrop"), clearly labelled, for the demo.
 
@@ -278,7 +278,7 @@ Leaks we state:
 | Dates | Milestone | Done when |
 |---|---|---|
 | 22 Dec | Zama office hours. Spike: Nym tunnel and Zama SDK together in the browser under the app's COOP/COEP headers. Spike: forked batcher against cUSDCMock on testnet. | Both spikes work, or the plan is adjusted |
-| 22–27 Dec | `VaultFactory`, `QuietVault` (send, held, duress, sessions, freeze, rule-change delay, site allowances), token wrappers | Unit tests pass; HCU measured |
+| 22–27 Dec | `VaultFactory`, `SnapVault` (send, held, duress, sessions, freeze, rule-change delay, site allowances), token wrappers | Unit tests pass; HCU measured |
 | 28 Dec–1 Jan | `SwapBatcher` with PancakeSwap, house deposit, price rules, `PaymentRequests`; testnet deployment and pools | Testnet script swaps through PancakeSwap from a vault |
 | 2–6 Jan | Keeper jobs; app: built-in account, Home, Send and Receive, Swap, Rules, Activity | Full flow works in the browser on testnet |
 | 5–8 Jan | Site wallets with WalletConnect; demo drainer site | The drainer demo works end to end |
