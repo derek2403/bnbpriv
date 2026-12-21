@@ -22,6 +22,11 @@ export function follow<const TAbi extends Abi>(address: Address | Address[], abi
         try {
           out.push(...(await publicClient.getLogs({ address, event, fromBlock: cursor, toBlock: to, strict: true })));
         } catch (error) {
+          // Some public nodes have pruned old blocks: skip a range they no longer hold rather than retry forever.
+          if (/pruned/i.test(String((error as { details?: string }).details ?? error))) {
+            cursor = to + 1n;
+            continue;
+          }
           if (out.length > 0) return out; // keep what we have; resume from this chunk next time
           throw error;
         }
