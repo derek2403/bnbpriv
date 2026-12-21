@@ -53,7 +53,17 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 - `worker-src 'self' blob:`: mix-fetch and the Zama SDK start their workers from `blob:` URLs.
 - `script-src 'wasm-unsafe-eval'`: mix-fetch and Zama compile WebAssembly. Next.js needs `'unsafe-inline'` for its inline bootstrap scripts, and `next dev` also needs `'unsafe-eval'` (dev only).
 - Fast mode needs `https://relayer.testnet.zama.org` added to `connect-src`. Without it, a proof upload that fast mode would send direct is blocked. It then goes through the mixnet, and the panel says so. Adding the relayer means the CSP no longer blocks direct calls to that one host for any code. Keep it out of the default build unless fast mode is wanted.
-- The browser extension's side panel takes its CSP from the manifest (`content_security_policy.extension_pages`). MV3 limits `script-src` and `worker-src` there, so check that mix-fetch's `blob:` worker can start before relying on it.
+- The browser extension's side panel routes the same way. See the next section.
+
+## In the browser extension
+
+The side panel (`apps/ext`, Chrome MV3) runs the same code: `nymAvailable()` is true there, and live mode locks the page and routes through the mixnet by default. Checked in Chrome for Testing 1223 with the unpacked build, on 22 December 2026:
+
+- **The worker starts as it is.** mix-tunnel 0.3.7 (under mix-fetch 3.1.2) builds its worker with rollup-plugin-web-worker-loader: the worker script is inlined as base64 and started with `new Worker(URL.createObjectURL(blob))`. The ~10 MB smolmix WebAssembly is inlined as base64 in that script and compiled with `WebAssembly.instantiate`, so it needs `'wasm-unsafe-eval'` and makes no network request. The manifest's `script-src 'self' 'wasm-unsafe-eval'` doesn't stop the `blob:` worker: Chrome exempts `blob:chrome-extension://…` URLs from the extension's `script-src` and `worker-src`, even from a `worker-src 'none'`. A `data:` worker is blocked. Zama's SDK (`@fhevm/sdk` and its TFHE threads) starts `blob:` workers too. No patch or packaged worker file is needed.
+- **The CSP is the meta tag, not the manifest.** `lockToMixnet()` adds the same `connect-src` meta tag as on the web, and Chrome enforces it on the side panel and on the `blob:` workers it starts afterwards: a direct `fetch` from the page or from a `blob:` worker is blocked, and `https://validator.nymtech.net` is allowed. The manifest has no `connect-src`, because a policy there would apply in every mode, including demo mode, the mixnet turned off, and fast mode's relayer. See the comment in `apps/ext/wxt.config.ts`.
+- **Prices.** With the mixnet off, the extension asks Binance and Yahoo Finance itself (about 20 requests per poll). Through the mixnet, every one of those requests hit the 7 s timeout, so it asks the web app's `https://snapwallet.xyz/api/quotes` instead. That is one request, about 2 s once warm.
+- **Measured.** The tunnel was ready in 18 to 38 s. A routed `eth_blockNumber` took 7 to 8 s on a cold host. Creating a wallet, reloading and unlocking, and both self-test checks passed. The only direct connections were `validator.nymtech.net` and one `wss:` gateway, and nothing logged a worker CSP error.
+- Firefox wasn't tested. The extension relies on Chrome's side panel anyway.
 
 ## Fast mode
 
