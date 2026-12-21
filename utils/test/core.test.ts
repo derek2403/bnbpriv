@@ -77,7 +77,7 @@ void describe('mock wallet', () => {
 
   void it('fails clearly in live mode for areas not connected yet', async () => {
     const snap = createSnap({ mode: 'live' });
-    await assert.rejects(snap.perps.markets(), /not connected to BNB testnet yet/);
+    await assert.rejects(snap.access.list(), /not connected to BNB testnet yet/);
     assert.equal(snap.balances.assets().length, 4, 'connected areas work');
   });
 });
