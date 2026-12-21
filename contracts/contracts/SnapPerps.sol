@@ -12,7 +12,7 @@ import {PriceFeed} from "./PriceFeed.sol";
 /// @title SnapPerps
 /// @notice Private perpetual futures against a shared pool, with margin in a confidential token (cUSDC). Every
 ///         order and position keeps its size, side, margin, limit price, stop-loss and take-profit encrypted.
-///         Adapted from the Blindspot exchange (contracts/legacy/BlindspotExchange.sol); see
+///         Adapted from the earlier Blindspot exchange (in this repository's git history); see
 ///         docs/ARCHITECTURE.md, section 6.2.
 ///
 /// @dev Money. Margin is pulled from the trader's wallet with the token's operator transfer (the trader calls

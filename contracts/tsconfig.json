@@ -13,7 +13,6 @@
     "verbatimModuleSyntax": true
   },
   "exclude": [
-    "legacy",
     "node_modules",
     "cache"
   ]
