@@ -97,12 +97,3 @@ export function useQuoteSort(quotes: Quotes | null) {
     ),
   };
 }
-
-/** Whether the prices on screen are still updating. */
-export function LiveTag({ live, loading }: { live: boolean; loading: boolean }) {
-  return (
-    <span className="lqLive" data-live={live} role="status">
-      {live ? "Live prices" : loading ? "Connecting…" : "Not updating"}
-    </span>
-  );
-}

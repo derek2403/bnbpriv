@@ -3812,25 +3812,6 @@ dialog .asPair select {
 .lqSort[data-on="true"] {
   color: var(--ink);
 }
-.lqLive {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.lqLive::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--line-strong);
-}
-.lqLive[data-live="true"]::before {
-  background: var(--up-solid);
-}
 .dkCard p.lqNote {
   margin-top: 10px;
   font-size: 13px;

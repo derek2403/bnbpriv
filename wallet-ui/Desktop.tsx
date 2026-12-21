@@ -26,7 +26,7 @@ import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import CopyAddress from "./CopyAddress";
-import { LiveTag, QuoteCells, useQuoteSort } from "./LiveQuote";
+import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
 import SendPage from "./SendPage";
@@ -112,7 +112,7 @@ function Home({
   const { hidden, toggle } = useHideBalances();
   const { balance, change, percent } = performance(holdings(...accounts));
   const { positions, sample } = usePositions(refresh);
-  const { quotes, live } = useQuotes();
+  const { quotes } = useQuotes();
   const { sorted, headers } = useQuoteSort(quotes);
   const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
   const positionsPnl = positions.reduce((t, p) => t + p.pnlUsd, 0);
@@ -179,7 +179,6 @@ function Home({
                 {hidden ? MASK : pnlLine(positionsPnl, positionsUsd - positionsPnl)}
               </small>
             </div>
-            <LiveTag live={live} loading={!quotes} />
           </div>
           {sample && <p className="lqNote">Sample trades: their value and gain or loss are not real. Price and % Chg are live.</p>}
           <div className="dkPositions">
