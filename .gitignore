@@ -21,3 +21,4 @@ stats.html
 contracts/artifacts/
 contracts/cache/
 contracts/types/
+.claude/worktrees/
