@@ -64,7 +64,7 @@ function Send({ account, sent }: { account: Account; sent: () => void }) {
           await sendPrivately(asset.symbol as "USDC", String(form.get("to")), String(form.get("amount")), (p) =>
             setStatus(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
           );
-          setStatus("Sent privately. The amount is encrypted on-chain (demo wallet).");
+          setStatus("Sent privately. Only you and the recipient can see the amount (demo wallet).");
           sent();
         } catch (error) {
           setStatus(error instanceof Error ? error.message : String(error));

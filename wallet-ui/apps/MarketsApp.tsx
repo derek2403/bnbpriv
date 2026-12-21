@@ -35,7 +35,7 @@ const dateText = (at: number) => new Date(at).toLocaleDateString("en-GB", { day:
 const tone = (label: string) => (/^yes$/i.test(label) ? "yes" : /^no$/i.test(label) ? "no" : "other");
 
 const stepLabels: Record<Step, string> = {
-  encrypting: "Encrypting your side and amount",
+  encrypting: "Hiding your side and amount",
   signing: "Signing",
   sending: "Sending",
   confirming: "Confirming on BNB testnet",
@@ -213,7 +213,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
         </span>
         <div className="pmTitle">
           <h1>{app.name}</h1>
-          <p>Stake on outcomes. Your side and size stay encrypted until the market settles.</p>
+          <p>Stake on outcomes. Your side and size stay hidden until the market settles.</p>
         </div>
         <span className="pmNet">{app.network}</span>
       </header>
@@ -341,7 +341,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
               {positions && positions.length > 0 && <span className="pmTotal">{mask(hidden, usd(totalStaked))}</span>}
             </div>
             <p className="pmSub">
-              <ShieldCheck size={14} /> Only you can see these. On-chain they&apos;re encrypted.
+              <ShieldCheck size={14} /> Only you can see these.
             </p>
             {!positions && <p className="pmEmpty">Loading…</p>}
             {positions && positions.length === 0 && <p className="pmEmpty">No stakes yet. Pick a market to start.</p>}
@@ -477,7 +477,7 @@ function MarketPanel({
           <p className="pmPrivacy">
             <Lock size={15} />
             <span>
-              Your side and amount are both encrypted: you stake on every outcome, zero on all but your choice. If your
+              Your side and amount are both hidden: you stake on every outcome, zero on all but your choice. If your
               pick wins, you share the pool in proportion to your stake.
             </span>
           </p>

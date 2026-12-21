@@ -20,7 +20,7 @@ export interface AppEntry {
 }
 
 export const apps: AppEntry[] = [
-  { id: "snap-swap", name: "Private swap", category: "Swaps", kind: "native", view: "swap", network: "BNB testnet", description: "Swap in encrypted batches traded on PancakeSwap. Only the batch total, with noise, is public." },
+  { id: "snap-swap", name: "Private swap", category: "Swaps", kind: "native", view: "swap", network: "BNB testnet", description: "Swap in private batches traded on PancakeSwap. Only the batch total, with noise, is public." },
   { id: "snap-perps", name: "SNAP! perps", category: "Perpetuals", kind: "native", view: "perps", network: "BNB testnet", description: "Long or short with hidden size, side, stop-loss and liquidation price." },
   { id: "snap-markets", name: "SNAP! markets", category: "Prediction markets", kind: "native", view: "markets", network: "BNB testnet", description: "Stake on outcomes with your side and size hidden until the market settles." },
   { id: "snap-stocks", name: "Private stocks", category: "Tokenized stocks", kind: "native", view: "stocks", network: "BNB testnet", description: "Buy and sell tokenized NVDA and TSLA through private swaps. Test tokens on testnet." },

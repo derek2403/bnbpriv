@@ -52,7 +52,7 @@ const STAGES: { state: RelayStatus["state"]; label: string }[] = [
 ];
 
 const ACTION_STEPS: { step: Step; label: string }[] = [
-  { step: "encrypting", label: "Encrypt" },
+  { step: "encrypting", label: "Hide" },
   { step: "signing", label: "Sign" },
   { step: "sending", label: "Send" },
   { step: "confirming", label: "Confirm" },
@@ -67,7 +67,7 @@ function describe(status: RelayStatus | undefined, ticket: RelayTicket, walletLa
     case undefined:
       return "Checking…";
     case "depositing":
-      return "Depositing the encrypted amount into the relay";
+      return "Depositing your hidden amount into the relay";
     case "waiting-bucket":
       return "Waiting for the batch to fill with other people's deposits";
     case "waiting-delay": {
@@ -327,7 +327,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           </i>
           <div>
             <b>2. Fund it through the relay</b>
-            <span>Encrypted in, batched out with others. No on-chain link to you.</span>
+            <span>Hidden on the way in, batched out with others. No on-chain link to you.</span>
           </div>
         </li>
         <li>
@@ -476,7 +476,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
               <h3>Fund a sub-wallet</h3>
             </div>
             <p className="prHint">
-              <Shuffle size={13} /> The amount is encrypted on the way in. The relay pays out in batches, so the
+              <Shuffle size={13} /> The amount is hidden on the way in. The relay pays out in batches, so the
               sub-wallet can&apos;t be traced to you.
             </p>
             <form

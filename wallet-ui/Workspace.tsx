@@ -34,7 +34,7 @@ function Mark({ app, size = 48 }: { app: AppEntry; size?: number }) {
 function Badge({ app }: { app: AppEntry }) {
   return app.kind === "native" ? (
     <span className="wsBadge native">
-      <Lock size={12} /> Encrypted
+      <Lock size={12} /> Private
     </span>
   ) : (
     <span className="wsBadge shielded">
@@ -112,7 +112,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
         <section className="wsSection">
           <div className="wsSectionHead">
             <h2>Private on SNAP!</h2>
-            <span>Positions stay encrypted on-chain: size, side and stop-loss included.</span>
+            <span>Only you can see your positions: size, side and stop-loss included.</span>
           </div>
           <div className="wsFeatured">
             {native.map((a) => (

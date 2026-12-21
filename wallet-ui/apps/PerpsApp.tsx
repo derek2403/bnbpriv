@@ -58,7 +58,7 @@ const errorText = (e: unknown) => (e instanceof Error && e.message ? e.message :
 
 type Plan = { step: Step; label: string }[];
 const OPEN_PLAN: Plan = [
-  { step: "encrypting", label: "Encrypt size, side and margin" },
+  { step: "encrypting", label: "Hide size, side and margin" },
   { step: "signing", label: "Sign" },
   { step: "sending", label: "Send" },
   { step: "confirming", label: "Confirm on-chain" },
@@ -71,7 +71,7 @@ const CLOSE_PLAN: Plan = [
   { step: "decrypting", label: "Settle and return margin" },
 ];
 const RULES_PLAN: Plan = [
-  { step: "encrypting", label: "Encrypt the new levels" },
+  { step: "encrypting", label: "Hide the new levels" },
   { step: "signing", label: "Sign" },
   { step: "sending", label: "Send" },
   { step: "confirming", label: "Confirm on-chain" },
@@ -201,7 +201,7 @@ export default function PerpsApp({ changed }: AppViewProps) {
       <p className="ppPrivacy">
         <Lock size={15} />
         <span>
-          <b>Size, side, margin and your stop-loss stay encrypted on-chain.</b> Only you can see them.
+          <b>Size, side, margin and your stop-loss stay hidden on-chain.</b> Only you can see them.
         </span>
       </p>
 
@@ -557,7 +557,7 @@ function Ticket({
               </div>
             </div>
             <p className="ppHint">
-              <Lock size={12} /> Encrypted, so no one can see or hunt your stops.
+              <Lock size={12} /> Hidden, so no one can see or hunt your stops.
             </p>
           </div>
 
@@ -657,7 +657,7 @@ function Positions({
           Positions {positions && positions.length > 0 && <span>{positions.length}</span>}
         </h2>
         <span className="ppMuted">
-          <Lock size={12} /> Encrypted on-chain: only you can see these
+          <Lock size={12} /> Only you can see these
         </span>
       </header>
       <Notice error={action.error} done={action.done} />
@@ -900,7 +900,7 @@ function RulesForm({
         </div>
       </div>
       <p className="ppHint">
-        Mark is {price(mark)}. Leave a field empty to remove it. The new levels are encrypted before they&apos;re sent.
+        Mark is {price(mark)}. Leave a field empty to remove it. Only you can see the new levels.
       </p>
     </form>
   );

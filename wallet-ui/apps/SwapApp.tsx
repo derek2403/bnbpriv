@@ -27,7 +27,7 @@ import { categoryOf, type AppViewProps } from "./catalog";
 const STOCKS: AssetSymbol[] = ["NVDA", "TSLA"];
 const TX_STEPS: Step[] = ["encrypting", "signing", "sending", "confirming"];
 const STEP_LABEL: Record<Step, string> = {
-  encrypting: "Encrypt the amount",
+  encrypting: "Hide the amount",
   signing: "Sign",
   sending: "Send to the batch",
   confirming: "Confirm on-chain",
@@ -346,7 +346,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
           <span>
             {stocks
               ? "Buy and sell tokenized NVDA and TSLA without showing how much."
-              : "Swap in encrypted batches. Nobody sees your amount."}
+              : "Swap in private batches. Nobody sees your amount."}
           </span>
         </div>
         <div className="swBadges">
@@ -502,7 +502,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
           <div className="swNote">
             <Lock size={15} />
             <span>
-              Your amount is encrypted; it joins a batch traded on PancakeSwap about a minute later. Only the batch
+              Your amount stays hidden; it joins a batch traded on PancakeSwap about a minute later. Only the batch
               total, plus noise, is public.
             </span>
           </div>
@@ -585,7 +585,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             <ul>
               <li>
                 <span>Your amount, what you get back, your balances</span>
-                <b className="priv">Encrypted</b>
+                <b className="priv">Hidden</b>
               </li>
               <li>
                 <span>That your address joined a batch</span>
@@ -671,7 +671,7 @@ function TicketRow({
             You got <b>{mask(hidden, `${fmt(status.amountOut, 6)} ${ticket.to}`)}</b>
           </span>
         ) : s === "pending" ? (
-          <span>Your encrypted amount is in the batch. It trades in about a minute.</span>
+          <span>Your amount is in the batch. It trades in about a minute.</span>
         ) : s === "dispatched" ? (
           <span>The batch is trading on PancakeSwap. Your share arrives next.</span>
         ) : s === "settled" ? (
