@@ -132,9 +132,9 @@ function Home({
           </button>
         </div>
         <div className="dkActions">
-          <button onClick={() => launch("snap-swap")}>
-            <ArrowLeftRight size={20} />
-            Swap
+          <button onClick={() => open("Buy")}>
+            <CircleDollarSign size={20} />
+            Buy
           </button>
           <button onClick={() => open("Send")}>
             <ArrowUpRight size={20} />
@@ -144,9 +144,9 @@ function Home({
             <ArrowDownLeft size={20} />
             Receive
           </button>
-          <button onClick={() => open("Buy")}>
-            <CircleDollarSign size={20} />
-            Buy
+          <button onClick={() => launch("snap-swap")}>
+            <ArrowLeftRight size={20} />
+            Swap
           </button>
         </div>
       </section>
