@@ -72,10 +72,10 @@ All use `@fhevm/solidity` 0.14.9 with the BNB coprocessor configuration, and Ope
 | `SnapOracle` and `PriceFeed` | Oracle prices posted by the keeper; staleness checks | Prototyped |
 | `PaymentRequests` | Encrypted expected amount; "paid in full" readable by the payee. Anyone pays with the token's transfer-and-call; a `Paid` event is only an attempt (it fires for zero too), so the app shows "paid" from the payee's decryption | Built and tested |
 | `SnapRelay` | Unlinks sub-wallets from the main account (section 4) | Built and tested; independent review fixed |
-| `SnapPerps` | Native perps: encrypted positions against a pool, one-bit fills and closes | Adapted from the Blindspot exchange |
-| `SnapMarkets` | Native prediction markets with encrypted stakes until resolution | New |
-| `SnapRules` | Encrypted triggers for positions on public protocols | New |
-| `SnapSubAccount` | EIP-7702 delegate code for sub-wallets: owner calls, plus a keeper permission limited to closing one position | New |
+| `SnapPerps` | Native perps: encrypted positions against a pool, one-bit fills and closes (section 6.2) | Built and tested, reviewed, live on testnet |
+| `SnapMarkets` | Native prediction markets with encrypted stakes and sides until resolution (section 6.3) | Built and tested, reviewed, live on testnet |
+| `SnapRules` | Encrypted price triggers for positions on public protocols; one-bit checks per price round | Built and tested, reviewed, live on testnet |
+| `SnapSubAccount` | EIP-7702 delegate code for sub-wallets and receive addresses: owner calls, signed sweeps into the relay (private receive), and one registered action per rule that only `SnapRules` can run, once | Built and tested, reviewed, live on testnet |
 
 ## 4. The relay
 
@@ -136,7 +136,7 @@ Zama's limits are 20M HCU and 5M depth per transaction, so the contract refuses 
 - **Signing:** the app signs with the sub-wallet's key after the user confirms in SNAP!.
 - **Reading:** protocol adapters read balances and positions for each sub-wallet address.
 - **Closing a position and returning funds:** the sub-wallet wraps its public tokens into confidential tokens and deposits them into the relay with a new voucher; the main account withdraws them later, encrypted.
-- **Secret rules on public protocols:** the sub-wallet delegates to `SnapSubAccount` with EIP-7702. That code lets the keeper call one adapter function (close a given position and deposit the proceeds into the relay) and nothing else. `SnapRules` holds the encrypted trigger; the keeper's one-bit check decides when to act. EIP-7702 support on BNB testnet is to be verified before building this.
+- **Secret rules on public protocols:** the sub-wallet delegates to `SnapSubAccount` with EIP-7702. That code lets the keeper call one adapter function (close a given position and deposit the proceeds into the relay) and nothing else. `SnapRules` holds the encrypted trigger; the keeper's one-bit check decides when to act. EIP-7702 works on BNB testnet, with the gas paid by another account (checked with real transactions, `contracts/scripts/check-7702.ts`). Limit, stated: whoever posts oracle prices, together with the keeper, could search for a rule's hidden threshold or trigger it by posting prices; each probe needs its own price round and the minimum gap between checks, which slows it down but doesn't remove the trust. An independent oracle would.
 
 ### 5.1 Private receive addresses
 
@@ -147,7 +147,8 @@ A confidential transfer hides the amount, but the sender and recipient addresses
 - **Watching:** the app (through the backend's event index) watches open receive addresses and shows payments as incoming.
 - **Sweep:** once paid, the one-time address moves the funds into the relay with a new voucher, after a random delay. Public tokens are wrapped first; confidential tokens go in as they are. The main account withdraws them later, encrypted, like any relay return.
 - **Gas:** the address has no BNB. It signs an EIP-7702 authorization delegating to `SnapSubAccount` plus an EIP-712 sweep instruction (token, fee cap, relay deposit). The backend sends it as a type-4 transaction and takes its fee from the received tokens. A payment received in BNB can pay its own gas.
-- **Fallback without EIP-7702:** the backend sends a small fixed amount of BNB for gas from one shared SNAP! gas address. Every user's receive addresses get the same drip from the same address, so it shows that an address belongs to some SNAP! user, not which one. The fee is taken back from the swept funds.
+- **EIP-7702 works on BNB testnet**, so the fallback below isn't needed. A sweep of funds that are already confidential can't check the fee before taking it, so a bad order can cost the backend gas; the backend decrypts the fee it received and stops serving addresses that paid nothing.
+- **Fallback without EIP-7702** (not needed on BNB testnet): the backend sends a small fixed amount of BNB for gas from one shared SNAP! gas address. Every user's receive addresses get the same drip from the same address, so it shows that an address belongs to some SNAP! user, not which one. The fee is taken back from the swept funds.
 - **What stays visible:** ordinary tokens paid to the address (the amount, but not that Linh received it); the timing of the sweep (mitigated by the delay); and, to the backend, which receive addresses it swept (but not whose they are).
 
 ## 6. Native modules
@@ -156,18 +157,34 @@ A confidential transfer hides the amount, but the sender and recipient addresses
 `PancakeSwapBatcher`, one per pair and direction. A user joins a batch with `confidentialTransferAndCall` from the main account. The keeper dispatches when a batch has deposits and is 30 to 60 seconds old, adds noise inside the dispatch, decrypts only the total, swaps on PancakeSwap with a minimum output from the oracle, and claims each user's share. Measured on testnet: an encrypted 10 USDC swap settled in about a minute, and only the noisy total (10.58) was public.
 
 ### 6.2 Perps
-Adapted from the Blindspot exchange built earlier in this project (34 tests, deployed and tested on testnet):
-- margin arrives as confidential tokens through `confidentialTransferAndCall`;
+`SnapPerps`, built and tested (43 tests), live on testnet. Adapted from the Blindspot exchange built earlier in this project:
+- margin is pulled from the main account with the token's operator transfer (one `setOperator` per token), together with the encrypted order: size, side, margin, limit price and the two triggers, in one input proof;
 - every order is a limit order with an encrypted limit (a market order is a limit that is always reached);
-- fills and closes go through one-bit checks;
-- profit is capped at the position size, and total open size is capped at the pool, so the pool can always pay.
+- fills and closes go through one-bit checks that only the keeper may request and finalize (the trader may finalize their own check, too);
+- refunds, rejected fills and payouts go back as confidential transfers, so no amount is ever public;
+- profit is capped at the position size, and total open size is capped at the pool and each market's open-interest limit, so the pool can always pay.
 
-Security fixes from that project's review are kept: only the latest check of a position counts, answers expire, and cancelling needs proof that no fill is pending.
+Security rules, from the earlier review and this one:
+- only the latest check of a position counts, and answers expire after 3 minutes;
+- cancelling an order, changing triggers, or closing by hand while a check is open needs the decryption proof that the check said no, so a stop-loss or liquidation that has already fired can't be dodged;
+- new triggers count only from the next price round, so nobody can set "close now" at a price already posted.
 
-Known leak, stated: a limit order that waits before filling reveals its side when it fills.
+Stop-loss and take-profit are stored as a lower and an upper trigger, so the side stays hidden: for a long, the stop-loss is the lower trigger; for a short, the upper.
+
+Known leaks, stated:
+- a limit order that waits before filling reveals its side when it fills;
+- **pool capacity:** each fill checks, encrypted, that the pool can cover it, and the trader learns their own fill result, so repeated probing orders can estimate the free room and, from it, others' open size. Mitigation: keep the pool and each market's limit well above the expected open size, so no order is ever rejected.
+
+Measured: the most expensive path (a close check that settles, with the payout transfer) is 2.8M HCU, well under the limit.
 
 ### 6.3 Prediction markets
-Parimutuel markets: users stake confidential tokens on an outcome, with stake and outcome encrypted. Pool totals per outcome stay encrypted until resolution. After the outcome is posted, the totals are decrypted, and each winner's payout is computed from their encrypted stake and the public totals. Positions are never revealed, only the totals at the end.
+`SnapMarkets`, built and tested (12 tests), live on testnet with three demo markets. Parimutuel markets with up to four outcomes:
+- a stake carries one encrypted amount per outcome: the real amount on the chosen outcome and an encrypted zero on the others, so the side is hidden as well as the size; a stake larger than the balance credits nothing;
+- per-outcome totals stay encrypted until the resolver posts the outcome; then they are made publicly decryptable and the keeper settles with the decryption proof;
+- each winner is paid `stake × pool ÷ winning total` (computed in 128 bits) as a confidential transfer; if nobody backed the winner, everyone is refunded; a 1% fee goes to the owner;
+- a resolved market that nobody settles within 7 days can be cancelled by anyone, refunding everyone.
+
+Only the per-outcome totals ever become public, at the end. On testnet the keeper is the resolver, from oracle prices.
 
 ### 6.4 Tokenized stocks
 Confidential wrappers of stock tokens (test tokens on testnet), bought and sold through the private swaps.
@@ -251,7 +268,7 @@ Cut order if late: extension, prediction markets, secret rules on public protoco
 |---|---|
 | Relay compute cost limits the window too much | Measure first; batch withdrawals; tree of windows if needed |
 | Payout amounts make relay links guessable | Standard denominations and delays; stated in the privacy model |
-| EIP-7702 not available or unreliable on BNB testnet | Secret rules on public protocols move to the roadmap; native modules keep their rules; private receive uses the shared gas drip |
+| EIP-7702 not available or unreliable on BNB testnet | Checked: it works, with the gas paid by the backend. If a node stops accepting it, private receive falls back to the shared gas drip |
 | Most public protocols are mainnet-only | Demo uses PancakeSwap and native modules on testnet; mainnet adapters on the roadmap |
 | Nym tunnel unreliability and slow encryption uploads | Probe and reconnect; progress UI; opt-in fast mode |
 | Scope for one person in 3.5 weeks | Cut order above; prototypes reused |
