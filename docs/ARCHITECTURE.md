@@ -1,333 +1,231 @@
 # SNAP!: architecture and build plan
 
-Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: draft, 21 December 2026, revised after an independent design review (section 13 lists what changed).
-
-Targets: Zama track (main) and Nym track, both on BNB Smart Chain testnet (chain 97).
+Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: draft, 21 December 2026. Targets: Zama track (main) and Nym track, on BNB Smart Chain testnet (chain 97).
 
 ## 1. System overview
 
 ```mermaid
 flowchart LR
-    subgraph Browser["SNAP! app (browser)"]
-        UI[Screens]
-        ACC[Built-in account<br/>key encrypted with passcode]
-        SITE[Site wallets<br/>one key per site]
-        FHE[Zama SDK<br/>encrypt / decrypt]
-        NYM[Nym mix-fetch tunnel]
+    subgraph Apps["Apps: web, mobile PWA, extension"]
+        K[Keys from the recovery phrase<br/>main account + sub-wallets]
+        F[Zama SDK: encrypt and decrypt]
+        P[Portfolio and protocol adapters]
+        N[Nym mix-fetch tunnel]
     end
     subgraph Chain["BNB testnet"]
-        F[VaultFactory]
-        V[SnapVault<br/>one per user]
-        T[Confidential tokens<br/>cUSDCMock, cWBNB, cNVDA, cTSLA]
-        B[SwapBatchers<br/>one per pair and direction]
+        T[Confidential tokens<br/>cUSDC, cWBNB, cNVDA, cTSLA]
+        B[Swap batchers]
         PS[PancakeSwap V2]
-        PR[PaymentRequests]
-        PF[PriceFeed]
-        Z[Zama FHEVM<br/>ACL, coprocessor, KMS]
+        PERP[Perps module]
+        PM[Prediction markets module]
+        R[Relay]
+        PR[Payment requests]
+        RU[Rules]
+        PF[Price feed]
+        X[Public protocols]
     end
-    K[Keeper service]
-    D[Site the user connects to]
+    BE[Backend: keeper, relayer, indexer]
 
-    UI --> ACC --> NYM
-    FHE --> NYM
-    NYM -->|RPC, Zama relayer, prices| Chain
-    SITE -->|WalletConnect| D
-    F --> V
-    V --> T
-    V --> B --> PS
-    V --> PR
-    K -->|prices, checks, batches, releases| Chain
-    K --> NYM
-    Chain --- Z
+    K --> N
+    F --> N
+    P --> N
+    N --> Chain
+    N --> BE
+    T --> B --> PS
+    T --> PERP
+    T --> PM
+    T --> R --> X
+    BE -->|prices, checks, batches, relay withdrawals| Chain
 ```
 
-Three parts:
-- **Contracts** hold the money and enforce the rules on encrypted state.
-- **The keeper** does the timed and decryption-dependent work: prices, rule checks, swap batches, delayed releases, unwrap finalization.
-- **The app** holds the user's keys, encrypts inputs, decrypts the user's own data, and routes all its traffic through Nym.
+| Part | Job |
+|---|---|
+| **Contracts** | Hold encrypted balances and positions and enforce the rules on them |
+| **Backend** | Timed and decryption-dependent work: prices, one-bit checks, swap batches, relay withdrawals, unwrap finalization, an event index for activity history |
+| **Apps** | Hold the keys, encrypt inputs, decrypt the user's own data, read protocols, and route every request through Nym |
 
 ## 2. Key decisions
 
 | Decision | Choice | Why |
 |---|---|---|
-| Where the money lives | **One vault contract per user** (EIP-1167 clone), holding ERC-7984 tokens | Funds are segregated; every outflow goes through the vault's rules; each vault joins OpenZeppelin's batcher as its own depositor, so we reuse its accounting |
-| Who controls the vault | A **built-in account**: a spend key plus separate viewing keys, created in the browser and encrypted with the user's PINs (section 5.1) | Lets every request go through Nym, and keeps duress undetectable; MetaMask can be connected instead, with weaker network privacy |
-| Gas | The keeper **drips test BNB** to new accounts and site wallets | Simplest on testnet. A gasless relayer is the mainnet path (section 12) |
-| Dollars | Zama's official **cUSDCMock** | Uses the real confidential token on BNB testnet |
-| Other assets | Our own ERC-7984 wrappers (OpenZeppelin 0.5.3) around **WBNB** (the real testnet WBNB) and test **NVDA** and **TSLA** ERC-20s | No confidential versions exist on testnet |
-| Swaps | **PancakeSwap V2** on testnet, through a **fork of OpenZeppelin's `BatcherConfidential`** | Real AMM. The fork only relaxes the ERC-165 check that Zama's wrapper fails (it reports an older interface ID but has the same functions) |
-| Reading the vault's balances | The vault **delegates its decryption rights for each token contract** to a **viewing key**, not to the spend key (`FHE.delegateUserDecryptions`) | Token balances belong to the vault address. Keeping read access off the spend key means a coerced spend key reveals nothing (section 3.2) |
-| Activity history | Kept **on-chain in the vault** as a list of records | Public BNB testnet RPCs limit log queries; reading a list is simple and works through Nym |
-| Rule changes | **Delayed 24 hours**, and the guardian can veto. New site allowances count as rule changes. Freezing is always immediate. The owner has a **7-day path** the guardian cannot veto | A thief with the key must not be able to switch the rules off, and a bad or absent guardian must not trap the owner |
-| One spending budget | Every way money leaves the vault (send, pay, swap, site top-up, unshield, rule-triggered swap) goes through **one internal outflow function** with one daily instant budget and the frozen/decoy logic | The review found a thief could skip the limits through a site wallet |
+| Main account | An ordinary address (EOA) that holds Zama confidential (ERC-7984) tokens directly | Works like any wallet; no per-user contract to deploy, secure or upgrade. Swaps, payments and the relay all accept ordinary addresses. |
+| Keys | One BIP-39 recovery phrase. The main account and every sub-wallet are BIP-32 children of it. | One backup restores everything; sub-wallets are found by deriving, not by anything stored on-chain |
+| Dollars | Zama's official cUSDCMock on BNB testnet | The real confidential token |
+| Other assets | Our ERC-7984 wrappers (OpenZeppelin) around testnet WBNB and test stock tokens | No official ones exist on testnet |
+| Swaps | Fork of OpenZeppelin's `BatcherConfidential`, executed on PancakeSwap V2 | Real liquidity; only the noisy batch total is public. Prototyped and tested. |
+| Unlinking sub-wallets | An FHE-native **relay** with encrypted vouchers (section 4) | Hides which deposit a withdrawal came from, without zero-knowledge circuits |
+| Sub-wallet gas | Paid out by the relay with the funds; the backend submits relay withdrawals | No BNB moves from the main account to a sub-wallet |
+| Secret rules on public protocols | Sub-wallet as an EIP-7702 smart account with a close-only permission for the keeper | The keeper can close one position and nothing else |
+| Activity history | Indexed by the backend from on-chain events, served through Nym | Public BNB testnet RPCs limit log queries |
 
 ## 3. Contracts
 
-All contracts use `@fhevm/solidity` 0.14.9 with the BNB coprocessor configuration, and OpenZeppelin Contracts and Confidential Contracts 0.5.3. Patterns carried over from the exchange in this repository, with its tests and security fixes:
+All use `@fhevm/solidity` 0.14.9 with the BNB coprocessor configuration, and OpenZeppelin Contracts and Confidential Contracts 0.5.3. Shared patterns, tested in the earlier prototypes:
 - **No reverts on encrypted conditions:** a rule broken in secret turns the amount into zero.
-- **One-bit checks:** the contract computes an encrypted yes/no, only that bit is decrypted, and the KMS-signed answer is verified on-chain. Only the latest check counts, and answers expire.
+- **One-bit checks:** the contract computes an encrypted yes/no, only that bit is decrypted, and the KMS-signed answer is verified on-chain. Only the latest check of a position counts, and answers expire.
 
-### 3.1 `VaultFactory`
-- `createVault(guardian, viewingKey)` deploys a clone for `msg.sender` at an address derived from the owner (`cloneDeterministic`), so nobody can create a user's vault first with their own guardian. Clones skip constructors, so `initialize` sets the Zama coprocessor configuration itself.
-- `isVault(address)` lets other contracts (payment requests) check that a caller is a real vault.
-- `vaultOf(owner)` for lookups.
-
-### 3.2 `SnapVault`
-
-**State.** Public values are plain; encrypted values are `euint64` or `ebool`.
-
-| Field | Type | Notes |
+| Contract | Purpose | State |
 |---|---|---|
-| `owner` (spend key), `viewer` (viewing key), `guardian` | address | Public |
-| `frozen` | `ebool` | Readable by owner and guardian |
-| `duressPin` | `euint64` | Hash of the PIN, computed in the browser, then encrypted |
-| `decoyAllowance` | `euint64` | What a duress session may still send |
-| `sessionDuress` | `ebool` | Result of the last unlock; readable by owner only |
-| `instantLimit[token]`, `spentToday[token]` | `euint64` | Daily instant limit and what is used; the day number is public |
-| `sites[site]` | struct | `token`, encrypted `capRemaining`, encrypted `locked`, public `expiry` |
-| `held[id]` | struct | `token`, `to`, encrypted `amount`, public `releaseAt`, `cancelled`, `released` |
-| `rules[id]` | struct | Price rule: `market`, encrypted `trigger`, encrypted `above` (fire above or below the trigger), encrypted `amount`, public status (active or fired), `lastCheckId` |
-| `pendingChange[id]` | struct | A rule change waiting 24 hours |
-| `activity[]` | records | Type, token, counterparty, amount handle, time |
+| `ConfidentialAsset` | ERC-7984 wrapper of a public ERC-20 | Prototyped |
+| `PancakeSwapBatcher` (on `ConfidentialBatcher`) | Private swaps through PancakeSwap: keeper-only dispatch, random noise from a reserve nobody can decrypt, cancel instead of revert | Prototyped, tested, deployed on testnet |
+| `SnapOracle` and `PriceFeed` | Oracle prices posted by the keeper; staleness checks | Prototyped |
+| `PaymentRequests` | Encrypted expected amount; "paid in full" readable by the payee | Prototyped and tested |
+| `SnapRelay` | Unlinks sub-wallets from the main account (section 4) | New |
+| `SnapPerps` | Native perps: encrypted positions against a pool, one-bit fills and closes | Adapted from the Blindspot exchange |
+| `SnapMarkets` | Native prediction markets with encrypted stakes until resolution | New |
+| `SnapRules` | Encrypted triggers for positions on public protocols | New |
+| `SnapSubAccount` | EIP-7702 delegate code for sub-wallets: owner calls, plus a keeper permission limited to closing one position | New |
 
-**Functions.** Every outflow goes through one internal function, `_outflow(token, amount)`:
-- `allowed = frozen ? min(amount, decoyAllowance) : amount`, and while frozen `decoyAllowance -= allowed`, so a duress session can never send more than the decoy in total.
-- `remaining = spentToday <= instantLimit ? instantLimit - spentToday : 0` (clamped, so lowering the limit can't wrap around).
-- **All or nothing:** `instant = allowed <= remaining ? allowed : 0`, and `held = allowed - instant`. A recipient therefore learns only that a payment was delayed, never the limit.
-- `spentToday += instant`, using the amount the token actually transferred.
+## 4. The relay
 
-| Function | Caller | What it does |
-|---|---|---|
-| `beginSession(pin)` | Spend key, at each app unlock | `isDuress = (pin == duressPin)`; `frozen |= isDuress`. Readable by nobody but the vault and, for `frozen`, the guardian. The app does not wait for it (section 5.1). |
-| `send(token, to, amount)` | Owner | `_outflow`; transfers the instant part now; **always** writes a held record for the rest, even when zero, releasing after 24 hours |
-| `release(ids[])` | Anyone, after `releaseAt` | Transfers `frozen ? 0 : amount` per record; a frozen vault keeps the amount in the record, still cancellable. The public transaction looks the same either way. |
-| `cancelHeld(id)` | Owner or guardian, before release | Cancels; the amount stays in the vault |
-| `grantSite(site, token, cap, expiry)` | Owner, as a 24-hour delayed change unless the cap is within the remaining instant budget | Creates a site allowance with an encrypted cap |
-| `topUpSite(token, amount)` | The site wallet | `ok = amount <= capRemaining AND NOT locked AND now < expiry`; `_outflow(ok ? amount : 0)`; `locked |= NOT ok`. Sends the result as a **confidential transfer** to the site wallet, so a refusal is an encrypted zero only the site wallet's key can read. The app unwraps in the site wallet only what a transaction needs. |
-| `unshield(token, to, amount)` | Owner | `_outflow`, all or nothing (held unshields release later), then unwrap |
-| `swap(fromToken, toToken, amount)` | Owner | `_outflow`, then `confidentialTransferAndCall` into an allowlisted batcher |
-| `claimSwap(batcher, batchId)` / `quitSwap(batcher, batchId)` | Anyone (the keeper) | Claims a finished batch, or takes the deposit back from a cancelled one. Only allowlisted batchers; each batch is recorded once. |
-| `addRule(market, above, trigger, amount)` / `removeRule(id)` | Owner | Hidden price rules; direction encrypted |
-| `requestRuleCheck(id)` / `finalizeRuleCheck(checkId, yes, proof)` | Keeper | One-bit check on `above ? price >= trigger : price <= trigger`. On yes, an active rule fires once (status becomes fired) and goes through `_outflow` into a batch. Only the latest check counts. |
-| `pay(requestId, token, amount)` | Owner | `_outflow`, then `confidentialTransferAndCall` into `PaymentRequests` with the request ID |
-| `freeze()` | Owner or guardian | Sets `frozen` immediately |
-| `proposeChange(...)` / `applyChange(id)` / `vetoChange(id)` | Owner; anyone after the delay; guardian | One generic public change type, with encrypted contents: PIN, decoy, limits, new site allowances, guardian, unfreeze, accountant. 24 hours with guardian veto, or 7 days without (the owner's escape from a bad guardian). |
-| `rotateOwner(newOwner, newViewer)` | Guardian, applied after 48 hours | Recovery after theft. Revokes the old keys' delegations and re-delegates to the new viewing key. |
-| `grantAccountant(account, expiry)` | Owner, as a delayed change | Delegates the token contexts with `FHE.delegateUserDecryptions(account, tokens, expiry)`. Vault-stored values the accountant may see (limits, held amounts, caps, triggers) live in a companion `VaultLedger` contract, delegated the same way; duress state never does. |
+### 4.1 Goal
+Move value from the main account to a sub-wallet, and back, so that no observer can link the two.
 
-**Duress details.**
-- **Separate keys.** The browser stores two blobs of the same size, one encrypted under each PIN. Both contain the spend key. The normal blob also holds the **real viewing key**; the duress blob holds a **decoy viewing key** that can read only a decoy balance the vault keeps. The app knows from which blob opened whether it is in duress, instantly, with nothing on-chain to wait for.
-- **The spend key can't read duress state.** `duressPin` is readable by nobody (the vault only). `frozen` is readable by the vault and the guardian only. So a robber who extracts the spend key still can't decrypt whether the vault is frozen or how much it really holds.
-- `beginSession` still runs in the background on every unlock, so a duress unlock and a normal unlock produce the same transaction.
-- During duress, every outflow is capped by a decoy allowance that shrinks with each send, and refusals are encrypted zeros, not public ones.
-- **Stated limit:** the decoy is believable only if the vault's public history (amounts shielded in) doesn't contradict it. The app recommends receiving confidential transfers rather than shielding large amounts, and shows public inflow next to the decoy setting.
+### 4.2 Design: encrypted vouchers
+**Deposit.** The main account sends confidential tokens to the relay with `confidentialTransferAndCall`, attaching an encrypted **voucher secret**. The relay stores `(encrypted amount, encrypted secret, encrypted spent flag)` as deposit `i`. On-chain, everyone sees that this address made a deposit; nobody sees how much, or the secret.
 
-**Who can decrypt what (access control).**
+**Withdraw.** A sub-wallet (or the main account, for returns) asks the relay to pay out against a window of recent deposits, submitting the encrypted secret. For each deposit in the window, the contract computes, encrypted:
+- `match_i = (secret_i == secret) AND NOT spent_i`
+- `amount += match_i ? amount_i : 0`
+- `spent_i = spent_i OR match_i`
 
-| Value | Vault | Spend key | Real viewing key | Decoy viewing key | Guardian | Accountant |
-|---|---|---|---|---|---|---|
-| Token balances of the vault | Yes (holder) | No | Through delegation | No | No | Through delegation, until expiry |
-| Decoy balance | Yes | No | Yes | Yes | No | No |
-| `frozen` | Yes | No | No | No | Yes | No |
-| `duressPin`, `decoyAllowance` | Yes | No | No | No | No | No |
-| Limits, held amounts, site caps and locks, rule triggers and directions | Yes (in `VaultLedger`) | No | Yes | No | Held amounts only | Through delegation, until expiry |
+Exactly one deposit matches, but **which one is never decrypted**. Every deposit in the window has its spent flag rewritten, whether it matched or not. The anonymity set is the window.
 
-### 3.3 Confidential tokens
-| Token | Underlying | Contract |
-|---|---|---|
-| cUSDCMock | USDCMock | Zama's official `ConfidentialWrapper` at `0xbD875FBC6048461f703691793049Da082CeF9e78` |
-| cWBNB | Testnet WBNB `0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd` | Ours, OpenZeppelin `ERC7984ERC20Wrapper` |
-| cNVDA, cTSLA | Our test ERC-20s, labelled as test tokens | Ours, OpenZeppelin `ERC7984ERC20Wrapper` |
+**Payout.**
+- **To a sub-wallet** (for a public protocol): the relay unwraps the matched amount to the sub-wallet's public address, plus a fixed gas allowance in BNB from a gas pool funded by a small relay fee. The amount becomes public, as it must for the protocol to use it.
+- **Back to the main account:** the relay sends confidential tokens; the amount stays encrypted.
 
-Privacy note: Zama's official wrapper has an owner (Zama's DAO) that can add **observers with decryption access to all balances**, a compliance feature. This is stated in the README's privacy model.
+**Who submits.** A new sub-wallet has no BNB, so it signs the withdrawal request (EIP-712) and the backend submits it. The encrypted secret is encrypted for the backend's address, which is the transaction sender. The backend learns which sub-wallet withdrew, never which deposit.
 
-### 3.4 `SwapBatcher`
-- A fork of OpenZeppelin's `BatcherConfidential` (MIT). Changes:
-  - the ERC-165 wrapper check accepts Zama's wrapper;
-  - `dispatchBatch` and `dispatchBatchCallback` are **keeper-only**, so nobody can dispatch a lone user's batch or sandwich the swap around the callback;
-  - `_executeRoute` checks that the pool's price agrees with the oracle within a tight band, calls PancakeSwap V2's `swapExactTokensForTokens` with a minimum output, and returns **Cancel** instead of reverting if anything fails, so a batch can never get stuck;
-  - `quitFor(batchId, account)` returns a cancelled batch's deposits to each vault.
-- One batcher per pair and direction: USDC to WBNB, WBNB to USDC, USDC to NVDA, and so on.
-- Lifecycle: vaults join a batch; the keeper calls `dispatchBatch` when a batch has deposits and is old enough, decrypts the batch total, calls `dispatchBatchCallback` (which swaps on PancakeSwap), then claims for each vault.
-- **Noise deposit, inside the dispatch.** In the same transaction that dispatches, the batcher adds `FHE.randEuint64(B)` (B a fixed power of two) from a reserve it holds itself. The noise handle and the reserve are readable by nobody but the batcher: no key, including the keeper's, can decrypt them. So the public total never equals one user's amount, and the operator can't subtract the noise. The reserve is topped up with public wraps; a batch is not dispatched if the reserve is below B.
-- **Stated limit:** with one user, the public total still bounds that user's amount within B.
+**Secrets.** Each voucher secret is derived from the recovery phrase and an index, so it can be recovered.
 
-### 3.5 `PaymentRequests`
-- `create(amount)` by the payee, with the expected amount encrypted. Returns a request ID, shared as a link or QR code.
-- Payment arrives as `confidentialTransferAndCall` from the payer's vault with the request ID. The contract accepts only allowlisted tokens and real vaults (`factory.isVault`), uses the amount the token itself reports, adds it to the encrypted paid total, forwards the money to the payee, and computes `paidInFull = paid >= expected`, readable by payee and payer.
-- A delayed (held) part is reported only when it is released, so "paid in full" never counts money that hasn't arrived. The payee sees "received" and "pending" separately.
-
-### 3.6 `PriceFeed`
-Reused from the exchange: rounds of prices per market, posted by the keeper.
-
-### 3.7 PancakeSwap pools (testnet)
-Created through the PancakeSwap V2 factory (`0x6725F303b657a9451d8BA641348b6761A6CC7a17`) and router (`0xD99D1c33F9fC3444f8101754aBC46c52416550D1`): USDCMock against WBNB, NVDA and TSLA. Seeded by the deployer. The keeper trades small amounts against them to keep their prices near the oracle.
-
-### 3.8 Compute budget
-Zama limits each transaction to 20M HCU in total and 5M in depth. Rough estimates from the exchange's measured operation costs:
-
-| Function | Estimated HCU | Notes |
-|---|---|---|
-| `send` | ~2M | Recomputed from Zama's price table by the review |
-| `topUpSite` | ~2M | Cap check, lock update, `_outflow`, confidential transfer |
-| `beginSession` | ~0.3M | One comparison and two boolean updates |
-| `swap`, `finalizeRuleCheck` (yes) | ~2.5M | `_outflow` plus batch join |
-| Batch join | ~2.1–2.6M | Corrected upward by the review |
-
-Every function gets a measured test like the exchange's existing compute-limit test.
-
-## 4. Keeper service
-
-Reused from the exchange (priority lanes for transactions, independent steps, routed through Nym in Node) and extended:
-
-| Job | Frequency | Lane |
-|---|---|---|
-| Post oracle prices (Hyperliquid for BNB, NVDA, TSLA) | On move or every 60 s | Urgent |
-| Price rule checks | Once per new price per rule, rate-limited | Routine |
-| Dispatch swap batches, with the house deposit; finalize; claim | When a batch has deposits and is 30 to 60 s old | Urgent |
-| Release held sends | When `releaseAt` passes, many per transaction (`release(ids[])`), with a per-vault budget | Own lane, below urgent |
-| Finalize unwraps (site top-ups) | As requested | Urgent |
-| Rebalance PancakeSwap test pools | Every few minutes | Routine |
-| Drip test BNB to new vaults and site wallets | When the factory or a site grant emits an event, rate-limited; no HTTP request from the user, so no IP is tied to addresses | Routine |
-
-It holds three keys, each in `.env` on the server: the keeper key, the house vault owner key, and the faucet key.
-
-## 5. App
-
-### 5.1 Built-in account
-- Keys created in the browser: one spend key, one real viewing key, one decoy viewing key. They are stored as two blobs of equal size, each encrypted with a key derived from one PIN (scrypt, then AES-GCM), in IndexedDB.
-- Unlock: whichever blob the PIN opens decides the view, at once. `beginSession` is sent in the background in both cases.
-- At setup the app asks the user to export a recovery key and choose a guardian; recovery uses `rotateOwner` (section 3.2).
-- MetaMask can be connected instead, with a warning that its own network calls are not routed through Nym and that duress mode needs the built-in account.
-
-### 5.2 Site wallets and WalletConnect
-- Each site wallet is a fresh key, stored like the main key.
-- The app acts as a **wallet** on WalletConnect (Reown WalletKit). The user scans a site's WalletConnect QR code or pastes its link, and SNAP! connects the site wallet for that site.
-- Requests from the site (transactions, signatures) are shown to the user with the site wallet's balance. If a transaction needs more funds, SNAP! asks the vault for a top-up within the secret cap.
-- Requires a **Reown project ID**, which needs a free Reown account (Derek's action). WalletConnect's relay uses WebSockets, which mix-fetch does not carry; it is listed in the Nym report as a clearnet exception. Each site wallet gets its own WalletConnect client with separate storage, so the relay can't link site wallets to each other.
-- We build a **demo drainer site** ("Free Airdrop"), clearly labelled, for the demo.
-
-### 5.3 Decryption
-- The user signs one permit per session. Vault-held token balances are decrypted with delegated user decryption (the vault is the delegator). Values in the vault's own storage are decrypted directly.
-- Zama's large key files are served from our own origin (section 6).
-
-### 5.4 Screens
-Home, Send and Receive, Swap, Connect to a site, Rules, Activity, Settings (guardian, accountant access, network panel, public view). Mobile-first, with the dark design language of the current app.
-
-## 6. Nym routing
-
-| Flow | Route | How |
-|---|---|---|
-| BNB testnet RPC (reads and the built-in account's transactions) | Mixnet | viem `http` transport with `fetchFn: routedFetch` |
-| Zama relayer (input proofs, user and public decryption) | Mixnet | `window.fetch` replaced by `routedFetch`, because the Zama SDK calls the global `fetch` |
-| Price data (Hyperliquid) | Mixnet | `routedFetch` |
-| Keeper traffic | Mixnet | Same package in Node |
-| Zama public key and parameters (~4.6 MB) | Same origin | Mirrored on our server; the SDK checks them against on-chain digests |
-| Ethereum Sepolia RPC (key check) | Mixnet | `routedFetch` |
-| The site the user connects to | Not covered | Nym hides the IP from RPCs and Zama, not from the site itself, which loads in the user's browser |
-| App pages and assets | Same origin, clearnet | Identical public files for every visitor |
-| Nym directory and entry gateway | Clearnet by design | The gateway sees the IP but not the destination |
-| WalletConnect relay | Clearnet exception | WebSockets are not carried by mix-fetch |
-| MetaMask, if used | Clearnet exception | MetaMask makes its own calls |
-
-- `routedFetch` fails closed: it never falls back to a direct connection.
-- A Content Security Policy blocks direct connections to the routed hosts. The Network panel runs a self-test that tries one and shows it blocked.
-- The Network panel shows the echo service's view of the IP with and without the mixnet, tunnel state, and latency per flow, which become the routing report.
-- `@nymproject/mix-fetch` 3.1.2 is pinned and loaded with a dynamic import, client-side only. Reads are batched and polled less often, since each round trip costs 0.6 to 1.3 s.
-
-## 7. Privacy model summary
-
-Public: addresses (owner, vault, site wallets, guardian), which contracts are called and when, prices, batch totals and PancakeSwap trades, amounts that cross the public boundary (shield, unshield, site top-ups), that a rule fired and at what price, held-send release times.
-
-Encrypted: every balance, send amount, limit, site cap, lock, PIN, frozen flag, decoy allowance, rule trigger and amount, swap amount per user, and "paid in full".
-
-Also public: unlock times (one `beginSession` per unlock), guardian, viewing-key and accountant addresses with expiry dates, and access-control and delegation events.
-
-Leaks we state:
-- **Observers of Zama's official cUSDC** can decrypt every cUSDC balance and transfer, including per-user swap amounts and held splits. Before the demo we read `observers()` on the token and say whether the list is empty.
-- **Unwrapped amounts:** what a site wallet unwraps to use on a site is public, as is its link to the vault.
-- **Recipients learn delays:** a recipient sees whether a payment was delayed (one bit), not the limit.
-- **Price rules** reveal their direction and approximate trigger once they fire.
-- **Batches with one user** reveal that user's amount to within the noise bound B.
-- **Duress** is credible only if public inflows to the vault don't contradict the decoy.
-
-## 8. Repository layout
-
-| Path | Contents |
+### 4.3 Limits and mitigations
+| Risk | Mitigation |
 |---|---|
-| `contracts/` | New contracts and tests. The exchange contracts move to `contracts/legacy/`, and the current state is tagged `blindspot-exchange` in git. |
-| `keeper/` | Extended keeper |
-| `app/` | New screens; the exchange UI is retired |
-| `docs/` | SPEC, ARCHITECTURE, and later the Nym routing report and threat model |
+| A public payout amount equals a recent deposit's amount | Standard denominations encouraged in the app; payouts can be split and delayed |
+| Small window, few users | The window is the last N deposits (N chosen to fit Zama's per-transaction compute limit, about 30); the app waits for the window to fill before withdrawing |
+| Timing: deposit then immediate withdrawal | The app delays withdrawals by a random interval |
+| Gas pool drained by fake withdrawals | Withdrawals that match nothing still cost the submitter; the backend rate-limits and only submits for real sub-wallets of the app |
 
-## 9. Testing
+### 4.4 Compute estimate
+Per deposit in the window: one encrypted equality, one AND, two selects, one add, one OR: roughly 0.5M HCU. A window of 30 is about 15M HCU, under Zama's 20M per-transaction limit. To be measured; the window size follows the measurement.
+
+## 5. Sub-wallets
+
+- **Derivation:** BIP-32 path `m/44'/60'/1'/0/i` from the recovery phrase. The app keeps an encrypted list of which index is used for which protocol and position, in local storage, backed up through the recovery phrase plus a scan of indexes.
+- **Signing:** the app signs with the sub-wallet's key after the user confirms in SNAP!.
+- **Reading:** protocol adapters read balances and positions for each sub-wallet address.
+- **Closing a position and returning funds:** the sub-wallet wraps its public tokens into confidential tokens and deposits them into the relay with a new voucher; the main account withdraws them later, encrypted.
+- **Secret rules on public protocols:** the sub-wallet delegates to `SnapSubAccount` with EIP-7702. That code lets the keeper call one adapter function (close a given position and deposit the proceeds into the relay) and nothing else. `SnapRules` holds the encrypted trigger; the keeper's one-bit check decides when to act. EIP-7702 support on BNB testnet is to be verified before building this.
+
+## 6. Native modules
+
+### 6.1 Swaps
+`PancakeSwapBatcher`, one per pair and direction. A user joins a batch with `confidentialTransferAndCall` from the main account. The keeper dispatches when a batch has deposits and is 30 to 60 seconds old, adds noise inside the dispatch, decrypts only the total, swaps on PancakeSwap with a minimum output from the oracle, and claims each user's share. Measured on testnet: an encrypted 10 USDC swap settled in about a minute, and only the noisy total (10.58) was public.
+
+### 6.2 Perps
+Adapted from the Blindspot exchange built earlier in this project (34 tests, deployed and tested on testnet):
+- margin arrives as confidential tokens through `confidentialTransferAndCall`;
+- every order is a limit order with an encrypted limit (a market order is a limit that is always reached);
+- fills and closes go through one-bit checks;
+- profit is capped at the position size, and total open size is capped at the pool, so the pool can always pay.
+
+Security fixes from that project's review are kept: only the latest check of a position counts, answers expire, and cancelling needs proof that no fill is pending.
+
+Known leak, stated: a limit order that waits before filling reveals its side when it fills.
+
+### 6.3 Prediction markets
+Parimutuel markets: users stake confidential tokens on an outcome, with stake and outcome encrypted. Pool totals per outcome stay encrypted until resolution. After the outcome is posted, the totals are decrypted, and each winner's payout is computed from their encrypted stake and the public totals. Positions are never revealed, only the totals at the end.
+
+### 6.4 Tokenized stocks
+Confidential wrappers of stock tokens (test tokens on testnet), bought and sold through the private swaps.
+
+## 7. Backend
+
+| Job | Notes |
+|---|---|
+| Post oracle prices | Hyperliquid's public API for crypto and stocks; on move or every 60 seconds |
+| One-bit checks | Perps fills and closes, rule triggers |
+| Swap batches | Dispatch, noise, decryption, PancakeSwap trade, claims |
+| Relay withdrawals | Verify the sub-wallet's signature, submit, pay gas from the gas pool |
+| Unwrap finalization | Public decryption and finalize for unshields and relay payouts |
+| Event index | Activity history for each address, served through an API reachable through Nym |
+
+Transactions go out one at a time per key, urgent ones (prices, answers that fill or close, withdrawals) ahead of routine checks. Each step runs even when another fails. All of this is carried over from the earlier keeper.
+
+## 8. Apps
+
+All three apps share one TypeScript core in `utils/`: keys, encryption and decryption, contract addresses and ABIs, protocol adapters, and Nym routing.
+
+| App | Notes |
+|---|---|
+| Web (`apps/web`) | Full product, desktop layout |
+| Mobile (`apps/mobile`) | The same product as an installable PWA, mobile layout |
+| Extension (`apps/ext`) | Injects an EIP-1193 wallet provider into websites. Each site is connected to its own sub-wallet; requests open a confirmation popup. |
+
+Key handling: the recovery phrase is generated in the browser, encrypted with a key derived from the passcode (scrypt, then AES-GCM), and stored in IndexedDB (extension: `chrome.storage.local`).
+
+Decryption: one signed permit per session, covering the confidential tokens and the native modules. Zama's large key files are served from our own origin.
+
+## 9. Nym routing
+
+Proven in a browser spike on 21 December 2026, with Zama's multithreaded encryption running alongside:
+
+| Flow | Route |
+|---|---|
+| BNB testnet RPC: reads and transactions | Mixnet (viem transport with `fetchFn`) |
+| Zama relayer: input proofs, user and public decryption | Mixnet (`window.fetch` replaced, because the Zama SDK calls the global `fetch`) |
+| Price data, backend API, Ethereum Sepolia RPC (Zama key check) | Mixnet |
+| Zama public key and parameters (~4.6 MB) | Same origin, mirrored and checked against on-chain digests |
+| App pages and assets | Same origin, clearnet |
+| Nym directory and entry gateway | Clearnet by design |
+| Encryption proof upload in "fast mode" | Clearnet, only when the user chooses it |
+
+- **Bypass protection:** a Content Security Policy allows only `'self'`, `https://validator.nymtech.net` and `wss:` for connections, so direct calls fail. The routed fetch never falls back to clearnet.
+- **Reliability:** about half of Nym's exit nodes report ready but forward nothing. After connecting, the app sends one probe request and reconnects if it fails. In the spike, every session worked within two tries.
+- **Measured** (mixnet vs direct): blockchain read 0.7 s vs 0.18 s; price data 1.9 s vs 0.09 s; public decryption 4.1 s vs 3.1 s; encryption with proof upload 35 s vs 3.8 s; first private request after opening the app 12 to 20 s.
+- `@nymproject/mix-fetch` 3.1.2 is loaded with a dynamic import in the browser only (about 6.5 MB gzipped).
+
+## 10. Testing
 
 | Level | What | Tools |
 |---|---|---|
-| Contract unit tests | Every function, including each "rule broken in secret gives zero" case, duress and decoy, delayed sends, site caps and locks, rule checks with expired and replayed proofs | Hardhat 3 with Zama's mock FHEVM, as in the exchange |
-| Swap integration | Batcher with real Uniswap V2 contracts deployed locally (PancakeSwap V2 is a fork with the same interface) | Hardhat |
-| Compute limits | Measured HCU for every function | Zama's Hardhat plugin |
-| Keeper | End-to-end on a local chain | Local node plus keeper |
-| Testnet | Scripted end-to-end runs: shield, send, held release, site top-up, duress, swap through PancakeSwap | Node scripts |
-| App | Browser journeys, including the duress and drainer demos | Playwright, as used for the exchange |
-| Nym | Tunnel setup rate, routed versus direct IP, bypass test, latency | Network panel and a Node script |
-| Security | Independent adversarial review of contracts and keeper before submission | Review agents, as done for the exchange |
+| Contracts | Every function, including every "broken in secret gives zero" case; relay matching, double-spend and window behaviour; HCU per function | Hardhat 3 with Zama's mock FHEVM |
+| Swaps | Batcher against real Uniswap V2 contracts locally (PancakeSwap V2 is a fork) | Hardhat |
+| Testnet | Scripted end-to-end runs: shield, send, swap through PancakeSwap, relay deposit and withdrawal, perps fill and close | Node scripts |
+| Backend | Every job against a local chain | Local node plus backend |
+| Apps | Browser journeys for every feature, including the Nym routing self-test | Playwright |
+| Security | Independent adversarial review of contracts and backend before submission | Review agents, as done for the earlier designs |
 
-## 10. Build plan
+## 11. Build plan
 
 | Dates | Milestone | Done when |
 |---|---|---|
-| 22 Dec | Zama office hours. Spike: Nym tunnel and Zama SDK together in the browser under the app's COOP/COEP headers. Spike: forked batcher against cUSDCMock on testnet. | Both spikes work, or the plan is adjusted |
-| 22–27 Dec | `VaultFactory`, `SnapVault` (send, held, duress, sessions, freeze, rule-change delay, site allowances), token wrappers | Unit tests pass; HCU measured |
-| 28 Dec–1 Jan | `SwapBatcher` with PancakeSwap, house deposit, price rules, `PaymentRequests`; testnet deployment and pools | Testnet script swaps through PancakeSwap from a vault |
-| 2–6 Jan | Keeper jobs; app: built-in account, Home, Send and Receive, Swap, Rules, Activity | Full flow works in the browser on testnet |
-| 5–8 Jan | Site wallets with WalletConnect; demo drainer site | The drainer demo works end to end |
-| 7–11 Jan | Nym routing, Network panel, routing report | Report has all four required parts |
-| 12–14 Jan | Security review and fixes, accountant view, polish, README | Review findings fixed or documented |
+| 22 Dec | Zama office hours: multi-track question, feedback. Move the tested batcher, wrappers and payment requests into `contracts/`. | Tests pass in the new layout |
+| 22–27 Dec | `SnapRelay` with tests and measured window size; `utils/` core: keys, encryption, addresses | Relay round trip works locally and on testnet |
+| 28 Dec–1 Jan | Backend: prices, batches, relay withdrawals, unwraps, event index. Web app: create wallet, balance, send, receive, shield, swap, activity | Full basic flow on testnet in the browser |
+| 2–6 Jan | Sub-wallets with one public protocol adapter on testnet (PancakeSwap direct trading); portfolio view; perps module adapted | Sub-wallet funded through the relay trades and returns funds |
+| 7–10 Jan | Nym routing in the apps, Network panel, routing report; mobile PWA layout | Routing report complete |
+| 10–12 Jan | Prediction markets module; extension provider (if time) | Demo flows work |
+| 12–14 Jan | Security review and fixes, polish, README | Review findings fixed or documented |
 | 15 Jan | Video, X thread, submission | Submitted |
 
-Cut order if late: accountant view, payment requests, price rules. Not cut: vault with duress, held sends and site caps; private swaps; Nym.
+Cut order if late: extension, prediction markets, secret rules on public protocols, perps. Not cut: private balance with send and receive, private swaps, the relay with sub-wallets, the portfolio, Nym.
 
-## 11. Risks
+## 12. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Nym tunnel fails to open (2 of 3 tries in the check) | Status and reconnect in the app; pinned exit node for the demo; ask Nym at their office hours |
-| Forked batcher misbehaves with Zama's wrapper | Spike on 22 December; fallback is our own wrapper of USDCMock for swaps |
-| Duress has a hole an attacker could see | Written threat model; dedicated tests; review |
-| Scope for one person in 3.5 weeks | Cut order above; keeper and UI patterns reused from the exchange |
-| Testnet RPC limits and the 0.1 gwei gas floor | Keeper already pays twice the quote and uses priority lanes |
-| WalletConnect needs a Reown project ID | Derek creates a free Reown account early |
+| Relay compute cost limits the window too much | Measure first; batch withdrawals; tree of windows if needed |
+| Payout amounts make relay links guessable | Standard denominations and delays; stated in the privacy model |
+| EIP-7702 not available or unreliable on BNB testnet | Secret rules on public protocols move to the roadmap; native modules keep their rules |
+| Most public protocols are mainnet-only | Demo uses PancakeSwap and native modules on testnet; mainnet adapters on the roadmap |
+| Nym tunnel unreliability and slow encryption uploads | Probe and reconnect; progress UI; opt-in fast mode |
+| Scope for one person in 3.5 weeks | Cut order above; prototypes reused |
 
-## 12. Path to mainnet
-- Zama protocol on BNB mainnet, planned for Q1 2027, with official confidential USDT.
-- A gasless relayer, so users need no BNB.
-- Passkeys or a hardware-backed key instead of a passcode-encrypted browser key.
-- An audit of the vault and batcher.
-- Real tokenized assets (for example bStocks) as the swap targets, and deeper PancakeSwap liquidity.
-- A browser extension for one-click Safe Connect.
-
-## 13. Changes from the design review
-
-An independent review (three reviewers on feasibility, security and privacy, each checked by a verifier against Zama's and OpenZeppelin's code) confirmed these problems in the first draft. All are fixed above.
-
-| Severity | Problem in the first draft | Fix |
-|---|---|---|
-| Blocker | A thief with the key could grant a huge site allowance and drain the vault at once, skipping the daily limit and the 24-hour hold | One `_outflow` budget for every outflow; new site allowances are delayed changes |
-| Blocker | The duress PIN unlocked a key that could decrypt the freeze flag, the PIN hash and the real balance | Separate spend and viewing keys; duress state readable by nobody but the vault and guardian |
-| High | The decoy allowance never shrank, so a robber could take it repeatedly | It shrinks with every send while frozen |
-| High | Anyone could dispatch a one-user swap batch before the noise was added, and the keeper could decrypt the noise | Keeper-only dispatch; noise added inside the dispatch from a reserve nobody can decrypt |
-| High | Swap deposits could be stuck forever if PancakeSwap reverted | Route returns Cancel instead of reverting; `quitFor` and `quitSwap` return deposits |
-| High | Swaps could be sandwiched around the public callback | Keeper-only callback; pool price must match the oracle within a band |
-| High | No recovery after theft; a bad guardian could trap the owner | `rotateOwner` by the guardian after 48 hours; the owner's 7-day path the guardian cannot veto |
-| High | Anyone could create a user's vault first with their own guardian | Vault created for `msg.sender` at a deterministic address |
-| High | "Always write a held record" did not hide delays from recipients | All-or-nothing split; recipients learn one bit; wording corrected |
-| Medium | "Paid in full" could be faked, and counted held money | Payments arrive through the token's own transfer-and-call; held parts count on release |
-| Medium | The accountant view as designed would revert (a contract can't delegate its own context) | Token contexts delegated; vault values moved to a companion ledger contract |
-| Medium | Freezing did not stop held sends already queued | Release sends zero while frozen and keeps the amount |
-| Medium | A price rule could fire on every round and spend everything; take-profit and buy-the-dip couldn't be expressed | Rules fire once; direction encrypted |
-| Medium | Several things revealed a duress freeze publicly | Refusals are encrypted zeros; one generic change type |
-| Medium | Faucet requests tied the user's IP to their addresses | The keeper drips on-chain events; no HTTP request |
-| Medium | cUSDC observers see transfers too, not just balances | Disclosed |
-| Low | Lowering the limit mid-day wrapped around and removed it | Clamped |
-| Low | Compute estimates for batch joins were low | Corrected; every function still gets a measured test |
+## 13. Path to mainnet
+- Zama protocol on BNB mainnet (planned Q1 2027), with official confidential USDT.
+- Adapters for Aster, Venus, Lista DAO, Predict Fun, SOFA, bStocks and Four.meme.
+- Gas sponsorship for sub-wallets.
+- Passkeys instead of a passcode-encrypted phrase.
+- An audit of the relay, batcher and modules.

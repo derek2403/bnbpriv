@@ -1,223 +1,164 @@
-# SNAP!: spec
+# SNAP!: product spec
 
-**The wallet with secret rules. A phishing site can't drain you, a robber can't rob you, and nobody can see what you hold.**
+**One wallet for everything you do on BNB Chain, and nobody can see what you own, what you hold, or where you get liquidated.**
 
-Status: draft for review, 21 December 2026. Nothing in this spec is built yet. Parts reused from the current exchange (this repository) are marked. How it is built: [ARCHITECTURE.md](ARCHITECTURE.md).
+Status: draft for review, 21 December 2026. How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). Nothing in this spec is built in this repository yet; [section 10](#10-status) lists what has been prototyped.
 
-## 1. What makes it different
+## 1. The problem
 
-Confidential wallets already exist, and Zama has rewarded several. They hide balances. SNAP! adds what only fully homomorphic encryption (FHE) can do: **rules that the contract enforces on numbers nobody can read, including the attacker.**
+A normal wallet is a public bank statement. Anyone who knows your address, from a payment, a QR code, a screenshot or an exchange withdrawal, can see:
 
-| Rule | What it stops | Why it must be secret |
-|---|---|---|
-| **Site limits** | A phishing or drainer site taking more than you allowed | If the limit were visible, the drainer would ask for exactly that much |
-| **Duress mode** | Someone forcing you to send them your money | If the duress PIN or the freeze were visible, the attacker would notice |
-| **Delayed large sends** | A stolen phone or key emptying the wallet at once | If the threshold were visible, the thief would send just under it |
-| **Price rules** | Stop-losses and take-profits being hunted | If trigger prices were visible, others would trade against them |
+- your balance and net worth, live;
+- every payment you send and receive;
+- every trade, with its size and timing;
+- every open position: its size, direction, collateral and liquidation price.
 
-Each rule passes Zama's test, "would the app break if data were public?": a public limit, PIN or trigger is useless.
+That has real costs. Wealthy wallets get phished and targeted. Profitable traders get copied. Large positions get front-run and pushed into liquidation on purpose. Funds and companies stay off public chains because their competitors could read their books.
 
 ## 2. The user
 
-Linh, 29, Ho Chi Minh City. She keeps savings in stablecoins, buys tokenized stocks on BNB Chain, claims airdrops and tries new apps. Three things can go wrong for her today:
+Linh, 29, Ho Chi Minh City. She keeps savings in stablecoins, buys tokenized stocks, trades perps now and then, bets on prediction markets and lends for yield, all on BNB Chain. Today she does it from one public address, so anyone who learns it sees everything she owns and every position she holds.
 
-1. **She connects to a fake airdrop site** and signs one approval. Her whole wallet is drained.
-2. **Someone learns what she holds,** because her wallet is public, and threatens her into sending it. "Wrench attacks" on crypto holders have been rising.
-3. **Her phone is stolen** while unlocked, and the thief sends everything before she can react.
+With SNAP! she uses the same protocols from one app, her balances and positions are hidden, and she still sees all of it in one portfolio.
 
-## 3. Tracks
+## 3. How SNAP! hides things
 
-| Track | Prize | What we enter |
+| Mode | Used for | What is hidden |
 |---|---|---|
-| Zama: Confidential Onchain Finance | 10,000 cUSDT | The wallet, its secret rules and private swaps. Main track. |
-| Nym: Network Privacy for Wallets | $10,000 | The app's network traffic routed through the Nym mixnet, plus the routing report |
-
-To confirm with the organisers: whether one project can win in several tracks.
+| **Private balance** | Holding, sending and receiving money | Balances and amounts, encrypted with Zama's fully homomorphic encryption (FHE) |
+| **Native private modules** | Swaps, perps, prediction markets, tokenized stocks | The position itself: size, direction, entry, liquidation price |
+| **Shielded sub-wallets** | Any public protocol (Aster, Venus, Predict Fun, Four.meme…) | Who owns the position: it sits in a fresh address funded through a shared relay, with no on-chain link to Linh |
+| **Nym routing** | Every network request | Linh's IP address, from RPC nodes, Zama's relayer and price APIs |
 
 ## 4. Features
 
-### 4.1 Private vault (base layer)
-- SNAP! has its **own built-in account**: a key created in the browser and protected by her passcode. It signs everything, so every request can go through the Nym mixnet (section 9). MetaMask can be connected instead, as an option with weaker network privacy.
-- Linh's money lives in her **vault**, a contract that holds ERC-7984 confidential tokens. Every balance is encrypted. Only she can decrypt it in her browser, after one signature.
-- Assets: dollars as Zama's official **cUSDCMock**, plus confidential versions of test BNB and test stock tokens (NVDA, TSLA).
-- Shield (public token into the vault) and unshield (vault to a public address). The amounts crossing that boundary are public; everything inside is hidden.
-- **"What do others see?"** shows the wallet as the world sees it: addresses, times and blacked-out amounts. Reused from the exchange.
+### 4.1 Wallet basics
+- **Create a wallet** in the app. Keys are generated in the browser from a recovery phrase and protected by a passcode.
+- **Private balance** in dollars (Zama's official confidential USDC), BNB and other assets. Only Linh can read it.
+- **Shield and unshield:** turn public tokens into private ones and back. The amount crossing that boundary is public.
+- **Send** to any address or contact. The amount is encrypted.
+- **Receive** with an address, a QR code, or a **payment request** ("$45 for dinner"). Only the payee can see whether it was paid in full.
+- **Activity history,** readable only by Linh.
+- **Public view:** the wallet as everyone else sees it, with every amount blacked out.
+- **Accountant view:** read access for an accountant until a set date.
+- **Connect to websites** through a sub-wallet, so the main account is never exposed to a dApp.
 
-### 4.2 Safe Connect: site wallets with secret limits
-1. Linh wants to claim an airdrop on a site she doesn't fully trust. In SNAP! she taps **Connect to a site**.
-2. SNAP! creates a **site wallet**: a fresh address used only for that site, with its key kept in her browser. It connects to the site through WalletConnect.
-3. She sets a **secret limit** for it (say $50) and an expiry (say 24 hours). The limit is encrypted and stored in her vault.
-4. The site wallet pulls what it needs from the vault. Each pull is checked, encrypted, against the remaining limit. A pull over the limit **moves nothing**, and it silently **locks the site wallet** with an encrypted flag. A drainer can't tell whether it hit a limit or a lock, so it can't probe its way up.
-5. If the site is a drainer, it can take at most what is already in the site wallet. Her vault is never connected anywhere.
-6. When she is done, she sweeps what's left back into the vault and the site wallet is retired.
+### 4.2 Security
+- Passcode lock; keys encrypted with the passcode.
+- One recovery phrase restores the wallet and every sub-wallet.
+- Every transaction and signature is shown in plain words before it is confirmed.
+- Address book.
+- A list of approvals each sub-wallet has given, with one-tap revoke.
+- Each protocol can only reach what was moved into its sub-wallet.
 
-**Airdrop eligibility:** a site that checks her main address sees the site wallet instead. Where the project supports delegation (for example delegate.xyz, which many claims use), SNAP! links the site wallet to her main identity without giving it any authority. Otherwise the app tells her plainly that the site needs her main address.
+### 4.3 Native private modules
+- **Swaps:** swap between private assets. Swaps are batched: everyone's encrypted amounts are added up, encrypted, and only the batch total (plus random noise) is decrypted and traded on PancakeSwap. Each user gets their share back, encrypted.
+- **Perpetuals:** long or short crypto and tokenized stocks with leverage, against a shared pool at the oracle price. Size, direction, margin, limit price, stop-loss and take-profit are encrypted; liquidation reveals only "close now".
+- **Prediction markets:** stakes and sides stay encrypted until the market resolves.
+- **Tokenized stocks:** confidential versions of stock tokens, bought and sold through private swaps.
 
-### 4.3 Duress mode
-- Linh sets two PINs: her normal PIN and a **duress PIN**. Both are stored encrypted in the vault. Every send from the app asks for a PIN, which is encrypted in the browser before it is sent.
-- If she is forced to send money, she enters the duress PIN. The app opens a **decoy view** showing a small balance she chose in advance, say $200.
-- On-chain, the contract compares the PIN, encrypted. On a match the vault **freezes**, with the freeze stored as an encrypted flag, and from then on everything that leaves the vault is capped by a decoy amount that shrinks with each send. The attacker receives at most the decoy amount in total and sees normal transactions. Even the key the duress PIN unlocks cannot read the freeze flag or the real balance (see ARCHITECTURE.md, section 3.2).
-- Her **guardian** (a trusted friend or second device) is the only one allowed to decrypt the freeze flag, so their app shows an alert. Unfreezing needs the guardian's approval and a waiting period.
+### 4.4 Shielded sub-wallets
+1. **Create.** The app derives a fresh address from the recovery phrase, for example "sub-wallet #3 for Aster". It has no history and no on-chain link to Linh.
+2. **Fund.** Only what the position needs leaves her private balance. It goes through the shared relay: in encrypted, out later in a batch, so the payout can't be matched to her deposit.
+3. **Use.** The app signs with the sub-wallet's key; Linh just confirms in SNAP!. Her main key never touches the protocol.
+4. **Watch.** Her portfolio reads every sub-wallet's balances and positions from each protocol.
+5. **Return.** When she is done, the funds go back through the relay into her private balance, encrypted again.
 
-### 4.4 Delayed large sends
-- Linh sets a **secret instant limit**, say $500 a day. Every send is split, encrypted, into an instant part (up to the remaining limit) and a held part.
-- A send goes out whole if it fits the remaining instant limit, and is held whole if it doesn't. **Every** send creates a held record with a 24-hour release time, even when it is empty, so no outside observer can tell which sends were delayed. The recipient can tell that theirs was delayed, but not the limit.
-- During the 24 hours, Linh or her guardian can cancel a held part. After that, the keeper releases it.
+Gas for a sub-wallet travels through the relay with its funds, so no BNB is sent from her main account.
 
-### 4.5 Private swaps through PancakeSwap
-- Swaps go through **PancakeSwap V2**, the real AMM, live on BNB testnet with about 378,000 pairs.
-- An AMM needs plain numbers, so swaps are **batched**: everyone's encrypted swap amounts for a pair are added up, encrypted, and only the batch total is decrypted. The batch swaps once on PancakeSwap, and each user receives their share of the output, computed encrypted. Built on OpenZeppelin's `BatcherConfidential`, the primitive Zama's confidential vaults use.
-- **Hiding a lone swap:** a batch with one user would reveal that user's amount. Each batch therefore includes a deposit of random size from a house account, generated with Zama's encrypted randomness, so the public total never equals any one user's amount.
-- What is public: that a batch for that pair ran, its total, and the PancakeSwap trade. What is encrypted: who swapped how much.
-- On testnet we create the pools on PancakeSwap (test USDC against test BNB, NVDA and TSLA) and seed them. A small keeper job keeps pool prices close to the oracle price.
+### 4.5 One portfolio
+- Every asset and position, from the private balance, the native modules and all sub-wallets, in one view.
+- Profit and loss, margin, health factor and liquidation price per position, computed in the browser.
+- Positions closest to liquidation first; exposure per asset.
+- Alerts when a position nears liquidation or a rule fires.
 
-### 4.6 Price rules
-- **Hidden stop-loss, take-profit and buy-the-dip** on her holdings: "sell NVDA if it drops to 120". The trigger price is encrypted.
-- The keeper runs one-bit checks: the contract computes, encrypted, whether the rule fires, and only that yes/no is decrypted. On a yes, the swap joins the next batch. Reused from the exchange, including its security fixes (only the latest check counts; answers expire).
+### 4.6 Position management and secret rules
+- Open, add to, reduce and close positions from the wallet.
+- **Secret stop-loss, take-profit and liquidation protection.** The trigger is encrypted; the keeper learns only "fire" or "don't fire". On native modules this is built in. On public protocols it needs the sub-wallet to grant the keeper a permission limited to closing that one position (section 5 of the architecture).
 
-### 4.7 Payments
-- **Send** to anyone, with the amount encrypted. Every send passes through the rules above.
-- **Payment requests:** Linh shares a link or QR code ("$45, dinner"). The contract checks, encrypted, whether the amount paid matches, and only she can read "paid in full" or "paid $30 of $45".
+### 4.7 Network privacy
+- Every request from the app goes through the Nym mixnet, with direct connections blocked.
+- A Network panel shows the IP seen with and without the mixnet, connection state and latency.
+- Encrypting a transaction through the mixnet takes about 35 seconds (measured), against about 4 seconds direct, because the encryption proof is a large upload. The app shows progress. A "fast mode" setting sends only that upload directly, as a choice the user makes, listed in the routing report.
 
-### 4.8 Accountant view
-- Linh lets an accountant decrypt her vault for a fixed period, using the Zama protocol's **decryption delegation with an expiry date**. After expiry the accountant can no longer decrypt.
+### 4.8 Apps
+- **Web** app for desktop.
+- **Mobile** app, installable as a progressive web app.
+- **Browser extension** that stands in for a wallet on any website and connects each site through its own sub-wallet.
 
-### 4.9 Network privacy (Nym)
-Every request the app makes (blockchain reads and transactions, Zama's relayer, price data) goes through the Nym mixnet, so RPC nodes and APIs never see Linh's IP address. See section 9.
+## 5. Protocols
 
-## 5. Zama protocol functions used
+| Protocol | Category | How SNAP! uses it | Network today |
+|---|---|---|---|
+| PancakeSwap V2 | DEX | Liquidity for private swaps; sub-wallets can also trade directly | Testnet and mainnet |
+| SNAP! perps | Perpetuals | Native module | Testnet |
+| Aster | Perpetuals | Sub-wallets | Mainnet only |
+| SNAP! markets | Prediction markets | Native module | Testnet |
+| Predict Fun | Prediction markets | Sub-wallets | Mainnet only |
+| SOFA | Options | Sub-wallets | Mainnet only (to verify) |
+| bStocks, xStocks, Ondo | Tokenized stocks | Confidential wrappers and private swaps; sub-wallets | Mainnet; test tokens on testnet |
+| USYC, BUIDL | Tokenized treasuries | Sub-wallets | Mainnet only |
+| Venus, Lista DAO | Lending and yield | Sub-wallets | Mainnet (Venus testnet to verify) |
+| Four.meme | Meme launches | Sub-wallets | Mainnet only |
 
-| Zama function | Used for |
-|---|---|
-| Encrypted integers and booleans (`euint64`, `ebool`) with `add`, `sub`, `mul`, `le`, `eq`, `select`, `and`, `or` | Site limits, duress comparison, instant/held split, batch shares, price rules, "paid in full" |
-| Client-side encryption with a zero-knowledge proof of the input (`FHE.fromExternal`) | Every amount, limit, PIN and trigger price entered |
-| Access control (`allow`, `allowThis`, `allowTransient`) | Owner reads balances; guardian reads the freeze flag; payee reads "paid in full" |
-| User decryption with a signed permit | Linh's own screens |
-| Public decryption with KMS-signed proof (`makePubliclyDecryptable`, `checkSignatures`) | Batch totals, one-bit rule checks, unshield amounts |
-| Decryption delegation with expiry | Accountant view |
-| Encrypted randomness (`FHE.randEuint64`) | Random house deposit in each swap batch |
-| ERC-7984 tokens, ERC-20 wrappers and the wrapper registry; official cUSDCMock | All assets |
-| `BatcherConfidential` (OpenZeppelin Confidential Contracts) | Private swaps through PancakeSwap |
-| `@fhevm/sdk` | Encryption, decryption and permits in the browser |
+Zama's protocol on BNB Chain is testnet-only until its mainnet launch, planned for Q1 2027. The hackathon demo therefore runs on testnet with PancakeSwap, the native modules and test stock tokens. Mainnet-only protocols are reached through sub-wallets once SNAP! runs on mainnet.
 
 ## 6. What is private and what is public
 
-| Data | Public | Linh | Guardian | Site |
-|---|---|---|---|---|
-| Vault and site wallet addresses | Yes | Yes | Yes | Its own site wallet only |
-| Balances in the vault | No | Yes | No | No |
-| Site limits and their remaining amount | No | Yes | No | No |
-| Whether a site wallet is locked | No | Yes | No | No |
-| PINs, and whether a send used the duress PIN | No | Yes | No | No |
-| Whether the vault is frozen | No | Yes | Yes | No |
-| Instant limit, held amounts | No | Yes | Yes | No |
-| That a send happened, and its release time | Yes | Yes | Yes | No |
-| Amount of each send | No | Yes | No | No |
-| Swap amounts per user | No | Yes | No | No |
-| Swap batch totals and the PancakeSwap trade | Yes | Yes | Yes | Yes |
-| Price rule triggers | No | Yes | No | No |
-| That a price rule fired, and the price | Yes | Yes | Yes | Yes |
-| Amounts shielded, unshielded, and pulled to a site wallet | Yes | Yes | Yes | Yes |
-| Balances of Zama's official cUSDC, for observers that Zama's DAO adds to that token | Observers only | Yes | No | No |
+| Data | Public | Linh | Notes |
+|---|---|---|---|
+| Main account address | Yes | Yes | |
+| Balances in the private balance | No | Yes | |
+| Send and payment amounts | No | Yes; the recipient sees what they received | |
+| Who pays whom | Yes | Yes | Only amounts are hidden |
+| Native module positions | No | Yes | Except what a module must reveal, such as "close now" |
+| Swap amounts per user | No | Yes | Batch totals plus noise are public |
+| Sub-wallet addresses and their positions | Yes | Yes | Not linkable to Linh |
+| Which sub-wallets are Linh's | No | Yes | Derived from her recovery phrase |
+| Rules and their triggers | No | Yes | That a rule fired, and at what price, is public |
+| Amounts shielded and unshielded | Yes | Yes | |
+| Relay deposits (that one happened) | Yes | Yes | Amount encrypted |
+| Relay payouts to sub-wallets | Yes | Yes | Which deposit they came from is hidden |
+| IP address | Hidden from RPCs and APIs by Nym | | The app's own server and Nym's entry gateway see it |
 
-Known limits, stated openly:
-- **Funding a site wallet is visible.** Funding it from the vault links the two addresses and shows the amount.
-- **Zama's official cUSDC has observers.** Its owner, Zama's DAO, can add observers who can decrypt balances of that token, as a compliance feature.
-- **A price rule that fires reveals the side of the trade** through the yes/no answers before it, as the security review of the exchange found.
-- **Duress protects the vault, not the decoy amount,** and it relies on the attacker accepting the decoy view.
-- **Airdrop eligibility** only works through delegation, where the project supports it.
+Known limits, stated plainly:
+- **Payout amounts can be matched.** A sub-wallet receives a public amount. If it equals a recent deposit, the two can be guessed together. The app nudges users toward standard amounts and lets payouts wait.
+- **The crowd matters.** The relay hides which deposit a withdrawal came from among the deposits it checks (a window of recent ones). With few users, that crowd is small.
+- **Sub-wallet positions are public.** Only the link to Linh is hidden.
+- **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances and transfers, as a compliance feature.
+- **Our backend** submits relay withdrawals, so it sees which sub-wallets withdraw, though not from which deposit.
 
-## 7. Architecture
+## 7. Demo (3 minutes)
 
-### Contracts (Solidity, `@fhevm/solidity` 0.14.9, BNB testnet)
+1. A block explorer on an ordinary wallet: balance, trades and an open perp with its liquidation price, all visible.
+2. Linh's SNAP! account on the same explorer: addresses and times, amounts blacked out.
+3. She swaps privately into a tokenized stock. The explorer shows only a batch total.
+4. She opens a perp in the native module with a hidden stop-loss.
+5. She opens a position on a public protocol through a sub-wallet funded via the relay. The explorer shows the position, and no path back to her.
+6. Her portfolio shows everything together: balances, both positions, profit and loss, liquidation prices.
+7. Network panel: her requests go through the Nym mixnet.
 
-| Contract | Purpose | New or reused |
-|---|---|---|
-| `SnapVault` (one per user, from `VaultFactory`) | Holds confidential tokens; enforces site limits, duress, delayed sends; sends and pulls | New |
-| `ConfidentialAsset` wrappers | ERC-7984 versions of test BNB, NVDA and TSLA | New, from OpenZeppelin's wrapper |
-| `SwapBatcher` (one per pair) | Batches encrypted swaps and executes them on PancakeSwap V2 | New, extends `BatcherConfidential` |
-| `PriceRules` | Encrypted triggers with one-bit checks | Adapted from the exchange |
-| `PaymentRequests` | Requests with an encrypted "paid in full" answer | New |
-| `PriceFeed` | Oracle prices for rules and pool rebalancing | Reused |
+## 8. Hackathon tracks
 
-### Keeper (Node)
-Reused and extended. Posts prices, runs rule checks, dispatches and finalizes swap batches, releases held sends after 24 hours, rebalances the testnet PancakeSwap pools to the oracle price.
-
-### App (Next.js, mobile-first)
-A new front end replaces the trading terminal. Encryption, decryption, wallet connection and the public view are reused.
-
-Screens: **Home** (balance, assets, recent activity), **Send and Receive**, **Swap**, **Connect to a site** (site wallets, limits, sweep), **Rules** (instant limit, duress PIN, guardian, price rules), **Activity**, **Settings** (accountant access, network privacy status, public view).
-
-### Hosting
-The home server, as today.
-
-## 8. Demo (3 minutes)
-
-1. **The problem.** A block explorer on an ordinary wallet: everything visible. A fake airdrop site drains it.
-2. **The vault.** Linh's money in SNAP!: on the explorer, only blacked-out amounts.
-3. **Safe Connect.** She connects to the same fake airdrop site through a site wallet with a secret $50 limit. The site tries to pull $5,000: nothing moves, the site wallet locks, and the site can't tell why.
-4. **Duress.** She is "forced" to send money and enters the duress PIN. The attacker sees $200 arrive and a normal transaction. Her guardian's phone shows the freeze alert.
-5. **Delayed send.** A $2,000 send waits 24 hours, and she cancels it. On-chain it looks identical to a normal send.
-6. **Private swap.** She swaps into NVDA through PancakeSwap. The explorer shows a batch total, not her amount. She sets a hidden stop-loss.
-7. **Network.** Her app's traffic goes through the Nym mixnet: IP comparison.
-
-## 9. Nym: network privacy
-
-Checked on 21 December 2026 with live runs from a development machine.
-
-### How it works
-- `@nymproject/mix-fetch` 3.1.2 opens a tunnel through the mixnet in the browser (and in Node for the keeper). Nym's exit nodes accept any HTTPS host, so no allowlist is needed. Live runs reached the BNB testnet RPC, Zama's relayer and the price API.
-- **Blockchain traffic:** viem accepts the mixnet's fetch as its transport, so all reads, and transactions signed by the built-in account, go through the mixnet.
-- **Zama's SDK** calls the browser's global `fetch` with no option to change it, so the app replaces `window.fetch` with a routed version. Embedded files (`data:`, `blob:`) and our own origin are left alone.
-- **Zama's public key and parameters** (about 4.6 MB) are far too slow through the mixnet (about 8–9 KB/s measured). The app serves them from its own origin. The SDK checks both against digests published on-chain, so a copy cannot be swapped.
-- **The keeper** routes its own traffic through the same package in Node.
-
-### Routing report (required by the track)
-| Flow | Route |
+| Track | What we enter |
 |---|---|
-| Blockchain reads and transactions (built-in account) | Mixnet |
-| Zama relayer: input proofs, user and public decryption | Mixnet |
-| Price data | Mixnet |
-| Keeper traffic | Mixnet |
-| Nym directory and entry gateway | Clearnet, by design: the entry gateway sees the IP but not the destination |
-| The app's own pages and Zama key files | Clearnet from our own origin: identical public files for every visitor, revealing only that someone uses the app |
-| MetaMask, if chosen instead of the built-in account | Clearnet exception: MetaMask makes its own calls |
+| Zama: Confidential Onchain Finance (main) | The private balance, native modules, the relay and the portfolio |
+| Nym: Network Privacy for Wallets | The mixnet routing and its routing report |
 
-- **IP comparison:** an echo service (api.ipify.org) is called with and without the mixnet, and both IPs are shown in a Network panel.
-- **Bypass protection:** a Content Security Policy blocks direct connections to the routed hosts, and the routed fetch fails closed instead of falling back to clearnet. A self-test in the Network panel tries a direct request and shows that it was blocked.
-- **Latency,** measured warm: blockchain read 588 ms through the mixnet against 194 ms direct; relayer 705 ms against 230 ms; price data 1,344 ms against 97 ms. Opening the tunnel takes about 9 s, and the first request to each host about 4–5 s.
+To confirm with the organisers: whether one project can win in both.
 
-### Risks
-- **The tunnel failed to open in 2 of 3 tries** during the check, at the exit-node handshake (an open Nym issue). A failed tunnel needs a page reload. The app shows the tunnel state and a reconnect button, and the demo pins an exit node we have tested.
-- Every request is slower. The app batches reads and polls less often.
-- VeilPay, another entry, already combines Zama and Nym. Ours routes everything, including Zama's relayer and the wallet's own transactions, and documents it.
+## 9. Out of scope for the hackathon
+- Mainnet-only protocols (shown as the roadmap).
+- Gas sponsorship (sub-wallet gas goes through the relay instead).
+- Real stocks and treasuries: test tokens, clearly labelled.
+- Native options module.
 
-Effort: about 5 days, plus about 1 day for the built-in account.
+## 10. Status
 
-## 10. Plan
-
-| Days | Work |
+| Part | State |
 |---|---|
-| 22 Dec | Zama office hours: confirm multi-track entries; feedback on the idea. Half-day spike: Nym tunnel and Zama SDK together in the browser. |
-| 22–27 Dec | `SnapVault` with site limits, duress and delayed sends; built-in account; tests |
-| 28 Dec–1 Jan | `SwapBatcher` on PancakeSwap testnet, test pools, price rules, payment requests; tests |
-| 2–6 Jan | Keeper changes; app screens |
-| 7–11 Jan | Nym routing, Network panel and the routing report |
-| 12–14 Jan | Testnet deployment, end-to-end tests, independent security review, polish |
-| 15 Jan | Video, X thread, submission |
-
-Cut order if late: payment requests, then price rules. Site limits, duress and private swaps are the core and are not cut.
-
-## 11. Out of scope
-- A browser extension. Sites connect to site wallets through WalletConnect.
-- Bridges to other chains.
-- Leverage and perpetuals.
-- Real stocks: test tokens, clearly labelled.
-
-## 12. Risks and open questions
-- **Duress design** is the hardest part: the decoy view, the attacker reading what they received, and safe unfreezing. It needs its own threat model and tests.
-- **Batch privacy** depends on the random house deposit and on enough users. Both are explained in the README.
-- **Zama's official cUSDCMock and `BatcherConfidential`:** the batcher needs wrappers from OpenZeppelin v0.4.0 or later. Whether Zama's official wrapper qualifies must be checked; if not, we route through our own wrapper of USDCMock.
-- **The built-in account's key** lives in the browser, protected by a passcode. It is a hackathon-grade wallet, not an audited one.
-- **Site-wallet keys** live in the browser. Losing the browser loses only what is in site wallets, never the vault.
-- **Prior art:** encrypted spending limits appear in this hackathon's AI-agent wallets. Ours protect a person from phishing and coercion; the pitch must make that clear.
+| Private swaps through PancakeSwap (batcher with noise) | Prototyped and tested earlier, deployed on BNB testnet; to be moved into `contracts/` |
+| Payment requests | Prototyped and tested earlier; to be moved |
+| Native perps engine | Prototyped earlier (the Blindspot exchange); to be adapted |
+| Nym routing alongside Zama in the browser | Proven in a spike |
+| Relay, sub-wallets, portfolio, apps | Designed; not built |
