@@ -1,0 +1,434 @@
+"use client";
+import { lazy, Suspense, useRef, useState, useSyncExternalStore } from "react";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  House,
+  LayoutGrid,
+  Menu,
+  Search,
+} from "lucide-react";
+import FeatureBanner, { explanations } from "./FeatureBanner";
+import Dialog from "./Dialog";
+
+import Accounts, { Address } from "./Accounts";
+import Holdings from "./Holdings";
+import Apps, { customize } from "./Apps";
+import {
+  accounts as samples,
+  categories,
+  holdings,
+  total,
+  usd,
+  type Account,
+} from "./data";
+
+const Portfolio = lazy(() => import("./Portfolio"));
+
+const nav = [
+  { name: "Home", icon: House },
+  { name: "Apps", icon: LayoutGrid },
+];
+
+function Send({ account }: { account: Account }) {
+  const assets = holdings(account).filter((t) => t.group !== "Positions");
+  const [index, setIndex] = useState(0);
+  const [review, setReview] = useState(false);
+  const asset = assets[index];
+  if (!asset) return <p>This account has no tokens to send.</p>;
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setReview(true);
+      }}
+      onChange={() => setReview(false)}
+    >
+      <label>
+        Token
+        <select
+          value={index}
+          onChange={(e) => setIndex(Number(e.target.value))}
+        >
+          {assets.map((a, i) => (
+            <option key={a.symbol} value={i}>
+              {a.amount} {a.symbol} · {a.network}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Recipient
+        <input placeholder="Name or demo address" required />
+      </label>
+      <label>
+        Amount in {asset.symbol}
+        <input
+          type="number"
+          step="any"
+          min="0.00000001"
+          max={asset.amount}
+          required
+          placeholder="0.00"
+        />
+      </label>
+      <button className="primary">Preview transfer</button>
+      {review && <p>Preview only. No funds were sent.</p>}
+    </form>
+  );
+}
+
+const starKey = "snap-starred-tokens";
+function subscribeStars(update: () => void) {
+  window.addEventListener("storage", update);
+  window.addEventListener(starKey, update);
+  return () => {
+    window.removeEventListener("storage", update);
+    window.removeEventListener(starKey, update);
+  };
+}
+let sessionStars: string | undefined;
+function readStars() {
+  if (sessionStars !== undefined) return sessionStars;
+  try {
+    return localStorage.getItem(starKey) ?? "";
+  } catch {
+    return "";
+  }
+}
+function useTokenStars() {
+  const saved = useSyncExternalStore(subscribeStars, readStars, () => "");
+  const starred = new Set(saved.split(",").filter(Boolean));
+  function toggleStar(symbol: string) {
+    const next = new Set(starred);
+    if (next.has(symbol)) next.delete(symbol);
+    else next.add(symbol);
+    const value = [...next].join(",");
+    try {
+      localStorage.setItem(starKey, value);
+      sessionStars = undefined;
+    } catch {
+      sessionStars = value;
+    }
+    window.dispatchEvent(new Event(starKey));
+  }
+  return { starred, toggleStar };
+}
+
+export default function Wallet() {
+  const { starred, toggleStar } = useTokenStars();
+  const allocationRef = useRef<HTMLDivElement>(null);
+  const [showFeatures, setShowFeatures] = useState(true);
+  const [page, setPage] = useState("Home");
+  const [picker, setPicker] = useState(false);
+  const [accounts, setAccounts] = useState(samples);
+  const [active, setActive] = useState(0);
+  const [info, setInfo] = useState(0);
+  const [modal, open] = useState("");
+  const [query, setQuery] = useState("");
+  const [excluded, setExcluded] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const saved = JSON.parse(localStorage.getItem("snap-apps") || "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+  const account = accounts[active]!;
+  const detailAccount = accounts[info]!;
+  const category = categories.find((c) => c.name === modal);
+  const asset = holdings(account).find((a) => a.name === modal);
+  function go(name: string) {
+    setPage(name);
+    open("");
+    setPicker(false);
+  }
+  function select(id: number) {
+    setActive(id);
+    go("Home");
+  }
+  function showPicker() {
+    open("");
+    setPicker(true);
+  }
+  function toggle(name: string) {
+    const next = excluded.includes(name)
+      ? excluded.filter((n) => n !== name)
+      : [...excluded, name];
+    setExcluded(next);
+    try {
+      localStorage.setItem("snap-apps", JSON.stringify(next));
+    } catch {}
+  }
+  const matches = [
+    ...holdings(account).map((a) => a.name),
+    ...categories.map((c) => c.name),
+  ].filter((n) => n.toLowerCase().includes(query.trim().toLowerCase()));
+  return (
+    <div className="wallet">
+      {picker ? (
+        <Accounts
+          accounts={accounts}
+          active={active}
+          select={select}
+          back={() => setPicker(false)}
+          add={(wallet) => open(wallet ? "Add wallet" : "Add account")}
+          details={(id) => {
+            setInfo(id);
+            open("Account details");
+          }}
+        />
+      ) : (
+        <>
+          {page === "Home" && (
+            <header>
+              <div className="brand">Snap!</div>
+              <div className="toolbar">
+                <button
+                  className="round plain"
+                  aria-label="Menu"
+                  onClick={() => open("Menu")}
+                >
+                  <Menu size={29} />
+                </button>
+                <button
+                  className="round plain"
+                  aria-label="Search"
+                  onClick={() => {
+                    setQuery("");
+                    open("Search");
+                  }}
+                >
+                  <Search size={29} />
+                </button>
+                <div className="profile">
+                  <button className="switcher" onClick={showPicker}>
+                    {account.name}
+                    <ChevronDown size={23} />
+                  </button>
+                  <Address home account={account} />
+                </div>
+              </div>
+            </header>
+          )}
+          <main key={page}>
+            {page === "Home" ? (
+              <>
+                <div ref={allocationRef} className="homeAllocation">
+                  <Suspense
+                    fallback={
+                      <div
+                        className="pieArea"
+                        aria-label="Loading asset allocation"
+                      />
+                    }
+                  >
+                    <Portfolio accounts={accounts} starred={starred} />
+                  </Suspense>
+                </div>
+                <section className="summary" aria-label="Wallet actions">
+                  <div className="actions">
+                    <button onClick={() => open("Send")}>
+                      <ArrowUpRight />
+                      Send
+                    </button>
+                    <button onClick={() => open("Receive")}>
+                      <ArrowDownLeft />
+                      Receive
+                    </button>
+                  </div>
+                </section>
+                <Holdings
+                  key={account.address}
+                  account={account}
+                  open={open}
+                  starred={starred}
+                  toggleStar={toggleStar}
+                />
+              </>
+            ) : (
+              <Apps excluded={excluded} open={open} />
+            )}
+          </main>
+          {page === "Home" && showFeatures && (
+            <FeatureBanner
+              dismiss={() => setShowFeatures(false)}
+              visit={(target) =>
+                target === "Portfolio"
+                  ? allocationRef.current?.scrollIntoView({
+                      block: "center",
+                      behavior: "smooth",
+                    })
+                  : open(target)
+              }
+            />
+          )}
+          <nav>
+            {nav.map(({ name, icon: Icon }) => (
+              <button
+                key={name}
+                aria-current={name === page ? "page" : undefined}
+                onClick={() => go(name)}
+              >
+                <Icon
+                  size={26}
+                  fill={
+                    name === page && name === "Home" ? "currentColor" : "none"
+                  }
+                />
+                {name}
+              </button>
+            ))}
+          </nav>
+        </>
+      )}
+      {modal && (
+        <Dialog key={modal} title={modal} close={() => open("")}>
+          {modal === "Menu" && (
+            <>
+              <button className="line" onClick={showPicker}>
+                Accounts
+                <ChevronRight />
+              </button>
+              {nav.map((n) => (
+                <button
+                  className="line"
+                  key={n.name}
+                  onClick={() => go(n.name)}
+                >
+                  {n.name}
+                  <ChevronRight />
+                </button>
+              ))}
+              <button
+                className="line"
+                onClick={() => {
+                  setShowFeatures(!showFeatures);
+                  open("");
+                }}
+              >
+                {showFeatures ? "Hide" : "Show"} feature banner
+              </button>
+              <p>Snap wallet · Demo data</p>
+            </>
+          )}
+          {modal === "Search" && (
+            <>
+              <input
+                type="search"
+                placeholder="Search tokens and apps"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {matches.map((n) => (
+                <button className="line" key={n} onClick={() => open(n)}>
+                  {n}
+                  <ChevronRight />
+                </button>
+              ))}
+              {!matches.length && <p>No results</p>}
+            </>
+          )}
+          {modal === customize && (
+            <>
+              {categories.map((c) => (
+                <label className="line" key={c.name}>
+                  {c.name}
+                  <input
+                    type="checkbox"
+                    checked={!excluded.includes(c.name)}
+                    onChange={() => toggle(c.name)}
+                  />
+                </label>
+              ))}
+              <button className="primary" onClick={() => open("")}>
+                Done
+              </button>
+            </>
+          )}
+          {Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>}
+          {category && (
+            <>
+              <p>{category.mode} &middot; Preview only</p>
+              {category.items.map((n) => (
+                <div className="line" key={n}>
+                  {n}
+                </div>
+              ))}
+            </>
+          )}
+          {asset && (
+            <>
+              <p>{asset.network}</p>
+              <h2>
+                {asset.group === "Positions"
+                  ? "Collateral"
+                  : asset.amount + " " + asset.symbol}{" "}
+                · {usd(asset.value)}
+              </h2>
+            </>
+          )}
+          {modal === "Account details" && (
+            <>
+              <h3>{detailAccount.name}</h3>
+              <Address account={detailAccount} />
+              <p>{usd(total(detailAccount))}</p>
+              <button className="primary" onClick={() => select(info)}>
+                Use account
+              </button>
+            </>
+          )}
+          {(modal === "Add account" || modal === "Add wallet") && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = String(
+                  new FormData(e.currentTarget).get("name"),
+                ).trim();
+                if (!name) return;
+                setAccounts([
+                  ...accounts,
+                  {
+                    name,
+                    address: "demo-" + (accounts.length + 1),
+                    values: [],
+                  },
+                ]);
+                open("");
+              }}
+            >
+              <p>
+                Create a demo{" "}
+                {modal === "Add wallet" ? "wallet with one account" : "account"}{" "}
+                for this session.
+              </p>
+              <input
+                required
+                pattern=".*\S.*"
+                aria-label="Name"
+                name="name"
+                maxLength={18}
+                defaultValue={
+                  (modal === "Add wallet" ? "Wallet " : "Account ") +
+                  (accounts.length + 1)
+                }
+              />
+              <button className="primary">Create</button>
+            </form>
+          )}
+          {modal === "Send" && <Send account={account} />}
+          {modal === "Receive" && (
+            <>
+              <h3>{account.name}</h3>
+              <Address account={account} />
+              <p>Demo identifier only. This wallet cannot receive funds.</p>
+            </>
+          )}
+        </Dialog>
+      )}
+    </div>
+  );
+}

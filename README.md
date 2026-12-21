@@ -191,7 +191,7 @@ npm test
 
 | Part | State |
 |---|---|
-| Repository structure: contracts, utils, backend, web, mobile, extension | Set up; apps are starter pages |
+| Repository structure: contracts, utils, backend, web, mobile, extension | Set up with a shared React wallet preview in `wallet-ui/`. All balances, addresses and markets are samples. Transfers and deposits are disabled. |
 | Vault with secret rules, private PancakeSwap swaps, payment requests | Prototyped and tested in the previous layout (31 tests), deployed on BNB testnet; being moved into `contracts/` |
 | Nym routing in the browser alongside Zama | Proven in a spike; to be built into the apps |
 | Native private perps | Prototyped earlier in this project (the Blindspot exchange); to be rebuilt as a module |

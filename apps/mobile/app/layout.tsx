@@ -1,30 +1,20 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import "./globals.css";
+﻿import type { Metadata } from "next";
 import { ServiceWorker } from "./service-worker";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+import "../../../wallet-ui/wallet.css";
 
 export const metadata: Metadata = {
-  title: "SNAP!",
-  description: "A private wallet for BNB Chain",
+  title: "Snap Wallet",
+  description: "Snap wallet preview with demo accounts",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">
+    <html lang="en">
+      <body>
         <ServiceWorker />
         {children}
       </body>
