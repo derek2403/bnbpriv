@@ -4612,3 +4612,23 @@ dialog .asWarn,
 .dk.narrow.full .dkStage {
   padding-bottom: 0;
 }
+
+/* ---- Extension side panel: a docked tab bar along the bottom, like a desktop wallet extension ---- */
+[data-surface="extension"] .dk.narrow .dkTabs {
+  position: static;
+  gap: 0;
+  padding: 4px 0 6px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--card);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-surface="extension"] .dk.narrow .dkStage {
+  padding-bottom: 18px;
+}
+[data-surface="extension"] .dk.narrow .dkStage:has(> .dkApps) {
+  padding-bottom: 0;
+}

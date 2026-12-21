@@ -1,0 +1,10 @@
+@import "../../../../wallet-ui/wallet.css";
+/* The wallet fills Chrome's side panel, full height, whatever width the user drags it to. */
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+}
