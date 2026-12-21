@@ -69,9 +69,27 @@ p {
   font-size: var(--small);
   margin: 24px 0;
 }
+.walletFrame {
+  /* About a third of a wide screen, never cramped, never stretched; the whole width on a phone. */
+  width: min(100%, 560px, max(36vw, 420px));
+  margin: 0 auto;
+  container: wallet / inline-size;
+}
+/* On a wider screen the wallet is a card, a little shorter than the screen, instead of a full-height column. */
+@media (min-width: 700px) and (min-height: 600px) {
+  .walletFrame {
+    padding: 3vh 0;
+  }
+  .walletFrame .wallet {
+    height: 94vh;
+    height: 94dvh;
+    border-radius: 24px;
+    overflow: hidden;
+    box-shadow: 0 2px 24px #11111a14;
+  }
+}
 .wallet {
-  max-width: 1000px;
-  margin: auto;
+  width: 100%;
   background: white;
   box-shadow: 0 1px 8px #1111;
   height: 100vh;
@@ -173,7 +191,7 @@ header {
   background: #647def;
   color: white;
 }
-@media (min-width: 601px) {
+@container wallet (min-width: 601px) {
   header {
     position: relative;
     padding-top: 10px;
@@ -244,8 +262,8 @@ strong {
 .tabs {
   overflow-x: auto;
   scrollbar-width: none;
-  gap: clamp(10px, 3.3vw, 20px);
-  font-size: clamp(13px, 4.1vw, 20px);
+  gap: clamp(10px, 3.3cqw, 20px);
+  font-size: clamp(13px, 4.1cqw, 20px);
 }
 .tabs button {
   flex-shrink: 0;
@@ -375,7 +393,7 @@ strong {
   height: 10px;
   border-radius: 50%;
 }
-@media (max-width: 380px) {
+@container wallet (max-width: 380px) {
   .tokenTitle {
     font-size: 14px;
   }
@@ -766,7 +784,7 @@ input::placeholder {
   color: var(--blue);
   padding: 8px 12px;
 }
-@media (max-width: 600px) {
+@container wallet (max-width: 600px) {
   .directory {
     padding: 16px 14px;
   }
@@ -825,7 +843,7 @@ input::placeholder {
     width: 48px;
   }
 }
-@media (max-width: 360px) {
+@container wallet (max-width: 360px) {
   .appFilters button {
     font-size: 13px;
     padding: 0 7px;
@@ -886,12 +904,12 @@ input[type="checkbox"] {
   width: 20px;
   height: 20px;
 }
-@media (max-width: 600px), (max-height: 720px) {
-  :root {
+@container wallet (max-width: 600px) {
+  .wallet {
     --pad: 16px;
     --small: 14px;
   }
-  body {
+  .wallet {
     font-size: 16px;
   }
   .brand {
@@ -1008,7 +1026,7 @@ input[type="checkbox"] {
     min-height: 55px;
   }
 }
-@media (max-width: 420px) {
+@container wallet (max-width: 420px) {
   .rowEnd {
     grid-row: 1/3;
     display: contents;
@@ -1024,7 +1042,7 @@ input[type="checkbox"] {
     position: relative;
   }
   .accountSelect {
-    max-width: calc(100vw - 140px);
+    max-width: calc(100cqw - 140px);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1173,7 +1191,7 @@ input[type="checkbox"] {
   border-radius: 17px;
   background: #11211e;
   color: #c3cfcb;
-  width: min(292px, 90vw);
+  width: min(292px, 90cqw);
   padding: 16px 18px 10px;
   box-shadow: 0 10px 32px #031f193b;
   font-size: 14px;
@@ -1182,10 +1200,10 @@ input[type="checkbox"] {
 }
 /* Beside the ring when there is room, otherwise as far out as the screen allows. */
 .quotePanel.east {
-  left: min(100% - 40px, 50% + 50vw - 308px);
+  left: min(100% - 40px, 50% + 50cqw - 308px);
 }
 .quotePanel.west {
-  right: min(100% - 40px, 50% + 50vw - 308px);
+  right: min(100% - 40px, 50% + 50cqw - 308px);
 }
 .quotePanel h2 {
   display: flex;
@@ -1233,7 +1251,7 @@ input[type="checkbox"] {
   grid-column: 2/4;
   color: #bbc9c6;
 }
-@media (max-width: 600px), (max-height: 720px) {
+@container wallet (max-width: 600px) {
   .fundTotal {
     margin: 12px auto 0;
   }
@@ -1263,7 +1281,7 @@ input[type="checkbox"] {
   }
 
   .quotePanel {
-    width: min(274px, 90vw);
+    width: min(274px, 90cqw);
   }
 }
 .holdingSwitch {
@@ -1341,7 +1359,7 @@ input[type="checkbox"] {
   width: 13px;
   background: var(--ink);
 }
-@media (max-width: 600px), (max-height: 720px) {
+@container wallet (max-width: 600px) {
   .holdingSwitch {
     border-radius: 15px;
     padding: 8px 1px 16px;
@@ -1367,7 +1385,7 @@ input[type="checkbox"] {
     font-size: 15px;
   }
 }
-@media (max-width: 360px) {
+@container wallet (max-width: 360px) {
   .coinStack > span {
     width: 25px;
     height: 25px;
@@ -1381,14 +1399,14 @@ input[type="checkbox"] {
 .moreTabs {
   display: none;
 }
-@media (max-width: 620px) {
+@container wallet (max-width: 620px) {
   .tabs .extraTab {
     display: none;
   }
   .tabs {
     justify-content: space-between;
     gap: 4px;
-    font-size: clamp(13px, 4vw, 16px);
+    font-size: clamp(13px, 4cqw, 16px);
   }
   .moreTabs {
     position: relative;
@@ -1530,7 +1548,7 @@ input[type="checkbox"] {
 .featureAction:hover {
   background: #303558;
 }
-@media (max-width: 600px), (max-height: 720px) {
+@container wallet (max-width: 600px) {
   .featureToggle {
     min-height: 44px;
     gap: 7px;

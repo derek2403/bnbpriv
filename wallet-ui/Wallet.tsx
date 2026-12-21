@@ -5,12 +5,13 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
+  CircleUserRound,
   House,
   LayoutGrid,
   Menu,
   Search,
 } from "lucide-react";
-import FeatureBanner, { explanations } from "./FeatureBanner";
+import { explanations } from "./FeatureBanner";
 import Dialog from "./Dialog";
 
 import Accounts, { Address } from "./Accounts";
@@ -139,7 +140,6 @@ function useTokenStars() {
 export default function Wallet() {
   const { starred, toggleStar } = useTokenStars();
   const allocationRef = useRef<HTMLDivElement>(null);
-  const [showFeatures, setShowFeatures] = useState(true);
   const [page, setPage] = useState("Home");
   const [picker, setPicker] = useState(false);
   const [accounts, setAccounts] = useState(samples);
@@ -192,6 +192,7 @@ export default function Wallet() {
     ...categories.map((c) => c.name),
   ].filter((n) => n.toLowerCase().includes(query.trim().toLowerCase()));
   return (
+    <div className="walletFrame">
     <div className="wallet">
       {picker ? (
         <Accounts
@@ -277,19 +278,6 @@ export default function Wallet() {
               <Apps excluded={excluded} open={open} />
             )}
           </main>
-          {page === "Home" && showFeatures && (
-            <FeatureBanner
-              dismiss={() => setShowFeatures(false)}
-              visit={(target) =>
-                target === "Portfolio"
-                  ? allocationRef.current?.scrollIntoView({
-                      block: "center",
-                      behavior: "smooth",
-                    })
-                  : open(target)
-              }
-            />
-          )}
           <nav>
             {nav.map(({ name, icon: Icon }) => (
               <button
@@ -306,6 +294,10 @@ export default function Wallet() {
                 {name}
               </button>
             ))}
+            <button onClick={showPicker}>
+              <CircleUserRound size={26} />
+              Account
+            </button>
           </nav>
         </>
       )}
@@ -327,15 +319,6 @@ export default function Wallet() {
                   <ChevronRight />
                 </button>
               ))}
-              <button
-                className="line"
-                onClick={() => {
-                  setShowFeatures(!showFeatures);
-                  open("");
-                }}
-              >
-                {showFeatures ? "Hide" : "Show"} feature banner
-              </button>
               <p>Snap wallet · Demo data</p>
             </>
           )}
@@ -453,6 +436,7 @@ export default function Wallet() {
           )}
         </Dialog>
       )}
+    </div>
     </div>
   );
 }
