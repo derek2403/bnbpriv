@@ -40,12 +40,14 @@ export function payoutAt(p: OpenPosition, rates: Rates, price: bigint, now: bigi
 export function liquidationPrice(p: OpenPosition, rates: Rates, now: bigint): bigint | null {
   if (p.size === 0n) return null;
   const room = (p.collateral << 20n) / p.size - costRate(rates, now - p.openedAt) - rates.maintenanceRate;
-  const price = p.isLong
-    ? (p.entryPrice * (ONE - room)) / ONE
-    : (p.entryPrice * (ONE + room)) / ONE;
+  const price = p.isLong ? (p.entryPrice * (ONE - room)) / ONE : (p.entryPrice * (ONE + room)) / ONE;
   return price > 0n ? price : null;
 }
 
+/** Opening plus closing fee. */
 export function tradingFee(size: bigint, rates: Rates): bigint {
   return (size * 2n * rates.tradingFeeRate) >> 20n;
 }
+
+/** Borrow fee per hour as a share of size. */
+export const hourlyBorrowRate = (rates: Rates) => Number((rates.borrowRatePerSecond * 3600n * 1_000_000n) >> 64n) / 1e6;

@@ -3,27 +3,16 @@
 import dynamic from "next/dynamic";
 
 // Wallet state, the encryption library and the chart only exist in the browser.
-const loading = () => <p className="p-6 text-sm text-muted">Loading…</p>;
-const Shell = (page: "trade" | "funds") =>
-  dynamic(
-    async () => {
-      const [{ Providers }, { Header }, body] = await Promise.all([
-        import("./providers"),
-        import("./header"),
-        page === "trade" ? import("./trade-app").then((m) => m.TradeApp) : import("./funds-app").then((m) => m.FundsApp),
-      ]);
-      const Body = body;
-      return function App() {
-        return (
-          <Providers>
-            <Header />
-            <Body />
-          </Providers>
-        );
-      };
-    },
-    { ssr: false, loading },
-  );
-
-export const TradePage = Shell("trade");
-export const FundsPage = Shell("funds");
+export const TradePage = dynamic(
+  async () => {
+    const [{ Providers }, { Terminal }] = await Promise.all([import("./providers"), import("./terminal")]);
+    return function App() {
+      return (
+        <Providers>
+          <Terminal />
+        </Providers>
+      );
+    };
+  },
+  { ssr: false, loading: () => <div className="grid min-h-dvh place-items-center text-sm text-muted">Loading…</div> },
+);

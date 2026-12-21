@@ -7,7 +7,6 @@ import marketList from "@/generated/markets.json";
 
 type Deployment = {
   testUsd: Address;
-  confidentialUsd: Address;
   priceFeed: Address;
   exchange: Address;
   keeperFee: string;

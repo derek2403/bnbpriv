@@ -93,16 +93,18 @@ export function useSecrets(contract: Address, handles: readonly Hex[]) {
     uint: (handle: Hex | undefined) => get(handle) as bigint | undefined,
     bool: (handle: Hex | undefined) => get(handle) as boolean | undefined,
     error: query.error,
+    /** Changes whenever new values have been decrypted. */
+    version: `${address}:${permit ? 1 : 0}:${query.dataUpdatedAt}`,
   };
 }
 
 /** A value that only its owner can read. */
-export function Secret({ children, handle, width = "4.5rem" }: { children: ReactNode | undefined; handle?: Hex; width?: string }) {
+export function Secret({ children, handle, width = "4rem" }: { children: ReactNode | undefined; handle?: Hex; width?: string }) {
   const { view, permit } = usePrivacy();
   if (view === "public") {
     return (
       <span
-        className="redacted"
+        className="sealed"
         style={{ width }}
         role="img"
         aria-label="Encrypted"
@@ -113,7 +115,7 @@ export function Secret({ children, handle, width = "4.5rem" }: { children: React
   if (children === undefined || children === null) {
     return (
       <span
-        className={`redacted opacity-25 ${permit ? "animate-pulse" : ""}`}
+        className={`sealed opacity-40 ${permit ? "animate-pulse" : ""}`}
         style={{ width }}
         role="img"
         aria-label={permit ? "Decrypting" : "Locked"}

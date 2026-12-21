@@ -8,7 +8,7 @@ import { chainId, deployment, isLocal } from "./deployment";
 import { config } from "./wagmi";
 
 const PERMIT_SECONDS = 7 * 24 * 3600;
-const CONTRACTS = [deployment.exchange, deployment.confidentialUsd];
+const CONTRACTS = [deployment.exchange];
 
 const getViemClient = () => getPublicClient(config) as unknown as PublicClient;
 

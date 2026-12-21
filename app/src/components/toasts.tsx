@@ -24,12 +24,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`flex items-start justify-between gap-3 rounded border bg-sheet px-4 py-3 text-sm shadow-lg ${
-              t.tone === "error" ? "border-down text-down" : "border-ink"
+            className={`flex items-start justify-between gap-3 rounded-lg border bg-raised px-4 py-3 text-[13px] shadow-2xl ${
+              t.tone === "error" ? "border-short/60 text-short" : "border-line-strong text-text"
             }`}
           >
             <span className="min-w-0 break-words">{t.text}</span>
-            <button onClick={() => remove(t.id)} aria-label="Dismiss" className="leading-none">
+            <button onClick={() => remove(t.id)} aria-label="Dismiss" className="leading-none text-muted hover:text-text">
               ×
             </button>
           </div>

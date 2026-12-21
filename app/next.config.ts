@@ -13,6 +13,9 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  async redirects() {
+    return [{ source: "/funds", destination: "/trade", permanent: false }];
+  },
   async headers() {
     return [
       {
