@@ -1,7 +1,12 @@
+import path from "node:path";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   devIndicators: false,
+  // A self-contained server for the Docker image (apps/web/Dockerfile); the monorepo root is traced so the shared
+  // wallet UI and the wallet core are included.
+  output: "standalone",
+  outputFileTracingRoot: path.join(__dirname, "../.."),
   // The wallet core is TypeScript source in the workspace.
   transpilePackages: ["@snap/utils"],
   cacheComponents: true,
@@ -20,6 +25,7 @@ const nextConfig: NextConfig = {
   },
   partialPrefetching: true,
   turbopack: {
+    root: path.join(__dirname, "../.."),
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],
