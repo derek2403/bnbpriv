@@ -1,0 +1,466 @@
+/**
+ * The SNAP! wallet API: everything the apps (web, mobile, extension) need from the wallet core.
+ *
+ * This file is the agreement between the UI (Person 1) and the core (Person 2). Signatures only change by
+ * agreement. `createSnap({ mode: 'mock' })` returns sample data with realistic delays, so every screen can be
+ * built before the real code lands; `mode: 'live'` switches to BNB testnet one function at a time.
+ *
+ * Conventions:
+ * - Amounts are `bigint` in the asset's confidential-token units (`Asset.decimals`, 6 for every asset today).
+ *   Use `formatAmount` and `parseAmount` to convert.
+ * - Prices and USD values are plain numbers, for display only.
+ * - Every action that sends a transaction takes `ActionOptions`, reports progress through `onProgress`
+ *   (encryption through the Nym mixnet takes about 35 seconds, so the UI should show each step), and resolves
+ *   once the transaction is confirmed.
+ * - The core never calls the network directly: it uses `SnapConfig.fetch`, which the apps set to the Nym-routed
+ *   fetch.
+ */
+
+export type Address = `0x${string}`;
+export type Hex = `0x${string}`;
+
+// ------------------------------------------------------------------ configuration
+
+export interface KeyValueStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface SnapConfig {
+  /** 'mock' returns sample data; 'live' talks to BNB testnet. */
+  mode: 'mock' | 'live';
+  /** The fetch every request goes through. The apps pass the Nym-routed fetch. Defaults to globalThis.fetch. */
+  fetch?: typeof fetch;
+  /** Where the encrypted keys and the wallet's local records are kept (IndexedDB, chrome.storage.local…). */
+  storage?: KeyValueStore;
+  /** BNB testnet RPC URL. */
+  rpcUrl?: string;
+  /** SNAP! backend URL (event index, relay submissions). */
+  backendUrl?: string;
+  /** Mock mode only: multiply every simulated delay (0 for instant, e.g. in tests). Default 1. */
+  mockSpeed?: number;
+  /** Live mode: the random wait between a relay bucket filling and the withdrawal (default 30 to 120 s). Shorten only for tests. */
+  relayDelayMs?: { min: number; max: number };
+}
+
+// ------------------------------------------------------------------ shared types
+
+export type AssetSymbol = 'USDC' | 'BNB' | 'NVDA' | 'TSLA';
+
+export interface Asset {
+  symbol: AssetSymbol;
+  name: string;
+  /** Decimals of the confidential token: the unit of every amount in this API. */
+  decimals: number;
+  /** The ERC-7984 confidential token. */
+  confidential: Address;
+  /** The public ERC-20 behind it. */
+  underlying: Address;
+  underlyingDecimals: number;
+  /** Zama's official token (cUSDC) rather than our own wrapper. */
+  official: boolean;
+  /** A worthless test token standing in for a real asset (tokenized stocks on testnet). */
+  testOnly: boolean;
+}
+
+export interface Balance {
+  asset: AssetSymbol;
+  amount: bigint;
+  usd: number | null;
+}
+
+export type Step =
+  | 'encrypting' // building the encrypted input and its proof (slow through the mixnet)
+  | 'signing'
+  | 'sending'
+  | 'confirming'
+  | 'decrypting'
+  | 'waiting-batch' // a swap waiting for its batch to be traded
+  | 'waiting-relay' // funds waiting in the relay for their bucket to fill or for the random delay
+  | 'unwrapping'; // public tokens being released after decryption
+
+export interface Progress {
+  step: Step;
+  /** Short plain-language detail, e.g. "Bucket 3: 27 of 32 deposits". */
+  detail?: string;
+}
+
+export interface ActionOptions {
+  onProgress?: (progress: Progress) => void;
+  signal?: AbortSignal;
+}
+
+export interface TxResult {
+  hash: Hex;
+}
+
+// ------------------------------------------------------------------ keys
+
+export interface KeysApi {
+  /** Whether a wallet is stored on this device. */
+  hasWallet(): Promise<boolean>;
+  /** Creates a wallet, stores it encrypted with the passcode, and unlocks it. Show the phrase for backup. */
+  create(passcode: string): Promise<{ phrase: string; address: Address }>;
+  /** Restores from a recovery phrase (sub-wallets and receive addresses are found again by scanning). */
+  restore(phrase: string, passcode: string): Promise<{ address: Address }>;
+  /** Unlocks with the passcode. Rejects with `WrongPasscodeError`. */
+  unlock(passcode: string): Promise<{ address: Address }>;
+  lock(): void;
+  isUnlocked(): boolean;
+  /** The main account. Throws `LockedError` when locked. */
+  address(): Address;
+  /** The recovery phrase, after checking the passcode again. */
+  revealPhrase(passcode: string): Promise<string>;
+  changePasscode(oldPasscode: string, newPasscode: string): Promise<void>;
+  /** Removes the wallet from this device. */
+  forget(): Promise<void>;
+}
+
+// ------------------------------------------------------------------ balances
+
+export interface BalancesApi {
+  /** Every supported asset. */
+  assets(): Asset[];
+  /** The main account's private (confidential) balances, decrypted. */
+  private(): Promise<Balance[]>;
+  /** Public balances of an address (BNB and ERC-20s); the main account by default. */
+  public(address?: Address): Promise<Balance[]>;
+  /** USD prices per asset. */
+  prices(): Promise<Record<AssetSymbol, number>>;
+  /** What anyone can see about an address: which tokens it holds, never the amounts. */
+  publicView(address?: Address): Promise<PublicView>;
+}
+
+export interface PublicView {
+  address: Address;
+  /** Confidential tokens the address holds a balance handle for (amounts hidden). */
+  confidentialTokens: AssetSymbol[];
+  publicBalances: Balance[];
+  /** Visible transactions: counterparties and times, amounts hidden where encrypted. */
+  transactions: ActivityItem[];
+}
+
+// ------------------------------------------------------------------ payments and receiving
+
+export interface PaymentRequest {
+  id: Hex;
+  asset: AssetSymbol;
+  amount: bigint;
+  memo?: string;
+  /** Where the money goes: the main account, or a one-time private receive address. */
+  payee: Address;
+  privateReceive: boolean;
+  /** A link or QR payload for the payer. */
+  link: string;
+  createdAt: number;
+}
+
+export interface RequestStatus {
+  paid: bigint;
+  paidInFull: boolean;
+}
+
+export interface ReceiveAddress {
+  index: number;
+  address: Address;
+  label?: string;
+  createdAt: number;
+  /** waiting: nothing yet. paid: money arrived. moving: on its way through the relay. arrived: in the private balance. */
+  status: 'waiting' | 'paid' | 'moving' | 'arrived';
+  received?: Balance[];
+}
+
+export interface PaymentsApi {
+  /** Public tokens to private ones. The amount is public. */
+  shield(asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
+  /** Private tokens back to public ones. The amount becomes public. */
+  unshield(asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
+  /** An encrypted transfer from the main account. The addresses are public, the amount is not. */
+  send(asset: AssetSymbol, to: Address, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
+  /** Creates a payment request; with `privateReceive`, it pays a fresh one-time address. */
+  createRequest(
+    request: { asset: AssetSymbol; amount: bigint; memo?: string; privateReceive?: boolean },
+    opts?: ActionOptions,
+  ): Promise<PaymentRequest>;
+  /** Requests this wallet created. */
+  requests(): Promise<PaymentRequest[]>;
+  /** Only the payee can read this. */
+  requestStatus(id: Hex): Promise<RequestStatus>;
+  /** Reads a request from its link. */
+  parseRequestLink(link: string): Promise<PaymentRequest>;
+  /** Pays a request from the main account. */
+  payRequest(id: Hex, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
+  /** A fresh one-time address for private receive. */
+  newReceiveAddress(label?: string): Promise<ReceiveAddress>;
+  receiveAddresses(): Promise<ReceiveAddress[]>;
+}
+
+// ------------------------------------------------------------------ swaps
+
+export interface SwapPair {
+  from: AssetSymbol;
+  to: AssetSymbol;
+  /** The batcher contract for this direction. */
+  batcher: Address;
+}
+
+export interface SwapQuote {
+  amountOut: bigint;
+  price: number;
+  /** False when the oracle price is stale: the batch would be cancelled. */
+  fresh: boolean;
+}
+
+export interface SwapTicket {
+  id: string;
+  from: AssetSymbol;
+  to: AssetSymbol;
+  amountIn: bigint;
+  batchId: bigint;
+  createdAt: number;
+}
+
+export interface SwapStatus {
+  state: 'pending' | 'dispatched' | 'settled' | 'cancelled' | 'claimed';
+  /** Once settled: what this swap received (decrypted). */
+  amountOut?: bigint;
+  /** The public batch total, noise included. */
+  batchTotal?: bigint;
+}
+
+export interface SwapsApi {
+  pairs(): SwapPair[];
+  quote(from: AssetSymbol, to: AssetSymbol, amountIn: bigint): Promise<SwapQuote>;
+  /** Joins the current batch. Resolves when the deposit is confirmed, not when the batch trades. */
+  swap(from: AssetSymbol, to: AssetSymbol, amountIn: bigint, opts?: ActionOptions): Promise<SwapTicket>;
+  status(ticket: SwapTicket): Promise<SwapStatus>;
+  /** Claims the output (settled) or the refund (cancelled). The backend usually does this already. */
+  claim(ticket: SwapTicket, opts?: ActionOptions): Promise<TxResult>;
+  history(): Promise<SwapTicket[]>;
+}
+
+// ------------------------------------------------------------------ sub-wallets and the relay
+
+export type Protocol = 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'fourmeme' | 'other';
+
+export interface SubWallet {
+  index: number;
+  address: Address;
+  label: string;
+  protocol?: Protocol;
+  createdAt: number;
+  balances: Balance[];
+  /** BNB for gas, in wei. */
+  gas: bigint;
+}
+
+export interface RelayTicket {
+  id: string;
+  direction: 'to-sub-wallet' | 'to-main';
+  subWallet?: number;
+  asset: AssetSymbol;
+  amount: bigint;
+  createdAt: number;
+}
+
+export interface RelayStatus {
+  state: 'depositing' | 'waiting-bucket' | 'waiting-delay' | 'withdrawing' | 'unwrapping' | 'done' | 'failed';
+  /** How many deposits the bucket holds so far, and how many it needs. */
+  bucketFill?: { have: number; need: number };
+  /** When the random delay ends (ms since epoch). */
+  readyAt?: number;
+}
+
+export interface Approval {
+  token: Address;
+  tokenSymbol: string;
+  spender: Address;
+  spenderName?: string;
+  /** Allowance in the token's own units; `null` means unlimited. */
+  allowance: bigint | null;
+}
+
+export interface SubWalletsApi {
+  list(): Promise<SubWallet[]>;
+  /** Derives the next sub-wallet. Nothing goes on-chain. */
+  create(label: string, protocol?: Protocol): Promise<SubWallet>;
+  rename(index: number, label: string): Promise<void>;
+  /** Moves `amount` from the private balance to the sub-wallet through the relay. */
+  fund(index: number, asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<RelayTicket>;
+  /** Moves the sub-wallet's funds back into the private balance through the relay. */
+  returnFunds(index: number, asset: AssetSymbol, opts?: ActionOptions): Promise<RelayTicket>;
+  relayStatus(ticket: RelayTicket): Promise<RelayStatus>;
+  transfers(): Promise<RelayTicket[]>;
+  approvals(index: number): Promise<Approval[]>;
+  revokeApproval(index: number, token: Address, spender: Address, opts?: ActionOptions): Promise<TxResult>;
+}
+
+// ------------------------------------------------------------------ portfolio
+
+export type Venue = 'snap-perps' | 'snap-markets' | 'pancakeswap' | 'aster' | 'venus' | 'predictfun';
+
+export interface Position {
+  id: string;
+  venue: Venue;
+  /** 'main' for native modules (encrypted), or the sub-wallet that holds it (public, not linked to you). */
+  holder: 'main' | { subWallet: number };
+  kind: 'perp' | 'prediction' | 'lending' | 'liquidity';
+  market: string;
+  side?: 'long' | 'short' | 'yes' | 'no';
+  /** Position size in USD. */
+  sizeUsd: number;
+  entryPrice?: number;
+  markPrice?: number;
+  pnlUsd: number;
+  marginUsd?: number;
+  liquidationPrice?: number;
+  /** 0 to 1: how close to liquidation (1 = liquidated). */
+  risk: number;
+  stopLoss?: number;
+  takeProfit?: number;
+}
+
+export interface PortfolioSummary {
+  totalUsd: number;
+  privateUsd: number;
+  subWalletsUsd: number;
+  positionsUsd: number;
+  pnlUsd: number;
+  exposure: { asset: string; usd: number }[];
+}
+
+export interface Alert {
+  id: string;
+  level: 'info' | 'warning' | 'danger';
+  message: string;
+  positionId?: string;
+  at: number;
+}
+
+export interface PortfolioApi {
+  summary(): Promise<PortfolioSummary>;
+  /** Every position, native and in sub-wallets, riskiest first. */
+  positions(): Promise<Position[]>;
+  alerts(): Promise<Alert[]>;
+}
+
+// ------------------------------------------------------------------ perps
+
+export interface PerpMarket {
+  id: number;
+  symbol: string; // "BTC", "NVDA"…
+  markPrice: number;
+  change24h: number;
+  maxLeverage: number;
+  testOnly: boolean;
+}
+
+export interface OpenPerp {
+  market: number;
+  side: 'long' | 'short';
+  /** Margin in USDC units (6 decimals). */
+  margin: bigint;
+  leverage: number;
+  /** Omit for a market order. */
+  limitPrice?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+}
+
+export interface PerpsApi {
+  markets(): Promise<PerpMarket[]>;
+  open(order: OpenPerp, opts?: ActionOptions): Promise<{ positionId: string } & TxResult>;
+  close(positionId: string, opts?: ActionOptions): Promise<TxResult>;
+  /** Hidden stop-loss and take-profit; pass `null` to remove one. */
+  setRules(positionId: string, rules: { stopLoss?: number | null; takeProfit?: number | null }, opts?: ActionOptions): Promise<TxResult>;
+  positions(): Promise<Position[]>;
+}
+
+// ------------------------------------------------------------------ prediction markets
+
+export interface PredictionMarket {
+  id: number;
+  question: string;
+  outcomes: string[];
+  closesAt: number;
+  /** Set once resolved. */
+  winner?: number;
+  /** Pool totals per outcome: hidden (null) until resolution. */
+  totals: (bigint | null)[];
+}
+
+export interface MarketsApi {
+  list(): Promise<PredictionMarket[]>;
+  stake(marketId: number, outcome: number, amount: bigint, opts?: ActionOptions): Promise<TxResult>;
+  claim(marketId: number, opts?: ActionOptions): Promise<TxResult>;
+  positions(): Promise<Position[]>;
+}
+
+// ------------------------------------------------------------------ activity and access
+
+export interface ActivityItem {
+  id: string;
+  kind: 'send' | 'receive' | 'shield' | 'unshield' | 'swap' | 'relay' | 'perp' | 'prediction' | 'request';
+  at: number;
+  hash: Hex;
+  counterparty?: Address;
+  asset?: AssetSymbol;
+  /** Decrypted for the owner; `null` where the viewer can't see it (public view). */
+  amount: bigint | null;
+  description: string;
+}
+
+export interface ActivityApi {
+  list(options?: { address?: Address; limit?: number }): Promise<ActivityItem[]>;
+}
+
+export interface AccessGrant {
+  viewer: Address;
+  label?: string;
+  until: number;
+}
+
+export interface AccessApi {
+  /** Lets an accountant read balances and activity until `until` (whole days from now). */
+  grant(viewer: Address, days: number, label?: string, opts?: ActionOptions): Promise<TxResult>;
+  revoke(viewer: Address, opts?: ActionOptions): Promise<TxResult>;
+  list(): Promise<AccessGrant[]>;
+}
+
+// ------------------------------------------------------------------ the whole wallet
+
+export interface Snap {
+  config: Readonly<SnapConfig>;
+  keys: KeysApi;
+  balances: BalancesApi;
+  payments: PaymentsApi;
+  swaps: SwapsApi;
+  subWallets: SubWalletsApi;
+  portfolio: PortfolioApi;
+  perps: PerpsApi;
+  markets: MarketsApi;
+  activity: ActivityApi;
+  access: AccessApi;
+}
+
+export class LockedError extends Error {
+  constructor() {
+    super('The wallet is locked');
+    this.name = 'LockedError';
+  }
+}
+
+export class WrongPasscodeError extends Error {
+  constructor() {
+    super('Wrong passcode');
+    this.name = 'WrongPasscodeError';
+  }
+}
+
+export class NoWalletError extends Error {
+  constructor() {
+    super('No wallet on this device');
+    this.name = 'NoWalletError';
+  }
+}
