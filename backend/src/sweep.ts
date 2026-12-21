@@ -21,15 +21,19 @@ import {
 import { recoverAuthorizationAddress } from 'viem/utils';
 
 import { account, publicClient, snapDeployment } from './config.ts';
-import { RequestError } from './relay.ts';
-import { log, send } from './tx.ts';
+import { checkUserBacklog, RequestError, unreserve, USER_TAG } from './relay.ts';
+import { log, neverSent, send } from './tx.ts';
 
 const CHAIN_ID = 97;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}`;
 /** The least fee the backend sweeps for, in the relay token's units (0.2 USDC): its gas, with some margin. */
 const MIN_FEE = BigInt(process.env.SWEEP_MIN_FEE || 200_000);
-/** Gas limit when the node can't estimate a sweep: only gas used is paid, so a generous limit costs nothing. */
-const FALLBACK_GAS = 5_000_000n;
+/**
+ * Gas limit of a first sweep (the one carrying the authorization), whose estimate can't always be trusted (see
+ * below). Only gas used is paid, but a cap keeps a bad estimate from costing more than a real sweep could. A
+ * sweep used up to 1.95M gas in the contract tests (the wrapping kind), so 2M would leave no margin at all.
+ */
+const MAX_FIRST_GAS = BigInt(process.env.SWEEP_FIRST_GAS || 3_000_000);
 /** Intrinsic gas of one authorization (EIP-7702), which estimates under a state override don't include. */
 const AUTH_GAS = 25_000n;
 
@@ -43,6 +47,11 @@ const MAX_PER_HOUR = 60;
  * which moves zero if the address is short, so the backend can't check it before paying gas: it caps them.
  */
 const MAX_PER_ADDRESS = 4;
+/**
+ * Addresses not served again: a sweep of theirs ran without moving anything (no Swept event) or paid no fee. The
+ * backend paid gas for nothing once; it doesn't twice.
+ */
+const refused = new Set<Address>();
 
 const sweepTypes = {
   Sweep: [
@@ -145,15 +154,21 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
   const fee = order.maxFee;
   if (order.wrap && order.amount === 0n) throw new RequestError('Nothing to sweep');
 
-  // Rate limits, as for relayed withdrawals (relay.ts). The address is reserved before the first await, so two
-  // requests for it at once can't both pass the checks and send two transactions (the second paying gas for
-  // nothing, or carrying an authorization that no longer applies).
+  // Rate limits, as for relayed withdrawals (relay.ts). Every slot is reserved before the first await, so
+  // requests arriving together can't all pass the checks (two sweeps for one address would pay gas for nothing,
+  // or carry an authorization that no longer applies). They are given back if the request is refused before
+  // anything is sent.
+  if (refused.has(address)) throw new RequestError('This address is no longer served: an earlier sweep of it moved nothing or paid no fee', 403);
+  checkUserBacklog();
   if (inFlight.has(address)) throw new RequestError('A sweep for this address is already in flight', 429);
   if ((perAddress.get(address) ?? 0) >= MAX_PER_ADDRESS) throw new RequestError('This address has had all the sweeps it can', 429);
   const now = Date.now();
   while (recent.length && now - recent[0]! > 3_600_000) recent.shift();
   if (recent.length >= MAX_PER_HOUR) throw new RequestError('Too many sweeps, try again later', 429);
   inFlight.add(address);
+  recent.push(now);
+  perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
+  let sent = false;
   try {
     // A fee worth the gas. MIN_FEE is in token units; a wrapping order caps its fee in underlying units.
     const { token, underlying, rate } = await relayTokens(order.relay);
@@ -169,13 +184,15 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
     }).catch(() => zeroAddress);
     if (!isAddressEqual(signer, address)) throw new RequestError('The sweep is not signed by the receive address');
 
-    // Delegation: already ours, or a valid authorization to SnapSubAccount for the address's current nonce.
-    const code = (await publicClient.getCode({ address })) ?? '0x';
+    // Delegation: exactly ours already, or none yet and a valid authorization to SnapSubAccount for the address's
+    // current nonce. An address delegated to other code is refused: that code, not ours, would run the sweep.
+    const code = ((await publicClient.getCode({ address })) ?? '0x').toLowerCase();
     const designator = concat(['0xef0100', delegate]).toLowerCase();
-    const delegated = code.toLowerCase() === designator;
+    const delegated = code === designator;
     let authorization: SignedAuthorization | undefined;
     if (!delegated) {
-      if (code !== '0x' && !code.toLowerCase().startsWith('0xef0100')) throw new RequestError('The address is a contract');
+      if (code.startsWith('0xef0100')) throw new RequestError('The address is delegated to other code than SnapSubAccount');
+      if (code !== '0x') throw new RequestError('The address is a contract');
       const a = b.authorization;
       if (!a || !isAddress(String(a.address)) || !isBytes32(a.r) || !isBytes32(a.s)) {
         throw new RequestError('The address is not delegated yet: an EIP-7702 authorization is required');
@@ -230,20 +247,37 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
     }
     let gas: bigint | undefined;
     if (authorization) {
-      // Estimates can't be trusted here (see above), and only gas used is paid: a generous limit costs nothing.
+      // Estimates can't be trusted here (see above), and only gas used is paid: the cap, unless a trusted
+      // estimate (one well above the bare calldata) says less is enough.
       const estimate = overrideWorks ? await publicClient.estimateContractGas({ ...call, account, stateOverride }).catch(() => undefined) : undefined;
-      gas = estimate && estimate > 500_000n ? (estimate * 13n) / 10n + AUTH_GAS : FALLBACK_GAS;
+      if (estimate && estimate + AUTH_GAS > MAX_FIRST_GAS) throw new RequestError('This sweep would cost more gas than the backend sponsors');
+      const padded = estimate && estimate > 500_000n ? (estimate * 13n) / 10n + AUTH_GAS : MAX_FIRST_GAS;
+      gas = padded < MAX_FIRST_GAS ? padded : MAX_FIRST_GAS;
     }
 
-    recent.push(now);
-    perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
-    const receipt = await send({ ...call, authorizationList: authorization ? [authorization] : undefined, gas });
+    sent = true;
+    const receipt = await send({ ...call, authorizationList: authorization ? [authorization] : undefined, gas }, 'urgent', USER_TAG);
     // A call to an address whose authorization did not apply (its nonce moved meanwhile) reaches no code and
-    // "succeeds" doing nothing: only a Swept event from the address itself means the funds moved.
-    const swept = parseEventLogs({ abi: snapSubAccountAbi, eventName: 'Swept', logs: receipt.logs }).some((l) => isAddressEqual(l.address, address));
-    if (!swept) throw new RequestError(`The sweep did not run (no Swept event in ${receipt.transactionHash}); sign a new authorization and try again`, 409);
-    log(`swept ${address.slice(0, 8)}… into the relay (${order.wrap ? 'public, wrapped' : 'confidential'}${authorization ? ', delegated' : ''}), fee ${fee}`);
+    // "succeeds" doing nothing: only a Swept event from the address itself means the funds moved. Its fee is
+    // what the order let us take; zero means the sweep paid for nothing.
+    const swept = parseEventLogs({ abi: snapSubAccountAbi, eventName: 'Swept', logs: receipt.logs }).find((l) => isAddressEqual(l.address, address));
+    if (!swept) {
+      refused.add(address);
+      throw new RequestError(`The sweep did not run (no Swept event in ${receipt.transactionHash}); this address is no longer served`, 409);
+    }
+    if (swept.args.fee === 0n) {
+      refused.add(address);
+      log(`sweep for ${address.slice(0, 8)}… paid no fee: the address is no longer served`);
+    }
+    log(`swept ${address.slice(0, 8)}… into the relay (${order.wrap ? 'public, wrapped' : 'confidential'}${authorization ? ', delegated' : ''}), fee ${swept.args.fee}`);
     return { hash: receipt.transactionHash };
+  } catch (error) {
+    // Refused before anything reached the network: it cost nothing, so it doesn't count against the limits.
+    if (!sent || neverSent(error)) {
+      unreserve(recent, now);
+      perAddress.set(address, (perAddress.get(address) ?? 1) - 1);
+    }
+    throw error;
   } finally {
     inFlight.delete(address);
   }
