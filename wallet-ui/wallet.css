@@ -70,8 +70,8 @@ p {
   margin: 24px 0;
 }
 .walletFrame {
-  /* About a third of a wide screen, never cramped, never stretched; the whole width on a phone. */
-  width: min(100%, 560px, max(36vw, 420px));
+  /* Under a third of a wide screen, never cramped, never stretched; the whole width on a phone. */
+  width: min(100%, 480px, max(31vw, 380px));
   margin: 0 auto;
   container: wallet / inline-size;
 }
