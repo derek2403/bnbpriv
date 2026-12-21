@@ -191,7 +191,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     await ensureOperator(from, ASSETS[base.asset].confidential, relay.address, opts);
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
-    opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the amount and the voucher' });
+    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount and the voucher' });
     const { handles, inputProof } = await d.zama.encrypt(relay.address, from.address, [BigInt(base.amount), lock]);
     const fromBlock = await d.publicClient.getBlockNumber();
     const t: StoredTicket = {

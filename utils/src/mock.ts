@@ -72,7 +72,7 @@ export function createMock({ session, speed }: MockDeps) {
     return { hash: fakeHash() };
   }
   const DEFAULT_STEPS: [Step, number, string?][] = [
-    ['encrypting', 2500, 'Encrypting the amount (about 35 s through the mixnet)'],
+    ['encrypting', 2500, 'Hiding the amount (about 35 s through the mixnet)'],
     ['signing', 300],
     ['sending', 600],
     ['confirming', 1500],

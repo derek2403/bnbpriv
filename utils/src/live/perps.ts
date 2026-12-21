@@ -317,11 +317,11 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
       if (gas <= fee) throw new Error(`You need a little more than ${Number(fee) / 1e18} BNB for the keeper fees and gas`);
 
       // Encrypt before the operator approval, so a failure here costs no transaction.
-      opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting size, side, margin, limit and triggers' });
+      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding size, side, margin, limit and triggers' });
       const { handles, inputProof } = await encrypt(PERPS, m.address, [size, isLong, order.margin, limit, lower, upper]);
       // placeOrder takes the side as an ebool; one encrypted as a number would be refused on-chain.
       if (handles.length !== 6 || handleType(handles[1]!) !== 0 || handles.some((h, i) => i !== 1 && handleType(h) !== 5)) {
-        throw new Error('This wallet build cannot encrypt the order side (needs ebool support in live/zama.ts)');
+        throw new Error('This wallet build cannot hide the order side (needs ebool support in live/zama.ts)');
       }
       await ensureOperator(m, opts);
       const { hash } = await d.write(m, {
@@ -383,7 +383,7 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
       checkRules(current.isLong, mark, stopLoss, takeProfit, p.status === Status.Open);
       const { lower, upper } = toTriggers(current.isLong, stopLoss, takeProfit);
 
-      opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the stop-loss and take-profit' });
+      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the stop-loss and take-profit' });
       const { handles, inputProof } = await d.zama.encrypt(PERPS, main().address, [lower, upper]);
       const lastCheckId = async () => {
         const q = await d.publicClient.readContract({ ...perps, functionName: 'getPosition', args: [id] });

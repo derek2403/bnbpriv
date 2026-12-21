@@ -84,7 +84,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   };
 
   async function encryptFor(token: Address, user: Address, amount: bigint, opts?: ActionOptions) {
-    opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the amount' });
+    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
     const { handles, inputProof } = await zama.encrypt(token, user, [amount]);
     return { handle: handles[0]!, inputProof };
   }

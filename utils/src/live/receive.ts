@@ -148,7 +148,7 @@ export function createReceive(d: LiveModuleDeps) {
     const submitter = (await d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address;
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay, main);
-    opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the amount and the voucher' });
+    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount and the voucher' });
     const { handles, inputProof } = await d.zama.encrypt(relay, account.address, [deposit, lock]);
 
     opts?.onProgress?.({ step: 'signing' });
@@ -310,7 +310,7 @@ export function createSubWalletRules(d: LiveModuleDeps) {
 
       const sub = d.session().subWallet(subWalletIndex);
       await ensureDelegated(sub, opts);
-      opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the stop price and direction' });
+      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the stop price and direction' });
       // [threshold euint64, below ebool], one proof for (SnapRules, the sub-wallet). Typed encryption if this build
       // has it, else Zama.encrypt with a boolean (encrypted as ebool, as perps needs). If neither handles booleans
       // the input proof won't match an ebool and createRule fails in simulation, before anything is sent.

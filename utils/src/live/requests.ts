@@ -119,7 +119,7 @@ export function createRequests(d: RequestsDeps) {
         stored = { id: account.address, asset, amount: amount.toString(), memo, payee: account.address, privateReceive: true, receiveIndex: record.index, createdAt: Date.now() };
       } else {
         const m = main();
-        opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the requested amount' });
+        opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the requested amount' });
         const { handles, inputProof } = await d.zama.encrypt(PAYMENT_REQUESTS, m.address, [amount]);
         const { hash } = await d.write(m, { address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'create', args: [ASSETS[asset].confidential, handles[0], inputProof] }, opts);
         const receipt = await d.publicClient.getTransactionReceipt({ hash });
@@ -190,7 +190,7 @@ export function createRequests(d: RequestsDeps) {
       const m = main();
       const onChain = (await d.publicClient.readContract({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'request', args: [id] })) as { token: Address; payee: Address };
       if (onChain.payee === '0x0000000000000000000000000000000000000000') throw new Error('Unknown request');
-      opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the amount' });
+      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
       const { handles, inputProof } = await d.zama.encrypt(onChain.token, m.address, [amount]);
       return d.write(m, {
         address: onChain.token,

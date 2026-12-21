@@ -123,7 +123,7 @@ export function createMarkets(d: LiveModuleDeps): MarketsApi {
       const balance = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(me, cUsdc, [handle]))[0]!;
       if (balance < amount) throw new Error('Not enough private USDC for this stake');
       await ensureOperator(me, opts);
-      opts?.onProgress?.({ step: 'encrypting', detail: 'Encrypting the stake (every outcome, so your side stays hidden)' });
+      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the stake (every outcome, so your side stays hidden)' });
       const values = Array.from({ length: m.outcomes }, (_, i) => (i === outcome ? amount : 0n));
       const { handles, inputProof } = await d.zama.encrypt(MARKETS, me.address, values);
       return d.write(me, { ...contract, functionName: 'stake', args: [BigInt(marketId), handles, inputProof] }, opts);
