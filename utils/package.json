@@ -1,0 +1,10 @@
+{
+  "name": "@quiet/utils",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": { "viem": "2.55.19" },
+  "devDependencies": { "typescript": "^6.0.3" }
+}
