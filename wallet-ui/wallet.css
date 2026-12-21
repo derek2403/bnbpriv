@@ -4632,3 +4632,47 @@ dialog .asWarn,
 [data-surface="extension"] .dk.narrow .dkStage:has(> .dkApps) {
   padding-bottom: 0;
 }
+
+/* ---- Extension: Home sections stand alone, each with a chevron that collapses it ---- */
+.dkFold {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dkFold svg {
+  margin: 0;
+  transition: transform 0.18s ease;
+}
+.dkFold[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+.dkAllocation,
+.dkPositionsCard {
+  position: relative;
+}
+/* Room for the chevron beside each section's own top-right controls. */
+.dkAllocation:has(> .dkFold) .fundTotal {
+  padding-right: 48px;
+}
+.dkPositionsCard:has(> .dkFold) .dkCardHead,
+.dkAssets:has(> .dkFold) .dkCardHead {
+  padding-right: 44px;
+}
+/* A collapsed section is just its title and total. */
+.dk.narrow .dkCard.folded {
+  height: auto;
+}
+.dk.narrow .dkCard.folded .dkCardHead strong {
+  font-size: 20px;
+}

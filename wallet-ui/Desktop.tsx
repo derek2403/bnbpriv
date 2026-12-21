@@ -15,6 +15,7 @@ import {
   LayoutGrid,
   List,
   ChartPie,
+  ChevronDown,
   Plus,
   Settings,
   UserRound,
@@ -116,6 +117,42 @@ function useAssetsView(): ["list" | "chart", (v: "list" | "chart") => void] {
   ];
 }
 
+/** The browser extension marks its page (apps/ext entrypoints) so it can lay out Home its own way. */
+const isExtension = () => typeof document !== "undefined" && document.documentElement.dataset.surface === "extension";
+
+type Fold = "assets" | "allocation" | "positions";
+const FOLD_KEY = "snap-folded";
+/** Which Home sections are collapsed in the extension, remembered on this device. */
+function useFolded(): [ReadonlySet<Fold>, (f: Fold) => void] {
+  const [folded, setFolded] = useState<ReadonlySet<Fold>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]") as Fold[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (f: Fold) =>
+    setFolded((old) => {
+      const next = new Set(old);
+      if (next.has(f)) next.delete(f);
+      else next.add(f);
+      try {
+        localStorage.setItem(FOLD_KEY, JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  return [folded, toggle];
+}
+
+/** The chevron that collapses a section: down while open, right while collapsed. */
+function FoldButton({ open, label, toggle }: { open: boolean; label: string; toggle: () => void }) {
+  return (
+    <button className="dkFold" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} title={open ? "Collapse" : "Expand"} onClick={toggle}>
+      <ChevronDown size={18} />
+    </button>
+  );
+}
+
 function ViewToggle({ view, set }: { view: "list" | "chart"; set: (v: "list" | "chart") => void }) {
   return (
     <div className="dkViewToggle" role="group" aria-label="Show assets as">
@@ -138,6 +175,7 @@ function Home({
   launch,
   refresh,
   compact,
+  collapsible,
 }: {
   accounts: Account[];
   account: Account;
@@ -146,9 +184,14 @@ function Home({
   open: (modal: string) => void;
   launch: (appId: string) => void;
   refresh: number;
-  /** Phone and extension: the assets list and the allocation chart share one card, with a toggle. */
+  /** Phone: the assets list and the allocation chart share one card, with a toggle. */
   compact: boolean;
+  /** Extension: each section stands alone and can be collapsed. */
+  collapsible: boolean;
 }) {
+  const [folded, fold] = useFolded();
+  const isOpen = (f: Fold) => !collapsible || !folded.has(f);
+  const foldButton = (f: Fold, label: string) => collapsible && <FoldButton open={isOpen(f)} label={label} toggle={() => fold(f)} />;
   const { hidden, toggle } = useHideBalances();
   const [view, setView] = useAssetsView();
   const showList = !compact || view === "list";
@@ -198,29 +241,40 @@ function Home({
 
       <div className="dkColumns">
         {showList && (
-          <section className="dkCard dkAssets">
+          <section className={`dkCard dkAssets ${isOpen("assets") ? "" : "folded"}`}>
             {viewToggle}
+            {foldButton("assets", "your assets")}
             <div className="dkCardHead">
               <div>
                 <span className="dkLabel">Your assets · {account.name}</span>
                 <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
               </div>
             </div>
-            <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />
+            {isOpen("assets") && <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />}
           </section>
         )}
         {showChart && (
-          <section className="dkCard dkAllocation">
+          <section className={`dkCard dkAllocation ${isOpen("allocation") ? "" : "folded"}`}>
             {viewToggle}
-            <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
-              <Portfolio accounts={accounts} starred={starred} eye={false} />
-            </Suspense>
+            {foldButton("allocation", "asset allocation")}
+            {isOpen("allocation") ? (
+              <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
+                <Portfolio accounts={accounts} starred={starred} eye={false} />
+              </Suspense>
+            ) : (
+              <div className="dkCardHead">
+                <div>
+                  <span className="dkLabel">Asset allocation</span>
+                </div>
+              </div>
+            )}
           </section>
         )}
       </div>
 
       {positions.length > 0 && (
-        <section className="dkCard">
+        <section className={`dkCard dkPositionsCard ${isOpen("positions") ? "" : "folded"}`}>
+          {foldButton("positions", "your positions")}
           <div className="dkCardHead">
             <div>
               <span className="dkLabel">Your positions</span>
@@ -230,6 +284,8 @@ function Home({
               </small>
             </div>
           </div>
+          {isOpen("positions") && (
+          <>
           {sample && <p className="lqNote">Sample trades: their value and gain or loss are not real. Price and % Chg are live.</p>}
           <div className="dkPositions">
             <div className="dkPosition lqHead">
@@ -274,6 +330,8 @@ function Home({
               );
             })}
           </div>
+          </>
+          )}
         </section>
       )}
     </div>
@@ -516,7 +574,8 @@ export default function Desktop({
               pushBack(() => setPage("Home"));
             }}
             refresh={refresh}
-            compact={narrow}
+            compact={narrow && !isExtension()}
+            collapsible={narrow && isExtension()}
             launch={(id) => {
               setLaunchApp(id);
               setPage("Apps");
