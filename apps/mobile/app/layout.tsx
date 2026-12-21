@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Quiet Wallet",
+  title: "SNAP!",
   description: "A private wallet for BNB Chain",
 };
 

@@ -2,8 +2,8 @@ import type { MetadataRoute } from 'next'
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'Quiet Wallet',
-    short_name: 'Quiet',
+    name: 'SNAP!',
+    short_name: 'SNAP!',
     description: 'A private wallet for BNB Chain',
     start_url: '/',
     display: 'standalone',
