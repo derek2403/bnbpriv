@@ -1,8 +1,10 @@
 "use client";
 import { Label, Pie, PieChart, ResponsiveContainer, Sector } from "recharts";
 import { useEffect, useState, useMemo } from "react";
-import { ChevronDown } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { holdings, performance, usd, type Account } from "./data";
+import Dropdown from "./Dropdown";
+import { mask, useHideBalances } from "./privacy";
 import { loadQuotes, type Quotes } from "./quotes";
 
 // Symbol-specific shades keep stars recognizable across account and filter changes.
@@ -74,7 +76,49 @@ function allocation(accounts: Account[], starred: ReadonlySet<string>) {
   return { slices, total, change, percent };
 }
 
-type Slice = ReturnType<typeof allocation>["slices"][number];
+/** The palette group an asset's chart group belongs to (memecoins sit with tokens). */
+const groupOf = (group: string) => (group === "Memecoins" ? "Tokens" : group);
+
+/** Mixes a hex colour towards white: 0 keeps it, 1 is white. */
+function lighten(hex: string, amount: number) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (c: number) => Math.round(c + (255 - c) * amount);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(mix);
+  return `#${((r! << 16) | (g! << 8) | b!).toString(16).padStart(6, "0")}`;
+}
+
+/**
+ * One category on its own: a slice per asset, largest first, from the category's colour (largest) to lighter
+ * shades (smaller), so the allocation inside the category reads at a glance.
+ */
+function breakdown(accounts: Account[], group: keyof typeof palette) {
+  const members = holdings(...accounts)
+    .filter((t) => groupOf(t.group) === group)
+    .sort((a, b) => b.value - a.value);
+  const { balance: total, change, percent } = performance(members);
+  const base = palette[group].base;
+  let offset = 0;
+  const slices = members.map((t, i) => {
+    const share = total ? t.value / total : 0;
+    const start = offset;
+    offset += share;
+    return {
+      group,
+      name: t.symbol,
+      label: t.name,
+      fill: lighten(base, members.length > 1 ? (i / (members.length - 1)) * 0.62 : 0),
+      items: [t],
+      individual: true,
+      value: t.value,
+      share,
+      start,
+      percent: (share * 100).toFixed(1) + "%",
+    };
+  });
+  return { slices, total, change, percent };
+}
+
+type Slice = ReturnType<typeof allocation>["slices"][number] & { label?: string };
 function useQuotes() {
   const [quotes, setQuotes] = useState<Quotes | null>(null);
   useEffect(() => {
@@ -105,9 +149,11 @@ function useQuotes() {
 function QuotePanel({
   slice,
   quotes,
+  hidden,
 }: {
   slice: Slice;
   quotes: Quotes | null;
+  hidden: boolean;
 }) {
   const onRight = Math.sin((slice.start + slice.share / 2) * Math.PI * 2) < 0;
   return (
@@ -118,11 +164,10 @@ function QuotePanel({
     >
       <h2>
         <i style={{ background: slice.fill }} />
-        {slice.name}
+        {slice.label ?? slice.name}
+        <span className="quoteShare">{slice.percent}</span>
       </h2>
-      <div>
-        {usd(slice.value)} · {slice.percent} of funds
-      </div>
+      <div className="quoteValue">{mask(hidden, usd(slice.value))}</div>
       <div className="quoteLine quoteLabels">
         <span>Asset</span>
         <span>Change</span>
@@ -138,15 +183,15 @@ function QuotePanel({
               <>
                 <span
                   className={
-                    quote.change > 0
+                    quote.change >= 0.005
                       ? "positive"
-                      : quote.change < 0
+                      : quote.change <= -0.005
                         ? "negative"
                         : ""
                   }
                 >
-                  {quote.change > 0 ? "+" : ""}
-                  {quote.change.toFixed(2)}%
+                  {/* Rounds to 0.00 without a sign, never "-0.00". */}
+                  {Math.abs(quote.change) < 0.005 ? "0.00" : `${quote.change > 0 ? "+" : ""}${quote.change.toFixed(2)}`}%
                 </span>
                 <span>
                   {quote.price.toLocaleString("en-US", {
@@ -175,10 +220,7 @@ function QuotePanel({
           </div>
         );
       })}
-      <footer>
-        Demo funds &middot; Yahoo Finance vs. previous close. Quotes may be
-        delayed.
-      </footer>
+      <footer>Prices from Yahoo Finance, against the previous close. May be delayed.</footer>
     </div>
   );
 }
@@ -191,16 +233,22 @@ export default function Portfolio({
   starred: ReadonlySet<string>;
 }) {
   const [scope, setScope] = useState("all");
+  /** A category shown on its own ("" for every category). */
+  const [focus, setFocus] = useState("");
   const [hover, setHover] = useState("");
   const [pinned, setPinned] = useState("");
+  const { hidden, toggle } = useHideBalances();
   const quotes = useQuotes();
-  const { included, slices, total, change, percent } = useMemo(() => {
-    const included = accounts.filter(
-      (a) => scope === "all" || scope === a.address,
-    );
-    return { ...allocation(included, starred), included };
-  }, [accounts, scope, starred]);
+  const { included, all, view } = useMemo(() => {
+    const included = accounts.filter((a) => scope === "all" || scope === a.address);
+    const all = allocation(included, starred);
+    const view = focus && focus in palette ? breakdown(included, focus as keyof typeof palette) : all;
+    return { included, all, view };
+  }, [accounts, scope, starred, focus]);
+  const { slices, total, change, percent } = view;
+  const categories = [...new Map(all.slices.map((s) => [s.group, palette[s.group as keyof typeof palette].base])).entries()];
   const selected = slices.find((s) => s.name === (hover || pinned));
+  const focusShare = focus && all.total ? ((view.total / all.total) * 100).toFixed(1) + "% of funds" : "";
   function clear() {
     setPinned("");
     setHover("");
@@ -213,6 +261,10 @@ export default function Portfolio({
     window.addEventListener("keydown", dismiss);
     return () => window.removeEventListener("keydown", dismiss);
   }, []);
+  // A category that's no longer held (another account selected) falls back to every category.
+  useEffect(() => {
+    if (focus && !categories.some(([c]) => c === focus)) setFocus("");
+  }, [focus, categories]);
   function pin(s: Slice) {
     setHover("");
     setPinned((current) => (current === s.name ? "" : s.name));
@@ -227,45 +279,51 @@ export default function Portfolio({
     >
       <div className="fundTotal">
         <div className="allocationScope">
-          <h2>Asset allocation</h2>
-          <label>
-            {scope === "all" ? "All accounts" : included[0]?.name}
-            <ChevronDown size={18} />
-            <select
-              aria-label="Portfolio account"
-              value={scope}
-              onChange={(e) => {
-                clear();
-                setScope(e.target.value);
-              }}
+          <h2>
+            Asset allocation
+            <button
+              className="eyeToggle"
+              aria-label={hidden ? "Show balances" : "Hide balances"}
+              aria-pressed={hidden}
+              onClick={toggle}
             >
-              <option value="all">All accounts</option>
-              {accounts.map((a) => (
-                <option key={a.address} value={a.address}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              {hidden ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </h2>
+          <Dropdown
+            className="scopeDropdown"
+            ariaLabel="Accounts in the chart"
+            value={scope}
+            onChange={(v) => {
+              clear();
+              setScope(v);
+            }}
+            options={[
+              { value: "all", label: "All accounts" },
+              ...accounts.map((a) => ({ value: a.address, label: a.name })),
+            ]}
+          />
         </div>
-        {total > 0 && (
-          <label>
-            {selected && <i style={{ background: selected.fill }} />}
-            {selected?.name ?? "All assets"} <ChevronDown size={17} />
-            <select
-              aria-label="Highlighted category"
-              value={selected?.name ?? ""}
-              onChange={(e) => {
-                setHover("");
-                setPinned(e.target.value);
-              }}
-            >
-              <option value="">All assets</option>
-              {slices.map((s) => (
-                <option key={s.name}>{s.name}</option>
-              ))}
-            </select>
-          </label>
+        {all.total > 0 && (
+          <Dropdown
+            className="categoryDropdown"
+            ariaLabel="Category"
+            align="right"
+            value={focus}
+            onChange={(v) => {
+              clear();
+              setFocus(v);
+            }}
+            options={[
+              { value: "", label: "All assets" },
+              ...categories.map(([c, color]) => ({
+                value: c,
+                label: c,
+                swatch: color,
+                hint: all.total ? ((all.slices.filter((s) => s.group === c).reduce((n, s) => n + s.value, 0) / all.total) * 100).toFixed(0) + "%" : undefined,
+              })),
+            ]}
+          />
         )}
       </div>
       {total > 0 ? (
@@ -310,10 +368,10 @@ export default function Portfolio({
                         dominantBaseline="middle"
                       >
                         <tspan x={cx} y={cy} dy="-2.5em" className="pieName">
-                          Total assets
+                          {focus || "Total assets"}
                         </tspan>
                         <tspan x={cx} y={cy} className="pieValue">
-                          {usd(total)}
+                          {mask(hidden, usd(total))}
                         </tspan>
                         <tspan
                           x={cx}
@@ -321,14 +379,20 @@ export default function Portfolio({
                           dy="2.12em"
                           className="pieChange"
                           fill={
-                            change < 0
-                              ? "#de2637"
-                              : change > 0
-                                ? "#00805c"
-                                : "#686a6e"
+                            hidden || focus
+                              ? "#686a6e"
+                              : change < 0
+                                ? "#de2637"
+                                : change > 0
+                                  ? "#00805c"
+                                  : "#686a6e"
                           }
                         >
-                          {usd(change)} ({percent.toFixed(2)}%)
+                          {focus
+                            ? focusShare
+                            : hidden
+                              ? `${percent > 0 ? "+" : ""}${percent.toFixed(2)}% today`
+                              : `${usd(change)} (${percent.toFixed(2)}%)`}
                         </tspan>
                       </text>
                     );
@@ -337,30 +401,47 @@ export default function Portfolio({
               </Pie>
             </PieChart>
           </ResponsiveContainer>
-          {selected && <QuotePanel slice={selected} quotes={quotes} />}
+          {selected && <QuotePanel slice={selected} quotes={quotes} hidden={hidden} />}
         </div>
       ) : (
         <p>
-          <strong>{usd(0)}</strong>No assets in this account
+          <strong>{mask(hidden, usd(0))}</strong>No assets in this account
         </p>
       )}
-      {slices.some((s) => s.individual) && (
-        <div className="starKey" aria-label="Starred tokens">
-          {slices
-            .filter((s) => s.individual)
-            .map((s) => (
-              <button
-                key={s.name}
-                onClick={() => pin(s)}
-                aria-pressed={pinned === s.name}
-                onMouseEnter={() => setHover(s.name)}
-                onMouseLeave={() => setHover("")}
-              >
-                <i style={{ background: s.fill }} />
-                {s.name} <span>{s.percent}</span>
-              </button>
-            ))}
+      {focus ? (
+        <div className="starKey" aria-label={`${focus} by asset`}>
+          {slices.map((s) => (
+            <button
+              key={s.name}
+              onClick={() => pin(s)}
+              aria-pressed={pinned === s.name}
+              onMouseEnter={() => setHover(s.name)}
+              onMouseLeave={() => setHover("")}
+            >
+              <i style={{ background: s.fill }} />
+              {s.name} <span>{s.percent}</span>
+            </button>
+          ))}
         </div>
+      ) : (
+        slices.some((s) => s.individual) && (
+          <div className="starKey" aria-label="Starred tokens">
+            {slices
+              .filter((s) => s.individual)
+              .map((s) => (
+                <button
+                  key={s.name}
+                  onClick={() => pin(s)}
+                  aria-pressed={pinned === s.name}
+                  onMouseEnter={() => setHover(s.name)}
+                  onMouseLeave={() => setHover("")}
+                >
+                  <i style={{ background: s.fill }} />
+                  {s.name} <span>{s.percent}</span>
+                </button>
+              ))}
+          </div>
+        )
       )}
     </section>
   );
