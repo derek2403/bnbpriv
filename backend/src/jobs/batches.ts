@@ -3,7 +3,7 @@
 // noisy total, run the callback (the PancakeSwap trade, or a cancel), then claim every depositor's share (or
 // return their deposit after a cancel). The backend only ever learns the noisy batch total.
 import { pancakeSwapBatcherAbi } from '@snap/utils/generated/abis';
-import { getAddress, type Address, type Hex } from 'viem';
+import { BaseError, ContractFunctionRevertedError, getAddress, type Address, type Hex } from 'viem';
 
 import { contracts, fhevm, publicClient, settings } from '../config.ts';
 import { follow } from '../events.ts';
@@ -16,6 +16,19 @@ const claims = follow(batchers, pancakeSwapBatcherAbi, 'Claimed');
 const quits = follow(batchers, pancakeSwapBatcherAbi, 'Quit');
 /** Shares already paid out (by the backend, or by users themselves), so a restart doesn't pay them again. */
 const paid = new Set<string>();
+/**
+ * Failed claims per share. A claim that fails for a passing reason (the RPC, a nonce race) is tried again on
+ * later ticks; one that keeps failing is given up after this many, so a broken share can't cost gas forever.
+ */
+const claimFailures = new Map<string, number>();
+const MAX_CLAIM_FAILURES = 10;
+const givenUp = new Set<string>();
+
+/** The custom error a call reverted with, if the error says. */
+const revertName = (error: unknown) =>
+  error instanceof BaseError
+    ? (error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null)?.data?.errorName
+    : undefined;
 
 /** Per batcher and batch: who joined, and when the first deposit came in. */
 const batches = new Map<string, { batcher: Address; batchId: bigint; joiners: Set<Address>; firstSeen: number; settled: boolean }>();
@@ -74,19 +87,34 @@ async function advance(entry: { batcher: Address; batchId: bigint; joiners: Set<
   if (state === State.Finalized || state === State.Canceled) {
     const fn = state === State.Finalized ? 'claim' : 'quitFor';
     let count = 0;
+    let left = 0;
     for (const account of entry.joiners) {
       const share = `${keyOf(entry.batcher, entry.batchId)}:${account}`;
-      if (paid.has(share)) continue;
+      if (paid.has(share) || givenUp.has(share)) continue;
       try {
         await send({ ...batcher, functionName: fn, args: [entry.batchId, account] }, 'routine');
         paid.add(share);
         count++;
       } catch (error) {
-        // Already claimed by the user, or nothing to claim: not a failure of the batch.
-        log(`${name}: ${fn} for ${short(account)} skipped (${reason(error)})`);
+        // No deposit to pay out: nothing is owed, so the share is done.
+        if (revertName(error) === 'ZeroDeposits') {
+          paid.add(share);
+          continue;
+        }
+        const failures = (claimFailures.get(share) ?? 0) + 1;
+        claimFailures.set(share, failures);
+        if (failures >= MAX_CLAIM_FAILURES) {
+          givenUp.add(share);
+          claimFailures.delete(share);
+          log(`${name}: ${fn} for ${short(account)} given up after ${failures} failures (${reason(error)})`);
+        } else {
+          left++;
+          if (failures === 1) log(`${name}: ${fn} for ${short(account)} failed (${reason(error)}); retrying next tick`);
+        }
       }
     }
-    entry.settled = true;
+    // Settled only once every share is paid (by us or the user) or given up; otherwise the next tick goes on.
+    entry.settled = left === 0;
     if (count > 0) log(`${name}: ${count} ${state === State.Finalized ? 'shares claimed' : 'deposits returned'}`);
   }
 }
