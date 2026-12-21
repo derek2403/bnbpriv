@@ -23,8 +23,10 @@ import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
+import { LiveTag, QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
+import { useQuotes } from "./useQuotes";
 
 const Portfolio = lazy(() => import("./Portfolio"));
 const Workspace = lazy(() => import("./Workspace"));
@@ -52,6 +54,9 @@ const appForVenue = (venue: string) => apps.find((a) => a.id === venueApp[venue]
 function pnlLine(pnl: number, cost: number) {
   return `${signedPct(cost > 0 ? (pnl / cost) * 100 : 0)} (${pnl > 0 ? "+" : ""}${usd(pnl)})`;
 }
+
+/** The market whose live price a position follows. A prediction's odds have no public price. */
+const marketOf = (p: Position) => (p.kind === "perp" || p.kind === "lending" ? p.market.split(" ")[0] : undefined);
 
 function AppIcon({ app }: { app: AppEntry }) {
   if (hasAppImage(app.id)) return <AppImage id={app.id} name={app.name} size={40} />;
@@ -89,16 +94,20 @@ function CopyAddress({ account, className = "" }: { account: Account; className?
 /** Open positions in the native apps (perps, prediction markets). */
 function usePositions(refresh: number) {
   const [positions, setPositions] = useState<Position[]>([]);
+  const [sample, setSample] = useState(false);
   useEffect(() => {
     let live = true;
     void getSnap()
-      .then((s) => s.portfolio.positions())
+      .then((s) => {
+        if (live) setSample(s.config.mode === "mock");
+        return s.portfolio.positions();
+      })
       .then((p) => live && setPositions(p), () => {});
     return () => {
       live = false;
     };
   }, [refresh]);
-  return positions;
+  return { positions, sample };
 }
 
 function Home({
@@ -120,7 +129,9 @@ function Home({
 }) {
   const { hidden, toggle } = useHideBalances();
   const { balance, change, percent } = performance(holdings(...accounts));
-  const positions = usePositions(refresh);
+  const { positions, sample } = usePositions(refresh);
+  const { quotes, live } = useQuotes();
+  const { sorted, headers } = useQuoteSort(quotes);
   const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
   const positionsPnl = positions.reduce((t, p) => t + p.pnlUsd, 0);
   const assets = holdings(account);
@@ -186,9 +197,15 @@ function Home({
                 {hidden ? MASK : pnlLine(positionsPnl, positionsUsd - positionsPnl)}
               </small>
             </div>
+            <LiveTag live={live} loading={!quotes} />
           </div>
+          {sample && <p className="lqNote">Sample trades: their value and gain or loss are not real. Price and % Chg are live.</p>}
           <div className="dkPositions">
-            {positions.map((p) => {
+            <div className="dkPosition lqHead">
+              <span className="dkPosValue">Value</span>
+              {headers}
+            </div>
+            {sorted(positions, marketOf).map((p) => {
               const app = appForVenue(p.venue);
               const side = p.side ? p.side[0]!.toUpperCase() + p.side.slice(1) : "";
               const up = p.pnlUsd > 0;
@@ -221,6 +238,7 @@ function Home({
                       {hidden ? MASK : pnlLine(p.pnlUsd, cost)}
                     </small>
                   </span>
+                  <QuoteCells quote={quotes?.[marketOf(p) ?? ""]} loading={!quotes} />
                 </button>
               );
             })}

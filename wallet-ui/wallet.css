@@ -2915,9 +2915,9 @@ p.actEmpty {
 .dkAssets .assetRow {
   padding: 11px 0;
 }
-/* Positions: icon, market and side, then the amount with its gain or loss under it. */
+/* Positions: icon, market and side, live chart, the amount with its gain or loss, live price and change. */
 .dkPosition {
-  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template: "icon main spark worth price badge" / 40px minmax(0, 1fr) 88px 150px 104px 84px;
   gap: 14px;
   padding: 14px 0;
 }
@@ -3257,4 +3257,148 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---- Live prices: chart, price and change badge (LiveQuote.tsx) ---- */
+.dkPositions {
+  container: quotes / inline-size;
+}
+.dkPosMain {
+  grid-area: main;
+  min-width: 0;
+}
+.dkPosition > .roundIcon,
+.dkPosIcon {
+  grid-area: icon;
+}
+.dkPosValue {
+  grid-area: worth;
+}
+.lqSpark {
+  grid-area: spark;
+  height: 32px;
+}
+.lqSpark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.lqPrice {
+  grid-area: price;
+  text-align: right;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lqBadge {
+  grid-area: badge;
+  padding: 6px 0;
+  border-radius: 8px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lqSpark .up,
+.lqPrice.up {
+  color: #12805c;
+}
+.lqSpark .down,
+.lqPrice.down {
+  color: #d92d3a;
+}
+.lqSpark .flat,
+.lqPrice.flat,
+.lqPrice.none {
+  color: var(--muted);
+}
+.lqBadge.up,
+.lqBadge.down,
+.lqBadge.flat {
+  background: var(--muted);
+  color: white;
+}
+.lqBadge.up {
+  background: #12805c;
+}
+.lqBadge.down {
+  background: #d92d3a;
+}
+.lqHead {
+  padding: 8px 0;
+  border-top: 0;
+  color: var(--muted);
+}
+.lqHead .dkPosValue,
+.lqSort.lqSort {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.lqSort.lqSort {
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 4px 0;
+  background: none;
+}
+.lqSort.lqSort:hover,
+.lqSort[data-on="true"] {
+  color: var(--ink);
+}
+.lqLive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.lqLive::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d3c2cd;
+}
+.lqLive[data-live="true"]::before {
+  background: #12805c;
+}
+.dkCard p.lqNote {
+  margin-top: 10px;
+  font-size: 13px;
+}
+/* On a phone the change sits under the price, and a position's amount gets its own line. */
+@container quotes (max-width: 620px) {
+  .dkPosition:not(.lqHead) {
+    grid-template: "icon main spark price" "icon main spark badge" "icon worth worth worth" / 40px minmax(0, 1fr) 44px 80px;
+    gap: 6px 8px;
+  }
+  .dkPosition.lqHead {
+    grid-template: "main price badge" / minmax(0, 1fr) 72px 68px;
+    gap: 8px;
+  }
+  .lqHead .dkPosValue {
+    display: none;
+  }
+  .dkPosValue {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    white-space: nowrap;
+    text-align: left;
+  }
+  .dkPosValue strong {
+    font-size: 13px;
+  }
+  .dkPosMain strong,
+  .dkPosMain small {
+    white-space: normal;
+  }
+  .dkPosition .lqPrice {
+    font-size: 14px;
+  }
 }

@@ -5,7 +5,8 @@ import { Eye, EyeOff } from "lucide-react";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Dropdown from "./Dropdown";
 import { mask, useHideBalances } from "./privacy";
-import { loadQuotes, type Quotes } from "./quotes";
+import { priceText, type Quotes } from "./quotes";
+import { useQuotes } from "./useQuotes";
 
 // Symbol-specific shades keep stars recognizable across account and filter changes.
 const palette = {
@@ -119,33 +120,6 @@ function breakdown(accounts: Account[], group: keyof typeof palette) {
 }
 
 type Slice = ReturnType<typeof allocation>["slices"][number] & { label?: string };
-function useQuotes() {
-  const [quotes, setQuotes] = useState<Quotes | null>(null);
-  useEffect(() => {
-    let active = true;
-    async function refresh() {
-      if (document.hidden) return;
-      try {
-        const data = location.protocol.endsWith("-extension:")
-          ? await loadQuotes()
-          : await fetch("/api/quotes").then((r) => r.json());
-        if (active) setQuotes(data);
-      } catch {
-        if (active) setQuotes({});
-      }
-    }
-    refresh();
-    const timer = setInterval(refresh, 60000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      active = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
-  return quotes;
-}
-
 function QuotePanel({
   slice,
   quotes,
@@ -194,13 +168,7 @@ function QuotePanel({
                   {Math.abs(quote.change) < 0.005 ? "0.00" : `${quote.change > 0 ? "+" : ""}${quote.change.toFixed(2)}`}%
                 </span>
                 <span>
-                  {quote.price.toLocaleString("en-US", {
-                    style: "currency",
-                    currency: "USD",
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits:
-                      quote.price < 0.01 ? 9 : quote.price < 2 ? 5 : 2,
-                  })}
+                  {priceText(quote)}
                   <time dateTime={stamp.toISOString()}>
                     {stamp.toLocaleString("en-US", {
                       month: "short",
@@ -220,7 +188,7 @@ function QuotePanel({
           </div>
         );
       })}
-      <footer>Prices from Yahoo Finance, against the previous close. May be delayed.</footer>
+      <footer>Prices from Binance (24-hour change) or Yahoo Finance (since the previous close; may be delayed).</footer>
     </div>
   );
 }
@@ -241,7 +209,7 @@ export default function Portfolio({
   const [hover, setHover] = useState("");
   const [pinned, setPinned] = useState("");
   const { hidden, toggle } = useHideBalances();
-  const quotes = useQuotes();
+  const { quotes } = useQuotes();
   const { included, all, view } = useMemo(() => {
     const included = accounts.filter((a) => scope === "all" || scope === a.address);
     const all = allocation(included, starred);
