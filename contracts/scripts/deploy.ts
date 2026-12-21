@@ -7,7 +7,7 @@ import { mnemonicToAccount } from 'viem/accounts';
 import { MARKETS } from '../markets.js';
 
 const POOL_SEED = 1_000_000_000000n; // 1,000,000 test USD
-const CONTRACTS = ['TestUSD', 'ConfidentialUSD', 'PriceFeed', 'BlindspotExchange'] as const;
+const CONTRACTS = ['TestUSD', 'PriceFeed', 'BlindspotExchange'] as const;
 
 const connection = await network.create();
 const { viem, fhevm } = connection;
@@ -22,10 +22,9 @@ const done = async (hash: Hex) => {
 
 console.log(`Deploying to chain ${chainId} from ${deployer.account.address}`);
 const usd = await viem.deployContract('TestUSD');
-const token = await viem.deployContract('ConfidentialUSD', [usd.address]);
 const feed = await viem.deployContract('PriceFeed');
 const keeperFee = parseEther(process.env.KEEPER_FEE_BNB ?? '0.0005');
-const exchange = await viem.deployContract('BlindspotExchange', [token.address, feed.address, keeperFee]);
+const exchange = await viem.deployContract('BlindspotExchange', [usd.address, feed.address, keeperFee]);
 
 for (const m of MARKETS) {
   await done(
@@ -49,18 +48,13 @@ const keeper =
 if (keeper) await done(await feed.write.setReporter([getAddress(keeper), true]));
 else console.warn('KEEPER_ADDRESS is not set: only the deployer can post prices.');
 
-// Seed the pool. The minted ciphertext is already readable by the deployer, so it can be sent on by
-// handle and no client-side encryption is needed.
 await done(await usd.write.mint([deployer.account.address, POOL_SEED]));
-await done(await usd.write.approve([token.address, POOL_SEED]));
-await done(await token.write.wrap([deployer.account.address, POOL_SEED]));
-const minted = await token.read.confidentialBalanceOf([deployer.account.address]);
-await done(await token.write.confidentialTransferAndCall([exchange.address, minted, '0x01']));
+await done(await usd.write.approve([exchange.address, POOL_SEED]));
+await done(await exchange.write.fundPool([POOL_SEED]));
 
 const deployment = {
   chainId,
   testUsd: usd.address,
-  confidentialUsd: token.address,
   priceFeed: feed.address,
   exchange: exchange.address,
   keeperFee: keeperFee.toString(),

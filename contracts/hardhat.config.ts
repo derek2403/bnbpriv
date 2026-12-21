@@ -17,6 +17,8 @@ export default defineConfig({
       type: 'http',
       chainType: 'l1',
       chainId: 97,
+      // BNB testnet nodes now refuse a tip below 0.1 gwei, which Hardhat's estimate can fall under.
+      gasPrice: 200_000_000,
       url: configVariable('BSC_TESTNET_RPC_URL'),
       accounts: [configVariable('DEPLOYER_PRIVATE_KEY')],
     },
