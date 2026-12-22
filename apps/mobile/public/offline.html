@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faeff7" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#190f19" />
+    <title>Snap Wallet - Offline</title>
+    <script>
+      // The wallet's own theme choice wins over the system's (see wallet-ui/themeScript.ts).
+      try {
+        var saved = localStorage.getItem("snap-theme");
+        if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+      } catch (e) {}
+    </script>
+    <style>
+      /* The wallet's colours (wallet-ui/wallet.css): light, dark from the system, or the wallet's saved choice. */
+      :root {
+        color-scheme: light;
+        --bg: #faeff7;
+        --card: #ffffff;
+        --ink: #151319;
+        --muted: #695361;
+        --border: #ebdde6;
+        --primary: #99537d;
+        --primary-hover: #87496e;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          color-scheme: dark;
+          --bg: #190f19;
+          --card: #311e30;
+          --ink: #f5e6ef;
+          --muted: #bba4b6;
+          --border: #4b3349;
+        }
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #190f19;
+        --card: #311e30;
+        --ink: #f5e6ef;
+        --muted: #bba4b6;
+        --border: #4b3349;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+        background: var(--bg);
+        color: var(--ink);
+        font: 500 17px/1.45 Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+      }
+      main {
+        width: min(100%, 420px);
+        padding: 36px 24px 28px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 24px;
+        text-align: center;
+      }
+      img {
+        width: 72px;
+        height: 72px;
+        border-radius: 18px;
+      }
+      h1 {
+        margin: 18px 0 8px;
+        font-size: 24px;
+        font-weight: 650;
+      }
+      p {
+        margin: 0 0 24px;
+        color: var(--muted);
+      }
+      button {
+        width: 100%;
+        height: 50px;
+        border: 0;
+        border-radius: 40px;
+        background: var(--primary);
+        color: white;
+        font: inherit;
+        font-size: 18px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: var(--primary-hover);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/snap-logo.png" alt="SNAP!" />
+      <h1>You're offline.</h1>
+      <p>
+        SNAP! needs a connection to reach the blockchain through the private network. It will reload when you're back
+        online.
+      </p>
+      <button type="button" id="retry">Try again</button>
+    </main>
+    <script>
+      // This page stands in for the one that couldn't load, at its address, so reloading opens the wallet again.
+      document.getElementById("retry").addEventListener("click", function () {
+        location.reload();
+      });
+      addEventListener("online", function () {
+        location.reload();
+      });
+      // The browser can think it's online while the server can't be reached (a flaky or captive network), so the
+      // "online" signal never comes: check the server now and then and reload once it answers.
+      setInterval(function () {
+        if (document.hidden || !navigator.onLine) return;
+        fetch(location.href, { method: "HEAD", cache: "no-store" })
+          .then(function (res) {
+            if (res.ok) location.reload();
+          })
+          .catch(function () {});
+      }, 15000);
+    </script>
+  </body>
+</html>

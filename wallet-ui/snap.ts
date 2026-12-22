@@ -2,10 +2,12 @@
 // (a recovery phrase, encrypted with the passcode and kept in this browser), real encrypted balances through Zama,
 // and the SNAP! backend at api.snapwallet.xyz. Demo mode, chosen in Profile, keeps the same keys but shows sample
 // balances, sub-wallets and positions instead.
-import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type Snap } from "@snap/utils/mock";
+import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type SignIntent, type Snap } from "@snap/utils/mock";
+import { isAddress } from "viem";
 
+import { confirmRequest } from "./ConfirmSheet";
 import { tokens, type Account } from "./data";
-import { checkOutgoing, recordSpend } from "./limits";
+import { checkOutgoing, recordSpend, worthOf } from "./limits";
 
 /** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
 const browserStore: KeyValueStore = {
@@ -98,22 +100,28 @@ async function networkFetch(): Promise<typeof fetch | undefined> {
 let snap: Promise<Snap> | undefined;
 /**
  * The core. Its keys may be locked: the onboarding gate (Onboarding.tsx) only shows the wallet once unlocked. The live
- * core (with Zama's SDK, about 7.5 MB) loads only when used, so demo mode stays light.
+ * core (with Zama's SDK, about 7.5 MB) loads only when used, so demo mode stays light. In both, the confirmation
+ * sheet (ConfirmSheet.tsx) is the core's confirm hook: nothing is signed until the user confirms it there.
  */
 export function getSnap(): Promise<Snap> {
   snap ??=
     coreMode() === "demo"
-      ? Promise.resolve(createMockSnap({ storage: browserStore }))
+      ? Promise.resolve(createMockSnap({ storage: browserStore, confirm: confirmRequest }))
       : (async () => {
           const fetch = await networkFetch();
           const { createSnap } = await import("@snap/utils");
-          return createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL, fetch });
+          const core = createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL, fetch, confirm: confirmRequest });
+          // Fast mode sends only the main account's encryption proofs direct, never a sub-wallet's (nym/routedFetch.ts).
+          if (fetch) (await import("./nym")).setFastModeAccount(() => (core.keys.isUnlocked() ? core.keys.address() : undefined));
+          return core;
         })();
   return snap;
 }
 
 // Auto-lock: how long the wallet stays open without the passcode, across reloads and while idle. 0 means it asks
-// every time it's opened. The core keeps the phrase sealed with a random key; that key is kept here.
+// every time it's opened. The core keeps the phrase sealed with a random key; that key is kept here, in this tab's
+// session storage only: a reload (or the mixnet reconnect) stays unlocked, but a new tab, a reopened browser or a copy
+// of the browser profile doesn't get the key, so the sealed phrase in local storage is useless without the passcode.
 const AUTOLOCK_KEY = "snap-autolock-minutes";
 const TOKEN_KEY = "snap-unlock-token";
 export const AUTOLOCK_CHOICES = [0, 5, 15, 60, 240, 1440] as const;
@@ -130,9 +138,9 @@ export async function rememberUnlock() {
   const s = await getSnap();
   const minutes = autoLockMinutes();
   try {
-    if (minutes > 0 && s.keys.isUnlocked()) localStorage.setItem(TOKEN_KEY, await s.keys.rememberSession(minutes * 60_000));
+    if (minutes > 0 && s.keys.isUnlocked()) sessionStorage.setItem(TOKEN_KEY, await s.keys.rememberSession(minutes * 60_000));
     else {
-      localStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(TOKEN_KEY);
       await s.keys.forgetSession();
     }
   } catch {}
@@ -157,28 +165,55 @@ export async function walletState(): Promise<WalletState> {
   if (!(await s.keys.hasWallet())) return "new";
   const token = (() => {
     try {
-      return localStorage.getItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY); // where older versions kept it
+      return sessionStorage.getItem(TOKEN_KEY);
     } catch {
       return null;
     }
   })();
   if (token && (await s.keys.resumeSession(token))) return "ready";
-  if (token) localStorage.removeItem(TOKEN_KEY);
+  if (token) sessionStorage.removeItem(TOKEN_KEY);
   return "locked";
 }
 
+/**
+ * Deletes what the UI kept on this device about the wallet, outside the core's encrypted records: contacts, spending
+ * limits and what was spent (keyed by the main and sub-wallet addresses, so they would link them), and protection's
+ * log. A browser holds one wallet, so all of it goes when the wallet is removed or replaced.
+ */
+export function forgetLocalData() {
+  try {
+    for (const key of Object.keys(localStorage)) if (/^snap-(contacts:|account-|protection-)/.test(key)) localStorage.removeItem(key);
+  } catch {}
+}
+
 const LOCK_EVENT = "snap-wallet-locked";
-/** Locks the wallet (ending any remembered session); the gate hears it and shows the unlock screen. */
-export async function lockWallet() {
+/** Written when the user locks (or removes) the wallet, so its other open tabs lock too. */
+const LOCKED_AT = "snap-locked-at";
+/**
+ * Locks the wallet (ending any remembered session); the gate hears it and shows the unlock screen. `everywhere`: the
+ * user asked for it, so every open tab of the wallet locks as well. Auto-lock leaves that out: each tab counts its
+ * own idle time, and an idle tab must not lock the one in use.
+ */
+export async function lockWallet(everywhere = false) {
   (await getSnap()).keys.lock();
   try {
-    localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(TOKEN_KEY);
+    if (everywhere) localStorage.setItem(LOCKED_AT, String(Date.now()));
   } catch {}
   window.dispatchEvent(new Event(LOCK_EVENT));
 }
 export function onLock(handler: () => void) {
+  // Another tab locked the wallet: lock this one's keys too, then the gate.
+  const other = (e: StorageEvent) => {
+    if (e.key === LOCKED_AT) void getSnap().then((s) => (s.keys.lock(), handler()));
+  };
   window.addEventListener(LOCK_EVENT, handler);
-  return () => window.removeEventListener(LOCK_EVENT, handler);
+  window.addEventListener("storage", other);
+  return () => {
+    window.removeEventListener(LOCK_EVENT, handler);
+    window.removeEventListener("storage", other);
+  };
 }
 
 /** What the core knows about each account the UI shows, by the account's displayed address. */
@@ -242,15 +277,37 @@ export async function loadAccounts(): Promise<Account[]> {
 /** Assets the core can send privately from the main account. */
 export const sendable = (symbol: string): symbol is AssetSymbol => ["USDC", "BNB", "NVDA", "TSLA"].includes(symbol);
 
-/** A private send from the main account through the core. Progress: encrypting, signing, sending, confirming. */
-export async function sendPrivately(symbol: AssetSymbol, to: string, amount: string, onProgress: (p: Progress) => void) {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(to.trim())) throw new Error("Enter a full 0x address");
+/** What a private send does, for the confirmation sheet. `toName`: the contact's name, if the address is saved. */
+export function sendIntent(symbol: AssetSymbol, to: string, amount: string, toName?: string): SignIntent {
+  return {
+    title: `Send ${amount} ${symbol}`,
+    rows: [
+      { label: "To", value: toName ? `${toName} · ${to}` : to },
+      { label: "Amount", value: `${amount} ${symbol}` },
+      { label: "From", value: "Your main account" },
+    ],
+    private: ["The amount: only you and the recipient can read it"],
+    public: ["Your main address, as the sender", "The recipient's address", "That a transfer happened, and when"],
+    feePayer: "Paid by your main account, in BNB",
+    steps: [{ label: "Send", functionName: "confidentialTransfer" }],
+  };
+}
+
+/**
+ * A private send from the main account through the core. Progress: encrypting, signing, sending, confirming. The
+ * confirmation sheet shows `intent` (a plain one when none is given); cancelling it throws UserRejectedError.
+ */
+export async function sendPrivately(symbol: AssetSymbol, to: string, amount: string, onProgress: (p: Progress) => void, intent?: SignIntent) {
+  const address = to.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error("Enter a full 0x address");
+  // Mixed capitals are a checksum: a typo in them is refused, never quietly "fixed".
+  if (!isAddress(address, { strict: true })) throw new Error("This address has a typo: its capital letters don't match. Check it and paste it again.");
   const snap = await getSnap();
   const main = snap.keys.address();
   const value = parseAmount(amount);
-  const dollars = (Number(value) / 1e6) * ((await snap.balances.prices())[symbol] ?? 0);
+  const dollars = worthOf(value, (await snap.balances.prices())[symbol]);
   checkOutgoing(main, dollars);
-  const result = await snap.payments.send(symbol, to.trim() as `0x${string}`, value, { onProgress });
+  const result = await snap.payments.send(symbol, address as `0x${string}`, value, { onProgress, intent: intent ?? sendIntent(symbol, address, amount) });
   recordSpend(main, dollars);
   return result;
 }

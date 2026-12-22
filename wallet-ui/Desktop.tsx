@@ -33,6 +33,8 @@ import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
 import NetworkPanel from "./NetworkPanel";
 import SecurityCard from "./Security";
+import AddressBookCard from "./AddressBook.tsx";
+import { ConnectedSitesCard } from "./connect/ConnectRequests";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
@@ -485,6 +487,8 @@ function Profile({
         </button>
       </section>
       {nymEnabled() && <NetworkPanel />}
+      <AddressBookCard />
+      <ConnectedSitesCard />
       <SecurityCard />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Advanced</span>
@@ -619,7 +623,10 @@ export default function Desktop({
         )}
         {page === "Send" && (
           <SendPage
-            key={account.address}
+            // A new form for another account, but not when the core's accounts replace the placeholder ones shown
+            // right after unlocking (samples in demo mode, an empty main account live): that would throw away what
+            // was already typed. useHeld reloads the balances when the account behind the index changes.
+            key={active}
             accounts={accounts}
             active={active}
             select={select}

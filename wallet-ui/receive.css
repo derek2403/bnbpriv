@@ -102,3 +102,65 @@
 .dk.narrow .rcv {
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
+
+/* ---- The mixnet-down bar (NetworkBanner.tsx), above everything on every screen ---- */
+.netBanner {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(640px, calc(100% - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: 16px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.12);
+  translate: -50% 0;
+}
+.netBanner > svg {
+  flex: none;
+}
+.netBanner strong {
+  display: inline;
+  margin: 0;
+  font-size: inherit;
+  font-weight: 650;
+  line-height: inherit;
+  letter-spacing: normal;
+}
+.netBannerButtons {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin-left: auto;
+}
+.netBanner button {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.netPrimary {
+  background: var(--warn);
+  color: var(--card);
+}
+.netGhost {
+  background: none;
+  color: var(--warn);
+}
+@media (max-width: 520px) {
+  .netBanner {
+    flex-wrap: wrap;
+  }
+  .netBannerButtons {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

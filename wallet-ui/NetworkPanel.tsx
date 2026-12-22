@@ -132,8 +132,8 @@ export default function NetworkPanel() {
           Fast mode
           <small>
             {fast.on
-              ? "Encryption proofs go straight to Zama's relayer, which sees your IP address. Everything else stays on the mixnet."
-              : "Encryption proofs go through the mixnet too. On sends them direct: about 30 s faster, but Zama's relayer sees your IP address."}
+              ? "Your main account's encryption proofs go straight to Zama's relayer, which sees your IP address with that account. Sub-wallets, one-time addresses and everything else stay on the mixnet."
+              : "Encryption proofs go through the mixnet too. On sends your main account's direct: about 30 s faster, but Zama's relayer sees your IP address with that account."}
           </small>
         </span>
         <span className={`dkSwitch ${fast.on ? "on" : ""}`} aria-hidden />

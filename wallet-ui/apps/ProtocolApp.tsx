@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Fuel,
   Globe,
+  Info,
   LoaderCircle,
   Plus,
   Shuffle,
@@ -28,11 +29,13 @@ import {
   type SubWallet,
 } from "@snap/utils/mock";
 
+import { isCancel } from "../ConfirmSheet";
 import Dropdown from "../Dropdown";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
 import { getSnap } from "../snap";
+import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
 
 const ASSET: AssetSymbol = "USDC";
@@ -41,6 +44,8 @@ const protocolOf = (id: string): Protocol => (PROTOCOLS.includes(id as Protocol)
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+/** Said calmly when the user cancels the confirmation sheet. */
+const CANCELLED = "Cancelled. Nothing was sent.";
 
 /** The steps a relay transfer passes through, in order. */
 const STAGES: { state: RelayStatus["state"]; label: string }[] = [
@@ -118,6 +123,8 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   const [action, setAction] = useState<Action | null>(null);
   const [error, setError] = useState<{ where: "list" | "fund"; text: string } | null>(null);
   const [notice, setNotice] = useState("");
+  // Where the user last cancelled a confirmation sheet, to say so calmly next to that button.
+  const [cancelled, setCancelled] = useState<"fund" | "list" | null>(null);
   const [copied, setCopied] = useState(false);
 
   const changedRef = useRef(changed);
@@ -161,6 +168,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     setAmount("");
     setError(null);
     setNotice("");
+    setCancelled(null);
     void load();
   }, [app.id, load]);
 
@@ -243,6 +251,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     if (!current) return;
     setError(null);
     setNotice("");
+    setCancelled(null);
     let value: bigint;
     try {
       value = parseAmount(amount);
@@ -262,6 +271,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       checkIncoming(current.address, dollars, held);
       const ticket = await snap.subWallets.fund(current.index, ASSET, value, {
         onProgress: (progress) => setAction({ kind: "fund", progress }),
+        intent: fundIntent(current, formatAmount(value, 6)),
       });
       recordSpend(snap.keys.address(), dollars);
       recordSpend(current.address, dollars);
@@ -271,7 +281,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       changedRef.current();
       await load();
     } catch (e) {
-      setError({ where: "fund", text: plain(e) });
+      // Cancelled in the confirmation sheet: nothing went out, and the amount stays filled in to try again.
+      if (isCancel(e)) setCancelled("fund");
+      else setError({ where: "fund", text: plain(e) });
     } finally {
       setAction(null);
     }
@@ -280,18 +292,22 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   async function giveBack(w: SubWallet) {
     setError(null);
     setNotice("");
+    setCancelled(null);
     setAction({ kind: "return", index: w.index });
     try {
       const snap = await getSnap();
+      const held = usdcOf(w);
       const ticket = await snap.subWallets.returnFunds(w.index, ASSET, {
         onProgress: (progress) => setAction({ kind: "return", index: w.index, progress }),
+        intent: returnIntent(w, held > 0n ? formatAmount(held, 6) : null),
       });
       setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
       setNotice(`Returning ${w.label}'s USDC to your private balance through the relay.`);
       changedRef.current();
       await load();
     } catch (e) {
-      setError({ where: "list", text: plain(e) });
+      if (isCancel(e)) setCancelled("list");
+      else setError({ where: "list", text: plain(e) });
     } finally {
       setAction(null);
     }
@@ -369,6 +385,11 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             <div className="prError" role="alert">
               <CircleAlert size={15} /> {error.text}
             </div>
+          )}
+          {cancelled === "list" && (
+            <p className="prHint" role="status">
+              <Info size={13} /> {CANCELLED}
+            </p>
           )}
 
           {wallets === null ? (
@@ -547,6 +568,11 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                 <div className="prError" role="alert">
                   <CircleAlert size={15} /> {error.text}
                 </div>
+              )}
+              {cancelled === "fund" && (
+                <p className="prHint" role="status">
+                  <Info size={13} /> {CANCELLED}
+                </p>
               )}
               {action?.kind === "fund" && <ActionSteps progress={action.progress} />}
               <button type="submit" className="prPrimary" disabled={busy || !current || !amount.trim()}>

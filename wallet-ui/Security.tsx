@@ -5,7 +5,7 @@ import { useState } from "react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
 import Dialog from "./Dialog";
-import { AUTOLOCK_CHOICES, autoLockMinutes, getSnap, lockWallet, setAutoLock } from "./snap";
+import { AUTOLOCK_CHOICES, autoLockMinutes, forgetLocalData, getSnap, lockWallet, setAutoLock } from "./snap";
 
 const autoLockLabel = (m: number) =>
   m === 0 ? "Every time" : m < 60 ? `After ${m} minutes` : m === 60 ? "After 1 hour" : m < 1440 ? `After ${m / 60} hours` : "After 1 day";
@@ -69,8 +69,11 @@ function RemoveWallet({ close }: { close: () => void }) {
         className="primary secDanger"
         disabled={!sure}
         onClick={async () => {
-          await (await getSnap()).keys.forget();
-          await lockWallet();
+          const snap = await getSnap();
+          // Contacts, limits and the like are kept on this device by address: they go with the wallet.
+          forgetLocalData();
+          await snap.keys.forget();
+          await lockWallet(true);
         }}
       >
         Remove from this device
@@ -88,7 +91,7 @@ export default function SecurityCard() {
       <div className="secAutoLock">
         <span>
           Ask for passcode
-          <small>{minutes === 0 ? "Every time you open the wallet" : "Until then, anyone using this device can open it"}</small>
+          <small>{minutes === 0 ? "Every time you open the wallet" : "Until then, this tab stays open to anyone using it. A new tab always asks"}</small>
         </span>
         <select
           aria-label="Ask for passcode"
@@ -106,7 +109,7 @@ export default function SecurityCard() {
           ))}
         </select>
       </div>
-      <button onClick={() => lockWallet()}>
+      <button onClick={() => lockWallet(true)}>
         Lock wallet now
         <span className="dkMuted">Your passcode opens it again</span>
       </button>

@@ -155,7 +155,8 @@ void describe('mock wallet', () => {
 
   void it('fails clearly in live mode for areas not connected yet', async () => {
     const snap = createSnap({ mode: 'live' });
-    await assert.rejects(snap.access.list(), /not connected to BNB testnet yet/);
+    // Claims are made by the backend in live mode: the manual claim isn't connected.
+    await assert.rejects(snap.swaps.claim({ id: 'x', from: 'USDC', to: 'BNB', amountIn: 1n, batchId: 0n, createdAt: 0 }), /not connected to BNB testnet yet/);
     assert.equal(snap.balances.assets().length, 4, 'connected areas work');
   });
 });

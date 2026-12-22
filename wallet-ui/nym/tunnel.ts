@@ -50,6 +50,13 @@ export const SETUP_OPTIONS: SetupMixTunnelOpts = {
 };
 const PROBE_TIMEOUT_MS = 45_000;
 const WATCH_EVERY_MS = 30_000;
+/** A failed request that took at least this long looks like a stalled tunnel rather than a quick error. */
+const SLOW_FAIL_MS = 15_000;
+/** Slow failures in a row, with nothing answered for STALL_QUIET_MS, before the tunnel is checked. */
+const STALL_FAILS = 3;
+const STALL_QUIET_MS = 45_000;
+/** How long each check request may take. */
+const CHECK_TIMEOUT_MS = 20_000;
 const ATTEMPT_KEY = "snap-nym-attempt";
 
 function readAttempt() {
@@ -74,6 +81,7 @@ const since = (t: number) => Math.round(performance.now() - t);
 
 let pending: Promise<MixFetch> | undefined;
 let watch: ReturnType<typeof setInterval> | undefined;
+let live: MixModule | undefined;
 
 /**
  * Starts the tunnel on the first call and resolves with mix-fetch's `mixFetch` once a probe request has come back
@@ -137,10 +145,13 @@ async function connect(): Promise<MixFetch> {
     fail("The mixnet exit isn't forwarding traffic. Reload to connect through another one.", e);
   }
 
-  patch({ phase: "ready", probeMs: since(tProbe), totalMs: since(t0), exitIp });
+  // A working tunnel starts the count again, here as in sessionStorage, so a later drop gets its full retries.
+  patch({ phase: "ready", attempt: 1, probeMs: since(tProbe), totalMs: since(t0), exitIp });
   try {
     sessionStorage.removeItem(ATTEMPT_KEY);
   } catch {}
+  live = mix;
+  lastAnswerAt = Date.now();
   watchTunnel(mix);
   return mix.mixFetch;
 }
@@ -159,10 +170,85 @@ function watchTunnel(mix: MixModule) {
       state = "failed";
       detail = errorText(e);
     }
-    if (state === "ready") return;
-    clearInterval(watch);
+    if (state === "ready" || store.get().phase !== "ready") return;
+    stopWatch();
+    stalled = false; // the client itself says it is down: a late answer doesn't bring it back
     patch({ phase: "failed", error: "The mixnet connection dropped. Reload to reconnect.", detail });
   }, WATCH_EVERY_MS);
+}
+
+function stopWatch() {
+  if (watch) clearInterval(watch);
+  watch = undefined;
+}
+
+// ---- Noticing a tunnel that stops answering ----------------------------------------------------------------------
+// Nym's client can keep reporting "ready" while its gateway or exit has stopped forwarding anything: every request
+// then just waits for its timeout. routedFetch reports how each mixnet request ended; after a few slow failures with
+// nothing answered for a while, two quick check requests go out, and if neither comes back the tunnel is marked
+// failed (the app then offers to reconnect, and requests fail at once instead of waiting). A very slow tunnel can
+// look the same (everything queued behind a long upload), so if a request still in flight answers after that, the
+// tunnel counts as ready again.
+
+let lastAnswerAt = 0;
+let slowFails = 0;
+let checking = false;
+/** The tunnel was marked failed by the check below (not by the Nym client), so a late answer undoes it. */
+let stalled = false;
+
+/** Called by routedFetch after each mixnet request: `answered` if any HTTP response came back (whatever its status). */
+export function noteMixnetResult(answered: boolean, ms: number) {
+  if (answered) {
+    lastAnswerAt = Date.now();
+    slowFails = 0;
+    if (stalled && live && store.get().phase === "failed") {
+      stalled = false;
+      patch({ phase: "ready", error: undefined, detail: undefined });
+      watchTunnel(live);
+    }
+    return;
+  }
+  if (ms < SLOW_FAIL_MS) return;
+  slowFails++;
+  if (slowFails >= STALL_FAILS && Date.now() - lastAnswerAt >= STALL_QUIET_MS) void checkStalled();
+}
+
+/** The tunnel is ready but nothing is coming back: send two cheap requests; if neither answers, mark it failed. */
+async function checkStalled() {
+  const mix = live;
+  if (checking || !mix || store.get().phase !== "ready") return;
+  checking = true;
+  const startedAt = Date.now();
+  const t0 = performance.now();
+  const probe = async ({ url, init }: WarmTarget) => {
+    const u = new URL(url);
+    const base = { host: u.host, path: u.pathname, method: (init?.method ?? "GET").toUpperCase(), kind: classify(u, false), rpc: rpcMethod(init?.body), tag: "probe" as const };
+    try {
+      const headers = new Headers(init?.headers);
+      if (!headers.has("accept")) headers.set("accept", "application/json");
+      const res = await mix.mixFetch(url, { ...init, headers, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+      recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: true, status: res.status });
+    } catch (e) {
+      recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: false, error: errorText(e) });
+      throw e;
+    }
+  };
+  try {
+    await Promise.any([probe({ url: IP_ECHO_URL }), probe(WARM_TARGETS[0]!)]);
+    lastAnswerAt = Date.now();
+    slowFails = 0;
+  } catch (e) {
+    // Any other request answering meanwhile shows the tunnel still works, just slowly.
+    if (lastAnswerAt >= startedAt) slowFails = 0;
+    else if (store.get().phase === "ready") {
+      stopWatch();
+      stalled = true;
+      const first = e instanceof AggregateError ? e.errors[0] : e;
+      patch({ phase: "failed", error: "The mixnet connection stopped answering. Reconnect to get a new route.", detail: errorText(first) });
+    }
+  } finally {
+    checking = false;
+  }
 }
 
 const describe = (s: unknown) => (s && typeof s === "object" ? JSON.stringify(s) : undefined);
@@ -183,14 +269,42 @@ export function reloadToReconnect() {
   location.reload();
 }
 
+const AUTO_KEY = "snap-nym-auto";
+/** Automatic reconnects allowed within AUTO_WINDOW_MS. A working tunnel resets `attempt`, so on its own that counter
+ * wouldn't stop a loop of tunnels that connect, stall, reload and connect again. */
+const AUTO_MAX = 3;
+const AUTO_WINDOW_MS = 15 * 60_000;
+
+function recentAutoReconnects(): number[] {
+  try {
+    const list: unknown = JSON.parse(sessionStorage.getItem(AUTO_KEY) ?? "[]");
+    return Array.isArray(list) ? list.filter((t): t is number => typeof t === "number" && Date.now() - t < AUTO_WINDOW_MS) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the app may reload by itself to reconnect: fewer than `maxAttempts` page loads in a row, and not too often. */
+export function canAutoReconnect(maxAttempts = 3): boolean {
+  return store.get().attempt < maxAttempts && recentAutoReconnects().length < AUTO_MAX;
+}
+
+/** reloadToReconnect, counted against canAutoReconnect's limit. */
+export function autoReconnect() {
+  try {
+    sessionStorage.setItem(AUTO_KEY, JSON.stringify([...recentAutoReconnects(), Date.now()]));
+  } catch {}
+  reloadToReconnect();
+}
+
 /**
  * For an automatic retry: if the tunnel failed and fewer than `maxAttempts` page loads have tried, reload and
  * return true. In the spike every session had a working tunnel within two tries.
  */
 export function reconnectIfFailed(maxAttempts = 3): boolean {
   const s = store.get();
-  if (s.phase !== "failed" || s.attempt >= maxAttempts) return false;
-  reloadToReconnect();
+  if (s.phase !== "failed" || !canAutoReconnect(maxAttempts)) return false;
+  autoReconnect();
   return true;
 }
 
@@ -245,6 +359,7 @@ export async function warmHosts(targets: Array<string | WarmTarget> = WARM_TARGE
         if (!headers.has("accept")) headers.set("accept", "application/json");
         const res = await mixFetch(url, { ...init, headers, signal: AbortSignal.timeout(60_000) });
         await res.arrayBuffer();
+        noteMixnetResult(true, since(t0));
         recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: true, status: res.status });
         return { host: u.host, ok: true, ms: since(t0) };
       } catch (e) {

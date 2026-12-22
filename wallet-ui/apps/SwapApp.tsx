@@ -2,13 +2,15 @@
 // Private swap (and private stocks): an encrypted amount joins a batch that is traded on PancakeSwap about a
 // minute later. The form sits on the left, the user's swaps and their live status on the right.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowDownUp, Check, CircleAlert, Clock, EyeOff, LoaderCircle, Lock } from "lucide-react";
+import { ArrowDown, ArrowDownUp, Check, CircleAlert, Clock, EyeOff, Info, LoaderCircle, Lock } from "lucide-react";
 import {
   formatAmount,
   parseAmount,
+  type Address,
   type Asset,
   type AssetSymbol,
   type Progress,
+  type SignIntent,
   type Snap,
   type Step,
   type SwapPair,
@@ -22,6 +24,7 @@ import { tokens, usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { coreMode, getSnap } from "../snap";
+import { isCancel } from "../ConfirmSheet";
 import { categoryOf, type AppViewProps } from "./catalog";
 
 const STOCKS: AssetSymbol[] = ["NVDA", "TSLA"];
@@ -55,6 +58,71 @@ const ago = (at: number, now: number) => {
 };
 const plainPrice = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: n >= 100 ? 2 : n >= 1 ? 4 : 6 });
+
+const CANCELLED = "Cancelled. Nothing was sent.";
+const FEE_PAYER = "Paid by your main account, in BNB";
+/** A calm, neutral message (a cancelled confirmation): swap.css has only the green and red kinds. */
+const NOTE_STYLE = { background: "var(--soft)", color: "var(--muted)" } as const;
+
+/** What joining a swap batch does, for the confirmation sheet. One signature: the encrypted deposit into the batch. */
+function swapIntent(o: {
+  from: AssetSymbol;
+  to: AssetSymbol;
+  amountIn: bigint;
+  quote: SwapQuote | null;
+  /** The confidential token paid with: the deposit must call it. */
+  token?: Address;
+  testOnly: boolean;
+  live: boolean;
+}): SignIntent {
+  const pay = `${fmt(o.amountIn)} ${o.from}`;
+  const get = o.quote ? `about ${fmt(o.quote.amountOut)} ${o.to}` : null;
+  return {
+    title: get ? `Swap ${pay} for ${get}` : `Swap ${pay} for ${o.to}`,
+    rows: [
+      { label: "You pay", value: `${pay}, from your private balance` },
+      { label: "You get", value: get ? `${get[0]!.toUpperCase()}${get.slice(1)} (an estimate: the batch price decides)` : `${o.to}, at the batch price` },
+      ...(o.quote ? [{ label: "Price", value: `1 ${o.from} = ${plainPrice(o.quote.price)} ${o.to}` }] : []),
+      { label: "When", value: "In a batch traded on PancakeSwap about a minute from now" },
+      {
+        label: "Arrives",
+        value: o.live ? "In your private balance. The SNAP! server collects it for you" : "In your private balance, once you claim it here",
+      },
+      { label: "If it can't trade", value: `The batch is cancelled and your ${o.from} comes back` },
+      ...(o.testOnly ? [{ label: "Note", value: "NVDA and TSLA here are test tokens with no real value" }] : []),
+    ],
+    private: ["Your amount and what you get back", "Your private balances"],
+    public: [
+      `That your main address joined a ${o.from} to ${o.to} swap batch, and when`,
+      "The batch total with noise added, and its trade on PancakeSwap",
+    ],
+    feePayer: FEE_PAYER,
+    steps: [
+      {
+        label: "Join the batch",
+        functionName: "confidentialTransferAndCall",
+        ...(o.token ? { contract: o.token } : {}),
+      },
+    ],
+  };
+}
+
+/** What claiming a swap's output (or its refund) does: one signature, to the batch contract. */
+function claimIntent(ticket: SwapTicket, refund: boolean, batcher?: Address): SignIntent {
+  const batch = `#${ticket.batchId.toString()}`;
+  return {
+    title: refund ? `Claim back your ${ticket.from}` : `Claim your ${ticket.to}`,
+    rows: [
+      { label: "Swap", value: `${fmt(ticket.amountIn)} ${ticket.from} to ${ticket.to}` },
+      { label: "Batch", value: refund ? `${batch}, cancelled` : `${batch}, traded` },
+      { label: "To", value: "Your private balance" },
+    ],
+    private: [refund ? `How much ${ticket.from} comes back` : `How much ${ticket.to} you get`],
+    public: [`That your main address claimed from batch ${batch}, and when`],
+    feePayer: FEE_PAYER,
+    steps: [{ label: "Claim", functionName: "claim", ...(batcher ? { contract: batcher } : {}) }],
+  };
+}
 
 function TokenDot({ symbol, size = 22 }: { symbol: string; size?: number }) {
   return <TokenIcon symbol={symbol} size={size} color={colorOf(symbol)} />;
@@ -91,10 +159,11 @@ export default function SwapApp({ app, changed }: AppViewProps) {
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [seen, setSeen] = useState<Step[]>([]);
-  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<{ kind: "ok" | "error" | "note"; text: string } | null>(null);
 
   const [rows, setRows] = useState<Row[] | null>(null);
   const [historyError, setHistoryError] = useState("");
+  const [historyNote, setHistoryNote] = useState("");
   const [claiming, setClaiming] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -263,8 +332,18 @@ export default function SwapApp({ app, changed }: AppViewProps) {
     setMessage(null);
     setProgress(null);
     setSeen([]);
+    const intent = swapIntent({
+      from,
+      to,
+      amountIn: parsed,
+      quote: current,
+      token: assets.find((a) => a.symbol === from)?.confidential,
+      testOnly: testOnly(from) || testOnly(to),
+      live: coreMode() === "live",
+    });
     try {
       const ticket = await snap.swaps.swap(from, to, parsed, {
+        intent,
         onProgress: (p) => {
           if (!alive.current) return;
           setProgress(p);
@@ -282,7 +361,8 @@ export default function SwapApp({ app, changed }: AppViewProps) {
       void refreshBalances();
       void loadHistory();
     } catch (e) {
-      if (alive.current) setMessage({ kind: "error", text: plain(e) });
+      // Cancelled in the confirmation sheet: nothing went out, and the form keeps the amount to try again.
+      if (alive.current) setMessage(isCancel(e) ? { kind: "note", text: CANCELLED } : { kind: "error", text: plain(e) });
       void refreshBalances();
     } finally {
       if (alive.current) {
@@ -292,16 +372,21 @@ export default function SwapApp({ app, changed }: AppViewProps) {
     }
   }
 
-  async function claim(ticket: SwapTicket) {
+  async function claim(ticket: SwapTicket, refund: boolean) {
     if (!snap) return;
     setClaiming(ticket.id);
+    setHistoryNote("");
+    // The history can hold pairs this view filters out, so look the batch contract up among all pairs.
+    const batcher = snap.swaps.pairs().find((p) => p.from === ticket.from && p.to === ticket.to)?.batcher;
     try {
-      await snap.swaps.claim(ticket);
+      await snap.swaps.claim(ticket, { intent: claimIntent(ticket, refund, batcher) });
       changedRef.current();
       void refreshBalances();
       void loadHistory();
     } catch (e) {
-      if (alive.current) setHistoryError(plain(e));
+      if (!alive.current) return;
+      if (isCancel(e)) setHistoryNote(CANCELLED);
+      else setHistoryError(plain(e));
     } finally {
       if (alive.current) setClaiming(null);
     }
@@ -530,8 +615,12 @@ export default function SwapApp({ app, changed }: AppViewProps) {
           )}
 
           {message && (
-            <div className={`swAlert ${message.kind}`} role={message.kind === "error" ? "alert" : "status"}>
-              {message.kind === "ok" ? <Check size={16} /> : <CircleAlert size={16} />}
+            <div
+              className={`swAlert ${message.kind}`}
+              role={message.kind === "error" ? "alert" : "status"}
+              style={message.kind === "note" ? NOTE_STYLE : undefined}
+            >
+              {message.kind === "ok" ? <Check size={16} /> : message.kind === "note" ? <Info size={16} /> : <CircleAlert size={16} />}
               <span>{message.text}</span>
             </div>
           )}
@@ -553,6 +642,11 @@ export default function SwapApp({ app, changed }: AppViewProps) {
               <CircleAlert size={16} /> <span>{historyError}</span>
             </div>
           )}
+          {historyNote && (
+            <div className="swAlert" role="status" style={NOTE_STYLE}>
+              <Info size={16} /> <span>{historyNote}</span>
+            </div>
+          )}
 
           {rows === null ? (
             <div className="swEmpty">Loading your swaps…</div>
@@ -572,7 +666,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
                   hidden={hidden}
                   now={now}
                   claiming={claiming === ticket.id}
-                  claim={() => void claim(ticket)}
+                  claim={() => void claim(ticket, status.state === "cancelled")}
                 />
               ))}
             </ul>

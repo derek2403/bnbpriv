@@ -1,6 +1,7 @@
 import type { KeysApi, Snap, SnapConfig } from './api.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createLive } from './live/index.ts';
+import { createDapps } from './live/dapp.ts';
 import { createMock } from './mock.ts';
 import { createMockSnap } from './mock-entry.ts';
 
@@ -8,6 +9,7 @@ export * from './api.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, ZAMA_RELAYER_URL, bscTestnet } from './chain.ts';
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
+export { KNOWN_CONTRACTS, contractName } from './confirm.ts';
 export { createZama, type Zama } from './live/zama.ts';
 export { bindingOf, relayInfo } from './live/relay.ts';
 export { equity, fromTriggers, liquidationPrice, payoutAt, riskOf, toTriggers } from './live/perps.ts';
@@ -27,7 +29,8 @@ export function createSnap(config: SnapConfig): Snap {
   const store = config.storage ?? memoryStore();
   const keys = createKeys(store);
   const session = () => keys.session();
-  const mock = createMock({ session, speed: config.mockSpeed ?? 1 });
+  // Only for the shape of areas not live yet (notLiveYet): never runs, so it gets no confirmation hook.
+  const mock = createMock({ session, speed: config.mockSpeed ?? 1 }).areas;
   const { session: _session, storedAddress, ...publicKeys } = keys;
   if (config.mode === 'mock') return createMockSnap(config);
 
@@ -58,10 +61,12 @@ export function createSnap(config: SnapConfig): Snap {
     swaps: { ...pending.swaps, ...live.swaps },
     subWallets: { ...pending.subWallets, ...live.subWallets },
     activity: live.activity,
+    access: live.access,
     perps: live.perps,
     markets: live.markets,
     portfolio: live.portfolio,
     prewarm: () => live.zama.prewarm(),
+    dapps: createDapps({ publicClient: live.siteClient, session, store, subWallets: live.subWallets, gate: live.gate }),
   };
 }
 

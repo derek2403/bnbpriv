@@ -44,11 +44,13 @@ Design patterns used throughout:
 - Keys: one BIP-39 phrase, encrypted with the passcode (scrypt, then AES-GCM), never leaving the device. Sub-wallets and one-time receive addresses are derived from it.
 - Encryption and decryption with Zama's SDK, multi-threaded (the pages are cross-origin isolated; Safari runs it single-threaded). One signed permit per session covers decryption of the user's tokens and positions.
 - Portfolio maths (profit and loss, health, liquidation price) is computed in the browser from data only the user can decrypt.
+- Clear signing: before every signature the app shows a sheet in plain words (what it does, what is public and what stays private, the signer, the fee, how many signatures, and the decoded contract call under Details), one sheet per action. Live-tested on testnet through Nym: exactly one sheet per action for a request, a payment, a private receive move, an unshield, and a shield with two signatures.
+- Accountant read access with Zama's decryption delegation: the user gives an address the right to decrypt their tokens until an end date, and can revoke it; the accountant reads the balances and transfers in their own wallet.
 - Liquidation protection: for each SNAP! perps position on the main account, the app sets an encrypted stop-loss at the price where health would fall to the user's chosen level (1.1, 1.2, 1.5 or 2.0). The keeper closes it there through the one-bit check, without ever learning the level or the price. SnapPerps has no add-margin or partial close, so "Top up margin" is shown as not supported. The app places the stops while the wallet is unlocked; once placed, the keeper enforces them without the app.
 
 ### What the backend does
 
-Posts oracle prices, runs the one-bit checks, dispatches swap batches and claims shares, submits relay withdrawals and EIP-7702 sponsored sweeps for private receive, finalizes unwraps, settles markets, indexes activity, runs the test-token faucet (which wraps tokens straight into a user's encrypted balance), and keeps the testnet PancakeSwap pools at the oracle price so batches trade instead of cancelling. It never holds user keys.
+Posts oracle prices, runs the one-bit checks, dispatches swap batches and claims shares, submits relay withdrawals and EIP-7702 sponsored sweeps for private receive, finalizes unwraps, settles markets, indexes activity, runs the test-token faucet (which wraps tokens straight into a user's encrypted balance), and keeps the testnet PancakeSwap pools at the oracle price so batches trade instead of cancelling. It never holds user keys. Abuse limits on the faucet, sweeps and withdrawals, request timeouts, and a tBNB reserve kept for price posts mean nobody can make it spend its gas until the oracle stops; the pool keeper never accepts less than the oracle price minus 0.5% and sells at most 0.2 tBNB a day by default.
 
 ### Privacy model: who sees what
 
@@ -60,9 +62,11 @@ Posts oracle prices, runs the one-bit checks, dispatches swap batches and claims
 | **Anyone with a payment link** | The amount, token and note in the link, and who gets it: the requester's address, or a one-time address for a private request | The requester's balance; for a private request, the requester's main address |
 | **SNAP! backend (keeper)** | Which sub-wallets withdraw from the relay and which receive addresses it sweeps; which address's activity is asked for; one-bit answers; batch totals | Amounts, triggers, positions, the link between deposits and withdrawals, the user's IP on these requests (they arrive through Nym; the same operator's web server sees the IP when the app loads) |
 | **Oracle poster (the keeper, on testnet)** | The prices it posts | Rules' thresholds, except by probing (see limits) |
-| **Zama's relayer and KMS** | Decryption and proof requests, through the mixnet (not from the user's IP, unless fast mode is on) | Plaintexts the ACL doesn't allow |
+| **An accountant given read access** | The user's private balances and transfers, decrypted in their own wallet, until the end date the user chose (or until revoked) | Anything after the access ends; the keys |
+| **Zama's relayer and KMS** | Decryption and proof requests, through the mixnet (not from the user's IP; with fast mode on, the main account's proof uploads arrive direct, with its IP) | Plaintexts the ACL doesn't allow; the IP behind sub-wallet and one-time address proofs, which stay on the mixnet even in fast mode |
 | **Zama's DAO-chosen observers** | Balances and transfers of Zama's official cUSDC (including margin and stakes moved in cUSDC), as a compliance feature | Our own wrapped assets (cWBNB, cNVDA, cTSLA), which have no observer |
-| **RPC nodes and APIs** | Requests, through Nym exits | The user's IP |
+| **RPC nodes and APIs** | Requests, through Nym exits; the main account's reads in batches | The user's IP; two of a wallet's addresses in one request (reads naming a sub-wallet, a one-time address or a website's request go one by one) |
+| **A website connected to the extension** | Its own sub-wallet's address and what that address does on-chain; the user's IP (the site loads in the browser as usual); that the extension is installed (any website can tell) | The main account, other sub-wallets, balances; the wallet's own requests, which go through the mixnet |
 
 ### Known limits
 
@@ -76,10 +80,13 @@ From [ARCHITECTURE.md](ARCHITECTURE.md) sections 4.3, 5, 6.2, 6.3 and 9, and the
 - **Perps leaks.** A limit order that waits before filling reveals its side when it fills. Repeated probing orders can estimate the pool's free room and from it others' open size; mitigated by keeping limits well above expected open size.
 - **Prediction market totals** per outcome become public at resolution.
 - **The backend** sees which sub-wallets withdraw and which receive addresses it sweeps, and which address's activity is queried, though not whose they are.
-- **Protection, alerts and spending limits run in the app.** Protection places its hidden stop-losses only while the wallet is unlocked in an open tab (the keeper then enforces them); limits are checked before signing, not on-chain. Sub-wallet positions on public protocols aren't protected automatically yet.
-- **Not live yet:** accountant read access, sub-wallet approvals and revoke, manual swap claim (the backend claims for users), public view (all hidden in live mode). Not built: a separate confirmation sheet for every transaction, an address book, and the extension's injected website provider. Demo-mode payment requests live in memory only. Protocols beyond PancakeSwap are mainnet-only and on the roadmap.
-- **Testnet only**, unaudited. Zama on BNB mainnet is planned for Q1 2027. Stock tokens are test tokens.
-- **Slow.** Through the mixnet, a private send takes about 39 s and a swap about 2.5 minutes end to end. The extension downloads Zama's ~4.6 MB key through the mixnet before its first encryption (the web and mobile apps serve their own mirrored copy).
+- **Protection, alerts and spending limits run in the app.** Protection places its hidden stop-losses only while the wallet is unlocked in an open tab (the keeper then enforces them); limits are checked before signing, not on-chain, and their records are kept on the device keyed by account address. Sub-wallet positions on public protocols aren't protected automatically yet.
+- **One Nym exit per session.** All of a wallet's requests leave through the same exit. Reads never bundle two of its addresses, but timing and the exit's IP could still link them.
+- **The Zama decryption permit** (one per session) is signed without a confirmation sheet; it moves nothing. Every other signature gets a sheet.
+- **The extension is detectable.** Every website can tell it is installed, as with any wallet extension; a connected site sees its own sub-wallet's address and the user's IP.
+- **Not live yet:** manual swap claim (the backend claims for users; hidden in live mode). Demo-mode payment requests live in memory only. Protocols beyond PancakeSwap are mainnet-only and on the roadmap.
+- **Testnet only**, unaudited. Zama's confidential tokens are not on BNB mainnet yet; Zama on BNB mainnet is planned for Q1 2027. Stock tokens are test tokens.
+- **Slow.** Through the mixnet, a private send takes about 39 s and a swap about 2.5 minutes end to end. If the tunnel stalls, the app notices and reconnects by reloading the page: in a test that cut the network, the reconnect bar showed after 94 s and the wallet worked again 38 s after the network came back.
 
 ---
 
@@ -92,7 +99,7 @@ Record on the live site in Chrome, in a wallet created on camera. The real waits
 | 0:00–0:15 | A block explorer (testnet.bscscan.com) on an ordinary wallet: balance, token transfers, every amount visible | "This is a normal crypto wallet. Anyone with the address sees the balance, every payment, every trade. That's how people get phished, copied and liquidation-hunted." |
 | 0:15–0:30 | snapwallet.xyz: **Create a new wallet**, **Choose a passcode**, **Your recovery phrase** (12 words), **Check your phrase** (3 words) | "SNAP! is a private wallet for BNB Chain. Keys are made in the browser from a recovery phrase and encrypted with my passcode." |
 | 0:30–0:50 | Home, **Buy**, **Get test tokens**: the four steps tick (0.01 tBNB for gas; 100 USDC, 1 NVDA and 1 TSLA, private). Cut the wait (14 to 29 s, then 20 to 29 s for the balance). Balance appears | "Test tokens go straight into my private balance. It's encrypted with Zama's fully homomorphic encryption, so only I can read it." |
-| 0:50–1:10 | **Send**, **Select address**, 1 USDC, then the **Send** button. Progress steps. Cut the wait (about 39 s). Then the transaction on the explorer: addresses visible, amount shown as an encrypted handle | "A private send. The amount is encrypted in my browser before it leaves. On the explorer you see that I sent something, never how much." |
+| 0:50–1:10 | **Send**, **Select address**, 1 USDC, then the **Send** button. The confirmation sheet for about 2 s (what is public, what stays private), then **Confirm**. Progress steps. Cut the wait (about 39 s). Then the transaction on the explorer: addresses visible, amount shown as an encrypted handle | "A private send. The wallet says in plain words what's public before I sign. The amount is encrypted in my browser before it leaves. On the explorer you see that I sent something, never how much." |
 | 1:10–1:35 | **Apps**, **Private swap**, 10 USDC to BNB, **Swap privately**. Cut the wait (43 s to join, about 110 s to receive). BNB arrives. Explorer: the batcher's PancakeSwap trade shows only the batch total | "Swaps are batched. Everyone's amounts are added up while encrypted, a bit of random noise is added, and only that total is traded on PancakeSwap. My share comes back encrypted." |
 | 1:35–2:00 | **Apps**, **SNAP! perps**: Long, Margin 10 USDC, Leverage, an optional SL under "Stop-loss and take-profit", **Open long [market] · [n]x**. Cut the wait (about 4 minutes to fill). Position row with PnL and risk. Then Profile, Accounts, the gear on the main account, **Liquidation protection** on, level 1.5 | "A perp where size, side, entry, stop-loss and liquidation price are all encrypted on-chain. The keeper only ever learns one bit: close now or not. Liquidation protection is a hidden stop-loss, so nobody can hunt it." |
 | 2:00–2:20 | Home, **Receive**, **Request**: USDC, an amount, a note, **Private receive** on, **Create request**: the QR code and the link. Then the **Private** tab: the one-time address the link pays | "Getting paid: a request is a QR code and a link. With private receive, the link pays a fresh one-time address, so the payer never sees my main address. The money reaches my private balance through the relay." |
@@ -144,13 +151,17 @@ Code: [repository link]
 ## D. Submission checklist
 
 ### Before recording
-- [ ] Cloudflare analytics beacon turned off for snapwallet.xyz; check the page loads no `static.cloudflareinsights.com` script.
+- [x] Cloudflare analytics beacon turned off for snapwallet.xyz; check the page loads no `static.cloudflareinsights.com` script.
 - [ ] Re-capture the routing report after that (and after batching), and update [ROUTING-REPORT.md](ROUTING-REPORT.md).
 - [ ] `https://api.snapwallet.xyz/health` is up; the keeper holds well over 0.35 tBNB (the faucet stops below 0.31, the pool keeper's floor is 0.35).
 - [ ] Faucet, private send, private swap and perps work end to end on the live site with a fresh wallet.
 - [x] Receive works on the live site (checked 22 December 2026 through the mixnet, timings in ROUTING-REPORT.md section 5): a payment request paid through its link (opened from the address bar; pasting a link into Send was checked in demo mode), "Check payment" shows it paid; a one-time address paid and moved into the private balance; shield and unshield 1 USDC.
 - [ ] `https://m.snapwallet.xyz` is up and loads its own Zama key mirror (no key download through the mixnet).
 - [ ] Pools are within 1% of the oracle (pool keeper running), so swap batches trade.
+- [x] Confirmation sheet checked on the live site through Nym: exactly one sheet per action (request, pay, private receive move, unshield, shield with two signatures).
+- [x] Stall detection checked by cutting the network: reconnect bar after 94 s, requests then failed in 1 ms, working again 38 s after reconnecting.
+- [ ] Accountant read access, approvals and the public view tried on the live site with a fresh wallet.
+- [ ] Extension rebuilt (Zama key inside it) and a website connection tried with `apps/ext/test-dapp.html`.
 
 ### Zama track
 - [ ] Live demo URL: https://snapwallet.xyz (and the mobile app, https://m.snapwallet.xyz)
@@ -164,6 +175,7 @@ Code: [repository link]
 - [ ] Routing report: [ROUTING-REPORT.md](ROUTING-REPORT.md), linked in the form.
 - [ ] Network panel shown in the video (self-test passing).
 - [ ] Extension zip built (`cd apps/ext && npx wxt zip`) and attached or linked, if useful.
+- [x] Routing report mentions stall detection, fast mode for the main account only, unbatched per-address reads and the extension's key mirror (dated notes added 22 December 2026).
 
 ### Final
 - [ ] Repository check: no secrets, `.env` files or keys committed; build from a clean clone works (`npm install`, `npm run build`, `npm test`).

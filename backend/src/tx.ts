@@ -1,6 +1,7 @@
-import { parseGwei, type Abi, type Address, type Hex, type SignedAuthorizationList, type TransactionReceipt } from 'viem';
+import { formatEther, parseEther, parseGwei, type Abi, type Address, type Hex, type SignedAuthorizationList, type TransactionReceipt } from 'viem';
 
 import { account, publicClient, walletClient } from './config.ts';
+import { RequestError } from './errors.ts';
 
 export const log = (message: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${message}`);
 export const reason = (error: unknown) =>
@@ -60,12 +61,67 @@ const MIN_TIP = parseGwei('0.2');
  * (`queuedTagged`) without counting everyone else's.
  */
 export function send(call: Call, lane: Lane = 'urgent', tag?: string): Promise<TransactionReceipt> {
-  return enqueue(lane, tag, () => sendNow(call.functionName, () => broadcast(call)));
+  return enqueue(lane, tag, () => sendNow(call.functionName, () => keepReserve(lane).then(() => broadcast(call))));
 }
+
+/**
+ * Most gas a value transfer may use. A plain transfer to an account is 21k; a recipient whose code (a contract,
+ * or an EIP-7702 delegation) burns more would make the keeper pay for it (the faucet sends to any address), so
+ * such a transfer is refused before it is sent.
+ */
+export const MAX_TRANSFER_GAS = 100_000n;
 
 /** Queues a plain value transfer (no calldata), estimated first so a transfer the node would refuse costs nothing. */
 export function sendValue(to: Address, value: bigint, lane: Lane = 'urgent', tag?: string): Promise<TransactionReceipt> {
-  return enqueue(lane, tag, () => sendNow('transfer', () => broadcastValue(to, value)));
+  return enqueue(lane, tag, () => sendNow('transfer', () => keepReserve(lane).then(() => broadcastValue(to, value))));
+}
+
+/**
+ * tBNB kept for price posts alone. Below it, every other transaction (faucet claims, sponsored sweeps and
+ * withdrawals, rule and perps checks, pool trades, cover) is refused before it is sent, so nothing anyone can
+ * ask the backend to pay for can starve the oracle that the swaps, perps and rules all depend on.
+ */
+const RESERVE = parseEther(process.env.KEEPER_RESERVE_BNB || '0.1');
+const BALANCE_TTL_MS = 10_000;
+let balance: { value: bigint; at: number } | undefined;
+/** The read in flight (shared, so a burst of requests makes one read), and which spend it was started after. */
+let reading: Promise<bigint> | undefined;
+let spends = 0;
+
+/** The keeper's tBNB, read at most every 10 s (requests that check it can't make the backend hammer its RPC). */
+export function keeperBalance(): Promise<bigint> {
+  if (balance && Date.now() - balance.at <= BALANCE_TTL_MS) return Promise.resolve(balance.value);
+  if (!reading) {
+    const after = spends;
+    const read: Promise<bigint> = publicClient.getBalance({ address: account.address }).then(
+      (value) => {
+        // A read that a mined transaction overtook may be from before it paid: answer it, but don't keep it.
+        if (after === spends) balance = { value, at: Date.now() };
+        return value;
+      },
+    );
+    reading = read;
+    void read.then(
+      () => (reading === read ? (reading = undefined) : undefined),
+      () => (reading === read ? (reading = undefined) : undefined),
+    );
+  }
+  return reading;
+}
+
+/** Forgets the cached balance: a transaction just paid gas (and maybe value). */
+function balanceSpent() {
+  spends++;
+  balance = undefined;
+  reading = undefined;
+}
+
+/** Refuses (503) a transaction outside the price lane while the keeper holds less than the reserve. */
+export async function keepReserve(lane: Lane) {
+  if (lane === 'prices') return;
+  if ((await keeperBalance()) < RESERVE) {
+    throw new RequestError(`The backend is low on test BNB (it keeps ${formatEther(RESERVE)} tBNB for price updates); try again later`, 503);
+  }
 }
 
 function enqueue(lane: Lane, tag: string | undefined, run: () => Promise<TransactionReceipt>): Promise<TransactionReceipt> {
@@ -114,9 +170,11 @@ async function sendNow(label: string, broadcastIt: () => Promise<Hex>): Promise<
     // Not mined in time: the next transaction reuses this nonce at a higher price and replaces it, so one
     // stalled or dropped transaction can't hold up every later one.
     stalled = sentWith && { ...sentWith };
+    balanceSpent(); // it may still land
     throw error;
   }
   stalled = undefined;
+  balanceSpent(); // it just paid gas (and maybe value): read it again next time
   if (sentWith) confirmedNext = sentWith.nonce + 1;
   if (receipt.status !== 'success') throw new Reverted(label, hash);
   return receipt;
@@ -178,6 +236,7 @@ async function broadcast(call: Call): Promise<Hex> {
 async function broadcastValue(to: Address, value: bigint): Promise<Hex> {
   // The estimate doubles as the simulation: a recipient contract that refuses the value fails it here.
   const gas = await publicClient.estimateGas({ account, to, value });
+  if (gas > MAX_TRANSFER_GAS) throw new Error(`A transfer to ${to} would use ${gas} gas; the backend pays at most ${MAX_TRANSFER_GAS}`);
   const { nonce, gasPrice } = await nextNonceAndPrice();
   return walletClient.sendTransaction({ account, chain: walletClient.chain, to, value, gas, nonce, gasPrice });
 }

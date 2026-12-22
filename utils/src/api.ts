@@ -48,6 +48,101 @@ export interface SnapConfig {
    * bucket with fewer would link the transfer to you, so it waits. Set 1 only for tests on a quiet testnet.
    */
   relayMinCrowd?: number;
+  /**
+   * Clear signing: called before every transaction or signature the core makes (both modes), with what it is about
+   * to sign. Resolve `true` to go ahead; `false` stops the action with `UserRejectedError`, and nothing is signed or
+   * sent. Not called for steps of an action the user already confirmed as a whole (see `SignIntent.steps`), nor for
+   * the relay withdrawals that finish a transfer the user confirmed (see `SignRequest.later`), nor for the decryption
+   * permit (it lets this device read the account's own encrypted values and moves nothing).
+   * Without a hook, everything is signed as before (tests, scripts).
+   */
+  confirm?: (request: SignRequest) => Promise<boolean>;
+}
+
+// ------------------------------------------------------------------ clear signing
+
+export type SignKind = 'transaction' | 'typed-data' | 'message' | 'authorization';
+
+/** One signature an action plans to make. Later signatures of the same action that match an unused step go ahead without another sheet. */
+export interface PlannedSignature {
+  /** Plain words, e.g. "Allow", "Shield". */
+  label: string;
+  /** Default 'transaction'. */
+  kind?: SignKind;
+  /** The function a transaction calls, or the typed data's primary type (e.g. 'Sweep'). Any when omitted. */
+  functionName?: string;
+  /** The contract it must call (or the typed data's verifying contract). Any when omitted. */
+  contract?: Address;
+  /** Only needed sometimes, e.g. an approval already given is skipped. */
+  optional?: boolean;
+  /** Up to this many signatures of this step (default 1), e.g. one sweep for public and one for private USDC. */
+  repeat?: number;
+}
+
+/** What the screen says an action does, in plain words, for the confirmation sheet. Pass the same object for every call of one action. */
+export interface SignIntent {
+  /** e.g. "Send 5 USDC". */
+  title: string;
+  /** e.g. To, Amount, From. */
+  rows?: { label: string; value: string }[];
+  /** What stays private. */
+  private?: string[];
+  /** What becomes public. */
+  public?: string[];
+  /** Who pays the network fee, e.g. "Your main account, in BNB". */
+  feePayer?: string;
+  /** The signatures this action makes, in order. Without steps, the sheet covers the first signature only. */
+  steps?: PlannedSignature[];
+  /**
+   * The screen already showed this request and the user approved it there (a website's request sheet): its planned
+   * signatures go ahead without the confirmation sheet. Anything unplanned still asks.
+   */
+  preConfirmed?: boolean;
+}
+
+/** The account that signs. */
+export type SigningAccount =
+  | { kind: 'main'; address: Address }
+  | { kind: 'sub-wallet'; address: Address; index: number; label?: string; /** The website it was made for. */ website?: string }
+  | { kind: 'receive'; address: Address; index: number; label?: string }
+  | { kind: 'other'; address: Address };
+
+/** What the core is about to sign, for the confirmation sheet (SnapConfig.confirm). */
+export interface SignRequest {
+  kind: SignKind;
+  /** The screen's description of the action, if it gave one. */
+  intent?: SignIntent;
+  account: SigningAccount;
+  /** The contract called (transaction), the verifying contract (typed data) or the delegate (authorization). `name` is undefined when unknown. */
+  contract?: { address: Address; name?: string };
+  /** The function called, or the typed data's primary type. */
+  functionName?: string;
+  /** Decoded arguments (or typed-data fields) as text. Encrypted inputs read "hidden amount" and the like; addresses are in full. */
+  args?: { name: string; value: string }[];
+  /** BNB sent with the transaction, in wei. */
+  value?: bigint;
+  /** Estimated network fee in wei, when it was cheap to get (an upper estimate: gas × the price offered). */
+  fee?: bigint;
+  /** Raw call data when it couldn't be decoded (a website's call to an unknown contract). */
+  data?: Hex;
+  /** kind 'message': the text (or hex) to sign. */
+  message?: string;
+  /** Which signature of the action this is, from 1. */
+  step: number;
+  /** False when an intent was given but this signature wasn't in its plan (so the sheet asks again). */
+  planned: boolean;
+  /** What happens automatically afterwards because of this action, without another sheet (e.g. the relay withdrawal). */
+  later?: string[];
+  /** Extra plain-language notes from the core, e.g. what an EIP-7702 authorization allows. */
+  notes?: string[];
+}
+
+/** The user cancelled a confirmation sheet: nothing was signed or sent. */
+export class UserRejectedError extends Error {
+  constructor() {
+    super('Cancelled. Nothing was sent.');
+    this.name = 'UserRejectedError';
+  }
 }
 
 // ------------------------------------------------------------------ shared types
@@ -95,6 +190,8 @@ export interface Progress {
 export interface ActionOptions {
   onProgress?: (progress: Progress) => void;
   signal?: AbortSignal;
+  /** What the screen says this action does, for the confirmation sheet (SnapConfig.confirm). */
+  intent?: SignIntent;
 }
 
 export interface TxResult {
@@ -496,10 +593,29 @@ export interface AccessGrant {
 }
 
 export interface AccessApi {
-  /** Lets an accountant read balances and activity until `until` (whole days from now). */
+  /**
+   * Lets an accountant read balances and activity until `until` (whole days from now). Live: one transaction from
+   * the main account giving `viewer` read access in Zama's ACL for every confidential token (private balances and
+   * transfer amounts; not perps or market positions). The grant itself is public on-chain.
+   */
   grant(viewer: Address, days: number, label?: string, opts?: ActionOptions): Promise<TxResult>;
+  /** Live: one transaction ending every token's access for `viewer`. */
   revoke(viewer: Address, opts?: ActionOptions): Promise<TxResult>;
+  /** Grants still active. Live: those this device gave, as the chain reports them now. */
   list(): Promise<AccessGrant[]>;
+  /** Reads an account whose owner gave this wallet's main account read access, with this wallet's own key. */
+  readAs(owner: Address, opts?: ActionOptions): Promise<SharedAccount>;
+}
+
+/** What an accountant sees of an account shared with them. */
+export interface SharedAccount {
+  owner: Address;
+  /** When the access ends (ms since epoch): the earliest end among the tokens shared. */
+  until: number;
+  /** Private balances of the tokens shared. */
+  balances: Balance[];
+  /** Transfers, with amounts where the access covers them (`null` where it doesn't). */
+  transactions: ActivityItem[];
 }
 
 // ------------------------------------------------------------------ the whole wallet
@@ -518,6 +634,8 @@ export interface Snap {
   access: AccessApi;
   /** Live only: start fetching Zama's encryption key and parameters now, so the first private action doesn't wait. */
   prewarm?(): void;
+  /** Websites connected through the browser extension, each to its own sub-wallet (see DappsApi below). */
+  dapps?: DappsApi;
 }
 
 export class LockedError extends Error {
@@ -540,3 +658,86 @@ export class NoWalletError extends Error {
     this.name = 'NoWalletError';
   }
 }
+
+// ------------------------------------------------------------------ websites (the browser extension)
+
+/**
+ * A website connected through the browser extension. Each website (origin) gets its own sub-wallet, made for it the
+ * first time it connects and reused on later visits, so the site never sees the main account. Like every
+ * sub-wallet it is funded through the relay.
+ */
+export interface DappConnection {
+  /** e.g. "https://app.example.com". */
+  origin: string;
+  subWallet: number;
+  address: Address;
+  connectedAt: number;
+}
+
+/** A transaction a website asks to send (eth_sendTransaction): hex quantities, as the site sent them. */
+export interface DappTransaction {
+  to?: Address;
+  value?: Hex;
+  data?: Hex;
+  gas?: Hex;
+}
+
+export interface DappFeeEstimate {
+  gas: bigint;
+  /** In wei: what the wallet will offer (twice the quoted price, as for every transaction). */
+  gasPrice: bigint;
+  /** gas × gasPrice, in wei. */
+  fee: bigint;
+  /** The sub-wallet's BNB, in wei. */
+  balance: bigint;
+  /** Set when the network says the transaction would fail. */
+  error?: string;
+}
+
+/** Signs as one sub-wallet, for a website. Throws `LockedError` while the wallet is locked. */
+export interface DappSigner {
+  address: Address;
+  estimate(tx: DappTransaction): Promise<DappFeeEstimate>;
+  /** Signs and sends from the sub-wallet. Resolves with the hash once the network accepted it, before it is confirmed. */
+  sendTransaction(tx: DappTransaction, opts?: ActionOptions): Promise<TxResult>;
+  /** personal_sign: `message` is hex bytes (0x…) or text. */
+  signMessage(message: string, opts?: ActionOptions): Promise<Hex>;
+  /** eth_signTypedData_v4: the JSON the site sent. Refuses data for another chain. */
+  signTypedData(json: string, opts?: ActionOptions): Promise<Hex>;
+}
+
+export interface DappsApi {
+  /** Websites connected now. Live: kept with the wallet's other local records, encrypted at rest. */
+  connections(): Promise<DappConnection[]>;
+  /** Connects `origin` to its own sub-wallet: the one made for it before, else a new one labelled with the origin. */
+  connect(origin: string): Promise<DappConnection>;
+  /** The site no longer sees the sub-wallet. The sub-wallet and its funds stay in the wallet. */
+  disconnect(origin: string): Promise<void>;
+  /** The sub-wallet `origin` has, connected or not (it gets the same one back when it connects again). */
+  lookup(origin: string): Promise<DappConnection | undefined>;
+  signer(subWallet: number): DappSigner;
+  /**
+   * A read-only JSON-RPC call (DAPP_READ_METHODS) for a website, through the wallet's routed RPC on a client of its own:
+   * never batched with the wallet's own reads, so the RPC provider can't link them by request.
+   */
+  rpc(method: string, params: unknown[]): Promise<unknown>;
+}
+
+/** JSON-RPC reads a website may make through the wallet (they go through the mixnet like every wallet request). */
+export const DAPP_READ_METHODS: readonly string[] = [
+  'eth_blockNumber',
+  'eth_call',
+  'eth_estimateGas',
+  'eth_feeHistory',
+  'eth_gasPrice',
+  'eth_getBalance',
+  'eth_getBlockByHash',
+  'eth_getBlockByNumber',
+  'eth_getCode',
+  'eth_getLogs',
+  'eth_getStorageAt',
+  'eth_getTransactionByHash',
+  'eth_getTransactionCount',
+  'eth_getTransactionReceipt',
+  'eth_maxPriorityFeePerGas',
+];

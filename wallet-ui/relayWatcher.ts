@@ -3,6 +3,12 @@
 // for a transfer's status is also what moves it forward: relayStatus() sends the withdrawal once the bucket is
 // full, holds enough people and the random wait is over. So something has to keep asking: the Private tab of the
 // Receive page while it is open (every few seconds), and this watcher while the wallet is unlocked (every 30 s).
+//
+// Clear signing: these automatic withdrawals never open the confirmation sheet. The user confirmed the whole
+// transfer when it started ("Move to private balance", funding a sub-wallet, returning funds): that sheet lists the
+// withdrawal under "Then, on its own". The core marks each withdrawal as a pre-confirmed follow-up of exactly one
+// step (utils/src/confirm.ts followUp), and a withdrawal can only pay the account the deposit's lock is bound to,
+// this wallet's own main account or sub-wallet, so nothing new is being agreed to. Anything else still asks.
 import { useEffect, useRef } from "react";
 import type { RelayStatus, RelayTicket } from "@snap/utils/mock";
 

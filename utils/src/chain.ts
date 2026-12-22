@@ -72,6 +72,12 @@ export const CONTRACTS = {
 /** Zama's relayer for BNB testnet. */
 export const ZAMA_RELAYER_URL = 'https://relayer.testnet.zama.org';
 
+/**
+ * Zama's access-control list on BNB testnet (ACL v0.5.0, the address in @fhevm/sdk's bscTestnet chain). It records
+ * who may decrypt what, including read access an account gives another (delegateForUserDecryption).
+ */
+export const ZAMA_ACL: Address = '0x9Adac873Ae2f737AF011f0778305Cff0B220ac36';
+
 /** BIP-44 branches derived from the one recovery phrase (account index in m/44'/60'/account'/0/i). */
 export const BRANCH = {
   main: 0,

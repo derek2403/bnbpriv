@@ -86,7 +86,7 @@ export const explanations: Record<string, string> = {
   "Payment requests":
     "A request has an amount and a link to pay it. The payer sees your address, and only you can see whether it was paid in full.",
   "Account visibility":
-    "The public view shows addresses and times with every amount hidden. Read access for an accountant, until a date you choose, is built into the contracts and comes to the testnet wallet next.",
+    "The public view shows addresses and times with every amount hidden. An accountant can be given read access to your real amounts until a date you choose, and you can end it at any time.",
   "Network privacy":
     "Every request the wallet makes goes through the Nym mixnet, and the page is locked so a direct connection is impossible: nothing falls back to the open internet. Profile shows the route, the exit address websites see, and a self-test.",
   "Private receive":

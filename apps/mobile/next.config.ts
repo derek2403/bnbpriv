@@ -19,6 +19,12 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
           { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
+          // No other site may show the wallet in a frame (a hidden frame could trick a tap onto Confirm).
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          // Links out (explorers, protocol sites) don't tell the other site which page they came from.
+          { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
       // Zama's key mirror changes only when Zama rotates the key.

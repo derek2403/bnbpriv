@@ -1,0 +1,86 @@
+import { getAddress } from 'viem';
+
+import type { ActivityItem, Address, AssetSymbol, Hex } from '../api.ts';
+import type { LiveModuleDeps } from './deps.ts';
+
+/**
+ * The SNAP! backend's activity index (GET /activity/:address): every confidential token transfer touching an
+ * address, with the amount as an encrypted handle. Shared by the owner's own history, an accountant's view and the
+ * public view; each decides which amounts it can read.
+ */
+export interface IndexedTransfer {
+  hash: Hex;
+  at: number;
+  token: AssetSymbol;
+  tokenAddress: Address;
+  from: Address;
+  to: Address;
+  amountHandle: Hex;
+  kind?: ActivityItem['kind'];
+}
+
+export async function fetchActivity(d: Pick<LiveModuleDeps, 'fetch' | 'backendUrl'>, address: Address, limit = 50): Promise<IndexedTransfer[]> {
+  const res = await d.fetch(`${d.backendUrl}/activity/${address}?limit=${limit}`);
+  if (!res.ok) throw new Error(`The activity service answered ${res.status}`);
+  const { items } = (await res.json()) as { items: IndexedTransfer[] };
+  return items ?? [];
+}
+
+/**
+ * Decrypts the amounts `decrypt` may read, one request per token. A token whose request fails (a handle the reader
+ * may not read) leaves its amounts hidden rather than failing the list.
+ */
+export async function decryptAmounts(
+  items: IndexedTransfer[],
+  decrypt: (token: Address, handles: Hex[]) => Promise<bigint[]>,
+  tokens?: (token: Address) => boolean,
+): Promise<Map<Hex, bigint | null>> {
+  const byToken = new Map<Address, Hex[]>();
+  for (const i of items) {
+    if (tokens && !tokens(i.tokenAddress)) continue;
+    const list = byToken.get(i.tokenAddress) ?? [];
+    if (!list.includes(i.amountHandle)) list.push(i.amountHandle);
+    byToken.set(i.tokenAddress, list);
+  }
+  const amounts = new Map<Hex, bigint | null>();
+  for (const [token, handles] of byToken) {
+    try {
+      const values = await decrypt(token, handles);
+      handles.forEach((h, k) => amounts.set(h, values[k] ?? null));
+    } catch {
+      for (const h of handles) amounts.set(h, null);
+    }
+  }
+  return amounts;
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Turns indexed transfers into activity rows seen from `address`. `amounts` holds what could be read; anything else
+ * is `null` (hidden). With `skipZeroReturns`, a zero transfer back from a swap, request or relay (a refusal returned
+ * by a transfer-and-call) is left out: only someone who can read the amount knows it is zero.
+ */
+export function activityRows(items: IndexedTransfer[], address: Address, amounts: Map<Hex, bigint | null>, skipZeroReturns: boolean): ActivityItem[] {
+  const rows: ActivityItem[] = [];
+  items.forEach((i, n) => {
+    const outgoing = same(i.from, address);
+    const amount = amounts.get(i.amountHandle) ?? null;
+    if (skipZeroReturns && !outgoing && amount === 0n && (i.kind === 'request' || i.kind === 'swap' || i.kind === 'relay')) return;
+    const describe: Record<string, string> = {
+      shield: `Shielded ${i.token}`,
+      unshield: `Unshielded ${i.token}`,
+      send: `Sent ${i.token}`,
+      receive: `Received ${i.token}`,
+      relay: outgoing ? `Moved ${i.token} into the relay` : `${i.token} from the relay`,
+      swap: outgoing ? `Swapped ${i.token}` : `Swap output in ${i.token}`,
+      request: outgoing ? `Paid a request in ${i.token}` : `Payment received for a request, in ${i.token}`,
+    };
+    const kind = i.kind ?? 'send';
+    rows.push({
+      id: `${i.hash}-${n}`, kind, at: i.at, hash: i.hash, counterparty: getAddress(outgoing ? i.to : i.from), asset: i.token,
+      amount, description: describe[kind] ?? 'Transfer',
+    });
+  });
+  return rows;
+}

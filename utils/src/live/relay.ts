@@ -13,9 +13,28 @@ import {
 
 import type { ActionOptions, Address, AssetSymbol, Hex, RelayStatus, RelayTicket, SubWallet, SubWalletsApi } from '../api.ts';
 import { ASSETS, CHAIN_ID } from '../chain.ts';
+import { followUp, PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
+
+/**
+ * What a relay deposit sets going, for the confirmation sheet (SignRequest.later). The withdrawal that finishes a
+ * transfer is signed without another sheet: it can only pay the recipient the deposit's lock is bound to (this
+ * wallet's own sub-wallet or main account), so confirming the deposit is confirming the whole transfer. The relay
+ * watcher then finishes it in the background without asking each time.
+ */
+export function relayLater(direction: RelayTicket['direction']): string[] {
+  return direction === 'to-sub-wallet'
+    ? [
+        "Once the relay batch is full and a random wait has passed, the sub-wallet signs its withdrawal and the SNAP! server sends it. You won't be asked again.",
+        "The amount the sub-wallet receives becomes public at its address. The relay keeps its fee.",
+      ]
+    : [
+        "Once the relay batch is full and a random wait has passed, your main account takes it out of the relay into your private balance. You won't be asked again.",
+        'That withdrawal is a transaction from your main account: it pays a small network fee in BNB, and the amount stays hidden.',
+      ];
+}
 
 /**
  * Sub-wallets and the relay, live (docs/ARCHITECTURE.md, sections 4 and 5).
@@ -159,6 +178,8 @@ export function relayTickets(d: Pick<LiveModuleDeps, 'records' | 'ready'>) {
 
 export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create' | 'rename' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & { acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']> } {
   const main = () => d.session().main;
+  /** Batched reads for the main account only (deps.ts): a sub-wallet's go one request at a time. */
+  const clientFor = (account: HDAccount) => (account.address === main().address ? d.publicClient : d.soloClient);
   const tickets = relayTickets(d);
   const minCrowd = d.minCrowd ?? DEFAULT_MIN_CROWD;
   const fmt = (asset: AssetSymbol, amount: bigint) => formatUnits(amount, ASSETS[asset].decimals);
@@ -170,7 +191,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   });
 
   async function ensureOperator(account: HDAccount, token: Address, relay: Address, opts?: ActionOptions) {
-    const ok = await d.publicClient.readContract({ address: token, abi: confidentialAssetAbi, functionName: 'isOperator', args: [account.address, relay] });
+    const ok = await clientFor(account).readContract({ address: token, abi: confidentialAssetAbi, functionName: 'isOperator', args: [account.address, relay] });
     if (!ok) {
       const until = Math.floor(Date.now() / 1000) + OPERATOR_SECONDS;
       await d.write(account, { address: token, abi: confidentialAssetAbi, functionName: 'setOperator', args: [relay, until] }, opts);
@@ -188,6 +209,11 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     opts?: ActionOptions,
   ): Promise<StoredTicket> {
     const relay = relayInfo(base.asset);
+    const call = (amount: Hex, lock: Hex, inputProof: Hex) => ({ address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [amount, lock, inputProof] });
+    // Asked first (before the operator approval and the slow encryption), with what the transfer sets going.
+    if (!d.gate.isAhead(opts, from, call(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'))) {
+      opts = await d.gate.ahead(from, call(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'), opts, { later: relayLater(base.direction) });
+    }
     await ensureOperator(from, ASSETS[base.asset].confidential, relay.address, opts);
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
@@ -210,7 +236,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     try {
       ({ hash } = await d.write(
         from,
-        { address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [handles[0], handles[1], inputProof] },
+        call(handles[0]!, handles[1]!, inputProof),
         tracked,
         (h) => tickets.patch(t.id, { hash: h }),
       ));
@@ -220,7 +246,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       if (!sending) await tickets.remove(t.id);
       throw error;
     }
-    const receipt = await d.publicClient.getTransactionReceipt({ hash });
+    const receipt = await clientFor(from).getTransactionReceipt({ hash });
     const ev = depositIn(receipt.logs, t);
     if (!ev) throw new Error('The relay did not record the deposit');
     return tickets.patch(t.id, { hash, depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
@@ -257,13 +283,13 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   /** Finishes a ticket recorded before its deposit was sent: finds the deposit, or marks it failed (nothing moved). */
   async function recoverDeposit(t: StoredTicket): Promise<StoredTicket | RelayStatus> {
     if (t.hash) {
-      const receipt = await d.publicClient.getTransactionReceipt({ hash: t.hash }).catch(() => null);
+      const receipt = await d.soloClient.getTransactionReceipt({ hash: t.hash }).catch(() => null);
       if (receipt) {
         const ev = receipt.status === 'success' ? depositIn(receipt.logs, t) : undefined;
         if (!ev) return fail(t, 'The deposit transaction failed, so nothing was moved');
         return tickets.patch(t.id, { depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
       }
-      const pending = await d.publicClient.getTransaction({ hash: t.hash }).then(() => true, () => false);
+      const pending = await d.soloClient.getTransaction({ hash: t.hash }).then(() => true, () => false);
       if (pending) return { state: 'depositing', detail: 'The deposit is waiting to be confirmed' };
     }
     if (t.depositor && t.fromBlock) {
@@ -355,7 +381,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       maxFee: fee as bigint,
       deadline: BigInt(Math.floor(Date.now() / 1000) + 3_600),
     };
-    const signature = await sub.signTypedData({
+    const typed = {
       domain: { name: 'SnapRelay', version: '1', chainId: CHAIN_ID, verifyingContract: t.relay },
       types: {
         Withdrawal: [
@@ -369,7 +395,10 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       },
       primaryType: 'Withdrawal',
       message: withdrawal,
-    });
+    } as const;
+    // Confirmed when the transfer started (relayLater): only this one withdrawal goes ahead without a sheet.
+    await d.gate.typedData(sub, typed, followUp(`Finish moving ${fmt(t.asset, BigInt(t.amount))} ${t.asset} to the sub-wallet`, { label: 'Withdraw', kind: 'typed-data', functionName: 'Withdrawal', contract: t.relay }));
+    const signature = await sub.signTypedData(typed);
     const res = await d.fetch(`${d.backendUrl}/relay/withdraw`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -379,7 +408,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     if (!res.ok || !body.hash) throw new Error(body.error ?? `The backend answered ${res.status}`);
     await tickets.patch(t.id, { withdrawSent: body.hash, withdrawSentAt: Date.now() });
     // Done only once the chain shows this withdrawal: a reverted or unrelated transaction is retried.
-    const receipt = await d.publicClient.waitForTransactionReceipt({ hash: body.hash });
+    const receipt = await d.soloClient.waitForTransactionReceipt({ hash: body.hash });
     const done = confirmed(receipt, t);
     if (!done) throw new Error(`The withdrawal did not go through: ${body.hash}`);
     return done;
@@ -409,9 +438,9 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
    */
   async function earlierWithdrawal(t: StoredTicket): Promise<Partial<StoredTicket> | 'pending' | undefined> {
     const hash = t.withdrawSent!;
-    const receipt = await d.publicClient.getTransactionReceipt({ hash }).catch(() => null);
+    const receipt = await d.soloClient.getTransactionReceipt({ hash }).catch(() => null);
     if (receipt) return confirmed(receipt, t);
-    const known = await d.publicClient.getTransaction({ hash }).then(() => true, () => false);
+    const known = await d.soloClient.getTransaction({ hash }).then(() => true, () => false);
     if (known || Date.now() - (t.withdrawSentAt ?? 0) < WITHDRAW_GRACE_MS) return 'pending';
     return undefined;
   }
@@ -423,7 +452,8 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     const { hash } = await d.write(
       m,
       { address: t.relay, abi: snapRelayAbi, functionName: 'withdraw', args: [bucket, handles[0], inputProof, false] },
-      undefined,
+      // Confirmed when the transfer started (relayLater): only this one withdrawal goes ahead without a sheet.
+      followUp(`Finish moving ${fmt(t.asset, BigInt(t.amount))} ${t.asset} into your private balance`, { label: 'Withdraw', functionName: 'withdraw', contract: t.relay }),
       (h) => tickets.patch(t.id, { withdrawSent: h, withdrawSentAt: Date.now() }),
     );
     const done = confirmed(await d.publicClient.getTransactionReceipt({ hash }), t);
@@ -437,9 +467,10 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       return Promise.all(
         records.map(async (r): Promise<SubWallet> => {
           const address = d.session().subWallet(r.index).address;
+          // Unbatched: one request per read, never one naming several sub-wallets (or one with the main account).
           const [usdc, gas] = await Promise.all([
-            d.publicClient.readContract({ address: ASSETS.USDC.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] }),
-            d.publicClient.getBalance({ address }),
+            d.soloClient.readContract({ address: ASSETS.USDC.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] }),
+            d.soloClient.getBalance({ address }),
           ]);
           return { ...r, address, balances: [{ asset: 'USDC', amount: usdc, usd: Number(usdc) / 1e6 }], gas };
         }),
@@ -477,7 +508,8 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       const [fee, minGas, hasGas, handle] = await Promise.all([
         d.publicClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'relayFee' }),
         d.publicClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'minGasPayout' }),
-        d.publicClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }),
+        // Names the sub-wallet: not in the same batch as the main account's balance below.
+        d.soloClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }),
         d.publicClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [m.address] }) as Promise<Hex>,
       ]);
       const least = fee + (hasGas || minGas === 0n ? 1n : minGas);
@@ -499,9 +531,13 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       if (asset !== 'USDC') throw new Error('Only USDC can go through the relay so far');
       const sub = d.session().subWallet(index);
       const a = ASSETS[asset];
-      const publicAmount = await d.publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] });
+      const publicAmount = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] });
       if (publicAmount === 0n) throw new Error('This sub-wallet holds no USDC');
-      const allowance = await d.publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] });
+      // The first sheet is the deposit's, with what the transfer sets going; the approval and wrap before it are
+      // steps of the same action (the screen's intent plans them).
+      const relay = relayInfo(asset).address;
+      opts = await d.gate.ahead(sub, { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] }, opts, { later: relayLater('to-main') });
+      const allowance = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] });
       if (allowance < publicAmount) await d.write(sub, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, maxUint256] }, opts);
       await d.write(sub, { address: a.confidential, abi: wrapAbi, functionName: 'wrap', args: [sub.address, publicAmount] }, opts);
       const amount = publicAmount / 10n ** BigInt(a.underlyingDecimals - a.decimals);
@@ -568,7 +604,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       }
       // A public payout: done once the backend has finalized the unwrap.
       if (t.unwrapRequestId) {
-        const requester = await d.publicClient.readContract({
+        const requester = await d.soloClient.readContract({
           address: ASSETS[t.asset].confidential, abi: confidentialAssetAbi, functionName: 'unwrapRequester', args: [t.unwrapRequestId],
         });
         if (requester !== ZERO_ADDRESS) return { state: 'unwrapping' };

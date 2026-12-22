@@ -1,4 +1,43 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { defineConfig } from 'wxt';
+
+const appDir = import.meta.dirname;
+/** Zama's public key and CRS are refreshed at most this often (a key rotation shows up within a day). */
+const MIRROR_MAX_AGE_MS = 12 * 3_600_000;
+
+/**
+ * Zama's ~4.6 MB public key and CRS, mirrored into public/zama-keys/ (shipped inside the extension) by the same
+ * script the web and mobile apps run at build time. wallet-ui/snap.ts reads /zama-keys/manifest.json from its own
+ * origin, chrome-extension://<id>/, which the side panel may fetch: the meta connect-src allows 'self'. Without the
+ * mirror the first encryption waits for the key through the mixnet. SNAP_ZAMA_MIRROR=refresh downloads it again,
+ * =skip leaves it out.
+ */
+function mirrorZamaKeys() {
+  const mode = process.env.SNAP_ZAMA_MIRROR;
+  if (mode === 'skip') return console.warn('[zama-keys] SNAP_ZAMA_MIRROR=skip: the extension ships without the key mirror');
+  const manifest = path.join(appDir, 'public', 'zama-keys', 'manifest.json');
+  if (mode !== 'refresh' && existsSync(manifest)) {
+    try {
+      const m = JSON.parse(readFileSync(manifest, 'utf8')) as { paths: string[]; fetchedAt: string };
+      const complete = m.paths.every((p) => existsSync(path.join(appDir, 'public', 'zama-keys', p)));
+      if (complete && Date.now() - Date.parse(m.fetchedAt) < MIRROR_MAX_AGE_MS) return;
+    } catch {}
+  }
+  try {
+    execFileSync(process.execPath, [path.join(appDir, '..', 'web', 'scripts', 'mirror-zama-keys.mjs'), appDir], { stdio: 'inherit' });
+  } catch {
+    // Offline, or Zama's bucket is down: keep an older mirror if there is one (the SDK checks it against the on-chain
+    // digests, and a rotated key isn't in it, so it goes through the mixnet), else build without it.
+    console.warn(
+      existsSync(manifest)
+        ? '[zama-keys] could not refresh the Zama key mirror; shipping the older copy'
+        : '[zama-keys] could not mirror the Zama keys; the extension will fetch them through the mixnet',
+    );
+  }
+}
 
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
@@ -17,6 +56,12 @@ export default defineConfig({
     cross_origin_embedder_policy: { value: 'credentialless' },
     cross_origin_opener_policy: { value: 'same-origin' },
     host_permissions: ['https://data-api.binance.vision/*', 'https://query1.finance.yahoo.com/*'],
+    // storage: the background keeps which website is connected to which sub-wallet address in storage.session
+    // (memory only, gone when the browser closes), so eth_accounts answers while the side panel is closed.
+    permissions: ['sidePanel', 'storage'],
   },
   modules: ['@wxt-dev/module-react'],
+  hooks: {
+    'build:before': mirrorZamaKeys,
+  },
 });

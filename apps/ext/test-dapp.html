@@ -1,0 +1,119 @@
+<!doctype html>
+<!--
+  A tiny website for trying Snap Wallet's website connections on BNB testnet. Not part of the extension build.
+  Serve it from any local web server (content scripts don't run on file:// pages), e.g.
+    cd apps/ext && python3 -m http.server 8765
+  then open http://localhost:8765/test-dapp.html with the extension loaded and the wallet open in the side panel.
+  Sending needs a little tBNB in the site's sub-wallet: fund it through the relay from the wallet first.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SNAP! test site</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #151319; }
+      h1 { font-size: 24px; }
+      button { font: inherit; padding: 8px 16px; margin: 4px 8px 4px 0; border: 0; border-radius: 999px; background: #99537d; color: #fff; cursor: pointer; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      pre { background: #faeff7; padding: 10px 12px; border-radius: 10px; white-space: pre-wrap; word-break: break-all; }
+      .muted { color: #695361; font-size: 14px; }
+    </style>
+  </head>
+  <body>
+    <h1>SNAP! test site</h1>
+    <p class="muted">Connects to Snap Wallet, shows the account this site gets (a sub-wallet made for it, never your main account), signs a message and sends 0 BNB to itself on BNB Smart Chain testnet.</p>
+    <p>
+      <button id="connect">Connect</button>
+      <button id="sign" disabled>Sign a message</button>
+      <button id="send" disabled>Send 0 BNB to myself</button>
+      <button id="balance" disabled>Read balance</button>
+      <button id="disconnect" disabled>Disconnect</button>
+    </p>
+    <p>Wallet: <strong id="wallet">looking…</strong></p>
+    <p>Chain: <strong id="chain">–</strong></p>
+    <p>Account: <strong id="account">not connected</strong></p>
+    <pre id="log">Log</pre>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const log = (line) => ($("log").textContent = `${new Date().toLocaleTimeString()}  ${line}\n` + $("log").textContent);
+      let provider;
+      let account;
+      let started = false;
+
+      // EIP-6963: pick Snap Wallet even when another wallet owns window.ethereum.
+      window.addEventListener("eip6963:announceProvider", (e) => {
+        if (e.detail.info.rdns !== "xyz.snapwallet") return;
+        provider = e.detail.provider;
+        $("wallet").textContent = e.detail.info.name;
+        start();
+      });
+      window.dispatchEvent(new Event("eip6963:requestProvider"));
+      setTimeout(() => {
+        if (provider) return;
+        if (window.ethereum) {
+          provider = window.ethereum;
+          $("wallet").textContent = "window.ethereum (not announced as Snap Wallet)";
+          start();
+        } else $("wallet").textContent = "none found: load the Snap Wallet extension and reload";
+      }, 500);
+
+      async function start() {
+        if (started) return;
+        started = true;
+        provider.on("accountsChanged", (accounts) => {
+          log(`accountsChanged: ${JSON.stringify(accounts)}`);
+          show(accounts[0]);
+        });
+        provider.on("chainChanged", (id) => log(`chainChanged: ${id}`));
+        try {
+          $("chain").textContent = await provider.request({ method: "eth_chainId" });
+          show((await provider.request({ method: "eth_accounts" }))[0]);
+        } catch (e) {
+          log(`error ${e.code}: ${e.message}`);
+        }
+      }
+
+      function show(a) {
+        account = a;
+        $("account").textContent = a ?? "not connected";
+        for (const id of ["sign", "send", "balance", "disconnect"]) $(id).disabled = !a;
+      }
+
+      async function run(label, fn) {
+        try {
+          log(`${label}…`);
+          log(`${label}: ${await fn()}`);
+        } catch (e) {
+          log(`${label} failed (${e.code}): ${e.message}`);
+        }
+      }
+
+      $("connect").onclick = () =>
+        run("connect", async () => {
+          const accounts = await provider.request({ method: "eth_requestAccounts" });
+          show(accounts[0]);
+          return accounts[0];
+        });
+      $("sign").onclick = () =>
+        run("personal_sign", () => {
+          const text = `Sign in to the SNAP! test site\nTime: ${new Date().toISOString()}`;
+          const hex = "0x" + Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
+          return provider.request({ method: "personal_sign", params: [hex, account] });
+        });
+      $("send").onclick = () =>
+        run("eth_sendTransaction", async () => {
+          const hash = await provider.request({ method: "eth_sendTransaction", params: [{ from: account, to: account, value: "0x0" }] });
+          log(`https://testnet.bscscan.com/tx/${hash}`);
+          return hash;
+        });
+      $("balance").onclick = () =>
+        run("eth_getBalance", async () => {
+          const wei = BigInt(await provider.request({ method: "eth_getBalance", params: [account, "latest"] }));
+          return `${Number(wei) / 1e18} tBNB`;
+        });
+      $("disconnect").onclick = () =>
+        run("wallet_revokePermissions", () => provider.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }));
+    </script>
+  </body>
+</html>

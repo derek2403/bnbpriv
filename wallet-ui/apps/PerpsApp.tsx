@@ -4,8 +4,9 @@
 // take-profit you can change or remove.
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, CircleAlert, LoaderCircle, Lock, Pencil, RefreshCw, X } from "lucide-react";
-import { formatAmount, parseAmount, type PerpMarket, type Position, type Progress, type Step } from "@snap/utils/mock";
+import { formatAmount, parseAmount, type PerpMarket, type Position, type Progress, type SignIntent, type Step } from "@snap/utils/mock";
 
+import { isCancel } from "../ConfirmSheet";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
@@ -54,6 +55,122 @@ function checkRules(side: "long" | "short", ref: number, sl: number | undefined,
 
 const errorText = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
 
+// ------------------------------------------------------------------ what each action does (the confirmation sheet)
+//
+// What SnapPerps (contracts/contracts/SnapPerps.sol) keeps public: the trader's address, the market, the keeper fees
+// in BNB, when an order was placed, filled, changed or closed, the fill and close prices, and whether a close came
+// from a hidden check (stop-loss, take-profit or liquidation, never which one) or from the trader. Encrypted: size,
+// side, margin, limit price, both triggers and the payout.
+
+const FEE_PAYER = "Paid by your main account, in BNB";
+const sideWord = (side: "long" | "short") => (side === "long" ? "Long" : "Short");
+
+function openIntent(o: {
+  market: PerpMarket;
+  side: "long" | "short";
+  margin: bigint;
+  leverage: number;
+  limitPrice?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+}): SignIntent {
+  const { market, side, leverage } = o;
+  return {
+    title: `Open ${market.symbol} ${side} ${leverage}x`,
+    rows: [
+      { label: "Market", value: `${market.symbol}-PERP${market.testOnly ? " (test market, no real value)" : ""}` },
+      { label: "Side", value: sideWord(side) },
+      { label: "Margin", value: `${formatAmount(o.margin, 6, 2)} USDC, from your private balance` },
+      { label: "Leverage", value: `${leverage}x` },
+      { label: "Position size", value: usd((Number(o.margin) / 1e6) * leverage) },
+      {
+        label: "Order",
+        value: o.limitPrice !== undefined ? `Limit at ${price(o.limitPrice)}` : `Market, about ${price(market.markPrice)}`,
+      },
+      ...(o.stopLoss === undefined && o.takeProfit === undefined
+        ? [{ label: "Stop-loss, take-profit", value: "None" }]
+        : [
+            { label: "Stop-loss", value: o.stopLoss !== undefined ? price(o.stopLoss) : "None" },
+            { label: "Take-profit", value: o.takeProfit !== undefined ? price(o.takeProfit) : "None" },
+          ]),
+      { label: "Keeper fees", value: "A little BNB with the order, back if you cancel before it fills" },
+    ],
+    private: [
+      "Side, size, margin and leverage",
+      "Whether it's a market or limit order, and the limit price",
+      "Your stop-loss and take-profit",
+      "Your profit or loss, and what you get back",
+    ],
+    public: [
+      `That your main address placed an order on the ${market.symbol} market, and when`,
+      "The keeper fees in BNB",
+      "The fill price and time once it fills, and later the close price",
+      "If a hidden check closes it, that it did (not whether it was the stop-loss, take-profit or liquidation)",
+      "First order only: that the perps contract may move your private USDC",
+    ],
+    feePayer: FEE_PAYER,
+    steps: [
+      { label: "Allow perps to use your private USDC", functionName: "setOperator", optional: true },
+      { label: "Place the order", functionName: "placeOrder" },
+    ],
+  };
+}
+
+function closeIntent(p: Position): SignIntent {
+  const side = p.side === "short" ? "short" : "long";
+  const label = `${p.market} ${side}`;
+  const margin = p.marginUsd !== undefined ? [{ label: "Margin", value: usd(p.marginUsd) }] : [];
+  // No entry price: an order that hasn't filled, which is cancelled.
+  if (p.entryPrice === undefined)
+    return {
+      title: `Cancel your unfilled ${label} order`,
+      rows: [
+        { label: "Order", value: `${p.market}-PERP, ${sideWord(side)}` },
+        ...margin,
+        { label: "Comes back", value: "The margin, to your private balance, and the keeper fees, in BNB" },
+      ],
+      private: ["Side, size and margin", "How much comes back"],
+      public: ["That your main address cancelled this order, and when", "The keeper fees returned in BNB"],
+      feePayer: FEE_PAYER,
+      steps: [{ label: "Cancel the order", functionName: "cancelOrder" }],
+    };
+  return {
+    title: `Close ${label}`,
+    rows: [
+      { label: "Position", value: `${p.market}-PERP, ${sideWord(side)}` },
+      { label: "Size", value: usd(p.sizeUsd) },
+      ...margin,
+      { label: "Profit or loss now", value: `${p.pnlUsd > 0 ? "+" : p.pnlUsd < 0 ? "-" : ""}${usd(Math.abs(p.pnlUsd))}` },
+      { label: "Closes at", value: "The next price posted. The keeper settles it" },
+      { label: "Goes to", value: "Your private balance: margin plus or minus profit and loss" },
+    ],
+    private: ["Side, size and margin", "Your profit or loss, and what you get back"],
+    public: ["That your main address asked to close this position, and when", "The close price"],
+    feePayer: FEE_PAYER,
+    // One signature: a close request, or settling a close that's already due (the core picks).
+    steps: [{ label: "Close" }],
+  };
+}
+
+function rulesIntent(p: Position, sl: number | undefined, tp: number | undefined): SignIntent {
+  const side = p.side === "short" ? "short" : "long";
+  const change = (before: number | undefined, after: number | undefined) =>
+    after === undefined ? (before === undefined ? "None" : `Remove (was ${price(before)})`) : before === after ? `${price(after)}, unchanged` : price(after);
+  return {
+    title: `Update stop-loss and take-profit on ${p.market} ${side}`,
+    rows: [
+      { label: "Position", value: `${p.market}-PERP, ${sideWord(side)}` },
+      { label: "Stop-loss", value: change(p.stopLoss, sl) },
+      { label: "Take-profit", value: change(p.takeProfit, tp) },
+      { label: "Counts from", value: "The next price posted" },
+    ],
+    private: ["The new stop-loss and take-profit, and whether either is removed", "Side, size and margin"],
+    public: ["That your main address changed this position's hidden levels, and when"],
+    feePayer: FEE_PAYER,
+    steps: [{ label: "Update the hidden levels", functionName: "updateTriggers" }],
+  };
+}
+
 // ------------------------------------------------------------------ progress
 
 type Plan = { step: Step; label: string }[];
@@ -88,10 +205,13 @@ function useAction() {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  /** A calm note, e.g. after the confirmation sheet was cancelled. */
+  const [note, setNote] = useState<string | null>(null);
 
   async function start(plan: Plan, action: (onProgress: (p: Progress) => void) => Promise<unknown>, success: string) {
     setError(null);
     setDone(null);
+    setNote(null);
     setRun({ plan });
     try {
       await action(({ step, detail }) =>
@@ -104,7 +224,9 @@ function useAction() {
       setDone(success);
       return true;
     } catch (e) {
-      setError(errorText(e));
+      // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
+      if (isCancel(e)) setNote("Cancelled. Nothing was sent.");
+      else setError(errorText(e));
       return false;
     } finally {
       setRun(null);
@@ -113,8 +235,9 @@ function useAction() {
   const clear = () => {
     setError(null);
     setDone(null);
+    setNote(null);
   };
-  return { run, busy: run !== null, error, done, start, clear };
+  return { run, busy: run !== null, error, done, note, start, clear };
 }
 
 function Steps({ run }: { run: Run }) {
@@ -139,7 +262,7 @@ function Steps({ run }: { run: Run }) {
   );
 }
 
-function Notice({ error, done }: { error: string | null; done: string | null }) {
+function Notice({ error, done, note }: { error: string | null; done: string | null; note?: string | null }) {
   if (error)
     return (
       <p className="ppNotice ppNoticeError" role="alert">
@@ -150,6 +273,12 @@ function Notice({ error, done }: { error: string | null; done: string | null }) 
     return (
       <p className="ppNotice ppNoticeDone" role="status">
         <Check size={15} /> {done}
+      </p>
+    );
+  if (note)
+    return (
+      <p className="ppNotice" role="status" style={{ background: "var(--soft)", color: "var(--ink)" }}>
+        <CircleAlert size={15} /> {note}
       </p>
     );
   return null;
@@ -358,18 +487,16 @@ function Ticket({
       OPEN_PLAN,
       async (onProgress) => {
         const snap = await getSnap();
-        return snap.perps.open(
-          {
-            market: market.id,
-            side,
-            margin,
-            leverage,
-            limitPrice: limit ? limitPrice : undefined,
-            stopLoss: sl,
-            takeProfit: tp,
-          },
-          { onProgress },
-        );
+        const order = {
+          market: market.id,
+          side,
+          margin,
+          leverage,
+          limitPrice: limit ? limitPrice : undefined,
+          stopLoss: sl,
+          takeProfit: tp,
+        };
+        return snap.perps.open(order, { onProgress, intent: openIntent({ ...order, market }) });
       },
       `${sideName} ${market.symbol} ${leverage}x is open. It's in your positions below.`,
     );
@@ -594,7 +721,7 @@ function Ticket({
             )}
           </button>
           {action.run && <Steps run={action.run} />}
-          <Notice error={action.error} done={action.done} />
+          <Notice error={action.error} done={action.done} note={action.note} />
           <p className="ppFoot">Liquidation is an estimate: it assumes 90% of the margin lost, before fees and funding.</p>
         </div>
       </div>
@@ -626,8 +753,10 @@ function Positions({
     setTarget({ id: p.id, kind: "close" });
     const ok = await action.start(
       CLOSE_PLAN,
-      async (onProgress) => (await getSnap()).perps.close(p.id, { onProgress }),
-      `Closed ${p.side} ${p.market}. Margin and PnL are back in your private USDC.`,
+      async (onProgress) => (await getSnap()).perps.close(p.id, { onProgress, intent: closeIntent(p) }),
+      p.entryPrice === undefined
+        ? `Cancelled the ${p.market} order. The margin is back in your private USDC, the keeper fees in BNB.`
+        : `Closed ${p.side} ${p.market}. Margin and PnL are back in your private USDC.`,
     );
     if (ok) await after();
     setTarget(null);
@@ -638,7 +767,11 @@ function Positions({
     const ok = await action.start(
       RULES_PLAN,
       async (onProgress) =>
-        (await getSnap()).perps.setRules(p.id, { stopLoss: sl ?? null, takeProfit: tp ?? null }, { onProgress }),
+        (await getSnap()).perps.setRules(
+          p.id,
+          { stopLoss: sl ?? null, takeProfit: tp ?? null },
+          { onProgress, intent: rulesIntent(p, sl, tp) },
+        ),
       `Updated the stop-loss and take-profit on ${p.market}.`,
     );
     if (ok) {
@@ -660,7 +793,7 @@ function Positions({
           <Lock size={12} /> Only you can see these
         </span>
       </header>
-      <Notice error={action.error} done={action.done} />
+      <Notice error={action.error} done={action.done} note={action.note} />
 
       {!positions ? (
         <p className="ppMuted ppPad">Loading positions…</p>

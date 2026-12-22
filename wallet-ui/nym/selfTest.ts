@@ -243,7 +243,7 @@ export function runSelfTest(): Promise<SelfTestResult> {
 
 const ROUTES: Array<[string, string, string]> = [
   ["BNB testnet RPC: reads and transactions", "Mixnet", ""],
-  ["Zama relayer: input proofs, user and public decryption", "Mixnet", "Fast mode sends only the input proof upload direct, when the user turns it on"],
+  ["Zama relayer: input proofs, user and public decryption", "Mixnet", "Fast mode sends only the main account's input proof uploads direct, when the user turns it on"],
   ["Ethereum Sepolia RPC (Zama key check), price data, SNAP! backend", "Mixnet", ""],
   ["Zama public key and CRS (~4.6 MB)", "Same origin", "Mirrored on our origin and checked against the on-chain digests: too large for the mixnet"],
   ["App pages and assets", "Same origin", "Our own server; it learns nothing it doesn't already know"],

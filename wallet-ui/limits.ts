@@ -90,6 +90,8 @@ export function spentToday(address: string) {
 }
 
 export function recordSpend(address: string, usd: number) {
+  // An unknown worth (no price) is never added: one NaN would switch the daily limit off for the rest of the day.
+  if (!Number.isFinite(usd) || usd <= 0) return;
   const all = parse<Spent>(readRaw(SPENT), {});
   all[id(address)] = { day: today(), usd: spentToday(address) + usd };
   write(SPENT, all);
@@ -97,9 +99,16 @@ export function recordSpend(address: string, usd: number) {
 
 const money = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 
+/** Dollars for `amount` (6 decimals) at `price`; NaN when there is no price, so a limit can't be checked. */
+export const worthOf = (amount: bigint, price: number | undefined) => (price && price > 0 ? (Number(amount) / 1e6) * price : NaN);
+
 /** Throws a plain reason if moving `usd` out of the main account would break one of its limits. */
 export function checkOutgoing(main: string, usd: number) {
   const s = settingsOf(main);
+  // Without a price the worth is unknown: with a limit set, refuse rather than count it as nothing.
+  if (!Number.isFinite(usd) && (s.perTransaction !== null || s.perDay !== null)) {
+    throw new Error("There's no price for this token right now, so your spending limit can't be checked. Try again later.");
+  }
   if (s.perTransaction !== null && usd > s.perTransaction) {
     throw new Error(`That's over your limit of ${money(s.perTransaction)} per transaction. Change it in Profile.`);
   }

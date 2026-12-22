@@ -6,13 +6,14 @@
 // wallet-wide watcher).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, Plus, QrCode, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
-import { ASSETS, formatAmount, type Progress, type ReceiveAddress, type RelayStatus, type RelayTicket } from "@snap/utils/mock";
+import { ASSETS, formatAmount, type Progress, type ReceiveAddress, type RelayStatus, type RelayTicket, type SignIntent } from "@snap/utils/mock";
 
 import Qr from "./Qr";
 import { ShareButton, useCopy } from "./ReceivePage";
 import { mask, useHideBalances } from "./privacy";
 import { arrivalHandled, onRelayArrival, pollRelay } from "./relayWatcher";
 import { coreMode, getSnap } from "./snap";
+import { isCancel } from "./ConfirmSheet";
 
 type Status = ReceiveAddress["status"];
 type Polled = readonly [RelayTicket, RelayStatus];
@@ -47,7 +48,37 @@ function timeLeft(ms: number) {
 /** The last list read, per wallet, so the tab opens with it while a fresh one loads (live reads are slow). */
 let cache: { owner: string; list: ReceiveAddress[] } | undefined;
 
-type SweepEvent = { index: number; text: string; end?: { error?: string } };
+/**
+ * "Move to private balance", for the confirmation sheet. The one-time address signs an order (EIP-712) for each kind
+ * of USDC it holds (public, private: up to two) and, the first time, an EIP-7702 authorization to run SnapSubAccount;
+ * the SNAP! server sends them. One sheet covers all of it. The relay withdrawal that finishes the move later is a
+ * transaction from the main account that the core signs without another sheet: the sheet says so (the core adds it
+ * under "Then, on its own"), and it can only pay the main account, which the deposit's lock is bound to.
+ */
+function sweepIntent(a: ReceiveAddress, usdc: bigint): SignIntent {
+  return {
+    title: "Move to private balance",
+    rows: [
+      { label: "From", value: a.label ? `${a.label} · ${a.address}` : a.address },
+      { label: "Amount", value: `${amountOf(usdc, "USDC")} USDC` },
+      { label: "SNAP! fee", value: "0.3 USDC per move, from the funds" },
+      { label: "To", value: "Your private balance, through the relay" },
+    ],
+    public: [
+      "What was paid to the one-time address (already public)",
+      "That it went into the relay, and when",
+      "Later, that your main account took a hidden amount out of the same relay batch, alongside other people's deposits",
+    ],
+    private: ["Which deposit in the batch was yours", "That the one-time address is yours", "The amount that reaches your private balance"],
+    feePayer: "The SNAP! server pays it and keeps 0.3 USDC per move",
+    steps: [
+      { label: "Set up the address", kind: "authorization", optional: true },
+      { label: "Sign the move", kind: "typed-data", functionName: "Sweep", repeat: 2 },
+    ],
+  };
+}
+
+type SweepEvent = { index: number; text: string; end?: { error?: string; cancelled?: boolean } };
 /**
  * The sweep under way. It outlives the tab (switching tabs or leaving the page doesn't stop the core), so it is
  * kept here: a reopened tab shows it and can't start a second sweep of the same money.
@@ -199,6 +230,8 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
   );
   const [canSweep, setCanSweep] = useState(false);
   const [errors, setErrors] = useState<Record<number, string>>({});
+  /** The address whose move was cancelled in the confirmation sheet, for a calm note. */
+  const [cancelled, setCancelled] = useState<number | null>(null);
 
   // The latest values, for the polling loops and callbacks.
   const listRef = useRef<ReceiveAddress[] | null>(null);
@@ -360,6 +393,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
     (e: SweepEvent) => {
       if (!e.end) return setSweep({ index: e.index, text: e.text });
       setSweep(null);
+      if (e.end.cancelled) return setCancelled(e.index);
       if (e.end.error) setErrors((x) => ({ ...x, [e.index]: e.end!.error! }));
       else showList((listRef.current ?? []).map((x) => (x.index === e.index ? { ...x, status: "moving" as const } : x)));
       // A sweep that failed part-way may still have left a transfer to follow.
@@ -405,23 +439,29 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
     const job: SweepJob = { index: a.index, text: "Starting…", listener: onSweep };
     sweeping = job;
     setErrors((e) => ({ ...e, [a.index]: "" }));
+    setCancelled(null);
     setSweep({ index: a.index, text: job.text });
     let error: string | undefined;
+    let cancel = false;
     try {
       const snap = await getSnap();
       if (!snap.payments.sweepReceive) throw new Error("Moving into the private balance works in live mode only");
+      const usdc = (a.received ?? []).find((b) => b.asset === "USDC")?.amount ?? 0n;
       await snap.payments.sweepReceive(a.index, {
         onProgress: (p) => {
           job.text = p.detail ?? STEP[p.step] ?? "Working…";
           job.listener?.({ index: a.index, text: job.text });
         },
+        intent: sweepIntent(a, usdc),
       });
     } catch (err) {
-      error = message(err);
+      // Cancelled in the confirmation sheet: nothing was signed, and the button is ready again.
+      if (isCancel(err)) cancel = true;
+      else error = message(err);
     }
     sweeping = undefined;
     // To whichever tab shows it now (this one, or the same tab reopened).
-    job.listener?.({ index: a.index, text: "", end: { error } });
+    job.listener?.({ index: a.index, text: "", end: { error, cancelled: cancel } });
   }
 
   async function accept(t: RelayTicket) {
@@ -530,6 +570,13 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
         {lastFailed && (
           <div className="prvMore">
             <p className="prvError">The last move didn’t go through: {lastFailed.detail ?? "unknown error"}</p>
+          </div>
+        )}
+        {cancelled === a.index && status === "paid" && (
+          <div className="prvMore">
+            <p className="prvSmall" role="status">
+              Cancelled. Nothing was sent.
+            </p>
           </div>
         )}
         {errors[a.index] && (

@@ -2,6 +2,7 @@ import { BaseError, ContractFunctionRevertedError, getAddress, parseEventLogs, t
 
 import type { ActionOptions, Address, Hex, PerpMarket, PerpsApi, Position } from '../api.ts';
 import { ASSETS } from '../chain.ts';
+import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, priceFeedAbi, snapPerpsAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
@@ -316,6 +317,14 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
       const gas = await d.publicClient.getBalance({ address: m.address });
       if (gas <= fee) throw new Error(`You need a little more than ${Number(fee) / 1e18} BNB for the keeper fees and gas`);
 
+      const place = (h: readonly Hex[], inputProof: Hex) => ({
+        ...perps,
+        functionName: 'placeOrder',
+        args: [BigInt(order.market), h[0], h[1], h[2], h[3], h[4], h[5], inputProof],
+        value: fee, // two keeper actions: the fill and the close
+      });
+      // Asked before the slow encryption (Gate.ahead); the operator approval, if needed, is a step of the same action.
+      opts = await d.gate.ahead(m, place(Array(6).fill(PLACEHOLDER_HANDLE), '0x'), opts);
       // Encrypt before the operator approval, so a failure here costs no transaction.
       opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding size, side, margin, limit and triggers' });
       const { handles, inputProof } = await encrypt(PERPS, m.address, [size, isLong, order.margin, limit, lower, upper]);
@@ -324,12 +333,7 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
         throw new Error('This wallet build cannot hide the order side (needs ebool support in live/zama.ts)');
       }
       await ensureOperator(m, opts);
-      const { hash } = await d.write(m, {
-        ...perps,
-        functionName: 'placeOrder',
-        args: [BigInt(order.market), handles[0], handles[1], handles[2], handles[3], handles[4], handles[5], inputProof],
-        value: fee, // two keeper actions: the fill and the close
-      }, opts);
+      const { hash } = await d.write(m, place(handles, inputProof), opts);
       const receipt = await d.publicClient.getTransactionReceipt({ hash });
       const [ev] = parseEventLogs({ abi: snapPerpsAbi, eventName: 'OrderPlaced', logs: receipt.logs });
       if (!ev) throw new Error('The order was not recorded');
@@ -383,6 +387,7 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
       checkRules(current.isLong, mark, stopLoss, takeProfit, p.status === Status.Open);
       const { lower, upper } = toTriggers(current.isLong, stopLoss, takeProfit);
 
+      opts = await d.gate.ahead(main(), { ...perps, functionName: 'updateTriggers', args: [id, PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x', '0x'] }, opts);
       opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the stop-loss and take-profit' });
       const { handles, inputProof } = await d.zama.encrypt(PERPS, main().address, [lower, upper]);
       const lastCheckId = async () => {

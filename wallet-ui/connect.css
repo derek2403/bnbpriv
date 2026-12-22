@@ -1,0 +1,269 @@
+/* ---- Website connections (prefix cn, wallet-ui/connect/ConnectRequests.tsx): the request sheet and connected sites ---- */
+dialog.cnSheet {
+  width: min(440px, 96%);
+}
+dialog.cnSheet article {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+}
+dialog.cnSheet .dialogTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 0;
+}
+dialog.cnSheet .dialogTitle h2 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.cnCount {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.cnSite {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--subtle);
+}
+.cnSiteIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.cnSiteText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.cnSiteText strong,
+.cnSiteText small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cnSiteText strong {
+  margin-top: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.cnSiteText small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.cnTag {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--warn-line);
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cnBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 15px;
+}
+.cnRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cnRow > span:first-child {
+  flex: none;
+  color: var(--muted);
+}
+.cnRow > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.cnMono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+}
+.cnMuted {
+  color: var(--muted);
+}
+.cnLabel {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.cnText {
+  max-height: 180px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cnPoints {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--ink);
+  line-height: 1.4;
+}
+dialog .cnNote,
+.cnNote {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+dialog .cnWarn,
+.cnWarn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--warn-line);
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.cnWarn svg {
+  flex: none;
+  margin-top: 1px;
+}
+dialog .cnError {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--down-soft);
+  color: var(--down);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+dialog .cnProgress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.cnSpin {
+  animation: cnSpin 0.9s linear infinite;
+}
+@keyframes cnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cnButtons {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.cnButtons button {
+  flex: 1;
+}
+.cnPrimary,
+.cnSecondary {
+  height: 46px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.cnPrimary {
+  background: var(--primary);
+  color: white;
+}
+.cnPrimary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+.cnSecondary {
+  background: var(--soft);
+  color: var(--ink);
+}
+.cnSecondary:hover:not(:disabled) {
+  background: var(--soft-hover);
+}
+.cnPrimary:disabled,
+.cnSecondary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.cnSmall {
+  flex: none;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.cnSites {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cnSites li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The way into the list: a small pill above the extension's docked tab bar, shown while a site is connected. */
+.cnChip {
+  position: fixed;
+  right: 12px;
+  bottom: 74px;
+  z-index: 20;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+}
+.cnChip:hover {
+  background: var(--soft-hover);
+}
+/* Room so the pill never covers a page's last row. */
+[data-surface="extension"] body:has(.cnChip) .dk.narrow .dkStage {
+  padding-bottom: 56px;
+}

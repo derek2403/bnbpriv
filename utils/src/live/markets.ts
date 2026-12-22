@@ -2,6 +2,7 @@ import { getAddress, type HDAccount } from 'viem';
 
 import type { ActionOptions, Hex, MarketsApi, Position, PredictionMarket, TxResult } from '../api.ts';
 import { ASSETS } from '../chain.ts';
+import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, snapMarketsAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
@@ -122,11 +123,14 @@ export function createMarkets(d: LiveModuleDeps): MarketsApi {
       const handle = (await d.publicClient.readContract({ address: cUsdc, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [me.address] })) as Hex;
       const balance = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(me, cUsdc, [handle]))[0]!;
       if (balance < amount) throw new Error('Not enough private USDC for this stake');
+      const stake = (handles: readonly Hex[], inputProof: Hex) => ({ ...contract, functionName: 'stake', args: [BigInt(marketId), handles, inputProof] });
+      // Asked before the slow encryption (Gate.ahead); the operator approval, if needed, is a step of the same action.
+      opts = await d.gate.ahead(me, stake(Array(m.outcomes).fill(PLACEHOLDER_HANDLE), '0x'), opts);
       await ensureOperator(me, opts);
       opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the stake (every outcome, so your side stays hidden)' });
       const values = Array.from({ length: m.outcomes }, (_, i) => (i === outcome ? amount : 0n));
       const { handles, inputProof } = await d.zama.encrypt(MARKETS, me.address, values);
-      return d.write(me, { ...contract, functionName: 'stake', args: [BigInt(marketId), handles, inputProof] }, opts);
+      return d.write(me, stake(handles, inputProof), opts);
     },
 
     /** Claims the payout (or refund). If the backend already claimed for this wallet, sends nothing and returns that claim's hash (the zero hash if it is too old to find). */

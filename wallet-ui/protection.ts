@@ -14,7 +14,7 @@
 // Alerts come from the core's `portfolio.alerts()` (positions near liquidation) plus what protection did, shown on
 // Home (Alerts.tsx) and, if the user allowed it, as browser notifications.
 import { useEffect, useSyncExternalStore } from "react";
-import type { Alert, Position, Snap } from "@snap/utils/mock";
+import type { Alert, Position, SignIntent, Snap } from "@snap/utils/mock";
 
 import { settingsOf } from "./limits";
 import { coreMode, getSnap } from "./snap";
@@ -210,13 +210,61 @@ async function subWalletAddress(snap: Snap, index: number) {
   return subWallets.byIndex.get(index);
 }
 
+/** What protection's actions make public and keep private, for the words where the user turns it on. */
+export const PROTECTION_PUBLIC = "That your main account changed or closed a SNAP! perps position, its market and when. For a close, also the close price";
+export const PROTECTION_PRIVATE = "The stop price, the position's size, side and margin, and your profit or loss";
+
+/*
+ * What protection signs, for the confirmation sheet. Pre-confirmed: turning protection on (AccountSettings.tsx says
+ * so there) is the user's approval, so a stop never waits on a tap, and the watcher acts while nobody looks. Only
+ * the planned call goes ahead without a sheet (updateTriggers for a stop; one of requestClose, cancelOrder or
+ * executeClose for a close); anything else the core would sign still asks.
+ */
+function stopIntent(p: Position, stop: number, protectAt: number): SignIntent {
+  return {
+    title: `Protection: hidden stop-loss on ${labelOf(p)} at ${price(stop)}`,
+    rows: [
+      { label: "Position", value: labelOf(p) },
+      { label: "Stop-loss", value: `${price(stop)}, where its health would be ${protectAt.toFixed(1)}` },
+      { label: "Set by", value: "Liquidation protection, which you turned on" },
+    ],
+    public: [`That your main account changed the hidden triggers of its ${p.market} position, and when`],
+    private: ["The stop-loss price", "The position's size, side and margin"],
+    feePayer: "Paid by your main account, in BNB",
+    preConfirmed: true,
+    steps: [{ label: "Set the hidden stop-loss", functionName: "updateTriggers" }],
+  };
+}
+
+function closeIntent(p: Position, health: number, protectAt: number): SignIntent {
+  return {
+    title: `Protection: close ${labelOf(p)}`,
+    rows: [
+      { label: "Position", value: labelOf(p) },
+      { label: "Health", value: `${health.toFixed(2)}, at or below your ${protectAt.toFixed(1)}` },
+      { label: "Set by", value: "Liquidation protection, which you turned on" },
+    ],
+    // SnapPerps posts the close price in PositionClosed; the payout is a confidential transfer.
+    public: [`That your main account closed its ${p.market} position, and when`, "The close price"],
+    private: ["The position's size, side and margin", "Your profit or loss, and what you get back"],
+    feePayer: "Paid by your main account, in BNB",
+    preConfirmed: true,
+    // One of these, by the position's state: open, an order not filled yet, or already closing.
+    steps: [
+      { label: "Close", functionName: "requestClose", optional: true },
+      { label: "Cancel the order", functionName: "cancelOrder", optional: true },
+      { label: "Settle the close", functionName: "executeClose", optional: true },
+    ],
+  };
+}
+
 /** Sends what protection decided for one position, and records it. */
 async function act(snap: Snap, p: Position, plan: Plan, protectAt: number, sent: Sent) {
   const label = labelOf(p);
   const onProgress = (pr: { step: string; detail?: string }) => set({ detail: `${label}: ${pr.detail ?? pr.step}` });
   if (plan.kind === "set-stop") {
     set({ detail: `${label}: setting a hidden stop-loss` });
-    await snap.perps.setRules(p.id, { stopLoss: plan.stop }, { onProgress });
+    await snap.perps.setRules(p.id, { stopLoss: plan.stop }, { onProgress, intent: stopIntent(p, plan.stop, protectAt) });
     sent[p.id] = { stop: plan.stop, at: Date.now() };
     logEvent({
       id: `protect-${p.id}-${plan.stop}`,
@@ -227,7 +275,7 @@ async function act(snap: Snap, p: Position, plan: Plan, protectAt: number, sent:
     });
   } else if (plan.kind === "close") {
     set({ detail: `${label}: closing` });
-    await snap.perps.close(p.id, { onProgress });
+    await snap.perps.close(p.id, { onProgress, intent: closeIntent(p, plan.health, protectAt) });
     sent[p.id] = { close: true, at: Date.now() };
     logEvent({
       id: `protect-close-${p.id}`,

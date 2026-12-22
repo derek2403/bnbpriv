@@ -2,7 +2,6 @@ import { erc20Abi, getAddress, isAddress, parseAbi, parseEventLogs, type HDAccou
 
 import type {
   ActivityApi,
-  ActivityItem,
   Address,
   AssetSymbol,
   Hex,
@@ -11,8 +10,10 @@ import type {
   ReceiveAddress,
 } from '../api.ts';
 import { ASSETS } from '../chain.ts';
+import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, paymentRequestsAbi } from '../generated/abis.ts';
+import { activityRows, decryptAmounts, fetchActivity } from './activity.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import { SWEEP_FEE } from './receive.ts';
 import type { StoredTicket } from './relay.ts';
@@ -87,9 +88,10 @@ export function createRequests(d: RequestsDeps) {
   async function receivedBy(account: HDAccount) {
     const out: { asset: AssetSymbol; amount: bigint }[] = [];
     for (const a of Object.values(ASSETS)) {
-      const handle = (await d.publicClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] })) as Hex;
+      // Unbatched (deps.ts soloClient): one-time addresses are read together, and must not share a request.
+      const handle = (await d.soloClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] })) as Hex;
       const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, a.confidential, [handle]))[0]!;
-      const pub = a.symbol === 'BNB' ? 0n : (await d.publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] })) / rate(a.symbol);
+      const pub = a.symbol === 'BNB' ? 0n : (await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] })) / rate(a.symbol);
       if (confidential + pub > 0n) out.push({ asset: a.symbol, amount: confidential + pub });
     }
     return out;
@@ -119,9 +121,12 @@ export function createRequests(d: RequestsDeps) {
         stored = { id: account.address, asset, amount: amount.toString(), memo, payee: account.address, privateReceive: true, receiveIndex: record.index, createdAt: Date.now() };
       } else {
         const m = main();
+        const create = (handle: Hex, inputProof: Hex) => ({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'create', args: [ASSETS[asset].confidential, handle, inputProof] });
+        // Asked before the slow encryption (Gate.ahead).
+        const o = await d.gate.ahead(m, create(PLACEHOLDER_HANDLE, '0x'), opts);
         opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the requested amount' });
         const { handles, inputProof } = await d.zama.encrypt(PAYMENT_REQUESTS, m.address, [amount]);
-        const { hash } = await d.write(m, { address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'create', args: [ASSETS[asset].confidential, handles[0], inputProof] }, opts);
+        const { hash } = await d.write(m, create(handles[0]!, inputProof), o);
         const receipt = await d.publicClient.getTransactionReceipt({ hash });
         const [ev] = parseEventLogs({ abi: paymentRequestsAbi, eventName: 'RequestCreated', logs: receipt.logs });
         if (!ev) throw new Error('The request was not recorded');
@@ -166,7 +171,8 @@ export function createRequests(d: RequestsDeps) {
       }
       if (
         body?.v !== 1 || !Object.hasOwn(ASSETS, body.asset) || !isAddress(body.payee) || typeof body.id !== 'string' ||
-        typeof body.amount !== 'string' || !/^\d+$/.test(body.amount)
+        typeof body.amount !== 'string' || !/^\d+$/.test(body.amount) ||
+        (body.memo !== undefined && typeof body.memo !== 'string') || (body.p !== undefined && typeof body.p !== 'boolean')
       ) {
         throw new Error('That payment link is not valid');
       }
@@ -190,14 +196,24 @@ export function createRequests(d: RequestsDeps) {
       const m = main();
       const onChain = (await d.publicClient.readContract({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'request', args: [id] })) as { token: Address; payee: Address };
       if (onChain.payee === '0x0000000000000000000000000000000000000000') throw new Error('Unknown request');
-      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
-      const { handles, inputProof } = await d.zama.encrypt(onChain.token, m.address, [amount]);
-      return d.write(m, {
+      // The money goes to the request's on-chain payee, in its on-chain token. The screen and the confirmation sheet
+      // show what the link says, so the two must match: a forged link could otherwise show "5 USDC to a friend"
+      // while paying someone else in another token.
+      const asked = opened.get(id.toLowerCase()) ?? (await load<StoredRequest[]>('requests', [])).find((x) => x.id.toLowerCase() === id.toLowerCase());
+      if (!asked) throw new Error('Open the payment link first (parseRequestLink): it says who to pay');
+      if (getAddress(onChain.payee) !== getAddress(asked.payee) || getAddress(onChain.token) !== getAddress(ASSETS[asked.asset].confidential)) {
+        throw new Error("This payment link doesn't match its request on-chain. Don't pay it.");
+      }
+      const pay = (handle: Hex, inputProof: Hex) => ({
         address: onChain.token,
         abi: parseAbi(['function confidentialTransferAndCall(address to, bytes32 encryptedAmount, bytes inputProof, bytes data) returns (bytes32)']),
         functionName: 'confidentialTransferAndCall',
-        args: [PAYMENT_REQUESTS, handles[0], inputProof, id],
-      }, opts);
+        args: [PAYMENT_REQUESTS, handle, inputProof, id],
+      });
+      const o = await d.gate.ahead(m, pay(PLACEHOLDER_HANDLE, '0x'), opts);
+      opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
+      const { handles, inputProof } = await d.zama.encrypt(onChain.token, m.address, [amount]);
+      return d.write(m, pay(handles[0]!, inputProof), o);
     },
     async newReceiveAddress(label) {
       const { record, account } = await newReceive(label);
@@ -224,47 +240,13 @@ export function createRequests(d: RequestsDeps) {
   const activity: ActivityApi = {
     async list(options) {
       const address = options?.address ?? main().address;
-      const res = await d.fetch(`${d.backendUrl}/activity/${address}?limit=${options?.limit ?? 50}`);
-      if (!res.ok) throw new Error(`The activity service answered ${res.status}`);
-      const { items } = (await res.json()) as { items: { hash: Hex; at: number; token: AssetSymbol; tokenAddress: Address; from: Address; to: Address; amountHandle: Hex; kind: ActivityItem['kind'] | 'send' | 'receive' }[] };
+      const items = await fetchActivity(d, address, options?.limit ?? 50);
       // Decrypt the amounts this wallet may read (its own transfers); others stay hidden.
-      const mine = address === main().address;
-      const amounts = new Map<Hex, bigint | null>();
-      if (mine) {
-        const byToken = new Map<Address, Hex[]>();
-        for (const i of items) byToken.set(i.tokenAddress, [...(byToken.get(i.tokenAddress) ?? []), i.amountHandle]);
-        for (const [token, handles] of byToken) {
-          try {
-            const values = await d.zama.decrypt(main(), token, handles);
-            handles.forEach((h, k) => amounts.set(h, values[k] ?? null));
-          } catch {
-            for (const h of handles) amounts.set(h, null);
-          }
-        }
-      }
-      const rows: ActivityItem[] = [];
-      items.forEach((i, n) => {
-        const outgoing = i.from === address;
-        const amount = amounts.get(i.amountHandle) ?? null;
-        // A token's transfer-and-call returns any refused part with a second transfer; when it is zero there
-        // is nothing to show.
-        if (!outgoing && amount === 0n && (i.kind === 'request' || i.kind === 'swap' || i.kind === 'relay')) return;
-        const describe: Record<string, string> = {
-          shield: `Shielded ${i.token}`,
-          unshield: `Unshielded ${i.token}`,
-          send: `Sent ${i.token}`,
-          receive: `Received ${i.token}`,
-          relay: outgoing ? `Moved ${i.token} into the relay` : `${i.token} from the relay`,
-          swap: outgoing ? `Swapped ${i.token}` : `Swap output in ${i.token}`,
-          request: outgoing ? `Paid a request in ${i.token}` : `Payment received for a request, in ${i.token}`,
-        };
-        const kind = i.kind ?? 'send';
-        rows.push({
-          id: `${i.hash}-${n}`, kind, at: i.at, hash: i.hash, counterparty: outgoing ? i.to : i.from, asset: i.token,
-          amount, description: describe[kind] ?? 'Transfer',
-        });
-      });
-      return rows;
+      const mine = address.toLowerCase() === main().address.toLowerCase();
+      const amounts = mine ? await decryptAmounts(items, (token, handles) => d.zama.decrypt(main(), token, handles)) : new Map<Hex, bigint | null>();
+      // A token's transfer-and-call returns any refused part with a second transfer; when it is zero there is
+      // nothing to show.
+      return activityRows(items, address, amounts, true);
     },
   };
 

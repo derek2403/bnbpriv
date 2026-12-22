@@ -65,13 +65,14 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
   /** Whether an address was ever used: it sent or authorized something, has code, holds anything, or used the relay. */
   async function used(address: Address, activity: Awaited<ReturnType<typeof relayActivity>>): Promise<boolean> {
     if (activity.depositors.has(address) || activity.recipients.has(address)) return true;
+    // Unbatched (deps.ts soloClient): each candidate address is read on its own, never in a request with another.
     const [nonce, code, native] = await Promise.all([
-      d.publicClient.getTransactionCount({ address }),
-      d.publicClient.getCode({ address }),
-      d.publicClient.getBalance({ address }),
+      d.soloClient.getTransactionCount({ address }),
+      d.soloClient.getCode({ address }),
+      d.soloClient.getBalance({ address }),
     ]);
     if (nonce > 0 || (code !== undefined && code !== '0x') || native > 0n) return true;
-    const results = await d.publicClient.multicall({
+    const results = await d.soloClient.multicall({
       allowFailure: true,
       contracts: Object.values(ASSETS).flatMap((a) => [
         { address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] } as const,
@@ -119,7 +120,7 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
       // The RPC no longer holds the oldest relay events, so that count may be short. Every deposit is a
       // transaction of the main account or a sub-wallet, or a backend sweep of a receive address: count those.
       const senders = [s.main.address, ...subs.map((i) => s.subWallet(i).address)];
-      const nonces = await Promise.all(senders.map((address) => d.publicClient.getTransactionCount({ address })));
+      const nonces = await Promise.all(senders.map((address) => d.soloClient.getTransactionCount({ address })));
       const bound = nonces.reduce((n, x) => n + x, 0) + receives.length * SWEEPS_PER_ADDRESS;
       if (bound > deposits) deposits = bound;
     }
