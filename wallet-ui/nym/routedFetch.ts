@@ -5,7 +5,7 @@
 // allows the relayer.
 import { classify, FAST_MODE_HOST, FAST_MODE_PATH, loggedPath, rpcMethod, withoutPath } from "./hosts";
 import { errorText, recordRoute, type RouteEntry, type RouteTag } from "./routeLog";
-import { ensureTunnel, getTunnelSnapshot, noteMixnetResult, TunnelError } from "./tunnel";
+import { ensureTunnel, getTunnelSnapshot, noteMixnetResult, noteMixnetSend, TunnelError, unlessTunnelFails, whenConnected } from "./tunnel";
 
 /** Mixnet requests without their own signal give up after this long (the tunnel's own request still finishes). */
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -188,19 +188,26 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
 
   const signal = signalFor(input, init);
   return run("mixnet", async () => {
-    const mixFetch = await abortable(ensureTunnel(), signal);
+    // A read is sent as soon as the tunnel connects, not after a check request: the first answer to it is what proves
+    // the exit forwards (nym/tunnel.ts), so the wallet's first read is the first thing through the tunnel. A write
+    // waits until an answer has proved the exit (it is never sent through one that may forward nothing).
+    const write = changesState(method, base.rpc);
+    const mixFetch = await abortable(write ? ensureTunnel() : whenConnected(), signal);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     // mix-fetch would otherwise send a browser's HTML Accept header, and some APIs answer that with a web page.
     if (!headers.has("accept")) headers.set("accept", "application/json");
     const t = performance.now();
-    const write = changesState(method, base.rpc);
     if (write) writesInFlight++;
     try {
-      const res = await mixFetch(input, { ...init, headers, signal });
-      noteMixnetResult(true, since(t));
+      noteMixnetSend();
+      // A read sent as the tunnel connected fails with it if no answer ever comes through. A write waits for its own
+      // answer or timeout: it may have gone through, and failing it early could make the user send it twice.
+      const sent = mixFetch(input, { ...init, headers, signal });
+      const res = await (write ? sent : unlessTunnelFails(sent));
+      noteMixnetResult(true, since(t), url.host);
       return res;
     } catch (e) {
-      noteMixnetResult(false, since(t));
+      noteMixnetResult(false, since(t), url.host);
       throw e;
     } finally {
       if (write) writesInFlight--;

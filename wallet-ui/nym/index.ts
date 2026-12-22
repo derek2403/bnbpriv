@@ -1,5 +1,5 @@
 // Nym mixnet routing for the wallet UI. See README.md for how the apps wire it in.
-export { autoReconnect, canAutoReconnect, ensureTunnel, getTunnelSnapshot, noteMixnetResult, reconnectIfFailed, reloadToReconnect, subscribeTunnel, TunnelError, WARM_TARGETS, warmHosts, warmOnConnect } from "./tunnel";
+export { autoReconnect, canAutoReconnect, ensureTunnel, getTunnelSnapshot, noteMixnetResult, reconnectIfFailed, reloadToReconnect, subscribeTunnel, TunnelError, WARM_TARGETS, warmHosts, warmLater, warmOnConnect, whenConnected } from "./tunnel";
 export type { TunnelPhase, TunnelState, WarmResult, WarmTarget } from "./tunnel";
 export { installGlobalFetch, installLeakGuard, isFastMode, mirrorHost, mixnetWritesInFlight, nativeFetch, RouteRefusedError, routedFetch, setFastMode, setFastModeAccount } from "./routedFetch";
 export { clearRouteLog, getRouteLog, subscribeRouteLog } from "./routeLog";

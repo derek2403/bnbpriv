@@ -4,7 +4,7 @@ Every request the wallet sends to another host goes through the Nym mixnet, usin
 
 | File | What it does |
 |---|---|
-| `tunnel.ts` | `ensureTunnel()`: imports mix-fetch on first use, sets up the tunnel, sends the warm-up requests and the IP echo together as soon as it connects (the first answer makes it ready), and keeps the result. Also the tunnel state store, stall detection (`noteMixnetResult()`), `reloadToReconnect()` / `reconnectIfFailed()` / `autoReconnect()` / `canAutoReconnect()`, `warmOnConnect()` and `warmHosts()`. |
+| `tunnel.ts` | `ensureTunnel()`: imports mix-fetch on first use, sets up the tunnel and resolves once a first answer has come back through it. `whenConnected()` resolves as soon as it connects: the wallet's own reads go out then, and the first answer to any of them makes the tunnel ready (the IP echo and the first RPC node are asked only if the wallet sends nothing, one of its requests fails, or nothing answers within 15 s). `unlessTunnelFails()` fails a read sent while connecting along with the tunnel. Also the tunnel state store, stall detection (`noteMixnetResult()`), `reloadToReconnect()` / `reconnectIfFailed()` / `autoReconnect()` / `canAutoReconnect()`, `warmOnConnect()`, `warmLater()` and `warmHosts()`. |
 | `routedFetch.ts` | `routedFetch` (a drop-in `fetch`), `installGlobalFetch()`, the leak guard, fast mode (`setFastMode`, `setFastModeAccount`), same-origin mirrors, and `mixnetWritesInFlight()`. Fails at once while the tunnel is marked failed. |
 | `routeLog.ts` | Records each request's host, kind, route, time and status. Bodies and query strings are never stored. |
 | `selfTest.ts` | Compares IPs, checks that direct requests are blocked, gives latency per kind, and builds the Markdown routing report. |
@@ -27,9 +27,9 @@ installGlobalFetch(); // window.fetch -> routedFetch (the Zama SDK calls the glo
 mirrorHost(ZAMA_KEY_HOST, "/zama-keys"); // only if the app serves Zama's key bucket from its own origin, as the web and mobile apps and the extension do (ARCHITECTURE §9)
 registerHost(new URL(backendUrl).host, "backend"); // so the panel names it
 
-// Optional: a host beyond WARM_TARGETS to open as soon as the tunnel connects (snap.ts: the user's own RPC). Call before ensureTunnel().
+// Optional: the host to open instead of WARM_TARGETS when the wallet asks nothing as the tunnel connects (snap.ts: the user's own RPC). Call before ensureTunnel().
 warmOnConnect({ url: ownRpc, init: { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' } });
-ensureTunnel() // connecting also sends one cheap request to each WARM_TARGETS host, in parallel
+ensureTunnel() // the wallet's own first reads (routedFetch waits for whenConnected()) are the first requests through it
   .catch(() => reconnectIfFailed(3)); // a new tunnel needs a page reload; give up after 3 page loads
 
 const snap = createSnap({ mode: "live", fetch: routedFetch, backendUrl /* , storage, … */ });
@@ -89,14 +89,15 @@ Tested by cutting the network on 22 December 2026: the bar showed after 94 s, re
 
 ## Hosts to warm
 
-The first request to a host through the mixnet takes 7 to 23 s, because the exit resolves the host and opens a TLS connection. Later requests take about 0.5 to 0.8 s. As soon as the tunnel connects, it sends the following (`WARM_TARGETS`) together with the IP echo, and the first answer from any of them makes the tunnel ready (no separate probe to wait for):
+The first request to a host through the mixnet takes 7 to 23 s, because the exit resolves the host and opens a TLS connection. Later requests take about 0.5 to 0.8 s. The tunnel carries requests roughly one after another (20 sent together come back about 1.2 s apart), so nothing is sent beside the wallet's first reads: a warm-up to the same host would only open a second connection. What is warmed, and when:
 
-- `https://bsc-prebsc-dataseed.bnbchain.org`: `eth_chainId` (the first public BNB testnet RPC, utils/src/rpc.ts)
-- `https://ethereum-sepolia-rpc.publicnode.com`: `eth_chainId` (Zama key check)
-- `https://relayer.testnet.zama.org/v2/keyurl` (Zama relayer)
-- `https://api.snapwallet.xyz/health` (SNAP! backend)
+- `https://bsc-prebsc-dataseed.bnbchain.org`: `eth_chainId` (`WARM_TARGETS`, the first public BNB testnet RPC, utils/src/rpc.ts), only when the wallet sends nothing within 250 ms of connecting (the unlock screen), one of its requests fails, or nothing has answered after 15 s; together with the IP echo
+- `https://relayer.testnet.zama.org/v2/keyurl` (Zama relayer), once the tunnel is ready: the decryption asks it right after the balance read
+- the IP echo, otherwise 30 s after the first private balance read (`warmLater()`, snap.ts)
 
-`warmOnConnect(target)` adds a host to that list (snap.ts adds the user's own RPC when one is set; its path, where the API key is, shows as `/••••` in the route log). `warmHosts(targets)` sends each URL once per page: a host already warmed at connect is not asked again. On the web and mobile apps, quotes come from the app's own `/api/quotes` route, which is same origin.
+Zama's Sepolia key check is made by the encryption setup itself, after the first decryption, and kept on the device for a day (utils/src/live/zama.ts, zamaPublic.ts). The SNAP! backend is opened by Home's own reads.
+
+`warmOnConnect(target)` replaces `WARM_TARGETS` (snap.ts passes the user's own RPC when one is set; its path, where the API key is, shows as `/••••` in the route log). `warmHosts(targets)` sends each URL once per page: a host already warmed at connect is not asked again. On the web and mobile apps, quotes come from the app's own `/api/quotes` route, which is same origin.
 
 ## Self-test and routing report
 
