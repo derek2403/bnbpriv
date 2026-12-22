@@ -12,6 +12,7 @@ import { useProtectionWatcher } from "./protection";
 import { useRelayWatcher } from "./relayWatcher";
 import Dialog from "./Dialog";
 import NetworkBanner from "./NetworkBanner";
+import ConnectRequests from "./connect/ConnectRequests";
 
 import { Address } from "./Accounts";
 import { customize } from "./Apps";
@@ -300,6 +301,7 @@ function WalletApp() {
       />
       {dialogs}
       <NetworkBanner />
+      <ConnectRequests />
     </>
   );
 }

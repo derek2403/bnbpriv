@@ -26,3 +26,4 @@ contracts/types/
 # Zama key mirror, fetched at build time (apps/web/scripts/mirror-zama-keys.mjs)
 apps/web/public/zama-keys/
 apps/mobile/public/zama-keys/
+apps/ext/public/zama-keys/

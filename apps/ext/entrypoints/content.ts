@@ -1,0 +1,47 @@
+// Runs in every website's top frame, in the extension's isolated world: carries the page's window.ethereum requests
+// (inpage.content.ts) to the background service worker and its answers and events back. It reads nothing from the
+// page and adds nothing to it.
+import { ERR, PAGE_PORT, TO_PAGE, TO_WALLET, type PageReply } from '../../../wallet-ui/connect/protocol';
+
+export default defineContentScript({
+  matches: ['http://*/*', 'https://*/*'],
+  runAt: 'document_start',
+  // WXT would otherwise post a 'content script started' message the page can read.
+  noScriptStartedPostMessage: true,
+  main() {
+    let port: Browser.runtime.Port | undefined;
+    const open = new Set<string>();
+    const toPage = (message: PageReply) => window.postMessage({ channel: TO_PAGE, ...message }, location.origin);
+
+    function connect(): Browser.runtime.Port {
+      const p = browser.runtime.connect({ name: PAGE_PORT });
+      p.onMessage.addListener((m) => {
+        const message = m as PageReply;
+        if ('id' in message) open.delete(message.id);
+        toPage(message);
+      });
+      p.onDisconnect.addListener(() => {
+        port = undefined;
+        // The service worker restarted (or the extension was updated): requests in flight have no answer coming.
+        for (const id of open) toPage({ id, error: { code: ERR.disconnected, message: 'Snap Wallet restarted. Try again.' } });
+        open.clear();
+      });
+      return p;
+    }
+
+    window.addEventListener('message', (e: MessageEvent) => {
+      if (e.source !== window || e.data?.channel !== TO_WALLET) return;
+      const { id, method, params } = e.data as { id?: unknown; method?: unknown; params?: unknown };
+      if (typeof id !== 'string' || typeof method !== 'string' || !Array.isArray(params)) return;
+      try {
+        port ??= connect();
+        open.add(id);
+        port.postMessage({ id, method, params });
+      } catch {
+        // The extension was reloaded or removed: this page's script is orphaned.
+        open.delete(id);
+        toPage({ id, error: { code: ERR.disconnected, message: 'Snap Wallet is not available. Reload the page.' } });
+      }
+    });
+  },
+});
