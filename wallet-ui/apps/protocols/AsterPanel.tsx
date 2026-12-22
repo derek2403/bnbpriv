@@ -1,6 +1,6 @@
 "use client";
-// Aster on Aster's testnet, from the selected sub-wallet: perpetual futures (every order type, TP/SL, isolated
-// margin, hedge mode), spot, transfers between perps and spot, deposits from and withdrawals to the sub-wallet on BNB
+// Aster on Aster's testnet, from the selected account: perpetual futures (every order type, TP/SL, isolated
+// margin, hedge mode), spot, transfers between perps and spot, deposits from and withdrawals to the account on BNB
 // testnet, history, settings and the trading key. Setup is two signatures on one sheet (approve a trading key, claim
 // the faucet's free test margin); after that the trading key signs each order, and each user action still asks on
 // one confirmation sheet first. Every request goes through snap.protocols (Nym in live mode).
@@ -15,6 +15,8 @@ import { pollEvery } from "../pacing";
 import {
   AmountInput,
   Alerts,
+  Balances,
+  holdingsOf,
   Cancelled,
   Card,
   ErrorText,
@@ -62,7 +64,7 @@ const CLAIM_POLL_MS = 5_000;
 const CLAIM_WAIT_MS = 120_000;
 
 /**
- * A faucet claim whose margin hasn't shown up yet, per sub-wallet: Aster answers the claim at once but credits the
+ * A faucet claim whose margin hasn't shown up yet, per account: Aster answers the claim at once but credits the
  * account 20 to 40 s later. Module-level, so leaving the app and coming back keeps saying so.
  */
 const claims = new Map<number, { at: number; before: number }>();
@@ -93,7 +95,7 @@ const plainUnits = (amount: bigint, decimals: number) => {
 };
 const typeWords = (t: string) => t.toLowerCase().replace(/_/g, " ");
 
-export default function AsterPanel({ subWallet, changed, hidden, app, mode }: PanelProps) {
+export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mode }: PanelProps) {
   const [aster, setAster] = useState<Aster | null>(null);
   const [view, setView] = useState<View>("perps");
   useEffect(() => {
@@ -104,7 +106,7 @@ export default function AsterPanel({ subWallet, changed, hidden, app, mode }: Pa
     };
   }, []);
 
-  // The account and markets, stale-while-revalidate (fastOpen.ts): live, the last read for this sub-wallet paints at
+  // The account and markets, stale-while-revalidate (fastOpen.ts): live, the last read for this account paints at
   // once with an "Updating…" marker while the fresh one goes through the mixnet.
   const read = useCallback(async () => {
     const a = await adapterOf("aster");
@@ -165,15 +167,17 @@ export default function AsterPanel({ subWallet, changed, hidden, app, mode }: Pa
           </>
         }
       >
-        <p className="prHint">{aster?.meta.summary ?? "Trade perpetual futures and spot on Aster's testnet from this sub-wallet"}</p>
+        <p className="prHint">{aster?.meta.summary ?? "Trade perpetual futures and spot on Aster's testnet from this account"}</p>
         <ErrorText text={r.error} />
-        {!account && !r.error && <Loading text="Reading this sub-wallet's Aster account…" />}
+        {!account && !r.error && <Loading text="Reading this account's Aster account…" />}
         {account &&
           (account.agentApproved ? (
             <Margin account={account} action={action} hidden={hidden} subWallet={subWallet} claim={claim} claimed={claimed} />
           ) : (
             <Setup account={account} action={action} subWallet={subWallet} claimed={claimed} ownFunds={mode !== "main" ? app.ownTestFunds : undefined} />
           ))}
+        {/* SNAP!'s tokens in this account, from the shared balance read (Aster takes its own test tokens). */}
+        <Balances balances={holdingsOf(wallet)} hidden={hidden} wallet={wallet} />
         <Notes notes={aster?.meta.notes} />
       </Card>
 
@@ -215,8 +219,8 @@ function Setup({ account, action, subWallet, claimed, ownFunds }: { account: Acc
     });
   return (
     <div className="prForm">
-      {ownFunds && !cooldown && <p className="prHint asterStart">{ownFunds} Funding it from SNAP! is optional.</p>}
-      {account.accountOpen && <p className="prHint">This sub-wallet already has an Aster account. Approving this device's trading key reconnects it.</p>}
+      {ownFunds && !cooldown && <p className="prHint asterStart">{ownFunds} Adding funds from SNAP! is optional.</p>}
+      {account.accountOpen && <p className="prHint">This account already has an Aster account. Approving this device's trading key reconnects it.</p>}
       {cooldown && account.faucet?.nextAt && <p className="prHint">The faucet opens again at {clock(account.faucet.nextAt)}. You can approve the key now.</p>}
       <button type="button" className="prPrimary" onClick={() => void start()} disabled={busy}>
         {action.busy === "setup" ? <LoaderCircle size={15} className="prSpin" /> : null}
@@ -228,7 +232,7 @@ function Setup({ account, action, subWallet, claimed, ownFunds }: { account: Acc
       <Cancelled show={action.cancelled} />
       <Rows
         rows={[
-          { label: "First", value: "Approve a trading key for this sub-wallet (perps and spot, no withdrawals)" },
+          { label: "First", value: "Approve a trading key for this account (perps and spot, no withdrawals)" },
           { label: "Then", value: "Turn on Aster Chain account privacy (balances and positions off its public explorer)" },
           { label: "Last", value: "Claim 1,000 free test USDT and 1,000 test ASTER from Aster's faucet" },
           { label: "Cost", value: "No gas: all are signatures, on one confirmation sheet" },
@@ -694,7 +698,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
   if (!acct.enabled) {
     return (
       <Card title="Spot">
-        <p className="prHint">This sub-wallet's trading key was approved for perps only. One signature lets it trade spot too (it still can't withdraw).</p>
+        <p className="prHint">This account's trading key was approved for perps only. One signature lets it trade spot too (it still can't withdraw).</p>
         <button type="button" className="prPrimary" disabled={busy} onClick={() => void action.run("enable", (opts) => aster.actions.enableSpot(subWallet, opts), (r) => r.detail)}>
           {action.busy === "enable" ? <LoaderCircle size={15} className="prSpin" /> : null} Enable spot
         </button>
@@ -707,7 +711,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
     <>
       <Card title="Spot" extra={<Reload onClick={() => void load()} />}>
         <div className="prForm">
-          <p className="prHint">Spot trades from this sub-wallet's Aster spot account. Move test USDT or ASTER into it under Funds.</p>
+          <p className="prHint">Spot trades from this account's Aster spot account. Move test USDT or ASTER into it under Funds.</p>
           <Rows rows={acct.balances.length ? acct.balances.map((b) => ({ label: `${b.asset} in spot (test)`, value: mask(hidden, `${amountText(b.free)}${b.locked ? ` (+${amountText(b.locked)} in orders)` : ""}`) })) : [{ label: "Spot account", value: "Empty" }]} />
           <TokenSelect ariaLabel="Spot market" value={m.symbol} onChange={setSymbol} options={markets.map((x) => ({ value: x.symbol, label: `${x.base}/USDT`, hint: price(x.price) }))} />
           <Rows rows={[{ label: "Last price", value: `${price(m.price)} (testnet)` }, { label: "24 h", value: pct(m.change24h) }]} />
@@ -768,7 +772,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
   );
 }
 
-/** Moving funds: perps and spot at Aster, deposits from the sub-wallet, withdrawals back to it. */
+/** Moving funds: perps and spot at Aster, deposits from the account, withdrawals back to it. */
 function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: Aster; account: Account; subWallet: number; hidden: boolean; after: () => Promise<void>; changed: () => void }) {
   const [chain, setChain] = useState<ChainBalance[] | null>(null);
   const [spot, setSpot] = useState<SpotAccount | null>(null);
@@ -844,7 +848,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
         </div>
       </Card>
 
-      <Card title="Withdraw to this sub-wallet">
+      <Card title="Withdraw to this account">
         <div className="prForm">
           {!wInfo ? (
             <Loading />
@@ -866,27 +870,27 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
                 <Rows
                   rows={[
                     { label: "Aster's fee", value: `${w.fee} ${w.asset}` },
-                    { label: "Arrives", value: `In this sub-wallet on BNB testnet, about a minute` },
+                    { label: "Arrives", value: `In this account on BNB testnet, about a minute` },
                     { label: "How", value: "A one-time key locked to the mixnet exit's IP sends it, then is revoked (Aster only allows withdrawals from one IP)" },
                   ]}
                 />
               )}
               <button type="button" className="prGhost" disabled={busy || !w || !(Number(clean(wAmount)) > w.fee)} onClick={() => void action.run("withdraw", (opts) => aster.actions.withdraw(subWallet, w!.asset, clean(wAmount), opts), (r) => r.detail)}>
-                {action.busy === "withdraw" ? <LoaderCircle size={14} className="prSpin" /> : null} Withdraw to this sub-wallet
+                {action.busy === "withdraw" ? <LoaderCircle size={14} className="prSpin" /> : null} Withdraw to this account
               </button>
             </>
           )}
-          <p className="prHint">Public on BNB testnet: Aster's transfer to this sub-wallet. These are Aster's test tokens, not USDC; the relay doesn't take them back.</p>
+          <p className="prHint">Public on BNB testnet: Aster's transfer to this account. These are Aster's test tokens, not USDC; the relay doesn't take them back.</p>
         </div>
       </Card>
 
-      <Card title="Deposit from this sub-wallet">
+      <Card title="Deposit from this account">
         <div className="prForm">
           {!chain ? (
             <Loading />
           ) : (
             <>
-              <Rows rows={chain.map((c) => ({ label: `${c.asset === "BNB" ? "tBNB" : `${c.asset} (Aster test)`} in this sub-wallet`, value: mask(hidden, fmtUnits(c.amount, c.decimals, 6)) }))} />
+              <Rows rows={chain.map((c) => ({ label: `${c.asset === "BNB" ? "tBNB" : `${c.asset} (Aster test)`} in this account`, value: mask(hidden, fmtUnits(c.amount, c.decimals, 6)) }))} />
               <AmountInput
                 label="Amount"
                 value={dAmount}
@@ -902,7 +906,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
             </>
           )}
           <p className="prHint">
-            Aster takes its own test USDT, USDF and ASTER (get them by withdrawing first) and tBNB. It doesn't take SNAP!'s test USDC. A deposit is a BNB testnet transaction: public, paid in tBNB by this sub-wallet.
+            Aster takes its own test USDT, USDF and ASTER (get them by withdrawing first) and tBNB. It doesn't take SNAP!'s test USDC. A deposit is a BNB testnet transaction: public, paid in tBNB by this account.
           </p>
         </div>
       </Card>
@@ -1063,7 +1067,7 @@ function SettingsCard({ aster, account, markets, subWallet, after, changed }: { 
         <div className="prForm">
           <Positions
             hidden={false}
-            title="Approved for this sub-wallet"
+            title="Approved for this account"
             empty="No keys."
             positions={s.agents.map((a) => ({
               id: a.address,
@@ -1092,7 +1096,7 @@ function SettingsCard({ aster, account, markets, subWallet, after, changed }: { 
   );
 }
 
-/** What Aster can see of this sub-wallet, and the requests it received this session. */
+/** What Aster can see of this account, and the requests it received this session. */
 function WhatAsterSees({ subWallet, refreshKey }: { subWallet: number; refreshKey: number }) {
   const [seen, setSeen] = useState<Seen | null>(null);
   useEffect(() => {

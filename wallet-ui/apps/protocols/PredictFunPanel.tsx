@@ -1,5 +1,5 @@
 "use client";
-// Predict.fun inside SNAP!: bet on Predict.fun's testnet markets from the selected sub-wallet. The sub-wallet logs in
+// Predict.fun inside SNAP!: bet on Predict.fun's testnet markets from the selected account. The account logs in
 // with a signed message, mints Predict's free test USDT, signs EIP-712 orders that Predict's book matches, splits,
 // merges and converts shares, and redeems resolved positions. Reads and sends go through
 // snap.protocols.get("predictfun"): Nym in live mode, the demo otherwise. Every action shows one confirmation sheet.
@@ -11,6 +11,7 @@ import {
   Alerts,
   AmountInput,
   Balances,
+  holdingsOf,
   Cancelled,
   Card,
   ErrorText,
@@ -129,7 +130,7 @@ function BookView({ book, outcome }: { book: Book; outcome: string }) {
   );
 }
 
-export default function PredictFunPanel({ subWallet, changed, hidden }: PanelProps) {
+export default function PredictFunPanel({ subWallet, wallet, changed, hidden }: PanelProps) {
   const { state, error: stateError, loading: stateLoading, reload, stale, savedAt } = useProtocolState("predictfun", subWallet, 45_000);
   const [meta, setMeta] = useState<Predict["meta"] | null>(null);
   const [markets, setMarkets] = useState<Market[] | null>(null);
@@ -453,8 +454,8 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
   return (
     <div className="ppPanel">
       <p className="ppSummary">
-        Predict.fun sees this sub-wallet&apos;s address, its login, and every order, fill, split, merge and position it makes. It doesn&apos;t see you: the relay funded the sub-wallet with no
-        on-chain link to your account, and it mints its own test USDT from Predict&apos;s public faucet.
+        Predict.fun sees this account&apos;s address, its login, and every order, fill, split, merge and position it makes. It doesn&apos;t see you: the relay funded the account with no
+        on-chain link to your main account, and it mints its own test USDT from Predict&apos;s public faucet.
       </p>
       <Notes notes={meta?.notes} />
       <div className="ppCols">
@@ -604,12 +605,12 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
               )}
               <Rows rows={quoteRows} />
               <ErrorText text={quoteError} />
-              {usdtBalance === 0n && side === "buy" && state && <p className="prHint">This sub-wallet has no test USDT yet. Get some below: Predict&apos;s faucet is free and public.</p>}
+              {usdtBalance === 0n && side === "buy" && state && <p className="prHint">This account has no test USDT yet. Get some below: Predict&apos;s faucet is free and public.</p>}
               {busy && action.busy === "order" && <ProgressSteps progress={action.progress} />}
               <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !input || !quote}>
                 {action.busy === "order" ? "Placing…" : side === "buy" ? `Buy ${o.name}` : `Sell ${o.name}`}
               </button>
-              {loggedIn === false && <p className="prHint">Your first order also logs this sub-wallet in to Predict.fun (a signed message, on the same sheet).</p>}
+              {loggedIn === false && <p className="prHint">Your first order also logs this account in to Predict.fun (a signed message, on the same sheet).</p>}
             </div>
           )}
         </Card>
@@ -728,10 +729,10 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
         {state && (
           <>
             <Alerts alerts={state.alerts} />
-            <Balances balances={state.balances} hidden={hidden} />
+            <Balances balances={holdingsOf(wallet, state.balances)} hidden={hidden} wallet={wallet} />
             {profile && (
               <p className="prHint">
-                Predict.fun knows this sub-wallet as <b>{profile.name ?? "an unnamed account"}</b>
+                Predict.fun knows this account as <b>{profile.name ?? "an unnamed account"}</b>
                 {totalPnl !== undefined && totalPnl !== 0 ? ` · open positions ${mask(hidden, usdt(totalPnl))}` : ""}
               </p>
             )}
@@ -764,12 +765,12 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                 </button>
               )}
             </div>
-            {!loggedIn && <p className="prHint">Open orders show once this sub-wallet is logged in. Positions show either way.</p>}
+            {!loggedIn && <p className="prHint">Open orders show once this account is logged in. Positions show either way.</p>}
             <Positions
               positions={state.positions}
               hidden={hidden}
               title="Positions and open orders"
-              empty="No bets from this sub-wallet yet."
+              empty="No bets from this account yet."
               action={(p) =>
                 p.kind === "order" ? (
                   <>
@@ -797,10 +798,10 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
               <div style={{ marginTop: 10 }}>
                 <p className="prHint">
                   {exclusion.active
-                    ? "Self-excluded: none of this sub-wallet's orders on Predict.fun's new protocol can fill."
+                    ? "Self-excluded: none of this account's orders on Predict.fun's new protocol can fill."
                     : exclusion.pending
                       ? "Self-exclusion starts in a few blocks."
-                      : "Want a break? A self-exclusion on Predict.fun's Exchange stops this sub-wallet's orders on its new protocol from filling, until you lift it."}
+                      : "Want a break? A self-exclusion on Predict.fun's Exchange stops this account's orders on its new protocol from filling, until you lift it."}
                 </p>
                 <button
                   type="button"
@@ -808,7 +809,7 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                   onClick={() => void run("exclude", (a, opts) => (exclusion.active || exclusion.pending ? a.actions.cancelSelfExclusion(subWallet, opts) : a.actions.selfExclude(subWallet, opts)))}
                   disabled={busy}
                 >
-                  {exclusion.active || exclusion.pending ? "Lift the self-exclusion" : "Self-exclude this sub-wallet"}
+                  {exclusion.active || exclusion.pending ? "Lift the self-exclusion" : "Self-exclude this account"}
                 </button>
               </div>
             )}
@@ -817,7 +818,7 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
       </Card>
 
       <Card title="History">
-        <p className="prHint">Read from Predict.fun on request: each read names this sub-wallet only.</p>
+        <p className="prHint">Read from Predict.fun on request: each read names this account only.</p>
         <Segmented<string>
           ariaLabel="History"
           value={log ?? ""}
@@ -874,7 +875,7 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
           (!pnl ? (
             <Loading />
           ) : pnl.length === 0 ? (
-            <p className="prHint">Predict.fun has no profit-and-loss history for this sub-wallet yet (it updates as positions close).</p>
+            <p className="prHint">Predict.fun has no profit-and-loss history for this account yet (it updates as positions close).</p>
           ) : (
             <p className="prHint">
               Profit and loss so far: <b>{mask(hidden, usdt(pnl[pnl.length - 1]!.pnl))}</b> (Predict.fun counts it in USD; here it is test USDT)

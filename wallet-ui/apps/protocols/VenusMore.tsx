@@ -208,8 +208,8 @@ export function VaiCard({ account: a, subWallet, after, hidden, tick }: { accoun
   if (v && adapter && amount) {
     if (mode === "mint" || mode === "repay") refusal = adapter.actions.preview(a, { kind: mode === "mint" ? "vai-mint" : "vai-repay", amount }, limits).refusal;
     else if (v.psm.paused) refusal = "Venus has paused the Peg Stability Module";
-    else if (mode === "toVai" && amount > v.usdt) refusal = `This sub-wallet has only ${fmtUnits(v.usdt, 6)} USDT: get test USDT first`;
-    else if (mode === "toUsdt" && BigInt(Math.ceil(Number(amount) * v.psm.vaiPerUsdt * (1 + v.psm.feeOutPct / 100))) * 10n ** 12n > v.wallet) refusal = `This sub-wallet has only ${fmtUnits(v.wallet, 18)} VAI`;
+    else if (mode === "toVai" && amount > v.usdt) refusal = `This account has only ${fmtUnits(v.usdt, 6)} USDT: get test USDT first`;
+    else if (mode === "toUsdt" && BigInt(Math.ceil(Number(amount) * v.psm.vaiPerUsdt * (1 + v.psm.feeOutPct / 100))) * 10n ** 12n > v.wallet) refusal = `This account has only ${fmtUnits(v.wallet, 18)} VAI`;
   }
   const max = !v || !adapter ? 0n : mode === "mint" ? adapter.actions.maxVaiMint(a, limits!) : mode === "repay" ? (v.debt < v.wallet ? v.debt : v.wallet) : mode === "toVai" ? v.usdt : 0n;
   const label = { mint: "Mint VAI", repay: "Repay VAI", toVai: "Swap USDT for VAI", toUsdt: "Swap VAI for USDT" }[mode];
@@ -332,7 +332,7 @@ function VaultForm({ vault: x, subWallet, after, hidden }: { vault: Vault; subWa
     }
   }
   const max = mode === "stake" ? x.wallet : x.staked;
-  const refusal = amount && amount > max ? (mode === "stake" ? `This sub-wallet has only ${fmtUnits(x.wallet, x.token.decimals)} ${x.token.symbol}` : `Only ${fmtUnits(x.staked, x.token.decimals)} ${x.token.symbol} is staked`) : null;
+  const refusal = amount && amount > max ? (mode === "stake" ? `This account has only ${fmtUnits(x.wallet, x.token.decimals)} ${x.token.symbol}` : `Only ${fmtUnits(x.staked, x.token.decimals)} ${x.token.symbol} is staked`) : null;
   const xvsVault = x.id !== "vai";
   const now = Math.floor(Date.now() / 1000);
   const go = (name: string, f: (v: Venus["actions"], opts: Parameters<Parameters<typeof action.run>[1]>[0]) => Promise<{ detail?: string }>) =>
@@ -443,10 +443,10 @@ function Governance({ data, subWallet, address, after, hidden, tick }: { data: V
       <Rows
         rows={[
           { label: "Voting power", value: mask(hidden, `${fmtUnits(data.votes.power, 18)} XVS`) },
-          { label: "Votes go to", value: data.votes.delegate ? data.votes.delegate : "Nobody yet: delegate (to this sub-wallet or anyone) to vote" },
+          { label: "Votes go to", value: data.votes.delegate ? data.votes.delegate : "Nobody yet: delegate (to this account or anyone) to vote" },
         ]}
       />
-      <TextField label="Delegate to (empty: this sub-wallet)" value={to} onChange={setTo} placeholder="0x…" disabled={action.busy !== null} />
+      <TextField label="Delegate to (empty: this account)" value={to} onChange={setTo} placeholder="0x…" disabled={action.busy !== null} />
       <button
         type="button"
         className="prGhost"
@@ -563,7 +563,7 @@ export function BoostCard({ account: a, subWallet, after, hidden }: { account: A
       )}
       {perms.data && (perms.data.leverage || perms.data.gateway) && (
         <p className="prHint">
-          Venus helpers that can act for this sub-wallet: {[perms.data.leverage && "the leverage manager", perms.data.gateway && "the Collateral Gateway"].filter(Boolean).join(" and ")}.{" "}
+          Venus helpers that can act for this account: {[perms.data.leverage && "the leverage manager", perms.data.gateway && "the Collateral Gateway"].filter(Boolean).join(" and ")}.{" "}
           <button type="button" className="prGhost" disabled={action.busy !== null} onClick={() => void go("revoke", (v, o) => v.revokePermissions(subWallet, o))}>
             Revoke
           </button>
@@ -597,7 +597,7 @@ export function HubCard({ account: a, subWallet, after, hidden }: { account: Acc
     }
   }
   const have = mode === "in" ? (usdt?.wallet ?? 0n) : (worth.data ?? 0n);
-  const refusal = amount && amount > have ? (mode === "in" ? `This sub-wallet has only ${fmtUnits(have, h.decimals)} ${h.symbol}` : `About ${fmtUnits(have, h.decimals)} ${h.symbol} is in the Hub`) : null;
+  const refusal = amount && amount > have ? (mode === "in" ? `This account has only ${fmtUnits(have, h.decimals)} ${h.symbol}` : `About ${fmtUnits(have, h.decimals)} ${h.symbol} is in the Hub`) : null;
   const submit = () =>
     void action.run(
       "hub",

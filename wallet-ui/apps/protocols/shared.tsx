@@ -1,15 +1,18 @@
 "use client";
 // Shared pieces for the in-app protocol panels (wallet-ui/apps/protocols/<Name>Panel.tsx). ProtocolApp hosts each
-// panel in its tab and passes PanelProps; a panel reads and acts through snap.protocols.get(key), so every signature
-// goes through the confirmation sheet and every request through Nym (live) or the demo (mock).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+// panel under the account picker and passes PanelProps; a panel reads and acts through snap.protocols.get(key), so
+// every signature goes through the confirmation sheet and every request through Nym (live) or the demo (mock).
+//
+// SNAP!'s own tokens (USDC, BNB, the stocks) come from the account's ONE shared balance read (accountStore.ts, passed
+// in as `wallet`); a platform's own tokens (CAKE, VAI, meme coins) come from its state. Panels never top an account
+// up: a missing token shows NeedFunds, whose "Add funds" opens the Accounts page.
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { TokenIcon } from "../../Icons";
-import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, Shuffle } from "lucide-react";
+import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, WalletCards } from "lucide-react";
 import {
   ASSETS,
   MAIN_ACCOUNT,
-  fundingAmountText,
-  relayOf,
+  isAssetSymbol,
   type ActionOptions,
   type AssetSymbol,
   type Progress,
@@ -17,44 +20,45 @@ import {
   type ProtocolKey,
   type ProtocolPosition,
   type ProtocolState,
-  type RelayStatus,
   type SignIntent,
   type SubWallet,
   type TokenAmount,
 } from "@snap/utils/mock";
 import { formatUnits, parseUnits } from "viem";
 
+import { openAccounts } from "../../accountsNav";
+import { applyDeltas } from "../../accountStore";
 import { isCancel } from "../../ConfirmSheet";
 import Dropdown, { type DropdownOption } from "../../Dropdown";
 import { usd } from "../../data";
-import { checkIncoming, checkOutgoing, recordSpend } from "../../limits";
 import { mask } from "../../privacy";
 import { getSnap } from "../../snap";
-import SmallCrowdStep from "../../SmallCrowd";
-import { fundIntent } from "../../subWalletIntents";
 import type { AppEntry } from "../catalog";
 import { agoText, useStaleWhileRevalidate } from "../fastOpen";
 import { errorText } from "../../errors";
 
 /**
- * The index a panel gets when the user chose to use the platform from the main account, in public (ProtocolApp's
- * "Use with my main account"): the core's MAIN_ACCOUNT (-1), which every adapter and context takes as the main account.
+ * The index a panel gets when the user picked the main account, in public ("Main account (public)" in the account
+ * picker): the core's MAIN_ACCOUNT (-1), which every adapter and context takes as the main account.
  */
 export { MAIN_ACCOUNT };
 
 /** What ProtocolApp passes every panel. */
 export interface PanelProps {
-  /** The selected sub-wallet's index (the one the panel acts for), or MAIN_ACCOUNT in main-account mode. */
+  /** The picked account's index (the one the panel acts for), or MAIN_ACCOUNT for the main account. */
   subWallet: number;
   /**
-   * That sub-wallet as subWallets.list() returned it: label, address, relay-funded balances, gas. In main-account
-   * mode, the main account as one: its address, public balances and BNB, labelled "Main account (public)".
+   * That account from the shared balance read (accountStore.ts): label, address, every SNAP! token it holds, gas. For
+   * the main account, the main account as one: its address, public balances and BNB, labelled "Main account (public)".
    */
   wallet: SubWallet;
-  /** "private": a sub-wallet, which on-demand funding can top up through the relay. "main": the main account, in public. */
+  /** "private": one of the user's accounts. "main": the main account, in public. */
   mode?: "private" | "main";
   app: AppEntry;
-  /** Call after anything that changes balances: the host and the wallet on the left reload. */
+  /**
+   * Call after anything that changes balances: the account's balances are read again at once (unless the panel just
+   * applied what moved, applyMoved), and the wallet on the left reloads.
+   */
   changed: () => void;
   /** Hide amounts (Profile, "Hide balances"): wrap displayed amounts in mask(hidden, text). */
   hidden: boolean;
@@ -91,10 +95,10 @@ export async function adapterOf<K extends ProtocolKey>(key: K): Promise<Protocol
 }
 
 /**
- * The sub-wallet's state at the protocol: loads on mount and when the sub-wallet changes, reloads on demand and,
+ * The account's state at the protocol: loads on mount and when the account changes, reloads on demand and,
  * with `everyMs`, on a timer while the tab is visible.
  *
- * Stale-while-revalidate (fastOpen.ts): live, the last state read for this sub-wallet (kept sealed on this device) is
+ * Stale-while-revalidate (fastOpen.ts): live, the last state read for this account (kept sealed on this device) is
  * shown at once while the fresh read goes through the mixnet; `stale` is true while what is shown is that saved copy,
  * and `savedAt` says when it was read (show <Freshness/>). Demo mode has no saved copy: read, then show.
  */
@@ -230,7 +234,7 @@ const STEPS: { step: Progress["step"]; label: string }[] = [
   { step: "confirming", label: "Confirm" },
 ];
 
-/** A sub-wallet transaction's progress: sign, send, confirm (no encryption: sub-wallets act in public). */
+/** An account's transaction's progress: sign, send, confirm (no encryption: accounts act in public). */
 export function ProgressSteps({ progress }: { progress?: Progress }) {
   const at = progress ? STEPS.findIndex((s) => s.step === progress.step) : 0;
   const current = at < 0 ? 0 : at;
@@ -337,13 +341,14 @@ export function Rows({ rows }: { rows: { label: string; value: ReactNode }[] }) 
 
 // ------------------------------------------------------------------ state
 
-/** The sub-wallet's balances at the protocol. */
-export function Balances({ balances, hidden, title = "In this sub-wallet" }: { balances: TokenAmount[]; hidden: boolean; title?: string }) {
+/** The account's tokens (holdingsOf), titled "In <account>" by default. */
+export function Balances({ balances, hidden, wallet, title }: { balances: TokenAmount[]; hidden: boolean; wallet?: Pick<SubWallet, "label" | "index">; title?: string }) {
+  const heading = title ?? (!wallet ? "In this account" : wallet.index === MAIN_ACCOUNT ? "At your main address" : `In ${wallet.label}`);
   return (
     <div className="ppBalances">
-      <h4>{title}</h4>
+      <h4>{heading}</h4>
       <ul>
-        {!balances.length && <li>Fund this sub-wallet to see your tokens.</li>}
+        {!balances.length && <li>Nothing here yet. Add funds to this account on the Accounts page.</li>}
         {balances.map((b) => (
           <li key={`${b.symbol}:${b.token ?? "native"}`}>
             <span>
@@ -360,7 +365,7 @@ export function Balances({ balances, hidden, title = "In this sub-wallet" }: { b
   );
 }
 
-/** The sub-wallet's positions at the protocol, each with its rows, risk and an optional action. */
+/** The account's positions at the protocol, each with its rows, risk and an optional action. */
 export function Positions({
   positions,
   hidden,
@@ -455,7 +460,7 @@ export function Card({ title, extra, children, className = "" }: { title: string
 }
 
 /**
- * A panel that only shows the sub-wallet's balances and positions: the stub every <Name>Panel starts as, until
+ * A panel that only shows the account's balances and positions: the stub every <Name>Panel starts as, until
  * its builder replaces it.
  */
 export function StatePanel({ protocol, subWallet, hidden }: { protocol: ProtocolKey; subWallet: number; hidden: boolean }) {
@@ -483,186 +488,95 @@ export function StatePanel({ protocol, subWallet, hidden }: { protocol: Protocol
   );
 }
 
-// ------------------------------------------------------------------ on-demand funding
+// ------------------------------------------------------------------ the account's tokens (one balance source)
 
-/** One top-up through the relay on its way, and the action that runs when it lands. */
-export interface TopUpJob {
-  stage: "plan" | "deposit" | "relay" | "running" | "error";
-  /** The token sent (each has its own relay); USDC unless the action spends another. */
-  asset: AssetSymbol;
-  /** Units of `asset` sent (the shortfall, a small buffer and the relay's fee); 0 while it is being worked out. */
-  amount: bigint;
-  /** The action that runs afterwards, e.g. "swap 200 USDC for BNB". */
-  then: string;
-  progress?: Progress;
-  status?: RelayStatus;
-  /** Set while the relay asks whether to withdraw from a small crowd. */
-  crowd?: { have: number; need: number; answer: (ok: boolean) => void };
-  error?: string;
-}
-
-/** What a top-up and the action after it show on the confirmation sheet. */
-function topUpIntent(w: { label: string; address: string }, asset: AssetSymbol, amount: bigint, then: string): SignIntent {
-  const shown = fundingAmountText(asset, amount, relayOf(asset)?.fee ?? 0n);
-  const base = fundIntent(w, shown, asset);
-  return {
-    ...base,
-    title: `Top up ${w.label} privately with ${shown} ${asset}`,
-    rows: [...(base.rows ?? []), { label: "Then", value: `${then[0]!.toUpperCase()}${then.slice(1)}: you confirm it once the money arrives` }],
-  };
-}
+/** WBNB: BNB's relay pays it out, and an account's BNB balance counts it (native + WBNB). */
+const WBNB = (ASSETS.BNB?.underlying ?? "").toLowerCase();
+const UNDERLYING = new Map(Object.values(ASSETS).map((a) => [a.underlying.toLowerCase(), a.symbol] as const));
 
 /**
- * On-demand funding for a panel: when an action needs more of a token than the sub-wallet holds, `start` tops the
- * sub-wallet up through that token's relay (private, from the main account's private balance), waits for the money,
- * then runs the action. The page must stay open meanwhile. Off in main-account mode (`enabled` false).
- * `need` is what the action spends in all, in the token's SNAP! units (6 decimals, as balances); USDC by default.
- * The core sizes the top-up (snap.protocols.planFunding).
+ * The SNAP! asset a token in a platform's state or token list is (an account's balance holds it), or null for the
+ * platform's own tokens (CAKE, VAI, a meme coin, Aster's test USDT). By address when it has one, so a meme coin
+ * calling itself "USDC" isn't taken for USDC; native BNB and WBNB are both BNB.
  */
-export function useTopUp({ subWallet, wallet, changed, enabled = true }: { subWallet: number; wallet: SubWallet; changed: () => unknown; enabled?: boolean }) {
-  const [job, setJob] = useState<TopUpJob | null>(null);
-  const [cancelled, setCancelled] = useState(false);
-  const changedRef = useRef(changed);
-  changedRef.current = changed;
-  const update = (patch: Partial<TopUpJob>) => setJob((j) => (j ? { ...j, ...patch } : j));
-
-  /** Tops up what `need` lacks (plus a buffer and the relay fee), then runs `run` (which shows its own result). */
-  const start = useCallback(
-    async (need: bigint, then: string, run: () => Promise<unknown>, asset: AssetSymbol = "USDC") => {
-      if (!enabled || subWallet === MAIN_ACCOUNT || !relayOf(asset)) return run();
-      setCancelled(false);
-      setJob({ stage: "plan", asset, amount: 0n, then });
-      try {
-        const snap = await getSnap();
-        const plan = await snap.protocols.planFunding(subWallet, asset, need);
-        if (plan.deposit === 0n) {
-          setJob(null);
-          return run();
-        }
-        const amount = plan.deposit;
-        update({ stage: "deposit", amount });
-        const main = snap.keys.address();
-        // In dollars at today's price (USDC: the amount), for the limits.
-        const prices: Partial<Record<string, number>> = asset === "USDC" ? {} : await snap.balances.prices().catch(() => ({}));
-        // No price: NaN, so a set limit refuses rather than counting the top-up as $0 (limits.ts).
-        const price = asset === "USDC" ? 1 : prices[asset];
-        const dollars = price && price > 0 ? (Number(amount) / 10 ** (ASSETS[asset]?.decimals ?? 6)) * price : NaN;
-        const held = wallet.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
-        // Limits from Profile: the main account's, then the sub-wallet's.
-        checkOutgoing(main, dollars);
-        checkIncoming(wallet.address, dollars, held);
-        await snap.subWallets.fundAndWait(subWallet, asset, amount, {
-          intent: topUpIntent(wallet, asset, amount, then),
-          onProgress: (progress) => update({ progress }),
-          onStatus: (status) => update({ stage: "relay", status }),
-          onSmallCrowd: (status) =>
-            new Promise<boolean>((resolve) =>
-              update({
-                crowd: {
-                  have: status.crowd?.have ?? 0,
-                  need: status.crowd?.need ?? 0,
-                  answer: (ok) => {
-                    update({ crowd: undefined });
-                    resolve(ok);
-                  },
-                },
-              }),
-            ),
-        });
-        recordSpend(main, dollars);
-        recordSpend(wallet.address, dollars);
-        update({ stage: "running", crowd: undefined });
-        await changedRef.current();
-        await run();
-        setJob(null);
-      } catch (e) {
-        if (isCancel(e)) {
-          setJob(null);
-          setCancelled(true);
-        } else update({ stage: "error", error: plain(e), crowd: undefined });
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabled, subWallet, wallet],
-  );
-  const clear = useCallback(() => {
-    setJob(null);
-    setCancelled(false);
-  }, []);
-  return { job, start, clear, cancelled, busy: !!job && job.stage !== "error", enabled };
+export function snapAssetOf(t: { symbol: string; token?: string; address?: string }): AssetSymbol | null {
+  const address = (t.token ?? t.address)?.toLowerCase();
+  if (address) return address === WBNB ? "BNB" : (UNDERLYING.get(address) ?? null);
+  return isAssetSymbol(t.symbol) ? t.symbol : null;
 }
 
-/** The relay steps of an on-demand top-up, in order. */
-const TOP_UP_STEPS: { key: string; label: string; states: (RelayStatus["state"] | "deposit" | "running")[] }[] = [
-  { key: "deposit", label: "Deposit", states: ["deposit", "depositing"] },
-  { key: "batch", label: "Batch", states: ["waiting-bucket"] },
-  { key: "delay", label: "Delay", states: ["waiting-delay"] },
-  { key: "arrive", label: "Arrive", states: ["withdrawing", "unwrapping"] },
-  { key: "run", label: "Go", states: ["done", "running"] },
-];
+/** What `wallet` holds of `asset` (its 6-decimal units), from the shared balance read. */
+export const heldOf = (wallet: Pick<SubWallet, "balances">, asset: AssetSymbol) => wallet.balances.find((b) => b.asset === asset)?.amount ?? 0n;
 
-/** The top-up's progress card: relay steps, the batch filling, the delay, the small-crowd choice, then the action. */
-export function TopUpProgress({ job, walletLabel, hidden, dismiss }: { job: TopUpJob; walletLabel: string; hidden: boolean; dismiss: () => void }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
-  const s = job.status;
-  const now: string = job.stage === "running" ? "running" : job.stage === "deposit" || job.stage === "plan" || !s ? "deposit" : s.state;
-  const at = TOP_UP_STEPS.findIndex((x) => x.states.includes(now as never));
-  const fill = s?.state === "waiting-bucket" ? s.bucketFill : undefined;
-  const left = s?.state === "waiting-delay" && s.readyAt ? Math.max(0, Math.round((s.readyAt - Date.now()) / 1000)) : undefined;
-  const what = job.amount > 0n ? mask(hidden, `${fundingAmountText(job.asset, job.amount, relayOf(job.asset)?.fee ?? 0n)} ${job.asset}`) : job.asset;
-  let text: string;
-  if (job.stage === "error") text = job.error ?? "The top-up stopped.";
-  else if (job.stage === "running") text = `Arrived in ${walletLabel}. Now: ${job.then}.`;
-  else if (job.stage === "plan") text = "Working out the top-up…";
-  else if (job.stage === "deposit") text = job.progress?.detail ?? "Depositing your hidden amount into the relay…";
-  else if (job.crowd) text = `Waiting for more people to use the relay: ${job.crowd.have} of ${job.crowd.need}`;
-  else if (s?.state === "waiting-bucket") text = fill ? `Waiting for the batch to fill with other people's deposits: ${fill.have} of ${fill.need}` : "Waiting for the batch to fill with other people's deposits";
-  else if (s?.state === "waiting-delay") text = `A random wait before the withdrawal${left !== undefined ? ` (about ${left} s left)` : ""}`;
-  else if (s?.state === "withdrawing" || s?.state === "unwrapping") text = s.detail ?? `Withdrawing to ${walletLabel}…`;
-  else if (s?.state === "done") text = `Arrived in ${walletLabel}`;
-  else text = s?.detail ?? "Following the relay…";
+/**
+ * The account's tokens for a panel's holdings: every SNAP! asset it holds from the shared read (USDC always), then
+ * the platform's own tokens from its state. SNAP! assets in the state are left out: the store is their one source.
+ */
+export function holdingsOf(wallet: Pick<SubWallet, "balances">, platform: TokenAmount[] = []): TokenAmount[] {
+  const own = wallet.balances
+    .filter((b) => b.asset === "USDC" || b.amount > 0n)
+    .map((b) => ({ symbol: b.asset, decimals: ASSETS[b.asset]?.decimals ?? 6, amount: b.amount, usd: b.usd, testOnly: ASSETS[b.asset]?.testOnly || undefined }));
+  return [...own, ...platform.filter((b) => !snapAssetOf(b) && b.amount > 0n)];
+}
 
-  return (
-    <section className={`ppTopUp ${job.stage === "error" ? "failed" : ""}`} aria-label="Private top-up">
-      <div className="ppTopUpHead">
-        <Shuffle size={15} aria-hidden />
-        <b>
-          Topping up {walletLabel} privately: {what}, then {job.then}
-        </b>
-      </div>
-      <ol className="prTrack" aria-label="Top-up progress">
-        {TOP_UP_STEPS.map((x, i) => (
-          <li key={x.key} className={job.stage === "error" ? (i < at ? "done" : "") : i < at ? "done" : i === at ? "now" : ""}>
-            <i />
-            <span>{x.label}</span>
-          </li>
-        ))}
-      </ol>
-      <p className={job.stage === "error" ? "prError" : "ppTopUpNote"} role={job.stage === "error" ? "alert" : "status"} aria-live="polite">
-        {job.stage === "error" && <CircleAlert size={15} />} {text}
+/** When each account last had a panel's deltas applied: the host then skips its own immediate re-read. */
+const appliedAt = new Map<number, number>();
+/**
+ * After a panel's own confirmed transaction, what moved (SNAP! assets, in their 6-decimal units) shows at once in the
+ * shared balances; the store reads the account again a few seconds later. Nothing for the main account.
+ */
+export function applyMoved(index: number, deltas: { asset: AssetSymbol; amount: bigint }[]) {
+  const moved = deltas.filter((d) => d.amount !== 0n);
+  if (index < 0 || !moved.length) return;
+  appliedAt.set(index, Date.now());
+  applyDeltas(index, moved);
+}
+/** Whether a panel applied deltas to `index` just now (ProtocolApp then lets the store's own re-read follow). */
+export const recentlyApplied = (index: number) => Date.now() - (appliedAt.get(index) ?? 0) < 2_000;
+
+/** A token's own units to SNAP!'s 6-decimal units (rounded down). */
+export const toAssetUnits = (amount: bigint, decimals: number, asset: AssetSymbol) => {
+  const d = ASSETS[asset]?.decimals ?? 6;
+  return decimals >= d ? amount / 10n ** BigInt(decimals - d) : amount * 10n ** BigInt(d - decimals);
+};
+/** SNAP!'s 6-decimal units to a token's own units. */
+export const fromAssetUnits = (amount: bigint, decimals: number, asset: AssetSymbol) => {
+  const d = ASSETS[asset]?.decimals ?? 6;
+  return decimals >= d ? amount * 10n ** BigInt(decimals - d) : amount / 10n ** BigInt(d - decimals);
+};
+
+/**
+ * The chosen account lacks a token for this action: say so plainly, with "Add funds", which opens the Accounts
+ * page's fund form for this account with the missing amount filled in (rounded up). Apps never top up by themselves.
+ * For the main account: what it holds in public, no button. `need` and `have` are in the asset's units (6 decimals);
+ * `have` defaults to the shared read.
+ */
+export function NeedFunds({ appId, appName, wallet, asset, need, have, hidden = false }: { appId: string; appName: string; wallet: SubWallet; asset: AssetSymbol; need: bigint; have?: bigint; hidden?: boolean }) {
+  const held = have ?? heldOf(wallet, asset);
+  const d = ASSETS[asset]?.decimals ?? 6;
+  // Shown to 2 decimals for USDC and up to 6 for the rest; the missing part rounded up at that precision.
+  const shown = asset === "USDC" ? 2 : 6;
+  const step = 10n ** BigInt(Math.max(0, d - shown));
+  const missing = need > held ? ((need - held + step - 1n) / step) * step : 0n;
+  const text = (x: bigint) => mask(hidden, fmtUnits(x, d, shown));
+  if (wallet.index === MAIN_ACCOUNT)
+    return (
+      <p className="prHint ppNeed" role="status">
+        <Info size={13} aria-hidden /> Your main account holds {text(held)} public {asset}.
       </p>
-      {fill && !job.crowd && (
-        <div className="prBar" aria-hidden>
-          <span style={{ width: `${Math.min(100, (fill.have / Math.max(1, fill.need)) * 100)}%` }} />
-        </div>
-      )}
-      {job.crowd && (
-        <SmallCrowdStep have={job.crowd.have} need={job.crowd.need} who={walletLabel} onContinue={() => job.crowd?.answer(true)} />
-      )}
-      {job.stage === "error" ? (
-        <button type="button" className="prGhost" onClick={dismiss}>
-          Close
-        </button>
-      ) : job.stage !== "running" ? (
-        <p className="prHint">
-          <Info size={13} aria-hidden /> Keep this page open: the relay&apos;s last step runs from this device, then {job.then} asks you to confirm.
-          Batching and the random wait take a few minutes.
-        </p>
-      ) : null}
-    </section>
+    );
+  return (
+    <div className="ppNeed" role="status">
+      <span>
+        <Info size={13} aria-hidden /> {wallet.label} holds {text(held)} {asset}. This needs {text(need)}.
+      </span>
+      <button
+        type="button"
+        className="prGhost"
+        onClick={() => openAccounts({ account: wallet.index, fund: [{ asset, amount: fmtUnits(missing, d, shown).replace(/,/g, "") }], from: { appId, appName } })}
+      >
+        <WalletCards size={14} aria-hidden /> Add funds
+      </button>
+    </div>
   );
 }

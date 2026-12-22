@@ -1,4 +1,4 @@
-/* ---- Shielded app screen (ProtocolApp): a sub-wallet, funded through the relay, opens a public protocol ---- */
+/* ---- In-app platform screen (ProtocolApp): the account picker on top, then the platform's panel ---- */
 .pr {
   display: flex;
   flex-direction: column;
@@ -30,99 +30,7 @@
   opacity: 0.45;
 }
 
-/* Intro line above the three steps */
-.prIntro {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: -6px;
-}
-.prIntro h3 {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-}
-.prBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid var(--warn-line);
-  border-radius: 999px;
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-/* The three steps */
-.prFlow {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: none;
-}
-.prFlow li {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--soft);
-}
-.prFlow li + li::before {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: -8px;
-  width: 6px;
-  height: 6px;
-  border-top: 1.5px solid var(--faint);
-  border-right: 1.5px solid var(--faint);
-  transform: translateY(-50%) rotate(45deg);
-}
-.prFlow i {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--card);
-  color: var(--ink);
-}
-.prFlow b {
-  display: block;
-  font-size: 13px;
-  font-weight: 700;
-}
-.prFlow span {
-  display: block;
-  margin-top: 1px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-/* Two columns: sub-wallets on the left, fund and open on the right */
-.prGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-.prSide {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
+/* Cards */
 .prCard {
   display: flex;
   flex-direction: column;
@@ -276,7 +184,7 @@
   font-size: 12px;
 }
 
-/* Sub-wallet list */
+/* Lists */
 .prList {
   display: flex;
   flex-direction: column;
@@ -294,75 +202,6 @@
 }
 .prList > li:has([aria-selected="true"]) {
   border-color: var(--ink);
-}
-.prWallet {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  cursor: pointer;
-}
-.prWallet:hover {
-  background: var(--subtle);
-}
-.prRadio {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--line-strong);
-  border-radius: 50%;
-}
-.prWallet[aria-selected="true"] .prRadio {
-  border: 5px solid var(--ink);
-}
-.prWalletName {
-  flex: 1;
-  min-width: 0;
-}
-.prWalletName b,
-.prWalletBal b {
-  display: block;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.prWalletName code {
-  color: var(--muted);
-}
-.prWalletBal {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.prWalletBal span {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.prWalletBal svg {
-  margin-left: 6px;
-}
-.prWalletBal span.prOthers {
-  display: block;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.prWalletActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  padding: 8px 14px 10px 42px;
-  border-top: 1px solid var(--border);
-  background: var(--subtle);
-}
-.prWalletActions > .prSteps {
-  flex: 1 1 100%;
 }
 
 /* Action progress: encrypt, sign, send, confirm */
@@ -415,114 +254,6 @@
 .prSteps small {
   color: var(--muted);
   font-size: 12px;
-}
-
-/* Relay transfers */
-.prTransfers {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 4px;
-}
-.prTransfers h4 {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-}
-.prTransfer {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--soft);
-}
-.prTransferHead {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 13px;
-}
-.prTransferHead b {
-  font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.prTransferHead span {
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-.pr .prTransferNote {
-  font-size: 12px;
-}
-.prTransfer.failed .prTransferNote {
-  color: var(--down);
-}
-.prTrack {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.prTrack li {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: var(--faint);
-  font-size: 11px;
-  font-weight: 600;
-}
-.prTrack i {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--line);
-}
-.prTrack li.done {
-  color: var(--muted);
-}
-.prTrack li.done i {
-  background: var(--up-solid);
-}
-.prTrack li.now {
-  color: var(--ink);
-}
-.prTrack li.now i {
-  background: var(--ink);
-  animation: prPulse 1.2s ease-in-out infinite;
-}
-.prTrack span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.prBucket {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.prBar {
-  flex: 1;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--card);
-  overflow: hidden;
-}
-.prBar span {
-  display: block;
-  height: 100%;
-  border-radius: 3px;
-  background: var(--accent);
-  transition: width 0.4s ease;
-}
-.prBucket small {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 /* Fund form */
@@ -588,43 +319,6 @@
   font-weight: 600;
 }
 
-/* Open the app */
-.prAddress {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 10px 10px 14px;
-  border-radius: 12px;
-  background: var(--soft);
-}
-.prAddress > div {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.prAddress code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-}
-.prMainnet {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px dashed var(--warn-line);
-  border-radius: 12px;
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 12px;
-}
-.prMainnet svg {
-  margin-top: 1px;
-}
-
 .prSpin {
   animation: prSpin 0.9s linear infinite;
 }
@@ -633,14 +327,8 @@
     transform: rotate(360deg);
   }
 }
-@keyframes prPulse {
-  50% {
-    opacity: 0.4;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .prSpin,
-  .prTrack li.now i {
+  .prSpin {
     animation: none;
   }
 }
@@ -650,128 +338,200 @@
   .pr {
     padding: 18px 16px 24px;
   }
-  .prFlow,
-  .prGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .prFlow li + li::before {
-    display: none;
-  }
 }
 
-/* Phones: a sub-wallet's balance goes under its name, so the name and address never collide with it. */
-@container workspace (max-width: 440px) {
-  .prWallet {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-  .prWalletName code {
-    white-space: nowrap;
-  }
-  .prWalletBal {
-    flex-basis: 100%;
-    padding-left: 28px;
-    text-align: left;
-  }
-  .prWalletBal span {
-    justify-content: flex-start;
-  }
-}
-
-/* Funding: what the relay takes and what arrives, before the sheet */
-.prQuote {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--subtle);
-  font-size: 13px;
-}
-.prQuote > div {
+/* ---- The account picker at the top of every in-app platform (AccountPicker.tsx) ---- */
+.apPicker {
+  position: relative;
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-.prQuote dt {
-  color: var(--muted);
-}
-.prQuote dd {
-  margin: 0;
-  min-width: 0;
-  color: var(--ink);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-.pr .prHint.prWarn {
-  color: var(--warn);
-  font-size: 13px;
-}
-
-/* A transfer's elapsed time and usual length */
-.pr .prEta {
-  display: flex;
+  flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
 }
-.pr .prEta svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-/* A transfer to or from the selected sub-wallet, on the app's own tab */
-.prTransferLine {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 10px 10px 12px;
+.pr .apBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 5px 12px 5px 5px;
   border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--subtle);
-  font-size: 13px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
 }
-.prTransferLine > svg {
+.pr .apBar:hover:not(:disabled) {
+  background: var(--soft);
+}
+.pr .apBar:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.apPicker.public .apBar {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+}
+.apAvatar {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--up-soft);
+  color: var(--up);
+  font-size: 13px;
+  font-weight: 700;
+}
+.apAvatar.public,
+.apPicker.public .apBar .apAvatar {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.apName {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apTotal {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.apChevron {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.pr .apHint,
+.pr .apStatus {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 0 4px;
+  font-size: 12.5px;
+}
+.apHint svg,
+.apStatus svg {
   flex-shrink: 0;
   margin-top: 2px;
-  color: var(--accent);
 }
-.prTransferLine > div {
+.pr .apStatus {
+  align-items: center;
+  margin-top: -10px;
+}
+.pr .apStatus.failed {
+  color: var(--warn);
+}
+.apPop {
+  position: absolute;
+  top: 46px;
+  left: 0;
+  z-index: 40;
+  width: min(360px, calc(100cqw - 8px), calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 12px 32px #14151826, 0 2px 6px #1415180f;
+  animation: dropdownIn 0.12s ease-out;
+}
+.apPicker:has(.apAsk) .apPop {
+  position: static;
+  width: min(100%, 420px);
+  box-shadow: none;
+  animation: none;
+}
+.pr .apAsk,
+.pr .apNote {
+  padding: 8px 10px 4px;
+  font-size: 13px;
+}
+.apMenu {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 55vh);
+  overflow-y: auto;
+}
+.pr .apMenu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pr .apMenu button:hover,
+.pr .apMenu button:focus-visible {
+  background: var(--soft);
+  outline: none;
+}
+.apOpt {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
   min-width: 0;
 }
-.prTransferLine b {
+.apOpt b {
+  overflow: hidden;
+  font-size: 14px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.prTransferLine > div > span {
+.apOpt small {
   color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.prTransferLine .prGhost {
+.apOpt small span {
+  white-space: nowrap;
+}
+.apCheck {
   flex-shrink: 0;
-}
-
-/* Restored sub-wallets offered to an app that has none */
-.ppSpare {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  text-align: left;
-}
-.pr .ppSpareOption {
-  width: 100%;
-}
-.pr .ppSpareOption > i {
-  background: var(--up-soft);
   color: var(--up);
 }
-.ppSpareOption b {
-  overflow-wrap: anywhere;
+.apFoot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px 4px 2px;
+  border-top: 1px solid var(--border);
+}
+.pr .apEmpty {
+  padding: 18px 4px;
+}
+
+/* A token the account lacks (shared.tsx NeedFunds): plain words and "Add funds" */
+.ppNeed:not(.prHint) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+}
+.ppNeed:not(.prHint) > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.ppNeed:not(.prHint) svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }

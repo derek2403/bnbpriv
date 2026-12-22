@@ -1,11 +1,11 @@
 "use client";
-// PancakeSwap inside SNAP!: everything PancakeSwap's contracts offer on BNB testnet, from the selected sub-wallet.
+// PancakeSwap inside SNAP!: everything PancakeSwap's contracts offer on BNB testnet, from the picked account.
 // Swap (any listed or pasted token, best v2 route or a v3 pool, slippage and deadline), Liquidity (v2 add, remove and
 // import; v3 positions), Farms (MasterChef v2 and v3) and Approvals. Every action is one confirmation sheet; every
 // read and send goes through snap.protocols (Nym, unbatched) in live mode, or the demo.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, CircleAlert, Info, LoaderCircle, Search } from "lucide-react";
-import { ASSETS, isAssetSymbol, relayOf, type AssetSymbol, type ProtocolAdapters } from "@snap/utils/mock";
+import { ArrowDownUp, CircleAlert, LoaderCircle, Search } from "lucide-react";
+import type { AssetSymbol, ProtocolAdapters } from "@snap/utils/mock";
 
 import {
   Alerts,
@@ -23,15 +23,20 @@ import {
   Rows,
   Segmented,
   TokenSelect,
-  TopUpProgress,
+  NeedFunds,
   adapterOf,
+  applyMoved,
   fmtUnits,
+  fromAssetUnits,
+  heldOf,
+  holdingsOf,
   parseInput,
   plain,
+  snapAssetOf,
+  toAssetUnits,
   useAction,
   useProtocolState,
   Freshness,
-  useTopUp,
   type PanelProps,
 } from "./shared";
 import { mask } from "../../privacy";
@@ -87,7 +92,7 @@ function useParsed(text: string, decimals: number | undefined): { value: bigint 
   }
 }
 
-export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
+export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, app, mode = "private" }: PanelProps) {
   const { state, error: stateError, loading, reload, stale, savedAt } = useProtocolState("pancakeswap", subWallet, 30_000);
   const [meta, setMeta] = useState<Pancake["meta"] | null>(null);
   const [view, setView] = useState<View>("swap");
@@ -129,16 +134,31 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, m
       .catch(() => undefined);
   };
 
-  const balanceOf = useCallback((t: Token | undefined) => (t ? state?.balances.find((b) => b.symbol === t.symbol && (b.token ?? undefined) === t.address)?.amount : undefined), [state]);
-  const options = useMemo(
-    () =>
-      tokens.map((t) => {
-        const b = balanceOf(t);
-        return { value: t.id, label: t.source === "custom" ? `${t.symbol} (${short(t.address!)})` : t.symbol, hint: b !== undefined && b > 0n ? mask(hidden, fmtUnits(b, t.decimals)) : t.source === "pancake" ? "test" : undefined };
-      }),
-    [tokens, balanceOf, hidden],
+  // SNAP!'s ERC-20s (USDC, the stocks) from the account's shared balance read, at once; native BNB, WBNB (one BNB
+  // balance in the read) and PancakeSwap's own tokens from the platform's state.
+  const balanceOf = useCallback(
+    (t: Token | undefined) => {
+      if (!t) return undefined;
+      const asset = t.address && t.source === "snap" ? snapAssetOf(t) : null;
+      if (asset && asset !== "BNB") return fromAssetUnits(heldOf(wallet, asset), t.decimals, asset);
+      return state?.balances.find((b) => b.symbol === t.symbol && (b.token ?? undefined) === t.address)?.amount;
+    },
+    [state, wallet],
   );
-  const common = { subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode };
+  // Every token, those the account holds first.
+  const options = useMemo(() => {
+    const rows = tokens.map((t) => {
+      const b = balanceOf(t);
+      return { value: t.id, label: t.source === "custom" ? `${t.symbol} (${short(t.address!)})` : t.symbol, held: b !== undefined && b > 0n, hint: b !== undefined && b > 0n ? mask(hidden, fmtUnits(b, t.decimals)) : t.source === "pancake" ? "test" : undefined };
+    });
+    return [...rows.filter((r) => r.held), ...rows.filter((r) => !r.held)].map(({ held: _held, ...o }) => o);
+  }, [tokens, balanceOf, hidden]);
+  const common = { subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode, app };
+  // SNAP!'s own tokens shown under holdings come from the shared read: the platform's copy of them is left out.
+  const isSnapToken = (id: string) => {
+    const t = tokens.find((x) => x.id === id);
+    return t ? t.source === "snap" : false;
+  };
 
   return (
     <div className="ppPanel">
@@ -149,14 +169,19 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, m
         {view === "farms" && <FarmsCard {...common} overview={overview} overviewError={overviewError} />}
         {view === "approvals" && <ApprovalsCard {...common} />}
 
-        <Card title={mode === "main" ? "Main account (public)" : "This sub-wallet"} extra={<><Freshness stale={stale} loading={loading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={loading} /></>}>
+        <Card title="Holdings" extra={<><Freshness stale={stale} loading={loading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={loading} /></>}>
           <ErrorText text={stateError} />
+          <Alerts alerts={state?.alerts} />
+          <Balances balances={holdingsOf(wallet, state?.balances)} hidden={hidden} wallet={wallet} />
           {!state && !stateError && <Loading />}
           {state && (
             <>
-              <Alerts alerts={state.alerts} />
-              <Balances balances={state.balances.filter((b) => b.amount > 0n || b.symbol === "USDC" || b.symbol === "BNB")} hidden={hidden} title={mode === "main" ? "At your main address" : undefined} />
-              <Positions positions={state.positions} hidden={hidden} title="Holdings and positions" empty={mode === "main" ? "Nothing here yet." : "Nothing here yet. Fund this sub-wallet with USDC."} />
+              <Positions
+                positions={state.positions.filter((p) => !(p.id.startsWith("token:") && isSnapToken(p.id.slice("token:".length))))}
+                hidden={hidden}
+                title="Other tokens and positions"
+                empty="No PancakeSwap tokens or positions yet."
+              />
               {mode !== "main" && <ToUsdc subWallet={subWallet} wallet={wallet} settings={settings} refresh={refresh} />}
             </>
           )}
@@ -177,25 +202,25 @@ interface Common {
   settings: Settings;
   refresh: () => Promise<void>;
   mode: "private" | "main";
+  app: PanelProps["app"];
 }
 
-/**
- * The SNAP! asset a PancakeSwap token is, when it has a relay to top it up through: USDC and the stocks as
- * themselves, WBNB as BNB (BNB's relay pays out WBNB). Native BNB and other tokens have none.
- */
-function relayAssetOf(t: { id: string; source: string; address?: string } | undefined): AssetSymbol | null {
-  if (!t || t.source !== "snap" || !t.address) return null;
-  const asset = t.id === "WBNB" ? "BNB" : t.id;
-  return isAssetSymbol(asset) && relayOf(asset) ? asset : null;
+/** The SNAP! asset a PancakeSwap token is (USDC and the stocks as themselves, BNB and WBNB as BNB), or null. */
+const assetOf = (t: Token | undefined): AssetSymbol | null => (t && t.source === "snap" ? snapAssetOf(t) : null);
+/** What a swap moved, in SNAP!'s units, for the shared balances (applyMoved): its quote's amounts. */
+function moved(q: Quote): { asset: AssetSymbol; amount: bigint }[] {
+  const out: { asset: AssetSymbol; amount: bigint }[] = [];
+  const from = assetOf(q.fromToken as Token);
+  const to = assetOf(q.toToken as Token);
+  if (from) out.push({ asset: from, amount: -toAssetUnits(q.amountIn, q.fromToken.decimals, from) });
+  if (to) out.push({ asset: to, amount: toAssetUnits(q.amountOut, q.toToken.decimals, to) });
+  return out;
 }
 
 // ------------------------------------------------------------------ swap
 
-function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode, saveSettings, onTokenAdded }: Common & { saveSettings: (s: Partial<Settings>) => void; onTokenAdded: () => Promise<void> }) {
+function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode, app, saveSettings, onTokenAdded }: Common & { saveSettings: (s: Partial<Settings>) => void; onTokenAdded: () => Promise<void> }) {
   const action = useAction(refresh);
-  // On-demand funding: a SNAP! token beyond what the sub-wallet holds comes through its relay first (not in
-  // main-account mode).
-  const topUp = useTopUp({ subWallet, wallet, changed: refresh, enabled: mode !== "main" });
   const [from, setFrom] = useState("USDC");
   const [to, setTo] = useState("BNB");
   const [amount, setAmount] = useState("");
@@ -257,29 +282,30 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
 
   const wrap = quote ? quote.kind === "wrap" || quote.kind === "unwrap" : (from === "BNB" && to === "WBNB") || (from === "WBNB" && to === "BNB");
   const tooBig = quote ? quote.impactBps >= MAX_IMPACT_BPS : false;
-  // Short of a token with a relay (USDC, a stock, or WBNB through BNB's relay): top up privately first, then swap.
-  // Native BNB is gas, which SNAP! sends on its own.
-  const relayAsset = relayAssetOf(F);
-  const shortfall = quote && !quote.enough && topUp.enabled && relayAsset && parsed !== null ? parsed - (fromBalance ?? 0n) : 0n;
-  const canSwap = !!quote && (quote.enough || shortfall > 0n) && !tooBig && !action.busy && !quoting && !topUp.busy;
+  // More of a SNAP! token than the account holds (native BNB keeps a little for fees): say so, with "Add funds" (the
+  // Accounts page), before any quote. Apps never top an account up themselves.
+  const fromAsset = assetOf(F);
+  const needRaw = parsed === null || !F ? null : F.address ? parsed : parsed + GAS_RESERVE_WEI;
+  const short = needRaw !== null && fromBalance !== undefined && needRaw > fromBalance;
+  const canSwap = !!quote && quote.enough && !short && !tooBig && !action.busy && !quoting;
   const swap = () => {
     if (parsed === null) return;
-    const run = () =>
-      action.run(
-        "swap",
-        async (opts) => (await adapterOf("pancakeswap")).actions.swap(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, approveUnlimited: unlimited, walletLabel: wallet.label }, opts),
-        (r) => {
-          setAmount("");
-          return r.detail;
-        },
-      );
     action.clear();
-    if (shortfall > 0n && relayAsset) {
-      // The relay moves SNAP! units (6 decimals); the swap spends the ERC-20's: round the need up.
-      const rate = 10n ** BigInt(Math.max(0, F!.decimals - (ASSETS[relayAsset]?.decimals ?? 6)));
-      void topUp.start((parsed + rate - 1n) / rate, `swap ${fmtUnits(parsed, F!.decimals)} ${F!.symbol} for ${T?.symbol ?? to}`, run, relayAsset);
-    }
-    else void run();
+    void action.run(
+      "swap",
+      async (opts) => (await adapterOf("pancakeswap")).actions.swap(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, approveUnlimited: unlimited, walletLabel: wallet.label }, opts),
+      (r) => {
+        setAmount("");
+        // What moved shows in the shared balances at once, from the swap's own numbers.
+        applyMoved(subWallet, moved(r.quote));
+        return r.detail;
+      },
+    );
+  };
+  // In SNAP!'s units for NeedFunds, rounded up (a token with more decimals than SNAP!'s).
+  const up = (x: bigint, asset: AssetSymbol) => {
+    const exact = toAssetUnits(x, F!.decimals, asset);
+    return fromAssetUnits(exact, F!.decimals, asset) < x ? exact + 1n : exact;
   };
 
   const rows = quote && T
@@ -361,28 +387,26 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
             <CircleAlert size={13} /> {w}
           </p>
         ))}
-        {quote && !quote.enough && !topUp.job && (shortfall > 0n ? (
-          <p className="prHint" role="status">
-            <Info size={13} /> This sub-wallet holds {mask(hidden, fmtUnits(fromBalance ?? 0n, F!.decimals))} {F!.symbol}. SNAP! can top it up privately through the relay, then swap.
-          </p>
+        {short && fromAsset && F && needRaw !== null ? (
+          <NeedFunds appId={app.id} appName={app.name} wallet={wallet} asset={fromAsset} need={up(needRaw, fromAsset)} have={toAssetUnits(fromBalance ?? 0n, F.decimals, fromAsset)} hidden={hidden} />
         ) : (
-          <ErrorText text={!quote.fromToken.address ? "Not enough BNB once the network-fee reserve is kept." : `This ${mode === "main" ? "account" : "sub-wallet"} doesn't hold that much ${quote.fromToken.symbol}.`} />
-        ))}
+          quote &&
+          !quote.enough && <ErrorText text={!quote.fromToken.address ? "Not enough BNB once the network-fee reserve is kept." : `${mode === "main" ? "Your main account" : wallet.label} doesn't hold that much ${quote.fromToken.symbol}.`} />
+        )}
         {quote?.needsApproval && (
           <label className="prHint" style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
             <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} disabled={!!action.busy} />
             Allow {quote.fromToken.symbol} once for all future swaps (unlimited; you can revoke it in Approvals)
           </label>
         )}
-        {topUp.job && <TopUpProgress job={topUp.job} walletLabel={wallet.label} hidden={hidden} dismiss={topUp.clear} />}
         {action.busy === "swap" ? (
           <ProgressSteps progress={action.progress} />
-        ) : topUp.busy ? null : (
+        ) : (
           <button type="button" className="prPrimary" onClick={swap} disabled={!canSwap}>
-            {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : shortfall > 0n ? "Top up privately and swap" : quote?.needsApproval ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
+            {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : quote?.needsApproval ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
           </button>
         )}
-        <Cancelled show={action.cancelled || topUp.cancelled} />
+        <Cancelled show={action.cancelled} />
         <ErrorText text={action.error} />
         <Notice text={action.notice} />
         <PasteToken onAdded={async (id) => { await onTokenAdded(); setTo(id); }} />
@@ -390,8 +414,8 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
           {mode === "main" ? (
             <>The swap is public at your main address: PancakeSwap and anyone reading the chain see the tokens and amounts, and that they are yours. Prices here are test prices from thin testnet pools.</>
           ) : (
-            <>The swap is public at this sub-wallet&apos;s address: PancakeSwap and anyone reading the chain see the tokens and amounts.
-            Nothing links the sub-wallet to you, since the relay funded it. Prices here are test prices from thin testnet pools.</>
+            <>The swap is public at {wallet.label}&apos;s address: PancakeSwap and anyone reading the chain see the tokens and amounts.
+            Nothing on chain links the account to you, since the relay funded it. Prices here are test prices from thin testnet pools.</>
           )}
         </p>
       </div>
@@ -580,7 +604,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
     void action.run(
       "import",
       async () => (await adapterOf("pancakeswap")).actions.importPool(subWallet, a, b),
-      (p) => (p.lp > 0n ? `Found your ${p.tokenA.symbol}-${p.tokenB.symbol} liquidity: ${fmtUnits(p.lp, 18, 8)} LP` : `Tracking the ${p.tokenA.symbol}-${p.tokenB.symbol} pool (this sub-wallet holds none of it yet)`),
+      (p) => (p.lp > 0n ? `Found your ${p.tokenA.symbol}-${p.tokenB.symbol} liquidity: ${fmtUnits(p.lp, 18, 8)} LP` : `Tracking the ${p.tokenA.symbol}-${p.tokenB.symbol} pool (this account holds none of it yet)`),
     );
 
   const balA = balanceOf(TA);
@@ -679,7 +703,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
             <CircleAlert size={13} /> {w}
           </p>
         ))}
-        {shortOf && <ErrorText text={`Not enough ${shortOf.symbol} in this sub-wallet${shortOf.address ? "" : " (it keeps a little BNB for network fees)"}.`} />}
+        {shortOf && <ErrorText text={`Not enough ${shortOf.symbol} in this account${shortOf.address ? "" : " (it keeps a little BNB for network fees)"}.`} />}
         {v3q && !v3q.enough && <ErrorText text={`Not enough ${v3q.balanceA < (need(v3q.tokenA, v3q.amountA) ?? 0n) ? v3q.tokenA.symbol : v3q.tokenB.symbol} for this position${!v3q.tokenA.address || !v3q.tokenB.address ? " (BNB keeps a little for network fees)" : ""}.`} />}
         {newPool && <p className="prHint" role="alert"><CircleAlert size={13} /> This pool does not exist yet: your amounts set its starting price.</p>}
         {action.busy && action.busy !== "import" ? (
@@ -697,7 +721,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
         <ErrorText text={action.error} />
         <Notice text={action.notice} />
         <p className="prHint">
-          Liquidity is public at this sub-wallet&apos;s address. Remove it before returning funds: only the tokens themselves go back through the relay.
+          Liquidity is public at this account&apos;s address. Remove it before moving funds back to your private balance: only the tokens themselves go back through the relay.
         </p>
       </div>
       <LiquidityPositions subWallet={subWallet} wallet={wallet} hidden={hidden} settings={settings} refresh={refresh} overview={overview} overviewError={overviewError} />
@@ -868,7 +892,7 @@ function FarmsCard({ subWallet, hidden, refresh, overview, overviewError }: Comm
         <Notice text={action.notice} />
         <p className="prHint">
           Testnet farms really pay, but tiny amounts: v2 farms pay the older testnet CAKE (CAKE.old), v3 farms pay CAKE.
-          Staking is public at this sub-wallet&apos;s address. The CAKE pool (Syrup) is not offered: PancakeSwap deprecated it,
+          Staking is public at this account&apos;s address. The CAKE pool (Syrup) is not offered: PancakeSwap deprecated it,
           and the testnet one refuses deposits.
         </p>
       </div>
@@ -902,7 +926,7 @@ function ApprovalsCard({ subWallet, refresh }: Common) {
       <div className="prForm">
         <ErrorText text={error} />
         {!rows && !error && <Loading text="Reading allowances…" />}
-        {rows && rows.length === 0 && <p className="ppEmpty">No allowances left: PancakeSwap can&apos;t move any of this sub-wallet&apos;s tokens.</p>}
+        {rows && rows.length === 0 && <p className="ppEmpty">No allowances left: PancakeSwap can&apos;t move any of this account&apos;s tokens.</p>}
         {rows && rows.length > 0 && (
           <Positions
             title="PancakeSwap may spend"
@@ -927,7 +951,7 @@ function ApprovalsCard({ subWallet, refresh }: Common) {
         <Cancelled show={action.cancelled} />
         <ErrorText text={action.error} />
         <Notice text={action.notice} />
-        <p className="prHint">Swaps here approve the exact amount unless you chose unlimited. The list covers allowances this sub-wallet gave through SNAP!, and SNAP!&apos;s own tokens for the v2 router.</p>
+        <p className="prHint">Swaps here approve the exact amount unless you chose unlimited. The list covers allowances this account gave through SNAP!, and SNAP!&apos;s own tokens for the v2 router.</p>
       </div>
     </Card>
   );

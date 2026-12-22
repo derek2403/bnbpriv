@@ -1,6 +1,6 @@
 "use client";
 // Venus inside SNAP!: the core pool and three isolated pools (DeFi, GameFi, Liquid Staked BNB) on BNB testnet, from the
-// selected sub-wallet. Get Venus's test tokens, supply (also BNB, and WBNB wrapped from BNB), use as collateral, borrow,
+// selected account. Get Venus's test tokens, supply (also BNB, and WBNB wrapped from BNB), use as collateral, borrow,
 // repay, withdraw, supply or repay for another address. Health factor, liquidation prices and the 1.1 floor stay in
 // view. E-mode, rewards, VAI, vaults, Prime, governance and interest history live in VenusMore.tsx.
 // Reads and sends go through snap.protocols.get("venus"): Nym and the confirmation sheet in live mode, the demo otherwise.
@@ -12,6 +12,8 @@ import { formatUnits, isAddress } from "viem";
 import {
   Alerts,
   AmountInput,
+  Balances,
+  holdingsOf,
   Cancelled,
   Card,
   ErrorText,
@@ -33,6 +35,7 @@ import {
 } from "./shared";
 import { BoostCard, Chips, EModeCard, HistoryCard, HubCard, RewardsCard, TextField, VaiCard, VaultsCard, healthText } from "./VenusMore";
 import { usd } from "../../data";
+import { gasCoveredFor } from "../../gas";
 import { mask } from "../../privacy";
 import { useStaleWhileRevalidate } from "../fastOpen";
 
@@ -102,11 +105,13 @@ function alertsOf(a: Account): string[] {
   const out: string[] = [];
   if (a.shortfallUsd > 0) out.push(`Venus can liquidate this position now (short by ${usd(a.shortfallUsd)}): repay or add collateral`);
   else if (a.borrowedUsd > 0 && a.health < WARN_HEALTH) out.push(`Health ${healthText(a.health)}: repay or add collateral soon`);
-  if (a.gas < GAS_RESERVE) out.push("Low on BNB for gas: fund this sub-wallet again before the next action");
+  // With the gas station on, it pays the fees: no warning (gas.ts gasCoveredFor).
+  // Worded for both an account (BNB added on the Accounts page) and the main account (BNB at its address).
+  if (a.gas < GAS_RESERVE && !gasCoveredFor()) out.push("Low on BNB for network fees: add BNB to this address, or turn on Cover network fees automatically in Profile");
   return out;
 }
 
-export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
+export default function VenusPanel({ subWallet, wallet, changed, hidden }: PanelProps) {
   const [meta, setMeta] = useState<Venus["meta"] | null>(null);
   const [pool, setPool] = useState<PoolId>("core");
   const [asset, setAsset] = useState("USDC");
@@ -119,7 +124,7 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
     };
   }, []);
 
-  // The pool's account, stale-while-revalidate (fastOpen.ts): live, the last read for this sub-wallet and pool paints
+  // The pool's account, stale-while-revalidate (fastOpen.ts): live, the last read for this account and pool paints
   // at once with an "Updating…" marker while the fresh one goes through the mixnet. Health is watched every 30 s
   // while the panel is open (nobody watches it while the app is closed).
   const read = useCallback(async () => (await adapterOf("venus")).actions.account(subWallet, pool), [subWallet, pool]);
@@ -161,6 +166,10 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
             {pool === "core" && <VaiCard account={account} subWallet={subWallet} after={after} hidden={hidden} tick={tick} />}
           </div>
           <div>
+            {/* SNAP!'s tokens in this account, from the shared balance read (Venus lends its own test tokens). */}
+            <Card title="Holdings">
+              <Balances balances={holdingsOf(wallet)} hidden={hidden} wallet={wallet} />
+            </Card>
             <MarketsCard account={account} subWallet={subWallet} action={action} hidden={hidden} onPick={setAsset} />
             <Faucet account={account} subWallet={subWallet} action={action} hidden={hidden} asset={asset} />
             {pool === "core" && <HubCard account={account} subWallet={subWallet} after={after} hidden={hidden} />}
@@ -322,7 +331,7 @@ function Faucet({ account: a, subWallet, action, hidden, asset }: { account: Acc
   return (
     <Card title="Venus test tokens" extra={<Droplets size={16} aria-hidden />}>
       <p className="prHint">
-        Venus on testnet lends its own test tokens, not the USDC the relay sent. This sub-wallet mints them itself from public faucets: free, worthless, and visible on chain.
+        Venus on testnet lends its own test tokens, not the USDC the relay sent. This account mints them itself from public faucets: free, worthless, and visible on chain.
       </p>
       <div className="ppPositionActions" style={{ flexWrap: "wrap" }}>
         {adapter &&
@@ -433,11 +442,11 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
   let refusal = check?.refusal && !(all && mode === "repay" && m.faucet) ? check.refusal : null;
   if (behalf && amount) {
     if (!otherOk) refusal = "Enter the address you're paying for (0x followed by 40 hex characters)";
-    else if (other.trim().toLowerCase() === a.address.toLowerCase()) refusal = "That is this sub-wallet: turn off “for another address”";
+    else if (other.trim().toLowerCase() === a.address.toLowerCase()) refusal = "That is this account: turn off “for another address”";
     else if (mode === "supply" && !m.underlying) refusal = "Venus has no supply-on-behalf for native BNB: use WBNB";
     else if (mode === "repay" && otherDebt === 0n) refusal = `That address owes no ${m.symbol} in this pool`;
-    else if (mode === "repay" && !all && amount > m.wallet) refusal = `This sub-wallet has only ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`;
-    else if (mode === "supply" && amount > m.wallet) refusal = `This sub-wallet has only ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`;
+    else if (mode === "repay" && !all && amount > m.wallet) refusal = `This account has only ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`;
+    else if (mode === "supply" && amount > m.wallet) refusal = `This account has only ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`;
   }
 
   const busy = action.busy !== null;
@@ -522,7 +531,7 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
           }}
           disabled={busy}
         >
-          {forOther ? `${label} for this sub-wallet instead` : `${label} for another address`}
+          {forOther ? `${label} for this account instead` : `${label} for another address`}
         </button>
       )}
       {behalf && <TextField label={mode === "supply" ? "Supply for (address)" : "Repay the debt of (address)"} value={other} onChange={setOther} placeholder="0x…" disabled={busy} />}
@@ -581,8 +590,8 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
       <Notice text={action.notice} />
       <p className="prHint">
         {behalf
-          ? "Paying for another address links it to this sub-wallet on chain: Venus and everyone can see who paid."
-          : "Venus sees this sub-wallet's address and its whole position, like anyone on chain. Nothing links it to your main account."}
+          ? "Paying for another address links it to this account on chain: Venus and everyone can see who paid."
+          : "Venus sees this account's address and its whole position, like anyone on chain. Nothing links it to your main account."}
       </p>
     </Card>
   );

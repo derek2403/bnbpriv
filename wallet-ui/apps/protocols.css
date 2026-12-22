@@ -6,23 +6,7 @@
   color: var(--up);
 }
 
-/* The fund and return controls, as a tab of an integrated app (or the whole screen of a link-out app) */
-.ppFunds {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.prBadge.inApp {
-  border-color: transparent;
-  background: var(--up-soft);
-  color: var(--up);
-}
-
-/* Tabs above the panel and the fund / return controls */
-.pr .ppTabs {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
-}
+/* An integrated app's panel */
 .pr .protocolVisibility {
   color: var(--muted);
   font-size: 13px;
@@ -32,35 +16,6 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-.ppWalletBar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 12px;
-  border-radius: 20px;
-  background: var(--card);
-}
-.ppWalletBar b {
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: auto;
-}
-.ppWalletBar .prGhost {
-  grid-area: 1 / 2;
-}
-.ppWalletBar > small {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 8px;
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 .ppAbout summary {
   cursor: pointer;
@@ -322,202 +277,13 @@
   .ppCols {
     grid-template-columns: minmax(0, 1fr);
   }
-  .ppWalletBar .prDropdown {
-    min-width: 0;
-  }
 }
 
-/* ---- How the app is used (ProtocolApp): the bar at the top, the first-open choice, the offer to fund ---- */
-.ppMode {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 8px 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--card);
-  font-size: 13px;
-  line-height: 1.4;
-}
-.ppMode > svg {
-  flex-shrink: 0;
-  color: var(--up);
-}
-.ppMode > span {
-  flex: 1;
-  min-width: 0;
-  color: var(--muted);
-}
-.ppMode b {
-  margin-right: 4px;
-  color: var(--ink);
-}
-.ppMode .prGhost {
-  flex-shrink: 0;
-}
-.ppMode.public {
-  border-color: var(--warn-line);
-  background: var(--warn-soft);
-}
-.ppMode.public > svg {
-  color: var(--warn);
-}
-.ppMode.public > span {
-  color: var(--ink);
-}
-.ppMode.public .prGhost {
-  background: var(--card);
-}
-.ppWalletBar.public {
-  box-shadow: inset 0 0 0 1px var(--warn-line);
-}
-
-.ppChoice h3 {
-  font-size: 17px;
-}
-.ppOptions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.pr .ppOption {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--card);
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-}
-.pr .ppOption:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--subtle);
-}
-.pr .ppOption:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.pr .ppOption.recommended {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.ppOption > i {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-.ppOption.recommended > i {
-  background: var(--up-soft);
-  color: var(--up);
-}
-.ppOption > span {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.ppOption b {
-  font-size: 15px;
-  font-weight: 650;
-}
-.ppOption small {
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-.ppChoice > .prGhost {
-  align-self: flex-start;
-}
-
-.ppFundButtons {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-/* On-demand funding: the private top-up on its way, then the action */
-.ppTopUp {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--subtle);
-}
-.ppTopUp.failed {
-  border-color: var(--down-soft);
-}
-.ppTopUpHead {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 1.4;
-}
-.ppTopUpHead svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
-}
-.ppTopUp .prTrack {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-}
-.ppTopUpNote {
-  color: var(--ink);
-  font-size: 13px;
-}
-.ppTopUp .prBar {
-  flex: none;
-  background: var(--line);
-}
-.ppTopUpWarn {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--warn-line);
-  border-radius: 12px;
-  background: var(--warn-soft);
-  font-size: 13px;
-}
-.ppTopUpWarn p {
-  display: flex;
-  gap: 6px;
-}
-.ppTopUpWarn svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--warn);
-}
-.ppTopUpWarn > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
 .pr .ppDanger {
   height: 30px;
   padding: 0 12px;
   background: var(--down-solid);
   font-size: 13px;
-}
-.ppTopUp > .prGhost {
-  align-self: flex-start;
-}
-
-@container workspace (max-width: 720px) {
-  .ppOptions {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* ---- Apps gallery: mainnet-only apps, and the badge on a phone ---- */

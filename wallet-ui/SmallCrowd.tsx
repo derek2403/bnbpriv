@@ -1,6 +1,6 @@
 "use client";
-// The relay's small-crowd step, shared by Private receive, the shielded apps' relay transfers and the in-app
-// top-ups. A relay transfer waits until enough people have used its batch, so a withdrawal can't be tied to one
+// The relay's small-crowd step, shared by Private receive and the transfers to and from accounts (Accounts page).
+// A relay transfer waits until enough people have used its batch, so a withdrawal can't be tied to one
 // deposit. On testnet few people use the relay, so that wait would never end: there SNAP! continues on its own
 // (the live core's relayMinCrowd is 1 on testnet, so this step rarely shows at all), and says plainly what that costs
 // in privacy. Off testnet it stays an opt-in behind a warning.
@@ -21,7 +21,7 @@ export default function SmallCrowdStep({
   need: number;
   /** Withdraws now, from the small crowd. */
   onContinue: () => Promise<void> | void;
-  /** What could be linked, e.g. "this payment" or "the Venus sub-wallet". */
+  /** What could be linked, e.g. "this payment" or "the account Trading". */
   who?: string;
   testnet?: boolean;
 }) {

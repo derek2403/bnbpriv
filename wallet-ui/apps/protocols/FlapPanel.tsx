@@ -1,7 +1,7 @@
 "use client";
-// Flap (flap.sh) inside SNAP!: everything a Flap user does, from the selected sub-wallet. Trade meme coins on Flap's
+// Flap (flap.sh) inside SNAP!: everything a Flap user does, from the selected account. Trade meme coins on Flap's
 // bonding curves (and graduated or Pool Launch tokens on PancakeSwap), look up a token's details and full trade
-// history, launch a token (standard or tax, with an image and a first buy), see the tokens this sub-wallet launched,
+// history, launch a token (standard or tax, with an image and a first buy), see the tokens this account launched,
 // and claim dividends or pass on collected tax. Reads and sends go through snap.protocols.get("flap"): Nym in live
 // mode, the demo otherwise. Each action is one confirmation sheet.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,15 +23,18 @@ import {
   Reload,
   Rows,
   Segmented,
-  TopUpProgress,
+  NeedFunds,
   adapterOf,
+  applyMoved,
   fmtUnits,
+  heldOf,
+  holdingsOf,
   parseInput,
   plain,
+  toAssetUnits,
   useAction,
   useProtocolState,
   Freshness,
-  useTopUp,
   type PanelProps,
 } from "./shared";
 import { mask } from "../../privacy";
@@ -91,7 +94,7 @@ function Progress({ value, label }: { value: number; label: string }) {
   );
 }
 
-export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
+export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mode = "private" }: PanelProps) {
   const { state, error: stateError, loading: stateLoading, reload, stale, savedAt } = useProtocolState("flap", subWallet, 30_000);
   const [view, setView] = useState<View>("trade");
   const [meta, setMeta] = useState<Flap["meta"] | null>(null);
@@ -119,8 +122,6 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
     changed();
   }, [reload, changed]);
   const action = useAction(after);
-  // On-demand funding: buying with more USDC than the sub-wallet holds tops it up privately first (not in main-account mode).
-  const topUp = useTopUp({ subWallet, wallet, changed: after, enabled: mode !== "main" });
 
   const loadTokens = useCallback(async () => {
     setListLoading(true);
@@ -194,8 +195,8 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
   }
 
   const held = useMemo(() => (selected && state ? (state.balances.find((b) => b.token?.toLowerCase() === selected.address.toLowerCase())?.amount ?? 0n) : 0n), [selected, state]);
-  // USDC and BNB come first in the state (a meme coin could also call itself "USDC"); BNB is the native one.
-  const bal = (sym: string) => state?.balances.find((b) => b.symbol === sym && (sym !== "BNB" || !b.token))?.amount ?? 0n;
+  // USDC from the account's shared balance read (at once); native BNB from the state (the read's BNB counts WBNB too).
+  const bal = (sym: Coin) => (sym === "USDC" ? heldOf(wallet, "USDC") : (state?.balances.find((b) => b.symbol === "BNB" && !b.token)?.amount ?? 0n));
   const inDecimals = side === "sell" ? DECIMALS : pay === "USDC" ? 6 : 18;
   const inSymbol = side === "sell" ? (selected?.symbol ?? "") : pay;
   const available = side === "sell" ? held : bal(pay);
@@ -272,11 +273,15 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
     const a = await adapterOf("flap");
     if (side === "buy") {
       const token = selected;
-      const buy = () => action.run("buy", (opts) => a.actions.buy(subWallet, { token: token.address, pay, amount: raw, slippageBps: slippage }, opts), (r) => r.detail);
-      if (shortfallOf(raw) > 0n) {
-        action.clear();
-        await topUp.start(raw, `buy ${token.symbol} with ${fmtUnits(raw, 6)} USDC`, buy);
-      } else await buy();
+      await action.run(
+        "buy",
+        (opts) => a.actions.buy(subWallet, { token: token.address, pay, amount: raw, slippageBps: slippage }, opts),
+        (r) => {
+          // USDC paid shows in the shared balances at once.
+          if (pay === "USDC") applyMoved(subWallet, [{ asset: "USDC", amount: -raw }]);
+          return r.detail;
+        },
+      );
     } else {
       await action.run("sell", (opts) => a.actions.sell(subWallet, { token: selected.address, amount: raw, receive, slippageBps: slippage }, opts), (r) => r.detail);
     }
@@ -555,9 +560,9 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
     : [];
 
   const tradesShown = history ? (allTrades ? history.trades : history.trades.slice(0, 8)) : [];
-  const busy = !!action.busy || topUp.busy;
-  /** USDC a buy needs beyond what the sub-wallet holds (0 when it holds enough, when paying BNB, or in main-account mode). */
-  const shortfallOf = (raw: bigint) => (side === "buy" && pay === "USDC" && topUp.enabled && state && raw > available ? raw - available : 0n);
+  const busy = !!action.busy;
+  /** What a buy needs beyond what the account holds (0 when it holds enough, or while BNB isn't read yet). */
+  const shortfallOf = (raw: bigint) => (side === "buy" && (pay === "USDC" || state) && raw > available ? raw - available : 0n);
   const typed = (() => {
     try {
       return amount.trim() ? parseInput(amount, inDecimals) : 0n;
@@ -580,7 +585,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
       <p className="ppSummary">
         {mode === "main"
           ? "Flap sees your main address and every trade or launch it makes, in public, tied to everything else that address does."
-          : <>Flap sees this sub-wallet&apos;s address and every trade or launch it makes, in public. It doesn&apos;t see you: the relay funded the sub-wallet with no on-chain link to your account.</>}
+          : <>Flap sees this account&apos;s address and every trade or launch it makes, in public. It doesn&apos;t see you: the relay funded the account, with no on-chain link to your main account.</>}
       </p>
       <Notes notes={meta?.notes} />
       <Segmented<View>
@@ -726,15 +731,21 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
                   <Rows rows={quoteRows} />
                   <ErrorText text={quoteError} />
                   {status}
-                  {topUp.job && <TopUpProgress job={topUp.job} walletLabel={wallet.label} hidden={hidden} dismiss={topUp.clear} />}
-                  <Cancelled show={topUp.cancelled} />
-                  {missing > 0n && !topUp.job && <p className="prHint">This sub-wallet holds {mask(hidden, fmtUnits(available, 6, 2))} USDC. SNAP! can top it up privately through the relay, then buy.</p>}
-                  {!topUp.busy && (
-                    <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !amount.trim()}>
-                      {action.busy === "buy" ? "Buying…" : action.busy === "sell" ? "Selling…" : side === "buy" ? (missing > 0n ? "Top up privately and buy" : `Buy ${selected.symbol}`) : `Sell ${selected.symbol}`}
-                    </button>
+                  {missing > 0n && (
+                    <NeedFunds
+                      appId={app.id}
+                      appName={app.name}
+                      wallet={wallet}
+                      asset={pay}
+                      need={pay === "USDC" ? typed : toAssetUnits(typed + 999_999_999_999n, 18, "BNB")}
+                      have={pay === "USDC" ? available : toAssetUnits(available, 18, "BNB")}
+                      hidden={hidden}
+                    />
                   )}
-                  {side === "sell" && receive === "USDC" && <p className="prHint">USDC can go back to your account through the relay; BNB from a sale stays in this sub-wallet.</p>}
+                  <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !amount.trim() || missing > 0n}>
+                    {action.busy === "buy" ? "Buying…" : action.busy === "sell" ? "Selling…" : side === "buy" ? `Buy ${selected.symbol}` : `Sell ${selected.symbol}`}
+                  </button>
+                  {side === "sell" && receive === "USDC" && <p className="prHint">USDC and BNB from a sale stay in this account. Move them back to your private balance on the Accounts page.</p>}
                 </div>
               )}
             </Card>
@@ -848,12 +859,12 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
             {state && (
               <>
                 <Alerts alerts={state.alerts} />
-                <Balances balances={state.balances} hidden={hidden} />
+                <Balances balances={holdingsOf(wallet, state.balances)} hidden={hidden} wallet={wallet} />
                 <Positions
                   positions={state.positions}
                   hidden={hidden}
                   title="Holdings"
-                  empty="No Flap tokens in this sub-wallet yet."
+                  empty="No Flap tokens in this account yet."
                   action={(p) => (
                     <>
                       <button type="button" className="prGhost" onClick={() => void pick(p.id, "sell")}>
@@ -877,7 +888,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
         <Card title="Launch a token">
           <div className="prForm">
             <p className="prHint">
-              The token launches on Flap&apos;s bonding curve from this sub-wallet, which Flap shows as its creator. It graduates to PancakeSwap when 80% of the supply is sold.
+              The token launches on Flap&apos;s bonding curve from this account, which Flap shows as its creator. It graduates to PancakeSwap when 80% of the supply is sold.
             </p>
             <TextField label="Name" value={lName} onChange={setLName} placeholder="Snap Sunrise" maxLength={32} disabled={busy} />
             <TextField label="Symbol" value={lSymbol} onChange={(v) => setLSymbol(v.toUpperCase())} placeholder="SUN" maxLength={12} disabled={busy} />
@@ -921,7 +932,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
                   <TextField label="Burned %" value={lBurn} onChange={setLBurn} inputMode="decimal" disabled={busy} />
                   <TextField label="To liquidity %" value={lLiquidity} onChange={setLLiquidity} inputMode="decimal" disabled={busy} />
                 </div>
-                <p className="prHint">Holders of 10,000 tokens or more earn the holders&apos; share as BNB dividends. Your share reaches this sub-wallet when the tax is passed on.</p>
+                <p className="prHint">Holders of 10,000 tokens or more earn the holders&apos; share as BNB dividends. Your share reaches this account when the tax is passed on.</p>
               </>
             )}
             <Segmented<Coin>
@@ -971,7 +982,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
         <Card title="Tokens you launched" extra={<Reload onClick={() => void loadLaunched()} loading={launchedLoading} />}>
           <ErrorText text={launchedError} />
           {!launched && !launchedError && <Loading text="Reading your launches…" />}
-          {launched && launched.length === 0 && <p className="prHint">This sub-wallet hasn&apos;t launched a token yet (SNAP! remembers its launches; the chain&apos;s last hour of launches is checked too).</p>}
+          {launched && launched.length === 0 && <p className="prHint">This account hasn&apos;t launched a token yet (SNAP! remembers its launches; the chain&apos;s last hour of launches is checked too).</p>}
           {launched && launched.length > 0 && (
             <ul className="ppPositions" aria-label="Tokens you launched" style={{ listStyle: "none", padding: 0 }}>
               {launched.map((l) => (
@@ -1023,7 +1034,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
                 Flap&apos;s Token Locker holds tokens under a vesting schedule. A tax token&apos;s locked tokens keep earning its dividends (Flap keeps 5% of them). The lock and its schedule are public.
               </p>
               {lockable.length === 0 ? (
-                <p className="prHint">This sub-wallet holds no Flap tokens to lock. Buy or launch one first.</p>
+                <p className="prHint">This account holds no Flap tokens to lock. Buy or launch one first.</p>
               ) : (
                 <>
                   <Segmented<string> ariaLabel="Token to lock" value={kToken} onChange={setKToken} options={lockable.map((b) => ({ value: b.token!, label: b.symbol }))} disabled={busy} />
@@ -1065,7 +1076,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
           <Card title="Your locks" extra={<Reload onClick={() => void loadLocks()} loading={locksLoading} />}>
             <ErrorText text={locksError} />
             {!locks && !locksError && <Loading text="Reading Flap's locker…" />}
-            {locks && locks.length === 0 && <p className="prHint">No locks for this sub-wallet.</p>}
+            {locks && locks.length === 0 && <p className="prHint">No locks for this account.</p>}
             {locks && locks.length > 0 && (
               <ul className="ppPositions" aria-label="Your locks" style={{ listStyle: "none", padding: 0 }}>
                 {locks.map((l) => (
@@ -1112,7 +1123,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
                     </div>
                     {handOver?.id === l.id && (
                       <div className="prField">
-                        <span className="prLabel">New beneficiary (links this sub-wallet to that address in public)</span>
+                        <span className="prLabel">New beneficiary (links this account to that address in public)</span>
                         <div className="prAmount">
                           <input value={handOver.to} onChange={(e) => setHandOver({ id: l.id, to: e.target.value })} placeholder="0x…" aria-label="New beneficiary address" spellCheck={false} />
                           <button type="button" className="prMax" onClick={() => void lockAction("transfer", l.id, handOver.to)} disabled={busy || !handOver.to.trim()}>

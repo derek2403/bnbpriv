@@ -2,13 +2,16 @@
 // The right side of the desktop layout: a gallery of apps, and the launched app in place of it. The wallet
 // stays on the left the whole time, so balances update as you trade.
 import { goBack, pushBack } from "./backStack";
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
-import { AppWindow, ArrowLeft, ExternalLink, Globe, Lock, Search, Shield } from "lucide-react";
+import { lazy, Suspense, useState, type ComponentType } from "react";
+import { AppWindow, ArrowLeft, ExternalLink, Globe, Lock, Search, Shield, WalletCards } from "lucide-react";
+import type { Protocol } from "@snap/utils/mock";
 
+import { appsOf } from "./AccountPicker";
+import { openAccounts } from "./accountsNav";
+import { useAccountList } from "./accountStore";
 import { apps, categoryOf, mainnetOnly, type AppEntry, type AppViewProps } from "./apps/catalog";
-import { prefetchApp, quickList } from "./apps/fastOpen";
+import { prefetchApp } from "./apps/fastOpen";
 import { AppImage, hasAppImage } from "./Icons";
-import { getSnap } from "./snap";
 
 const SwapApp = lazy(() => import("./apps/SwapApp"));
 const PerpsApp = lazy(() => import("./apps/PerpsApp"));
@@ -25,7 +28,7 @@ const screens: Record<AppEntry["view"], ComponentType<AppViewProps>> = {
 const filters = ["All", "Trade", "Predict", "RWA", "Earn"] as const;
 
 /**
- * Hover, focus or a touch on a sub-wallet app's card starts loading what opening it needs (its code and its saved
+ * Hover, focus or a touch on an in-app platform's card starts loading what opening it needs (its code and its saved
  * reads; no mixnet traffic), so the click paints at once (apps/fastOpen.ts).
  */
 const warm = (a: AppEntry) => (a.view === "protocol" ? { onPointerEnter: () => prefetchApp(a.id), onFocus: () => prefetchApp(a.id), onTouchStart: () => prefetchApp(a.id) } : {});
@@ -50,12 +53,12 @@ function Badge({ app }: { app: AppEntry }) {
       <Lock size={12} /> Private
     </span>
   ) : app.integrated ? (
-    <span className="wsBadge integrated" title="Used inside SNAP! from a shielded sub-wallet">
+    <span className="wsBadge integrated" title="Used inside SNAP! from one of your accounts">
       <AppWindow size={12} /> In app
     </span>
   ) : (
     <span className="wsBadge shielded">
-      <Shield size={12} /> Sub-wallet
+      <Shield size={12} /> Account
     </span>
   );
 }
@@ -71,27 +74,13 @@ function Tags({ app }: { app: AppEntry }) {
 }
 
 /**
- * The page of an app that only works on mainnet: what it is and why it can't be used here yet, instead of a
- * testnet sub-wallet that could never reach it. Sub-wallets made for it earlier stay reachable, to send back
- * what's in them.
+ * The page of an app that only works on mainnet: what it is and why it can't be used here yet. Accounts used with it
+ * earlier are managed on the Accounts page.
  */
-function MainnetOnlyApp({ app, changed }: AppViewProps) {
-  const [earlier, setEarlier] = useState(0);
-  const [manage, setManage] = useState(false);
-  useEffect(() => {
-    let live = true;
-    const name = app.name.toLowerCase();
-    void (async () => {
-      const quick = await quickList();
-      const list = quick ? await quick.subWalletsFor({ name: app.name }) : (await (await getSnap()).subWallets.list()).filter((w) => w.label.toLowerCase().includes(name));
-      if (live) setEarlier(list.length);
-    })().catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [app.name]);
-
-  if (manage) return <ProtocolApp app={app} changed={changed} />;
+function MainnetOnlyApp({ app }: AppViewProps) {
+  const { accounts } = useAccountList();
+  const name = app.name.toLowerCase();
+  const earlier = (accounts ?? []).filter((w) => appsOf(w).includes(app.id as Protocol) || w.label.toLowerCase().includes(name)).length;
   const host = app.url ? new URL(app.url).hostname.replace(/^www\./, "") : "";
   return (
     <div className="pr">
@@ -103,7 +92,7 @@ function MainnetOnlyApp({ app, changed }: AppViewProps) {
       <p>{app.description}</p>
       <p>
         SNAP! runs on BNB testnet for now, so you can&apos;t use {app.name} from here yet. Once SNAP! is on mainnet,
-        you&apos;ll use it from a fresh sub-wallet nobody can tie to you, like PancakeSwap today.
+        you&apos;ll use it from one of your accounts, which nobody can tie to you, like PancakeSwap today.
       </p>
       {app.url && (
         <>
@@ -116,11 +105,11 @@ function MainnetOnlyApp({ app, changed }: AppViewProps) {
       {earlier > 0 && (
         <div className="wsMainnetEarlier">
           <span>
-            You made {earlier === 1 ? "a sub-wallet" : `${earlier} sub-wallets`} for {app.name} earlier. Open {earlier === 1 ? "it" : "them"} to
-            send what&apos;s inside back to your private balance.
+            You used {earlier === 1 ? "an account" : `${earlier} accounts`} with {app.name} earlier. Manage {earlier === 1 ? "it" : "them"} on the
+            Accounts page.
           </span>
-          <button type="button" className="prGhost" onClick={() => setManage(true)}>
-            Open {earlier === 1 ? "sub-wallet" : "sub-wallets"}
+          <button type="button" className="prGhost" onClick={() => openAccounts({ from: { appId: app.id, appName: app.name } })}>
+            <WalletCards size={14} aria-hidden /> Open Accounts
           </button>
         </div>
       )}
@@ -232,8 +221,8 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
       {shielded.length > 0 && (
         <section className="wsSection">
           <div className="wsSectionHead">
-            <h2>Through a shielded sub-wallet</h2>
-            <span>Public protocols, used from a fresh sub-wallet funded by the relay. They see a position, not you.</span>
+            <h2>From one of your accounts</h2>
+            <span>Public protocols, used from an account you fund privately through the relay. They see the account, not you.</span>
           </div>
           <div className="wsGrid">
             {shielded.map((a) => (
