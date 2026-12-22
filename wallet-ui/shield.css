@@ -1,0 +1,170 @@
+/* ---- Shield / unshield page (prefix shd, ShieldPage.tsx) and the public balance row on Home (PublicBalance.tsx) ---- */
+.snd p.shdSub {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* Shield | Unshield */
+.shdSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-top: 16px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.shdSwitch button {
+  height: 40px;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+}
+.shdSwitch button:hover:not(:disabled) {
+  color: var(--ink);
+}
+.shdSwitch button[aria-selected="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
+}
+.shdSwitch button:disabled {
+  cursor: default;
+}
+.snd p.shdLead {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* Where it moves: from one balance to the other */
+.shdRoute {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  font-size: 14px;
+}
+.shdRoute > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.shdRoute span {
+  color: var(--muted);
+}
+.shdRoute b {
+  min-width: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.shdRoute > svg {
+  align-self: center;
+  color: var(--muted);
+}
+
+/* The token list: both balances per token, the side it takes from stronger */
+.shdTokens {
+  margin-top: 18px;
+}
+.shdSides {
+  margin-left: auto;
+  text-align: right;
+}
+.sndRow .shdSides small {
+  margin-top: 0;
+  white-space: nowrap;
+}
+.shdSides b {
+  font-weight: 500;
+}
+.sndRow .shdSides small.shdFrom {
+  color: var(--ink);
+}
+.shdSides .shdFrom b {
+  font-weight: 700;
+}
+
+/* Notes */
+.snd p.shdPublic {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--ink);
+}
+.shdPublic > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.shdRetry {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  vertical-align: baseline;
+}
+.shdRetry:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+/* Home: public tokens at the main address, with a way to shield them */
+.shdPublicRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: 14px;
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: 14px;
+}
+.shdPublicRow > svg {
+  flex-shrink: 0;
+  color: var(--warn);
+}
+.shdPublicRow > span {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.shdPublicRow button {
+  flex-shrink: 0;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.shdPublicRow button:hover {
+  background: var(--soft-hover);
+}
+.dk.narrow .shdPublicRow {
+  margin-top: 12px;
+  padding: 6px 6px 6px 12px;
+  font-size: 13px;
+}
