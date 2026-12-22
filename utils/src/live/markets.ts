@@ -46,16 +46,25 @@ export function createMarkets(d: LiveModuleDeps): MarketsApi {
   const contract = { address: MARKETS, abi: snapMarketsAbi } as const;
   const cUsdc = ASSETS.USDC.confidential;
 
-  async function info(id: number): Promise<MarketInfo> {
-    const [question, outcomes, closesAt, , , status, winner, pool, winnerTotal, fee, totals] = await d.publicClient.readContract({
-      ...contract, functionName: 'market', args: [BigInt(id)],
-    });
+  const readMarket = (id: number) => d.publicClient.readContract({ ...contract, functionName: 'market', args: [BigInt(id)] });
+  type RawMarket = Awaited<ReturnType<typeof readMarket>>;
+  const toInfo = (id: number, m: RawMarket): MarketInfo => {
+    const [question, outcomes, closesAt, , , status, winner, pool, winnerTotal, fee, totals] = m;
     return { id, question, outcomes, closesAt: Number(closesAt), status, winner, pool, winnerTotal, fee, totals: totals as readonly Hex[] };
-  }
+  };
+  const info = async (id: number) => toInfo(id, await readMarket(id));
+  const marketCount = async () => Number(await d.publicClient.readContract({ ...contract, functionName: 'marketCount' }));
 
+  /** Every market, in one eth_call (multicall) after the count. */
   async function all(): Promise<MarketInfo[]> {
-    const count = Number(await d.publicClient.readContract({ ...contract, functionName: 'marketCount' }));
-    return Promise.all(Array.from({ length: count }, (_, id) => info(id)));
+    const count = await marketCount();
+    if (!count) return [];
+    const got = await d.publicClient.multicall({
+      allowFailure: false,
+      batchSize: 32_768,
+      contracts: Array.from({ length: count }, (_, id) => ({ ...contract, functionName: 'market', args: [BigInt(id)] }) as const),
+    });
+    return got.map((m, id) => toInfo(id, m as RawMarket));
   }
 
   /** Public per-outcome totals: only once settled (the contract keeps the pool and the winner's total). */
@@ -151,16 +160,37 @@ export function createMarkets(d: LiveModuleDeps): MarketsApi {
     /** This wallet's stakes in markets it has not been paid out from yet, one position per outcome it backed. */
     async positions() {
       const me = main();
-      const markets = await all();
+      // A fixed number of round trips however many markets there are: the count, then one eth_call (multicall) with
+      // every market and this wallet's hasStaked and claimed in each, then one with the stakes of the markets it is
+      // still in, then one decryption for all of them. Each call names only the main account and the SnapMarkets
+      // contract (publicClient, like the main account's other reads), never a sub-wallet.
+      const count = await marketCount();
+      if (!count) return [];
+      const ids = Array.from({ length: count }, (_, id) => BigInt(id));
+      const rows = (await d.publicClient.multicall({
+        allowFailure: false,
+        batchSize: 32_768,
+        contracts: ids.flatMap((id) => [
+          { ...contract, functionName: 'market', args: [id] } as const,
+          { ...contract, functionName: 'hasStaked', args: [id, me.address] } as const,
+          { ...contract, functionName: 'claimed', args: [id, me.address] } as const,
+        ]),
+      })) as unknown[];
+      const open = ids
+        .map((id, i) => ({ m: toInfo(Number(id), rows[3 * i] as RawMarket), staked: rows[3 * i + 1] === true, claimed: rows[3 * i + 2] === true }))
+        .filter((r) => r.staked && !r.claimed)
+        .map((r) => r.m);
+      if (!open.length) return [];
+      const handleLists = (await d.publicClient.multicall({
+        allowFailure: false,
+        batchSize: 32_768,
+        contracts: open.map((m) => ({ ...contract, functionName: 'stakesOf', args: [BigInt(m.id), me.address] }) as const),
+      })) as (readonly Hex[])[];
+      const values = await d.zama.decrypt(me, MARKETS, handleLists.flat());
       const out: Position[] = [];
-      for (const m of markets) {
-        const [staked, claimed] = await Promise.all([
-          d.publicClient.readContract({ ...contract, functionName: 'hasStaked', args: [BigInt(m.id), me.address] }),
-          d.publicClient.readContract({ ...contract, functionName: 'claimed', args: [BigInt(m.id), me.address] }),
-        ]);
-        if (!staked || claimed) continue;
-        const handles = (await d.publicClient.readContract({ ...contract, functionName: 'stakesOf', args: [BigInt(m.id), me.address] })) as readonly Hex[];
-        const stakes = await d.zama.decrypt(me, MARKETS, [...handles]);
+      let at = 0;
+      open.forEach((m, k) => {
+        const stakes = values.slice(at, (at += handleLists[k]!.length));
         stakes.forEach((stake, outcome) => {
           if (stake === 0n) return;
           out.push({
@@ -175,7 +205,7 @@ export function createMarkets(d: LiveModuleDeps): MarketsApi {
             risk: 0,
           });
         });
-      }
+      });
       return out;
     },
   };
