@@ -1,6 +1,8 @@
 import { bscTestnet } from 'viem/chains';
 
 import type { Address, Asset, AssetSymbol } from './api.ts';
+import deploymentFile from './generated/deployment-97.json' with { type: 'json' };
+import relaysFile from './generated/relays-97.json' with { type: 'json' };
 import stocksFile from './generated/stocks-97.json' with { type: 'json' };
 
 export { bscTestnet };
@@ -155,6 +157,92 @@ export const CONTRACTS = {
   oracle: '0x84faf39fe20b22edc9805f5d79ea1a26309b8b8a',
   pancakeRouter: '0xD99D1c33F9fC3444f8101754aBC46c52416550D1',
 } as const satisfies Record<string, Address>;
+
+// ------------------------------------------------------------------ relays
+
+/**
+ * One SnapRelay: the private path between the main account and its sub-wallets (and private receive) for one
+ * asset. `fee` and `minDeposit` are what the deploy set (token units); the chain is the authority and the live
+ * core reads relayFee/minGasPayout from it before moving anything.
+ */
+export interface RelayDeployment {
+  symbol: AssetSymbol;
+  address: Address;
+  /** The relay's confidential token: always the asset's own (checked when the list is read). */
+  token: Address;
+  bucketSize: bigint;
+  /** Who sends withdrawFor (the SNAP! keeper). */
+  submitter: Address;
+  /** Relay fee, token units, as deployed. */
+  fee?: bigint;
+  /** Least payout that brings a new sub-wallet its gas allowance (minGasPayout), token units, as deployed. */
+  minDeposit?: bigint;
+  /** Superseded by another relay of the same asset: kept so transfers already in it can finish. */
+  retired: boolean;
+}
+
+type RelayFile = { relay?: Record<string, { address?: unknown; token?: unknown; bucketSize?: unknown; submitter?: unknown; fee?: unknown; minDeposit?: unknown } | undefined> };
+
+/** SnapRelay.MAX_BUCKET_SIZE. */
+const MAX_BUCKET_SIZE = 40;
+const isAddr = (a: unknown): a is Address => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) && a !== ZERO_ADDRESS;
+const uintOf = (v: unknown): bigint | undefined =>
+  typeof v === 'string' && /^(0|[1-9][0-9]{0,30})$/.test(v) ? BigInt(v) : typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? BigInt(v) : undefined;
+const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The relays of the multi-relay file (generated/relays-97.json) merged with the one of the main deployment
+ * (generated/deployment-97.json), by the backend's rules (backend/src/relayList.ts): the multi-relay file wins for
+ * an asset it lists; a deployment relay of that asset at another address is kept as retired; the same address
+ * twice counts once. An entry is skipped when its asset isn't one of `assets`, its address or submitter isn't an
+ * address, its bucket size is out of range, or it names a token other than the asset's confidential one (that
+ * would deposit the wrong money).
+ */
+export function relaysFrom(files: readonly RelayFile[], assets: Record<AssetSymbol, Asset>): RelayDeployment[] {
+  const out: RelayDeployment[] = [];
+  const firstFile = new Set<AssetSymbol>();
+  files.forEach((file, n) => {
+    const seenHere = new Set<AssetSymbol>();
+    for (const [symbol, r] of Object.entries(file.relay ?? {})) {
+      const asset = Object.hasOwn(assets, symbol) ? assets[symbol] : undefined;
+      if (!asset || !r || !isAddr(r.address) || !isAddr(r.submitter)) continue;
+      const size = Number(r.bucketSize);
+      if (!Number.isSafeInteger(size) || size < 2 || size > MAX_BUCKET_SIZE) continue;
+      if (r.token !== undefined && (!isAddr(r.token) || !sameAddress(r.token, asset.confidential))) continue;
+      if (out.some((x) => sameAddress(x.address, r.address as string))) continue;
+      out.push({
+        symbol,
+        address: r.address,
+        token: asset.confidential,
+        bucketSize: BigInt(size),
+        submitter: r.submitter,
+        fee: uintOf(r.fee),
+        minDeposit: uintOf(r.minDeposit),
+        // A later file's relay for an asset an earlier file already gives is the older one.
+        retired: n > 0 && firstFile.has(symbol),
+      });
+      seenHere.add(symbol);
+    }
+    if (n === 0) for (const s of seenHere) firstFile.add(s);
+  });
+  return out;
+}
+
+/** Every relay, current and retired (relay events to scan, contracts to name on the sheet). */
+export const RELAY_LIST: readonly RelayDeployment[] = relaysFrom([relaysFile as RelayFile, deploymentFile as RelayFile], ASSETS);
+
+/** The current relay of an asset, or undefined when it has none. */
+export function relayOf(symbol: AssetSymbol): RelayDeployment | undefined {
+  return RELAY_LIST.find((r) => r.symbol === symbol && !r.retired);
+}
+
+/** The relay at `address` (current or retired), or undefined when it isn't a SNAP! relay. */
+export function relayAt(address: string): RelayDeployment | undefined {
+  return RELAY_LIST.find((r) => sameAddress(r.address, address));
+}
+
+/** The assets that can move privately through a relay, in ASSETS order. */
+export const RELAY_ASSETS: AssetSymbol[] = Object.keys(ASSETS).filter((s) => relayOf(s) !== undefined);
 
 /** Zama's relayer for BNB testnet. */
 export const ZAMA_RELAYER_URL = 'https://relayer.testnet.zama.org';

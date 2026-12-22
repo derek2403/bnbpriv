@@ -14,7 +14,7 @@ import { deriveAccount, type Session } from '../keys.ts';
  */
 
 /** Every record name live mode writes, so forget() can delete them even while locked (the index is unreadable then). */
-const NAMES = ['relay', 'voucher', 'subwallets', 'receive', 'requests', 'swaps', 'subrules', 'recovery', 'dapps', 'access', 'protocols'];
+const NAMES = ['relay', 'voucher', 'subwallets', 'receive', 'requests', 'swaps', 'subrules', 'recovery', 'dapps', 'access', 'protocols', 'gas'];
 const INDEX = 'records';
 const keyOf = (what: string, main: Address) => `snap:${what}:${main}`;
 

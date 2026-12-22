@@ -206,7 +206,10 @@ void describe('live local records', () => {
   void it('checks private receive requests and links before touching the chain', async () => {
     const snap = createSnap({ mode: 'live' });
     await snap.keys.create('pass1234');
-    await assert.rejects(snap.payments.createRequest({ asset: 'BNB', amount: 1n, privateReceive: true }), /USDC only/);
+    // Every asset has a relay now, so any of them can be asked for privately (off-chain: no chain read).
+    const bnb = await snap.payments.createRequest({ asset: 'BNB', amount: 1n, privateReceive: true });
+    assert.equal(bnb.asset, 'BNB');
+    assert.equal(bnb.privateReceive, true);
     await assert.rejects(snap.payments.payRequest('0x000000000000000000000000000000000000dEaD', 1n), /Open the payment link first/);
 
     const other = createSnap({ mode: 'live' });
@@ -215,8 +218,11 @@ void describe('live local records', () => {
     const parsed = await snap.payments.parseRequestLink(req.link);
     assert.equal(parsed.asset, 'USDC');
     assert.equal(parsed.payee, req.payee);
-    const forged = `snap:pay?r=${Buffer.from(JSON.stringify({ v: 1, id: req.payee, asset: 'BNB', amount: '1', payee: req.payee, p: true })).toString('base64url')}`;
-    await assert.rejects(snap.payments.parseRequestLink(forged), /USDC only/);
+    const asBnb = `snap:pay?r=${Buffer.from(JSON.stringify({ v: 1, id: req.payee, asset: 'BNB', amount: '1', payee: req.payee, p: true })).toString('base64url')}`;
+    assert.equal((await snap.payments.parseRequestLink(asBnb)).asset, 'BNB');
+    // A private link's id is its one-time address: one naming another payee is refused.
+    const forged = `snap:pay?r=${Buffer.from(JSON.stringify({ v: 1, id: req.payee, asset: 'USDC', amount: '1', payee: '0x000000000000000000000000000000000000dEaD', p: true })).toString('base64url')}`;
+    await assert.rejects(snap.payments.parseRequestLink(forged), /not valid/);
   });
 });
 

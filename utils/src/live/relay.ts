@@ -12,12 +12,12 @@ import {
 } from 'viem';
 
 import type { ActionOptions, Address, AssetSymbol, Hex, RelayStatus, RelayTicket, SubWallet, SubWalletsApi } from '../api.ts';
-import { ASSETS, CHAIN_ID, assetOf } from '../chain.ts';
+import { ASSETS, CHAIN_ID, assetOf, relayAt, relayOf, type RelayDeployment } from '../chain.ts';
 import { followUp, PLACEHOLDER_HANDLE } from '../confirm.ts';
 import { fundingDeposit, type FundingPlan } from '../funding.ts';
-import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
+import { readBalancesOnce } from './quickList.ts';
 
 /**
  * What a relay deposit sets going, for the confirmation sheet (SignRequest.later). The withdrawal that finishes a
@@ -125,11 +125,29 @@ export interface RelayDeps extends LiveModuleDeps {
   minCrowd?: number;
 }
 
+const infoOf = (r: RelayDeployment) => ({ address: getAddress(r.address), bucketSize: r.bucketSize, submitter: getAddress(r.submitter), token: getAddress(r.token) });
+
+/** The current relay of `asset` (chain.ts RELAY_LIST: one per asset). Throws for an asset without one. */
 export function relayInfo(asset: AssetSymbol) {
-  const r = (deployment.relay as Record<string, { address: string; bucketSize: number; submitter: string } | undefined>)[asset];
-  if (!r) throw new Error(`Moving ${asset} through the relay is not available yet`);
-  return { address: getAddress(r.address), bucketSize: BigInt(r.bucketSize), submitter: getAddress(r.submitter) };
+  const r = relayOf(asset);
+  if (!r) throw new Error(`${asset} can't move privately yet: it has no relay`);
+  return infoOf(r);
 }
+
+/**
+ * The relay a stored transfer went through: the one at its recorded address, even if a newer relay of the asset
+ * has replaced it since (its vouchers are only in that one), else the asset's current relay (an old record).
+ */
+export function ticketRelay(t: Pick<StoredTicket, 'relay' | 'asset'>) {
+  const r = relayAt(t.relay);
+  return r ? infoOf(r) : relayInfo(t.asset);
+}
+
+/** Underlying (public ERC-20) units per confidential unit: wrap takes whole multiples, unwrap pays them. */
+export const wrapRate = (asset: AssetSymbol) => {
+  const a = assetOf(asset);
+  return 10n ** BigInt(a.underlyingDecimals - a.decimals);
+};
 
 /** The public 64-bit binding the relay XORs with a secret: uint64(keccak256(abi.encode(chainid, relay, recipient))). */
 export function bindingOf(relay: Address, recipient: Address): bigint {
@@ -372,7 +390,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
    * bucket of covers hides nobody from it.
    */
   async function crowdOf(t: StoredTicket, bucket: bigint, size: bigint) {
-    const relay = relayInfo(t.asset);
+    const relay = ticketRelay(t);
     const submitter = getAddress((await d.publicClient.readContract({ address: t.relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address);
     const backend = new Set<Address>([relay.submitter, submitter]);
     const ours = await ownAddresses(t);
@@ -384,7 +402,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   async function withdrawToSubWallet(t: StoredTicket) {
     const relay = { address: t.relay, abi: snapRelayAbi } as const;
     const sub = d.session().subWallet(t.subWallet!);
-    const bucket = BigInt(t.depositIndex!) / relayInfo(t.asset).bucketSize;
+    const bucket = BigInt(t.depositIndex!) / ticketRelay(t).bucketSize;
     const [submitter, fee] = await Promise.all([
       d.publicClient.readContract({ ...relay, functionName: 'submitter' }),
       d.publicClient.readContract({ ...relay, functionName: 'relayFee' }),
@@ -420,7 +438,8 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     const res = await d.fetch(`${d.backendUrl}/relay/withdraw`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: t.asset, withdrawal, inputProof, signature }, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)),
+      // Naming the relay too: a retired one (an older voucher) is only reached that way.
+      body: JSON.stringify({ token: t.asset, relay: t.relay, withdrawal, inputProof, signature }, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)),
     });
     const body = (await res.json().catch(() => ({}))) as { hash?: Hex; error?: string };
     if (!res.ok || !body.hash) throw new Error(body.error ?? `The backend answered ${res.status}`);
@@ -442,7 +461,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   function confirmed(receipt: { status: string; transactionHash: Hex; logs: Log[] }, t: StoredTicket): Partial<StoredTicket> | undefined {
     if (receipt.status !== 'success') return undefined;
     const recipient = t.direction === 'to-sub-wallet' ? d.session().subWallet(t.subWallet!).address : main().address;
-    const bucket = BigInt(t.depositIndex!) / relayInfo(t.asset).bucketSize;
+    const bucket = BigInt(t.depositIndex!) / ticketRelay(t).bucketSize;
     const ev = withdrawnIn(receipt.logs, t, recipient, bucket);
     if (!ev) return undefined;
     return t.direction === 'to-sub-wallet'
@@ -466,7 +485,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   async function withdrawToMain(t: StoredTicket) {
     const m = main();
     const { handles, inputProof } = await d.zama.encrypt(t.relay, m.address, [d.session().voucherSecret(t.voucher)]);
-    const bucket = BigInt(t.depositIndex!) / relayInfo(t.asset).bucketSize;
+    const bucket = BigInt(t.depositIndex!) / ticketRelay(t).bucketSize;
     const { hash } = await d.write(
       m,
       { address: t.relay, abi: snapRelayAbi, functionName: 'withdraw', args: [bucket, handles[0], inputProof, false] },
@@ -484,15 +503,29 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       // Not waiting for a recovery scan after a restore (it can take minutes through the mixnet): the list shows the
       // sub-wallets known now and the rest once the scan has added them. Handing out a new one still waits for it.
       const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
+      // A scan a restore left to do (or one that failed on a flaky connection) runs again in the background; the
+      // next list (Home refreshes every 45 s) shows what it found.
+      void d.ready().catch(() => undefined);
+      const assets = Object.values(ASSETS);
+      const tokens = [undefined, ...assets.map((a) => getAddress(a.underlying))];
+      const multicall = d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined;
       return Promise.all(
         records.map(async (r): Promise<SubWallet> => {
           const address = d.session().subWallet(r.index).address;
-          // Unbatched: one request per read, never one naming several sub-wallets (or one with the main account).
-          const [usdc, gas] = await Promise.all([
-            d.soloClient.readContract({ address: ASSETS.USDC.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] }),
-            d.soloClient.getBalance({ address }),
-          ]);
-          return { ...r, address, balances: [{ asset: 'USDC', amount: usdc, usd: Number(usdc) / 1e6 }], gas };
+          // One request per sub-wallet naming it alone (unbatched client): its BNB and every asset the relays can
+          // bring it, so a token funded privately shows up like USDC does.
+          const raw = await readBalancesOnce(d.soloClient, address, tokens, multicall);
+          const gas = raw[0];
+          if (gas === null || gas === undefined) throw new Error("Couldn't read this sub-wallet's BNB");
+          const balances: SubWallet['balances'] = [];
+          assets.forEach((a, i) => {
+            const units = raw[i + 1];
+            if (a.symbol === 'USDC' && (units === null || units === undefined)) throw new Error("Couldn't read this sub-wallet's USDC");
+            if (units === null || units === undefined || (units === 0n && a.symbol !== 'USDC')) return;
+            const amount = units / wrapRate(a.symbol);
+            balances.push({ asset: a.symbol, amount, usd: a.symbol === 'USDC' ? Number(amount) / 10 ** a.decimals : null });
+          });
+          return { ...r, address, balances, gas };
         }),
       );
     },
@@ -544,19 +577,22 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       return toTicket(t);
     },
     async returnFunds(index, asset, opts) {
-      if (asset !== 'USDC') throw new Error('Only USDC can go through the relay so far');
+      if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No sub-wallet ${index}`);
+      const relay = relayInfo(asset).address;
       const sub = d.session().subWallet(index);
       const a = assetOf(asset);
-      const publicAmount = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] });
-      if (publicAmount === 0n) throw new Error('This sub-wallet holds no USDC');
+      const rate = wrapRate(asset);
+      const held = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] });
+      // Wrapping takes whole confidential units: dust below one (an 18-decimal token) stays in the sub-wallet.
+      const publicAmount = (held / rate) * rate;
+      if (publicAmount === 0n) throw new Error(held === 0n ? `This sub-wallet holds no ${asset}` : `This sub-wallet holds too little ${asset} to move`);
       // The first sheet is the deposit's, with what the transfer sets going; the approval and wrap before it are
       // steps of the same action (the screen's intent plans them).
-      const relay = relayInfo(asset).address;
       opts = await d.gate.ahead(sub, { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] }, opts, { later: relayLater('to-main') });
       const allowance = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] });
       if (allowance < publicAmount) await d.write(sub, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, maxUint256] }, opts);
       await d.write(sub, { address: a.confidential, abi: wrapAbi, functionName: 'wrap', args: [sub.address, publicAmount] }, opts);
-      const amount = publicAmount / 10n ** BigInt(a.underlyingDecimals - a.decimals);
+      const amount = publicAmount / rate;
       const t = await deposit(sub, { direction: 'to-main', subWallet: index, asset, amount: amount.toString(), recipient: main().address }, opts);
       return toTicket(t);
     },
@@ -580,7 +616,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       const relay = relayInfo(asset);
       const recipient = d.session().subWallet(index).address;
       const raw = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [recipient] });
-      const have = raw / 10n ** BigInt(a.underlyingDecimals - a.decimals);
+      const have = raw / wrapRate(asset);
       const shortfall = need > have ? need - have : 0n;
       if (shortfall === 0n) return { asset, have, need, shortfall, deposit: 0n, fee: 0n };
       const { fee, least } = await relayTerms(relay.address, recipient);
@@ -606,7 +642,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       t = r;
     }
     const relay = { address: t.relay, abi: snapRelayAbi } as const;
-    const size = relayInfo(t.asset).bucketSize;
+    const size = ticketRelay(t).bucketSize;
     const bucket = BigInt(t.depositIndex!) / size;
 
     if (!t.withdrawHash) {

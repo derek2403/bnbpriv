@@ -14,7 +14,7 @@ import {
 
 import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent, SignRequest, SigningAccount } from './api.ts';
 import { UserRejectedError } from './api.ts';
-import { ASSETS, BATCHERS, CONTRACTS, ZAMA_ACL } from './chain.ts';
+import { ASSETS, BATCHERS, CONTRACTS, RELAY_LIST, ZAMA_ACL } from './chain.ts';
 import deployment from './generated/deployment-97.json' with { type: 'json' };
 import {
   confidentialAssetAbi,
@@ -49,7 +49,7 @@ const knownNames: Map<Address, string> = (() => {
     const u = getAddress(a.underlying);
     m.set(u, u === WBNB ? 'WBNB' : a.testOnly ? `${a.symbol} (test token)` : a.symbol);
   }
-  for (const [symbol, r] of Object.entries(deployment.relay)) m.set(getAddress(r.address), `SnapRelay (${symbol})`);
+  for (const r of RELAY_LIST) m.set(getAddress(r.address), `SnapRelay (${r.symbol})`);
   for (const b of BATCHERS) m.set(getAddress(b.batcher), `PancakeSwapBatcher (${b.from} to ${b.to})`);
   m.set(getAddress(deployment.paymentRequests), 'PaymentRequests');
   m.set(getAddress(deployment.perps), 'SnapPerps');
@@ -76,7 +76,7 @@ const ABI_OF: Map<Address, Abi> = (() => {
     m.set(getAddress(a.underlying), (getAddress(a.underlying) === WBNB ? wethAbi : erc20Abi) as Abi);
   }
   m.set(getAddress(CONTRACTS.pancakeRouter), pancakeRouterAbi as Abi);
-  for (const r of Object.values(deployment.relay)) m.set(getAddress(r.address), snapRelayAbi as Abi);
+  for (const r of RELAY_LIST) m.set(getAddress(r.address), snapRelayAbi as Abi);
   for (const b of BATCHERS) m.set(getAddress(b.batcher), pancakeSwapBatcherAbi as Abi);
   m.set(getAddress(deployment.paymentRequests), paymentRequestsAbi as Abi);
   m.set(getAddress(deployment.perps), snapPerpsAbi as Abi);

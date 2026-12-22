@@ -2,7 +2,9 @@ import type { Alert, Balance, PortfolioApi, PortfolioSummary, Position } from '.
 
 /**
  * The portfolio, live: the private balance, the sub-wallets' balances and every native position (perps and
- * prediction markets), valued at oracle prices. Positions on public protocols join here as their adapters land.
+ * prediction markets), valued at oracle prices. The integrated platforms' positions are added on top by
+ * withProtocolPositions (protocols/positions.ts). A position marked testOnly (a platform's faucet money) is listed but
+ * never counted in a total.
  */
 export interface PortfolioSources {
   privateBalances: () => Promise<Balance[]>;
@@ -17,7 +19,8 @@ export function createPortfolio(src: PortfolioSources): PortfolioApi {
   };
   return {
     async summary(): Promise<PortfolioSummary> {
-      const [priv, subs, positions] = await Promise.all([src.privateBalances(), src.subWalletBalances().catch(() => []), allPositions()]);
+      const [priv, subs, listed] = await Promise.all([src.privateBalances(), src.subWalletBalances().catch(() => []), allPositions()]);
+      const positions = listed.filter((p) => !p.testOnly);
       const sum = (bs: Balance[]) => bs.reduce((t, b) => t + (b.usd ?? 0), 0);
       const privateUsd = sum(priv);
       const subWalletsUsd = sum(subs);

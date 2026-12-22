@@ -37,7 +37,7 @@ import type {
   TxResult,
 } from './api.ts';
 import { GasAccountEmptyError } from './api.ts';
-import { ASSETS, BATCHERS, ZAMA_ACL, assetOf } from './chain.ts';
+import { ASSETS, BATCHERS, ZAMA_ACL, assetOf, relayOf } from './chain.ts';
 import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './confirm.ts';
 import { fundAndWaitWith, fundingDeposit, type FundingPlan } from './funding.ts';
 import { dripOptions, gasDripTyped, dripNonce, topUpIntent } from './gas.ts';
@@ -83,7 +83,12 @@ const transferAbi = parseAbi(['function confidentialTransfer(address to, bytes32
 const transferAndCallAbi = parseAbi(['function confidentialTransferAndCall(address to, bytes32 encryptedAmount, bytes inputProof, bytes data) returns (bytes32)']);
 const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
 const wbnbAbi = parseAbi(['function deposit() payable']);
-const RELAY = getAddress(deployment.relay.USDC.address);
+/** The relay an asset moves through (as live: one per asset, chain.ts RELAY_LIST). */
+const relayFor = (asset: AssetSymbol) => {
+  const r = relayOf(asset);
+  if (!r) throw new Error(`${asset} can't move privately yet: it has no relay`);
+  return getAddress(r.address);
+};
 const rateOf = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 /** A mock position id ("p12") as the number the contract would use. */
 const idOf = (positionId: string) => BigInt(positionId.replace(/\D/g, '') || '0');
@@ -155,8 +160,8 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     { id: 'p1', venue: 'snap-perps', holder: 'main', kind: 'perp', market: 'BTC', side: 'long', sizeUsd: 5_000, entryPrice: 94_200, markPrice: 97_350, pnlUsd: 167.2, marginUsd: 500, liquidationPrice: 85_600, risk: 0.12, stopLoss: 91_000, takeProfit: 105_000 },
     { id: 'p2', venue: 'snap-perps', holder: 'main', kind: 'perp', market: 'NVDA', side: 'short', sizeUsd: 1_200, entryPrice: 138.1, markPrice: 141.25, pnlUsd: -27.4, marginUsd: 300, liquidationPrice: 168.5, risk: 0.31 },
     { id: 'p3', venue: 'snap-markets', holder: 'main', kind: 'prediction', market: 'BTC above $100k on 31 Jan?', side: 'yes', sizeUsd: 80, pnlUsd: 0, risk: 0 },
-    { id: 'p4', venue: 'aster', holder: { subWallet: 0 }, kind: 'perp', market: 'ETH', side: 'long', sizeUsd: 2_400, entryPrice: 3_520, markPrice: 3_412, pnlUsd: -73.6, marginUsd: 240, liquidationPrice: 3_210, risk: 0.71, stopLoss: 3_300 },
-    { id: 'p5', venue: 'venus', holder: { subWallet: 1 }, kind: 'lending', market: 'USDC supply', sizeUsd: 1_000, pnlUsd: 3.1, risk: 0 },
+    // The platforms' positions (Aster, Venus, ...) are not samples here: the demo adapters' own, added by
+    // withProtocolPositions (protocols/positions.ts), so Home shows what the user opened in those apps.
   ];
   const predictionMarkets: PredictionMarket[] = [
     { id: 0, question: 'BTC above $100k on 31 January?', outcomes: ['Yes', 'No'], closesAt: now + 40 * DAY, totals: [null, null] },
@@ -396,7 +401,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   async function fundWith(index: number, asset: AssetSymbol, amount: bigint, scale: number, opts?: ActionOptions): Promise<RelayTicket> {
     const w = sub(index);
     checkSpend(asset, amount);
-    await ask(main(), [{ address: RELAY, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], opts, relayLater('to-sub-wallet'));
+    await ask(main(), [{ address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], opts, relayLater('to-sub-wallet'));
     spend(asset, amount);
     const r = await tx(opts);
     const ticket: RelayTicket = { id: r.hash, direction: 'to-sub-wallet', subWallet: index, asset, amount, createdAt: Date.now() };
@@ -451,7 +456,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       const s = session().subWallet(index);
       const raw = bal.amount * rateOf(asset);
       await ask(s, [
-        { address: RELAY, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] },
+        { address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] },
         { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] },
         { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [s.address, raw] },
       ], opts, relayLater('to-main'));
@@ -513,16 +518,18 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       await sleep(600);
       const privateUsd = (Object.keys(privateBal) as AssetSymbol[]).reduce((t, a) => t + usd(a, privateBal[a] ?? 0n), 0);
       const subWalletsUsd = subWallets.flatMap((s) => s.balances).reduce((t, b) => t + usd(b.asset, b.amount), 0);
-      const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
+      // Test money (a platform's faucet money) is listed, never counted.
+      const counted = positions.filter((p) => !p.testOnly);
+      const positionsUsd = counted.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
       const exposure = new Map<string, number>();
       for (const a of Object.keys(privateBal) as AssetSymbol[]) exposure.set(a, usd(a, privateBal[a] ?? 0n));
-      for (const p of positions) exposure.set(p.market, (exposure.get(p.market) ?? 0) + (p.side === 'short' ? -p.sizeUsd : p.sizeUsd));
+      for (const p of counted) exposure.set(p.market, (exposure.get(p.market) ?? 0) + (p.side === 'short' ? -p.sizeUsd : p.sizeUsd));
       return {
         totalUsd: privateUsd + subWalletsUsd + positionsUsd,
         privateUsd,
         subWalletsUsd,
         positionsUsd,
-        pnlUsd: positions.reduce((t, p) => t + p.pnlUsd, 0),
+        pnlUsd: counted.reduce((t, p) => t + p.pnlUsd, 0),
         exposure: [...exposure].map(([asset, v]) => ({ asset, usd: v })).sort((a, b) => Math.abs(b.usd) - Math.abs(a.usd)),
       };
     },

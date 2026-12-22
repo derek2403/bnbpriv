@@ -1,8 +1,7 @@
 import { erc20Abi, getAddress } from 'viem';
 
 import type { Address, Hex } from '../api.ts';
-import { ASSETS } from '../chain.ts';
-import deployment from '../generated/deployment-97.json' with { type: 'json' };
+import { ASSETS, RELAY_LIST } from '../chain.ts';
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import { LOG_CHUNK } from './relay.ts';
@@ -38,7 +37,8 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
     const depositors = new Map<Address, number>();
     const recipients = new Set<Address>();
     let pruned = false;
-    const relays = Object.values(deployment.relay).map((r) => getAddress(r.address));
+    // Every relay, one per asset, retired ones too: a voucher may be in any of them.
+    const relays = RELAY_LIST.map((r) => getAddress(r.address));
     const head = await d.publicClient.getBlockNumber();
     const ranges: [bigint, bigint][] = [];
     for (let a = RELAY_FROM_BLOCK; a <= head; a += LOG_CHUNK) ranges.push([a, a + LOG_CHUNK - 1n < head ? a + LOG_CHUNK - 1n : head]);

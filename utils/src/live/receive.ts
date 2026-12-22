@@ -1,14 +1,15 @@
-import { concat, createWalletClient, erc20Abi, getAddress, parseEventLogs, parseGwei, type HDAccount } from 'viem';
+import { concat, createWalletClient, getAddress, parseEventLogs, parseGwei, type HDAccount } from 'viem';
 import { bscTestnet } from 'viem/chains';
 
 import type { ActionOptions, Address, AssetSymbol, Hex, ReceiveAddress, SubWalletRule, TxResult } from '../api.ts';
-import { ASSETS, CHAIN_ID, CONTRACTS, assetOf } from '../chain.ts';
+import { ASSETS, CHAIN_ID, CONTRACTS, assetOf, relayOf } from '../chain.ts';
+import { fundingAmountText } from '../funding.ts';
 import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
-import { confidentialAssetAbi, priceFeedAbi, snapRelayAbi, snapRulesAbi, snapSubAccountAbi } from '../generated/abis.ts';
+import { priceFeedAbi, snapRelayAbi, snapRulesAbi, snapSubAccountAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import { holdingsOf } from './holdings.ts';
-import { bindingOf, depositIn, relayInfo, relayLater, relayTickets, type StoredTicket } from './relay.ts';
+import { bindingOf, depositIn, relayInfo, relayLater, relayTickets, wrapRate, type StoredTicket } from './relay.ts';
 import type { Zama } from './zama.ts';
 
 /**
@@ -25,15 +26,26 @@ import type { Zama } from './zama.ts';
 
 const SUB_ACCOUNT = getAddress(deployment.subAccount);
 const RULES = getAddress(deployment.rules);
-const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
-/** Only USDC has a relay so far. */
-const ASSET: AssetSymbol = 'USDC';
 /**
- * The most the backend may take for sending a sweep, in confidential units (0.3 USDC). The backend takes the
+ * The most the backend may take for sending a USDC sweep, in confidential units (0.3 USDC). The backend takes the
  * whole cap, so nothing is left behind at the one-time address; it refuses caps below its own minimum.
  */
 export const SWEEP_FEE = 300_000n;
+
+/**
+ * The sweep fee cap for `asset`, in its confidential units: SWEEP_FEE for USDC, 3/10 of the relay's fee for any
+ * other asset (each relay's fee is worth about 1 USD, so this is about the same 0.3 USD; the backend wants at least
+ * a fifth of the relay fee, backend/src/relays.ts minSweepFee). 0 when the relay has no fee: the backend refuses
+ * to sponsor those sweeps.
+ */
+export function sweepFeeOf(asset: AssetSymbol, relayFee: bigint): bigint {
+  if (asset === 'USDC') return SWEEP_FEE;
+  return relayFee > 0n ? (relayFee * 3n + 9n) / 10n : 0n;
+}
+
+/** The sweep fee cap from the deployed relay fee (no chain read): for status checks, not for an order. */
+const listedSweepFee = (asset: AssetSymbol) => sweepFeeOf(asset, relayOf(asset)?.fee ?? 0n);
 /** How long a signed sweep order stays valid. */
 const ORDER_SECONDS = 3_600;
 /** BNB testnet nodes refuse a tip below 0.1 gwei (contracts/scripts/check-7702.ts). */
@@ -107,40 +119,36 @@ async function isDelegated(d: LiveModuleDeps, address: Address) {
 
 export function createReceive(d: LiveModuleDeps) {
   const tickets = relayTickets(d);
-  const a = assetOf(ASSET);
-  const rate = 10n ** BigInt(a.underlyingDecimals - a.decimals);
   const isReceive = (t: StoredTicket, index?: number): t is ReceiveTicket => t.receive !== undefined && (index === undefined || t.receive === index);
 
   /**
-   * What a receive address holds: public underlying units and (decrypted, it reads its own) confidential units.
-   * Every read naming a receive address goes unbatched (deps.ts soloClient), so no request names two of them.
+   * What a receive address holds of every asset: public underlying units and (decrypted, it reads its own)
+   * confidential units. One eth_call naming this address alone (unbatched), then one decryption pass
+   * (live/holdings.ts), however many assets there are.
    */
-  async function holdings(account: HDAccount) {
-    const [pub, handle] = await Promise.all([
-      d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
-      d.soloClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
-    ]);
-    const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, a.confidential, [handle]))[0]!;
-    return { pub, confidential };
-  }
-
-  /** The other assets a receive address holds (public or confidential): they have no relay, so a sweep can't move them. */
-  async function otherHoldings(account: HDAccount): Promise<AssetSymbol[]> {
-    // One eth_call naming this address alone, then one decryption pass for every asset (live/holdings.ts).
-    const held = await holdingsOf(d, account, Object.values(ASSETS).filter((other) => other.symbol !== ASSET));
-    return held.filter((h) => h.pub > 0n || h.confidential > 0n).map((h) => h.asset.symbol);
+  function holdings(account: HDAccount) {
+    return holdingsOf(d, account, Object.values(ASSETS));
   }
 
   /** One sweep of the address's public funds (wrapped on the way) or of its confidential funds. */
-  async function sweepOne(index: number, account: HDAccount, wrap: boolean, held: bigint, opts?: ActionOptions): Promise<TxResult> {
-    const relay = relayInfo(ASSET).address;
+  /** The sweep fee cap of `asset` from its relay's fee on-chain (reads name only the relay). */
+  async function sweepFee(asset: AssetSymbol): Promise<bigint> {
+    if (asset === 'USDC') return SWEEP_FEE;
+    const fee = await d.publicClient.readContract({ address: relayInfo(asset).address, abi: snapRelayAbi, functionName: 'relayFee' });
+    return sweepFeeOf(asset, fee);
+  }
+
+  async function sweepOne(index: number, account: HDAccount, asset: AssetSymbol, fee: bigint, wrap: boolean, held: bigint, opts?: ActionOptions): Promise<TxResult> {
+    const relay = relayInfo(asset).address;
+    const a = assetOf(asset);
+    const rate = wrapRate(asset);
     const main = d.session().main.address;
     // The contract wraps `amount` (public units) after paying the fee, or deposits confidential funds as they
     // are after a confidential fee; the deposit must not exceed what is left, or it moves zero.
-    const maxFee = wrap ? SWEEP_FEE * rate : SWEEP_FEE;
+    const maxFee = wrap ? fee * rate : fee;
     const wrapAmount = wrap ? ((held - maxFee) / rate) * rate : 0n;
-    const deposit = wrap ? wrapAmount / rate : held - SWEEP_FEE;
-    if (deposit <= 0n) throw new Error('Too little to sweep: the amount does not cover the fee');
+    const deposit = wrap ? wrapAmount / rate : held - fee;
+    if (deposit <= 0n) throw new Error(`Too little ${asset} to sweep: the amount does not cover the fee`);
 
     const submitter = (await d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address;
     const terms = { relay, submitter: getAddress(submitter), wrap, amount: wrapAmount, maxFee, nonce: randomNonce(), deadline: BigInt(Math.floor(Date.now() / 1000) + ORDER_SECONDS) };
@@ -153,7 +161,7 @@ export function createReceive(d: LiveModuleDeps) {
     // Asked before the slow encryption: the encrypted fields read "hidden" either way.
     await d.gate.typedData(account, typed(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE), opts, {
       later: relayLater('to-main'),
-      notes: [`The SNAP! server sends this order and pays its network fee; it takes ${Number(SWEEP_FEE) / 10 ** a.decimals} USDC from the funds for that.`],
+      notes: [`The SNAP! server sends this order and pays its network fee; it takes ${fundingAmountText(asset, fee)} ${a.symbol} from the funds for that.`],
     });
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay, main);
@@ -175,7 +183,7 @@ export function createReceive(d: LiveModuleDeps) {
     // Recorded before the backend sends it: if its answer is lost, relayStatus finds the deposit from this record.
     const fromBlock = await d.publicClient.getBlockNumber();
     const t: ReceiveTicket = {
-      id: `relay-${voucher}`, direction: 'to-main', receive: index, asset: ASSET, amount: deposit.toString(), createdAt: Date.now(),
+      id: `relay-${voucher}`, direction: 'to-main', receive: index, asset, amount: deposit.toString(), createdAt: Date.now(),
       relay, recipient: main, voucher, depositor: account.address, fromBlock: fromBlock.toString(),
     };
     await tickets.add(t);
@@ -206,41 +214,54 @@ export function createReceive(d: LiveModuleDeps) {
 
   return {
     /**
-     * Moves what receive address `index` holds into the relay, locked to the main account: public USDC (wrapped
-     * on the way) and confidential cUSDC, one sweep each. Resolves when the last sweep is confirmed; the relay
-     * ticket (see subWallets.transfers / relayStatus) then brings the funds to the private balance.
-     * Only USDC has a relay: other assets at the address are left where they are.
+     * Moves what receive address `index` holds into the relays, locked to the main account: for each asset with a
+     * relay, its public tokens (wrapped on the way) and its confidential ones, one sweep each (USDC first).
+     * Resolves when the last sweep is confirmed; the relay tickets (see subWallets.transfers / relayStatus) then
+     * bring the funds to the private balance. An asset without a relay, or too little to cover its sweep fee,
+     * stays where it is.
      */
     async sweep(index: number, opts?: ActionOptions): Promise<TxResult> {
       const account = d.session().receive(index);
       opts?.onProgress?.({ step: 'decrypting', detail: 'Reading what the address received' });
-      const { pub, confidential } = await holdings(account);
-      const others = await otherHoldings(account);
-      const kinds: [boolean, bigint][] = [];
-      if (pub > SWEEP_FEE * rate) kinds.push([true, pub]);
-      if (confidential > SWEEP_FEE) kinds.push([false, confidential]);
+      const held = (await holdings(account)).filter((h) => h.pub > 0n || h.confidential > 0n);
+      const kinds: { asset: AssetSymbol; fee: bigint; wrap: boolean; held: bigint }[] = [];
+      const noRelay: AssetSymbol[] = [];
+      const tooLittle: AssetSymbol[] = [];
+      const fees = await Promise.all(held.map((h) => (relayOf(h.asset.symbol) ? sweepFee(h.asset.symbol) : Promise.resolve(0n))));
+      held.forEach((h, i) => {
+        const asset = h.asset.symbol;
+        const fee = fees[i]!;
+        if (!relayOf(asset) || fee === 0n) return void noRelay.push(asset);
+        const rate = wrapRate(asset);
+        const before = kinds.length;
+        // At least one whole unit must be left to deposit once the fee is paid.
+        if (h.pub >= (fee + 1n) * rate) kinds.push({ asset, fee, wrap: true, held: h.pub });
+        if (h.confidential > fee) kinds.push({ asset, fee, wrap: false, held: h.confidential });
+        if (kinds.length === before) tooLittle.push(asset);
+      });
       if (kinds.length === 0) {
-        if (others.length > 0) {
-          throw new Error(`This address received ${others.join(' and ')}, which private receive can't move yet: only USDC goes through the relay so far`);
-        }
-        throw new Error(pub + confidential > 0n ? 'Too little to sweep: the amount does not cover the fee' : 'Nothing has arrived at this address yet');
+        if (noRelay.length > 0) throw new Error(`This address received ${noRelay.join(' and ')}, which private receive can't move yet: it has no relay`);
+        throw new Error(tooLittle.length > 0 ? 'Too little to sweep: the amount does not cover the fee' : 'Nothing has arrived at this address yet');
       }
-      if (others.length > 0) {
-        opts?.onProgress?.({ step: 'decrypting', detail: `Moving the USDC only: ${others.join(' and ')} can't go through the relay yet` });
+      const left = [...noRelay, ...tooLittle];
+      if (left.length > 0) {
+        opts?.onProgress?.({ step: 'decrypting', detail: `Leaving ${left.join(' and ')} where it is: ${noRelay.length ? "it can't go through a relay yet" : 'too little to cover the fee'}` });
       }
+      // USDC first: the backend sends a few sweeps per address, so the most common asset goes before the rest.
+      kinds.sort((x, y) => Number(y.asset === 'USDC') - Number(x.asset === 'USDC'));
       let last: TxResult | undefined;
-      for (const [wrap, held] of kinds) last = await sweepOne(index, account, wrap, held, opts);
+      for (const k of kinds) last = await sweepOne(index, account, k.asset, k.fee, k.wrap, k.held, opts);
       return last!;
     },
 
     /** waiting: nothing yet. paid: funds to sweep. moving: in the relay. arrived: withdrawn to the main account. */
     async statusOf(index: number): Promise<ReceiveAddress['status']> {
       const mine = (await tickets.all()).filter((t) => isReceive(t, index));
-      const { pub, confidential } = await holdings(d.session().receive(index));
-      const left = pub / rate + confidential;
-      if (mine.length === 0) return left > 0n ? 'paid' : 'waiting';
+      const held = (await holdings(d.session().receive(index))).filter((h) => relayOf(h.asset.symbol));
+      const left = (min: (asset: AssetSymbol) => bigint) => held.some((h) => h.pub / wrapRate(h.asset.symbol) + h.confidential > min(h.asset.symbol));
+      if (mine.length === 0) return left(() => 0n) ? 'paid' : 'waiting';
       if (mine.some((t) => !t.done && !t.error)) return 'moving';
-      return left > SWEEP_FEE ? 'paid' : 'arrived';
+      return left(listedSweepFee) ? 'paid' : 'arrived';
     },
 
     /** The relay tickets of receive address `index` (all of them when omitted). */

@@ -540,8 +540,12 @@ export interface SubWalletRule {
 
 // ------------------------------------------------------------------ portfolio
 
-export type Venue = 'snap-perps' | 'snap-markets' | 'pancakeswap' | 'aster' | 'venus' | 'predictfun';
+export type Venue = 'snap-perps' | 'snap-markets' | 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'flap';
 
+/**
+ * A position. The platforms used from sub-wallets (protocols/positions.ts) add `label`, `valueUsd`, `subWallet` and,
+ * for the platforms' own faucet money, `testOnly`: shown, but kept out of every total.
+ */
 export interface Position {
   id: string;
   venue: Venue;
@@ -561,6 +565,24 @@ export interface Position {
   risk: number;
   stopLoss?: number;
   takeProfit?: number;
+  /** The platform's own words for it ("BTCUSDT long", "USDC supplied"); platform positions only. */
+  label?: string;
+  /** What it is worth now in USD ((marginUsd ?? sizeUsd) + pnlUsd); null when the platform gives no price. */
+  valueUsd?: number | null;
+  /** The sub-wallet that holds it (platform positions; the same as holder.subWallet). */
+  subWallet?: number;
+  /** The platform's own faucet money (testnet): show it, but leave it out of every total. */
+  testOnly?: boolean;
+  /** A debt (a Venus borrow): sizeUsd and valueUsd are negative. */
+  debt?: boolean;
+}
+
+/** A platform whose positions couldn't be read this time (the others still came back). */
+export interface PlatformReadError {
+  venue: Venue;
+  subWallet: number;
+  /** Plain words for the UI. */
+  message: string;
 }
 
 export interface PortfolioSummary {
@@ -582,9 +604,16 @@ export interface Alert {
 
 export interface PortfolioApi {
   summary(): Promise<PortfolioSummary>;
-  /** Every position, native and in sub-wallets, riskiest first. */
+  /**
+   * Every position, native and in sub-wallets (the integrated platforms' too), riskiest first. Totals here and in
+   * summary() leave out positions marked testOnly.
+   */
   positions(): Promise<Position[]>;
   alerts(): Promise<Alert[]>;
+  /** The platforms that couldn't be read on the last positions() (each sub-wallet's own error). */
+  platformErrors?(): Promise<PlatformReadError[]>;
+  /** Drops the kept platform read, so the next positions() reads the platforms again (after an action in an app). */
+  refreshPlatforms?(): void;
 }
 
 // ------------------------------------------------------------------ perps

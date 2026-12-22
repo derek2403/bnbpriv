@@ -1,6 +1,7 @@
 import type { AssetSymbol, FundAndWaitOptions, FundAndWaitResult, RelayStatus, SubWalletsApi } from './api.ts';
 import { RelayHeldError } from './api.ts';
-import { assetOf } from './chain.ts';
+import { formatAmount } from './amounts.ts';
+import { assetOf, relayOf } from './chain.ts';
 
 /**
  * On-demand funding, shared by the live and demo cores: fund a sub-wallet through the relay and follow the transfer
@@ -95,14 +96,45 @@ export interface FundingPlan {
   fee: bigint;
 }
 
-/** A small buffer on top of the shortfall: 2%, at least 0.5 of the asset. */
+/** The largest power of ten at most `x` (x > 0). */
+function pow10Floor(x: bigint): bigint {
+  let p = 1n;
+  while (p * 10n <= x) p *= 10n;
+  return p;
+}
+
+/**
+ * The step top-ups are rounded to, in the asset's units: the order of magnitude of its relay fee (each relay's fee
+ * is set near 1 USD, so this is a round amount worth about 1 USD or less whatever the token's price). For USDC
+ * that is 1 USDC; for BNB (fee 0.0023) 0.001 BNB. `fee` is the relay's fee as read on-chain; without one (the demo,
+ * a fee-less relay) the deployed fee of the asset's relay, else one whole unit.
+ */
+export function fundingStep(asset: AssetSymbol, fee: bigint): bigint {
+  const basis = fee > 0n ? fee : (relayOf(asset)?.fee ?? 0n);
+  return basis > 0n ? pow10Floor(basis) : 10n ** BigInt(assetOf(asset).decimals);
+}
+
+/**
+ * What to deposit for a top-up of `shortfall`: a small buffer on top (2%, at least half a step), plus the relay
+ * fee, rounded up to a whole step (fundingStep), and never less than `least` (what the relay accepts: the fee plus,
+ * for a sub-wallet's first payout, the minimum that brings it gas).
+ */
 export function fundingDeposit(asset: AssetSymbol, shortfall: bigint, fee: bigint, least: bigint): bigint {
   if (shortfall <= 0n) return 0n;
-  const one = 10n ** BigInt(assetOf(asset).decimals);
-  const halfUnit = one / 2n;
-  const buffer = shortfall / 50n > halfUnit ? shortfall / 50n : halfUnit;
+  const step = fundingStep(asset, fee);
+  const half = step / 2n;
+  const buffer = shortfall / 50n > half ? shortfall / 50n : half;
   const raw = shortfall + buffer + fee;
-  // Whole units: round amounts are common, so the deposit (and the public payout) stands out less.
-  const rounded = ((raw + one - 1n) / one) * one;
+  // Round amounts are common, so the deposit (and the public payout) stands out less.
+  const rounded = ((raw + step - 1n) / step) * step;
   return rounded > least ? rounded : least;
+}
+
+/** An amount of `asset` for a sheet or a progress line: 2 decimals for USDC, enough for a step of any other asset. */
+export function fundingAmountText(asset: AssetSymbol, amount: bigint, fee = 0n): string {
+  const { decimals } = assetOf(asset);
+  if (asset === 'USDC') return formatAmount(amount, decimals, 2);
+  const step = fundingStep(asset, fee);
+  const digits = Math.max(2, decimals - (step.toString().length - 1));
+  return formatAmount(amount, decimals, Math.min(decimals, digits + 1));
 }

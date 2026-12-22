@@ -9,14 +9,14 @@ import type {
   PaymentsApi,
   ReceiveAddress,
 } from '../api.ts';
-import { ASSETS, assetOf } from '../chain.ts';
+import { ASSETS, assetOf, relayOf } from '../chain.ts';
 import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { paymentRequestsAbi } from '../generated/abis.ts';
 import { activityRows, decryptAmounts, fetchActivity } from './activity.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import { holdingsOf } from './holdings.ts';
-import { SWEEP_FEE } from './receive.ts';
+import { sweepFeeOf } from './receive.ts';
 import type { StoredTicket } from './relay.ts';
 
 /**
@@ -70,7 +70,6 @@ export interface RequestsDeps extends LiveModuleDeps {
 }
 
 /** Private receive goes through the relay, and only USDC has one. */
-const PRIVATE_ASSET: AssetSymbol = 'USDC';
 
 export function createRequests(d: RequestsDeps) {
   const main = () => d.session().main;
@@ -112,8 +111,8 @@ export function createRequests(d: RequestsDeps) {
 
   const payments: Pick<PaymentsApi, 'createRequest' | 'requests' | 'requestStatus' | 'parseRequestLink' | 'payRequest' | 'newReceiveAddress' | 'receiveAddresses'> = {
     async createRequest({ asset, amount, memo, privateReceive }, opts) {
-      if (privateReceive && asset !== PRIVATE_ASSET) {
-        throw new Error(`Private receive works with ${PRIVATE_ASSET} only for now (it is the one asset the relay moves); ask for ${asset} with a normal request`);
+      if (privateReceive && !relayOf(asset)) {
+        throw new Error(`${asset} has no relay, so it can't be received privately; ask for it with a normal request`);
       }
       let stored: StoredRequest;
       if (privateReceive) {
@@ -145,10 +144,11 @@ export function createRequests(d: RequestsDeps) {
       if (r.privateReceive) {
         const index = r.receiveIndex!;
         const held = (await receivedBy(d.session().receive(index))).find((x) => x.asset === r.asset)?.amount ?? 0n;
-        // What was swept away into the relay counts too (each sweep's deposit plus the fee it paid).
+        // What was swept away into the relay counts too (each sweep's deposit plus the fee it paid), for the
+        // request's token only: the same address may also have received, and swept, other tokens.
         const swept = (await load<StoredTicket[]>('relay', []))
-          .filter((t) => t.receive === index && t.depositIndex !== undefined && !t.error)
-          .reduce((sum, t) => sum + BigInt(t.amount) + SWEEP_FEE, 0n);
+          .filter((t) => t.receive === index && t.asset === r.asset && t.depositIndex !== undefined && !t.error)
+          .reduce((sum, t) => sum + BigInt(t.amount) + sweepFeeOf(t.asset, relayOf(t.asset)?.fee ?? 0n), 0n);
         const seen = BigInt(r.paidSeen ?? '0');
         const paid = held + swept > seen ? held + swept : seen;
         if (paid > seen) {
@@ -178,7 +178,7 @@ export function createRequests(d: RequestsDeps) {
         throw new Error('That payment link is not valid');
       }
       if (body.p && body.id.toLowerCase() !== body.payee.toLowerCase()) throw new Error('That payment link is not valid');
-      if (body.p && body.asset !== PRIVATE_ASSET) throw new Error(`That private payment link asks for ${body.asset}, but private receive works with ${PRIVATE_ASSET} only`);
+      if (body.p && !relayOf(body.asset)) throw new Error(`That private payment link asks for ${body.asset}, which can't be received privately`);
       const request: PaymentRequest = {
         id: body.id, asset: body.asset, amount: BigInt(body.amount), memo: body.memo, payee: getAddress(body.payee), privateReceive: body.p, link, createdAt: 0,
       };
