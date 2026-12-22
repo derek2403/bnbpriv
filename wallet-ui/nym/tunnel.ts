@@ -41,13 +41,32 @@ export class TunnelError extends Error {
 }
 
 export const SETUP_OPTIONS: SetupMixTunnelOpts = {
-  // A stable id, so the client's keys (kept in IndexedDB by mix-fetch) are reused across visits.
+  // Overridden per connection by clientId() below.
   clientId: "snap-wallet",
   connectTimeoutMs: 60_000,
   iprMaxAttempts: 10,
   // Quad9 (the first default) timed out through every exit tried in the spike; Cloudflare first.
   dohEndpoints: ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://9.9.9.9/dns-query"],
 };
+
+// mix-fetch keeps the client's keys and its gateway registration in IndexedDB under the clientId, so the same id
+// reconnects to the same gateway. When a connection fails or stalls, the next one must start with a new identity,
+// or every reload goes back to the gateway that just failed. A fresh identity also means no long-lived client
+// sits at one gateway. The id lives in localStorage so it survives the reload that reconnects.
+const CLIENT_KEY = "snap-nym-client";
+function clientId(): string {
+  try {
+    return localStorage.getItem(CLIENT_KEY) || "snap-wallet";
+  } catch {
+    return "snap-wallet";
+  }
+}
+/** Use a new Nym identity (and so a new gateway) on the next connection. */
+function rotateClient() {
+  try {
+    localStorage.setItem(CLIENT_KEY, `snap-wallet-${crypto.randomUUID().slice(0, 8)}`);
+  } catch {}
+}
 const PROBE_TIMEOUT_MS = 45_000;
 const WATCH_EVERY_MS = 30_000;
 /** A failed request that took at least this long looks like a stalled tunnel rather than a quick error. */
@@ -103,6 +122,7 @@ async function connect(): Promise<MixFetch> {
   const fail = (error: string, cause?: unknown): never => {
     const detail = cause === undefined ? undefined : errorText(cause);
     patch({ phase: "failed", error, detail, totalMs: since(t0) });
+    rotateClient();
     throw new TunnelError(detail ? `${error} (${detail})` : error);
   };
 
@@ -117,7 +137,7 @@ async function connect(): Promise<MixFetch> {
 
   const tSetup = performance.now();
   try {
-    await mix.setupMixTunnel({ ...SETUP_OPTIONS, debug: debugOn() });
+    await mix.setupMixTunnel({ ...SETUP_OPTIONS, clientId: clientId(), debug: debugOn() });
   } catch (e) {
     fail("Couldn't connect to the Nym mixnet. Reload to try another gateway.", e);
   }
@@ -174,6 +194,7 @@ function watchTunnel(mix: MixModule) {
     stopWatch();
     stalled = false; // the client itself says it is down: a late answer doesn't bring it back
     patch({ phase: "failed", error: "The mixnet connection dropped. Reload to reconnect.", detail });
+    rotateClient();
   }, WATCH_EVERY_MS);
 }
 
@@ -245,6 +266,7 @@ async function checkStalled() {
       stalled = true;
       const first = e instanceof AggregateError ? e.errors[0] : e;
       patch({ phase: "failed", error: "The mixnet connection stopped answering. Reconnect to get a new route.", detail: errorText(first) });
+      rotateClient();
     }
   } finally {
     checking = false;
