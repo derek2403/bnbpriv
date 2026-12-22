@@ -67,7 +67,7 @@ The side panel (`apps/ext`, Chrome MV3) runs the same code: `nymAvailable()` is 
 
 ## Fast mode
 
-Fast mode is off by default and stored on the device in `localStorage["snap-fast-mode"]`. When it's on, the only requests that skip the mixnet are those to `relayer.testnet.zama.org` under `/v2/input-proof`: the encryption proof upload and the polls for that same job. Through the mixnet an encryption with its proof takes about 35 s; direct, about 4 s. The relayer then sees the user's IP address. Every other request still goes through the mixnet.
+Fast mode is off by default and stored on the device in `localStorage["snap-fast-mode"]`. When it's on, the only requests that skip the mixnet are those to `relayer.testnet.zama.org` under `/v2/input-proof`: the encryption proof upload and the polls for that same job, and only for proofs whose `userAddress` is the main account (the app sets it with `setFastModeAccount`). Through the mixnet an encryption with its proof takes about 35 s; direct, about 4 s. The relayer then sees the user's IP address together with the main account's address. Proofs for a sub-wallet or a one-time receive address, and the polls of their jobs, always go through the mixnet: sent direct, the shared IP address would let the relayer link them to the main account. Every other request still goes through the mixnet.
 
 ## Hosts to warm
 

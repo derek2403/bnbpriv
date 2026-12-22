@@ -1,7 +1,8 @@
 // The wallet's fetch. data:, blob: and this app's own origin use the browser's fetch; every other request goes
 // through the Nym mixnet and must be https. There is no fallback to the clearnet: if the tunnel is down the request
-// fails. The one exception is fast mode, which the user turns on: then only Zama's encryption proof upload goes
-// direct (see FAST_MODE_PATH), and only if the page's Content Security Policy allows the relayer.
+// fails. The one exception is fast mode, which the user turns on: then only Zama's encryption proof upload for the
+// main account goes direct (see FAST_MODE_PATH, fastModeDirect), and only if the page's Content Security Policy
+// allows the relayer.
 import { classify, FAST_MODE_HOST, FAST_MODE_PATH, rpcMethod } from "./hosts";
 import { errorText, recordRoute, type RouteEntry, type RouteTag } from "./routeLog";
 import { ensureTunnel, getTunnelSnapshot, noteMixnetResult, TunnelError } from "./tunnel";
@@ -53,6 +54,32 @@ export function subscribeFastMode(update: () => void) {
   };
 }
 const isFastModeRequest = (url: URL) => url.host === FAST_MODE_HOST && url.pathname.startsWith(FAST_MODE_PATH);
+
+/**
+ * The main account's address (the app sets it once the core exists). Fast mode sends only that account's proofs
+ * direct: a proof names the address it is for, so a sub-wallet's or one-time address's proof sent with the user's IP
+ * address would let the relayer link it to the main account. Until it is set, every proof goes through the mixnet.
+ */
+let fastModeAccount: () => string | undefined = () => undefined;
+export function setFastModeAccount(get: () => string | undefined) {
+  fastModeAccount = get;
+}
+/** Proof jobs whose upload went direct: their polls go direct too. Every other job is polled through the mixnet. */
+const directJobs = new Set<string>();
+
+/** A fast-mode request that may go direct: the main account's proof upload, or a poll of a job it started. */
+function fastModeDirect(url: URL, method: string, init?: RequestInit): boolean {
+  if (!isFastModeRequest(url) || !isFastMode()) return false;
+  if (method === "GET") return directJobs.has(url.pathname.slice(FAST_MODE_PATH.length + 1));
+  const main = fastModeAccount()?.toLowerCase();
+  if (method !== "POST" || url.pathname !== FAST_MODE_PATH || !main || typeof init?.body !== "string") return false;
+  try {
+    const user = (JSON.parse(init.body) as { userAddress?: unknown }).userAddress;
+    return typeof user === "string" && user.toLowerCase() === main;
+  } catch {
+    return false;
+  }
+}
 
 // ---- The routed fetch ----------------------------------------------------------------------------------------------
 
@@ -131,10 +158,15 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
     throw error;
   }
 
-  if (isFastModeRequest(url) && isFastMode()) {
+  if (fastModeDirect(url, method, init)) {
     try {
       const res = await nativeFetch()(input, init);
       recordRoute({ ...base, via: "direct", ms: since(t0), ok: res.ok, status: res.status });
+      if (method === "POST") {
+        // Read before the SDK sees the answer, so its first poll already knows the job went direct.
+        const job = (await res.clone().json().catch(() => undefined)) as { result?: { jobId?: unknown } } | undefined;
+        if (typeof job?.result?.jobId === "string") directJobs.add(job.result.jobId);
+      }
       return res;
     } catch (e) {
       // Blocked by the page's CSP (or offline). Going through the mixnet instead is still private, so do that.
