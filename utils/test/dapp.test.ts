@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { parseTransaction, recoverMessageAddress, recoverTransactionAddress, recoverTypedDataAddress, type PublicClient } from 'viem';
+import { parseTransaction, recoverMessageAddress, recoverTransactionAddress, recoverTypedDataAddress, verifyMessage, type PublicClient } from 'viem';
 
 import { createKeys, deriveAccount, memoryStore } from '../src/keys.ts';
 import { checkOrigin, checkTransaction, createDapps, parseTypedData, signerFor } from '../src/live/dapp.ts';
@@ -123,13 +123,15 @@ void describe('websites (dapps)', () => {
     await assert.rejects(dapps.rpc('eth_sendRawTransaction', ['0x']), /not a read/);
   });
 
-  void it('works in demo mode with fake signatures', async () => {
+  void it('works in demo mode, with signatures a site can check', async () => {
     const snap = createMockSnap({ mockSpeed: 0 });
     await snap.keys.create('correct horse');
     const c = await snap.dapps!.connect('https://demo.example');
     assert.notEqual(c.address, snap.keys.address());
     const sig = await snap.dapps!.signer(c.subWallet).signMessage('hi');
-    assert.match(sig, /^0x[0-9a-f]{130}$/);
+    assert.ok(await verifyMessage({ address: c.address, message: 'hi', signature: sig }));
+    const hex = await snap.dapps!.signer(c.subWallet).signMessage('0x6869');
+    assert.ok(await verifyMessage({ address: c.address, message: 'hi', signature: hex }));
     await assert.rejects(snap.dapps!.rpc('eth_blockNumber', []), /Demo mode/);
   });
 });

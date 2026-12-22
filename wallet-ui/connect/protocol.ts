@@ -11,12 +11,20 @@
 //
 // The background takes a site's origin from the browser (the port's sender), never from the message.
 
+import { WALLET_NAME } from "./identity";
+
 /** BNB Smart Chain testnet, the only chain the wallet signs for. */
 export const CHAIN_ID_HEX = "0x61";
 export const NET_VERSION = "97";
+export const CHAIN_NAME = "BNB Smart Chain Testnet";
 
 export const PAGE_PORT = "snap-page";
 export const PANEL_PORT = "snap-panel";
+/**
+ * Background → content scripts (tabs.sendMessage): the connected sites changed. A tab whose port dropped, because Chrome
+ * stopped the idle background, connects again and hears its accounts.
+ */
+export const CONNECTIONS_CHANGED = "snap-connections-changed";
 /** window.postMessage channels between the page's provider and the content script. */
 export const TO_WALLET = "snap-wallet:to-wallet";
 export const TO_PAGE = "snap-wallet:to-page";
@@ -43,8 +51,8 @@ export interface RpcError {
   data?: unknown;
 }
 
-export const WALLET_CLOSED = "Snap Wallet is closed or locked. Click the Snap Wallet icon in the toolbar and unlock it, then try again.";
-export const WRONG_CHAIN = "Snap Wallet works only on BNB Smart Chain testnet (chain 0x61). Switch this site to BNB testnet.";
+export const WALLET_CLOSED = `${WALLET_NAME} is closed or locked. Click the ${WALLET_NAME} icon in the toolbar and unlock it, then try again.`;
+export const WRONG_CHAIN = `${WALLET_NAME} works only on BNB Smart Chain testnet (chain 0x61). Switch this site to BNB testnet.`;
 
 /** Requests the user answers in the side panel: they wait for it to open (the rest fail at once while it's closed). */
 export const INTERACTIVE = new Set(["eth_requestAccounts", "wallet_requestPermissions", "personal_sign", "eth_signTypedData_v4", "eth_sendTransaction"]);

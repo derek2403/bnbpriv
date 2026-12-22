@@ -3,11 +3,12 @@
 // (connect, sign a message, sign data, send a transaction), and the list of connected sites with Disconnect.
 // Mounted once inside the unlocked wallet (Wallet.tsx); renders nothing outside the extension.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, Globe, Link2, LoaderCircle, X } from "lucide-react";
+import { AlertTriangle, Check, Copy, Globe, Link2, LoaderCircle, X } from "lucide-react";
 import { contractName, type DappConnection, type DappFeeEstimate } from "@snap/utils/mock";
 
 import { getSnap } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
+import { CHAIN_NAME } from "./protocol";
 
 const useBridge = () => useSyncExternalStore(subscribe, getState, getServerState);
 
@@ -84,12 +85,13 @@ function ConnectBody({ ask }: { ask: Ask }) {
   return (
     <>
       <SubWalletRow connection={ask.connection} />
+      <Row label="Network">{CHAIN_NAME}</Row>
       <ul className="cnPoints">
         <li>The site sees only this sub-wallet&apos;s address, never your main account or your private balance.</li>
         <li>It can ask to sign or send from the sub-wallet. You approve each request here.</li>
         <li>
-          Money reaches the sub-wallet through the relay, so the chain shows no direct transfer from your main account. What
-          the site does with it is public on the chain, like any address.
+          To send from the sub-wallet, first get test BNB (tBNB) for its address from a BNB testnet faucet. Sending to it from
+          another address of yours would link the two on the chain, where everything it does is public.
         </li>
         <li>The site itself loads as usual and sees your IP address. Only the wallet&apos;s own requests go through the private network.</li>
       </ul>
@@ -207,8 +209,8 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
       )}
       {short_ && (
         <p className="cnNote cnWarn">
-          <AlertTriangle size={16} aria-hidden /> The sub-wallet doesn&apos;t have enough BNB for this and its fee. Fund it through the
-          relay first.
+          <AlertTriangle size={16} aria-hidden /> The sub-wallet doesn&apos;t have enough BNB for this and its fee. Copy its address
+          from Connected sites and get tBNB for it from a BNB testnet faucet first.
         </p>
       )}
       <p className="cnNote">The transaction goes out through the private network, so it can take a little longer than usual.</p>
@@ -304,6 +306,29 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
   );
 }
 
+/** A site's sub-wallet address, short; a click copies it in full (a faucet asks for it). */
+function CopySubWallet({ address }: { address: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className="cnCopy cnMono"
+      title={address}
+      aria-label={`Copy address ${address}`}
+      onClick={() => {
+        void navigator.clipboard.writeText(address).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1400);
+          },
+          () => {},
+        );
+      }}
+    >
+      {copied ? "Copied" : short(address)} {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+    </button>
+  );
+}
+
 /** Every website connected to a sub-wallet, with Disconnect. Usable anywhere (e.g. in Profile). */
 export function ConnectedSites({ connections }: { connections: DappConnection[] }) {
   const [busy, setBusy] = useState("");
@@ -315,7 +340,7 @@ export function ConnectedSites({ connections }: { connections: DappConnection[] 
           <span className="cnSiteText">
             <strong>{hostOf(c.origin)}</strong>
             <small>
-              Sub-wallet <span className="cnMono">{short(c.address)}</span>
+              Sub-wallet <CopySubWallet address={c.address} />
             </small>
           </span>
           <button

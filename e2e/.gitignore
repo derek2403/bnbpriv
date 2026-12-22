@@ -1,3 +1,5 @@
 .auth/
 .results/
 .report/
+.results-extension/
+.report-extension/

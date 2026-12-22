@@ -20,6 +20,7 @@
     "build": "npm run build --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
     "test:e2e": "playwright test -c e2e/playwright.config.ts",
+    "test:e2e:ext": "npm run build -w @snap/ext && playwright test -c e2e/playwright.extension.config.ts",
     "test:e2e:live": "LIVE=1 playwright test -c e2e/playwright.config.ts",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },

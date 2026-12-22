@@ -1,13 +1,10 @@
 // Runs in every website's own JavaScript world: the EIP-1193 provider websites talk to (window.ethereum, and
-// announced through EIP-6963 so a site can pick Snap Wallet beside other wallets). Every request goes to the
+// announced through EIP-6963 so a site can pick SNAP! Wallet beside other wallets). Every request goes to the
 // content script (content.ts), then the background, then the side panel; nothing here touches the network.
+import { WALLET_NAME, WALLET_RDNS } from '../../../wallet-ui/connect/identity';
 import { CHAIN_ID_HEX, ERR, NET_VERSION, TO_PAGE, TO_WALLET } from '../../../wallet-ui/connect/protocol';
-
-const ICON =
-  'data:image/svg+xml,' +
-  encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#8b306f"/><path d="M41 22c-2-3-5-4-9-4-6 0-10 3-10 8 0 11 20 6 20 15 0 4-4 7-10 7-4 0-8-2-10-5" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/></svg>',
-  );
+// The squid, square, as a data: URI built into the script: showing the wallet in a site's list requests nothing.
+import icon from '../public/icon/96.png?inline';
 
 type Listener = (...args: unknown[]) => void;
 
@@ -131,7 +128,7 @@ export default defineContentScript({
       window.dispatchEvent(new Event('ethereum#initialized'));
     }
 
-    const info = Object.freeze({ uuid: crypto.randomUUID(), name: 'Snap Wallet', icon: ICON, rdns: 'xyz.snapwallet' });
+    const info = Object.freeze({ uuid: crypto.randomUUID(), name: WALLET_NAME, icon, rdns: WALLET_RDNS });
     const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info, provider }) }));
     window.addEventListener('eip6963:requestProvider', announce);
     announce();

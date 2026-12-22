@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { defineConfig } from 'wxt';
 
+import { WALLET_NAME } from '../../wallet-ui/connect/identity';
 import { syncSharedPublic } from '../shared/sync-public.mjs';
 
 const appDir = import.meta.dirname;
@@ -46,8 +47,8 @@ function mirrorZamaKeys() {
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
   manifest: {
-    name: 'Snap Wallet',
-    action: { default_title: 'Open Snap Wallet' },
+    name: WALLET_NAME,
+    action: { default_title: `Open ${WALLET_NAME}` },
     // Zama's SDK and the Nym client compile WebAssembly, which MV3 blocks unless allowed; isolation lets Zama encrypt
     // multi-threaded. Both start their workers from blob: URLs, which Chrome allows here: a blob:chrome-extension://
     // URL is exempt from the extension's script-src and worker-src. There is deliberately no connect-src here. Live
