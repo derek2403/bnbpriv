@@ -1,12 +1,13 @@
 "use client";
-// Venus inside SNAP!: lend and borrow on the Venus core pool (BNB testnet) from the selected sub-wallet. Get Venus's
-// test USDC/USDT from its public faucet, supply, use as collateral, borrow, repay, withdraw. Health factor and
-// liquidation risk stay in view, and SNAP! refuses a borrow or withdrawal that would leave health under 1.1.
+// Venus inside SNAP!: the core pool and three isolated pools (DeFi, GameFi, Liquid Staked BNB) on BNB testnet, from the
+// selected sub-wallet. Get Venus's test tokens, supply (also BNB, and WBNB wrapped from BNB), use as collateral, borrow,
+// repay, withdraw, supply or repay for another address. Health factor, liquidation prices and the 1.1 floor stay in
+// view. E-mode, rewards, VAI, vaults, Prime, governance and interest history live in VenusMore.tsx.
 // Reads and sends go through snap.protocols.get("venus"): Nym and the confirmation sheet in live mode, the demo otherwise.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Droplets, LoaderCircle, ShieldAlert } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
-import { formatUnits } from "viem";
+import { formatUnits, isAddress } from "viem";
 
 import {
   Alerts,
@@ -29,27 +30,28 @@ import {
   useAction,
   type PanelProps,
 } from "./shared";
+import { BoostCard, Chips, EModeCard, HistoryCard, HubCard, RewardsCard, TextField, VaiCard, VaultsCard, healthText } from "./VenusMore";
 import { usd } from "../../data";
 import { mask } from "../../privacy";
 
-type Venus = ProtocolAdapters["venus"];
-type Account = Awaited<ReturnType<Venus["actions"]["account"]>>;
-type Market = Account["markets"][number];
-type Asset = Market["asset"];
+export type Venus = ProtocolAdapters["venus"];
+export type Account = Awaited<ReturnType<Venus["actions"]["account"]>>;
+export type Market = Account["markets"][number];
+export type PoolId = Account["pool"];
 type Mode = "supply" | "withdraw" | "borrow" | "repay";
+export type ActionHook = ReturnType<typeof useAction>;
 
-const MIN_HEALTH = 1.1;
-const WARN_HEALTH = 1.2;
-/** BNB kept for gas when supplying BNB (as the adapter's GAS_RESERVE). */
+export const MIN_HEALTH = 1.1;
+export const WARN_HEALTH = 1.2;
+/** BNB kept for gas when supplying or wrapping BNB (as the adapter's GAS_RESERVE). */
 const GAS_RESERVE = 200_000_000_000_000n;
-const FAUCET_AMOUNT = 100_000_000n; // 100 test USDC or USDT (6 decimals)
 
-const healthText = (h: number) => (Number.isFinite(h) ? h.toFixed(2) : "No debt");
 const risk = (h: number) => (Number.isFinite(h) ? Math.max(0, Math.min(1, 1 / h)) : 0);
-const pct = (n: number) => `${n < 0.01 && n > 0 ? "<0.01" : n.toFixed(2)}%`;
-/** Plain decimal text for an amount input. */
-const plainUnits = (amount: bigint, decimals: number) => formatUnits(amount, decimals);
+export const pct = (n: number) => `${n < 0.01 && n > 0 ? "<0.01" : n.toFixed(2)}%`;
 const usdOf = (amount: bigint, m: Market) => (Number(amount) / 10 ** m.decimals) * m.priceUsd;
+const POOL_LABEL: Record<PoolId, string> = { core: "Core", defi: "DeFi", gamefi: "GameFi", lsbnb: "LS BNB" };
+const poolName = (p: PoolId) => (p === "core" ? "core pool" : `${POOL_LABEL[p]} pool`);
+const priceText = (p: number) => (p >= 1 ? usd(p) : `$${p.toPrecision(3)}`);
 
 /** Supplied and borrowed markets as positions for the shared list. */
 function positionsOf(a: Account): ProtocolPosition[] {
@@ -57,7 +59,7 @@ function positionsOf(a: Account): ProtocolPosition[] {
   for (const m of a.markets) {
     if (m.supplied > 0n)
       out.push({
-        id: `supply-${m.asset}`,
+        id: `supply-${m.id}`,
         label: `${m.symbol} supplied`,
         kind: "lending",
         rows: [
@@ -69,7 +71,7 @@ function positionsOf(a: Account): ProtocolPosition[] {
       });
     if (m.borrowed > 0n)
       out.push({
-        id: `borrow-${m.asset}`,
+        id: `borrow-${m.id}`,
         label: `${m.symbol} borrowed`,
         kind: "borrow",
         rows: [
@@ -81,6 +83,16 @@ function positionsOf(a: Account): ProtocolPosition[] {
         note: "Venus sells part of the collateral if health falls below 1",
       });
   }
+  if (a.vaiDebt > 0n)
+    out.push({
+      id: "vai",
+      label: "VAI minted",
+      kind: "borrow",
+      rows: [{ label: "Owed", value: `${fmtUnits(a.vaiDebt, 18)} VAI` }],
+      valueUsd: -Number(a.vaiDebt) / 1e18,
+      risk: risk(a.health),
+      note: "Counts as debt against your core pool collateral",
+    });
   return out;
 }
 
@@ -94,9 +106,12 @@ function alertsOf(a: Account): string[] {
 
 export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
   const [meta, setMeta] = useState<Venus["meta"] | null>(null);
+  const [pool, setPool] = useState<PoolId>("core");
   const [account, setAccount] = useState<Account | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [asset, setAsset] = useState("USDC");
+  const [tick, setTick] = useState(0);
   const seq = useRef(0);
 
   const load = useCallback(async () => {
@@ -105,7 +120,7 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
     try {
       const v = await adapterOf("venus");
       setMeta(v.meta);
-      const a = await v.actions.account(subWallet);
+      const a = await v.actions.account(subWallet, pool);
       if (id !== seq.current) return;
       setAccount(a);
       setLoadError("");
@@ -114,7 +129,7 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
     } finally {
       if (id === seq.current) setLoading(false);
     }
-  }, [subWallet]);
+  }, [subWallet, pool]);
 
   useEffect(() => {
     setAccount(null);
@@ -127,25 +142,46 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
     return () => clearInterval(t);
   }, [load]);
 
-  const action = useAction(async () => {
+  const after = useCallback(async () => {
     changed();
+    setTick((x) => x + 1);
     await load();
-  });
+  }, [changed, load]);
+  const action = useAction(after);
+
+  const switchPool = (p: PoolId) => {
+    setPool(p);
+    setAsset(p === "core" ? "USDC" : `${p}:USDT`);
+  };
 
   return (
     <div className="ppPanel">
       <Notes notes={meta?.notes} />
+      <Segmented<PoolId>
+        ariaLabel="Venus pool"
+        value={pool}
+        onChange={switchPool}
+        options={(["core", "defi", "gamefi", "lsbnb"] as const).map((p) => ({ value: p, label: POOL_LABEL[p] }))}
+        disabled={action.busy !== null}
+      />
       <ErrorText text={loadError} />
       {!account && !loadError && <Loading text="Reading your Venus position…" />}
-      {account && (
+      {account && account.pool === pool && (
         <div className="ppCols">
           <div>
             <Health account={account} hidden={hidden} loading={loading} reload={() => void load()} />
-            <Act account={account} subWallet={subWallet} action={action} hidden={hidden} />
+            <Act account={account} subWallet={subWallet} action={action} hidden={hidden} asset={asset} setAsset={setAsset} />
+            {pool === "core" && <EModeCard account={account} subWallet={subWallet} after={after} hidden={hidden} />}
+            {pool === "core" && <BoostCard account={account} subWallet={subWallet} after={after} hidden={hidden} />}
+            {pool === "core" && <VaiCard account={account} subWallet={subWallet} after={after} hidden={hidden} tick={tick} />}
           </div>
           <div>
-            <MarketsCard account={account} subWallet={subWallet} action={action} hidden={hidden} />
-            <Faucet account={account} subWallet={subWallet} action={action} hidden={hidden} />
+            <MarketsCard account={account} subWallet={subWallet} action={action} hidden={hidden} onPick={setAsset} />
+            <Faucet account={account} subWallet={subWallet} action={action} hidden={hidden} asset={asset} />
+            {pool === "core" && <HubCard account={account} subWallet={subWallet} after={after} hidden={hidden} />}
+            <RewardsCard pool={pool} subWallet={subWallet} after={after} tick={tick} />
+            <VaultsCard subWallet={subWallet} address={account.address} after={after} hidden={hidden} tick={tick} />
+            <HistoryCard pool={pool} subWallet={subWallet} hidden={hidden} tick={tick} />
           </div>
         </div>
       )}
@@ -153,18 +189,23 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
   );
 }
 
-type ActionHook = ReturnType<typeof useAction>;
-
-/** Supplied, borrowed, borrow limit, health factor and liquidation point, with the positions. */
+/** Supplied, borrowed, borrow limit, health factor, liquidation point and prices, with the positions. */
 function Health({ account: a, hidden, loading, reload }: { account: Account; hidden: boolean; loading: boolean; reload: () => void }) {
+  const [adapter, setAdapter] = useState<Venus | null>(null);
+  useEffect(() => {
+    void adapterOf("venus").then(setAdapter);
+  }, []);
   const used = a.borrowLimitUsd > 0 ? (a.borrowedUsd / a.borrowLimitUsd) * 100 : 0;
   const r = risk(a.health);
   const level = a.borrowedUsd === 0 ? "" : a.health < MIN_HEALTH ? "high" : a.health < WARN_HEALTH ? "mid" : "";
+  const prices = adapter ? adapter.actions.liquidationPrices(a) : [];
+  const group = a.eModeGroups.find((g) => g.id === a.eMode);
   return (
     <Card title="Your Venus position" extra={<Reload onClick={reload} loading={loading} />}>
       <Alerts alerts={alertsOf(a)} />
       <Rows
         rows={[
+          { label: "Pool", value: a.pool === "core" ? `Core pool${group ? ` · ${group.label} E-mode` : ""}` : `${POOL_LABEL[a.pool]} (isolated: its own collateral and health)` },
           { label: "Supplied", value: mask(hidden, usd(a.suppliedUsd)) },
           { label: "Borrowed", value: mask(hidden, usd(a.borrowedUsd)) },
           { label: "Borrow limit", value: mask(hidden, a.borrowLimitUsd > 0 ? `${usd(a.borrowLimitUsd)} (${used.toFixed(0)}% used)` : "None: turn on collateral to borrow") },
@@ -184,135 +225,204 @@ function Health({ account: a, hidden, loading, reload }: { account: Account; hid
           <span style={{ width: `${Math.min(100, r * 100)}%` }} className={level} />
         </div>
       )}
-      <Positions positions={positionsOf(a)} hidden={hidden} title="Positions" empty="Nothing supplied or borrowed yet." />
+      {prices.length > 0 && (
+        <Rows
+          rows={prices.map((p) => ({
+            label: `${p.symbol} liquidation price`,
+            value:
+              p.liquidationPriceUsd === null
+                ? p.side === "collateral"
+                  ? "No fall in this price alone liquidates you"
+                  : "No rise in this price alone liquidates you"
+                : mask(hidden, `${priceText(p.liquidationPriceUsd)} (${p.movePct! >= 0 ? "+" : ""}${p.movePct!.toFixed(1)}% from ${priceText(p.priceUsd)})`),
+          }))}
+        />
+      )}
+      <Positions positions={positionsOf(a)} hidden={hidden} title="Positions" empty="Nothing supplied or borrowed in this pool yet." />
     </Card>
   );
 }
 
-/** Every market: oracle price, rates, wallet, supplied and borrowed, and the collateral switch. */
-function MarketsCard({ account: a, subWallet, action, hidden }: { account: Account; subWallet: number; action: ActionHook; hidden: boolean }) {
+/** Every market of the pool: oracle price, rates, wallet, supplied and borrowed, and the collateral switch. */
+function MarketsCard({ account: a, subWallet, action, hidden, onPick }: { account: Account; subWallet: number; action: ActionHook; hidden: boolean; onPick: (id: string) => void }) {
+  const [all, setAll] = useState(false);
   const busy = action.busy !== null;
   const toggle = (m: Market) =>
-    action.run(`collateral:${m.asset}`, async (opts) => (await adapterOf("venus")).actions.setCollateral(subWallet, { asset: m.asset, enabled: !m.collateral }, opts), (r) => r.detail);
+    action.run(`collateral:${m.id}`, async (opts) => (await adapterOf("venus")).actions.setCollateral(subWallet, { asset: m.id, enabled: !m.collateral }, opts), (r) => r.detail);
+  const used = a.markets.filter((m) => m.supplied > 0n || m.borrowed > 0n || m.collateral || m.wallet > 0n);
+  const shown = all ? a.markets : used.length ? used : a.markets.slice(0, 3);
   return (
-    <Card title="Markets">
+    <Card title="Markets" extra={<button type="button" className="prGhost" onClick={() => setAll((x) => !x)}>{all ? "Only mine" : `All ${a.markets.length}`}</button>}>
       <ul className="ppPositions" style={{ listStyle: "none", padding: 0, margin: 0 }}>
-        {a.markets.map((m) => {
-          return (
-            <li key={m.asset} className="ppPosition">
-              <div className="ppPositionHead">
-                <b>
+        {shown.map((m) => (
+          <li key={m.id} className="ppPosition">
+            <div className="ppPositionHead">
+              <b>
+                <button type="button" className="prGhost" onClick={() => onPick(m.id)} aria-label={`Use ${m.symbol} in the form`} style={{ padding: 0, border: 0 }}>
                   {m.symbol}
-                  {m.faucet && <em className="ppTest">test</em>}
-                </b>
-                <span>{usd(m.priceUsd)} (Venus oracle)</span>
+                </button>
+                {m.faucet && <em className="ppTest">test</em>}
+              </b>
+              <span>{m.priceUsd > 0 ? `${priceText(m.priceUsd)} (Venus oracle)` : "No price"}</span>
+            </div>
+            <dl className="ppRows">
+              <div>
+                <dt>Supply APY</dt>
+                <dd>{m.canSupply ? pct(m.supplyApy) : m.illiquid ? "Can't pay withdrawals now" : "Supply closed"}</dd>
               </div>
-              <dl className="ppRows">
-                <div>
-                  <dt>Supply APY</dt>
-                  <dd>{pct(m.supplyApy)}</dd>
-                </div>
-                <div>
-                  <dt>Borrow APY</dt>
-                  <dd>{m.canBorrow ? pct(m.borrowApy) : "Borrowing closed on testnet"}</dd>
-                </div>
-                <div>
-                  <dt>Collateral factor</dt>
-                  <dd>
-                    {Math.round(m.collateralFactor * 100)}% (liquidation at {Math.round(m.liquidationThreshold * 100)}%)
-                  </dd>
-                </div>
+              <div>
+                <dt>Borrow APY</dt>
+                <dd>{m.canBorrow ? pct(m.borrowApy) : "Not borrowable now"}</dd>
+              </div>
+              <div>
+                <dt>Collateral factor</dt>
+                <dd>{m.collateralFactor > 0 ? `${Math.round(m.collateralFactor * 100)}% (liquidation at ${Math.round(m.liquidationThreshold * 100)}%)` : "Not collateral"}</dd>
+              </div>
+              {m.wallet > 0n && (
                 <div>
                   <dt>In wallet</dt>
                   <dd>{mask(hidden, `${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`)}</dd>
                 </div>
-                {m.supplied > 0n && (
-                  <div>
-                    <dt>Supplied</dt>
-                    <dd>{mask(hidden, `${fmtUnits(m.supplied, m.decimals)} ${m.symbol}`)}</dd>
-                  </div>
-                )}
-                {m.borrowed > 0n && (
-                  <div>
-                    <dt>Borrowed</dt>
-                    <dd>{mask(hidden, `${fmtUnits(m.borrowed, m.decimals)} ${m.symbol}`)}</dd>
-                  </div>
-                )}
-              </dl>
-              {(m.supplied > 0n || m.collateral) && (
-                <div className="ppPositionActions">
-                  <button type="button" className="prGhost" onClick={() => void toggle(m)} disabled={busy} aria-pressed={m.collateral}>
-                    {action.busy === `collateral:${m.asset}` ? <LoaderCircle size={14} className="prSpin" /> : null}
-                    {m.collateral ? "Stop using as collateral" : "Use as collateral"}
-                  </button>
+              )}
+              {m.supplied > 0n && (
+                <div>
+                  <dt>Supplied</dt>
+                  <dd>{mask(hidden, `${fmtUnits(m.supplied, m.decimals)} ${m.symbol}`)}</dd>
                 </div>
               )}
-            </li>
-          );
-        })}
+              {m.borrowed > 0n && (
+                <div>
+                  <dt>Borrowed</dt>
+                  <dd>{mask(hidden, `${fmtUnits(m.borrowed, m.decimals)} ${m.symbol}`)}</dd>
+                </div>
+              )}
+            </dl>
+            {(m.supplied > 0n || m.collateral) && (
+              <div className="ppPositionActions">
+                <button type="button" className="prGhost" onClick={() => void toggle(m)} disabled={busy} aria-pressed={m.collateral}>
+                  {action.busy === `collateral:${m.id}` ? <LoaderCircle size={14} className="prSpin" /> : null}
+                  {m.collateral ? "Stop using as collateral" : "Use as collateral"}
+                </button>
+              </div>
+            )}
+          </li>
+        ))}
       </ul>
       {action.busy?.startsWith("collateral:") ? <ProgressSteps progress={action.progress} /> : null}
     </Card>
   );
 }
 
-/** Venus's public faucet for its test USDC and USDT (testnet only). */
-function Faucet({ account: a, subWallet, action, hidden }: { account: Account; subWallet: number; action: ActionHook; hidden: boolean }) {
+/** Venus's public faucets for its test tokens (testnet only), and WBNB back to BNB. */
+function Faucet({ account: a, subWallet, action, hidden, asset }: { account: Account; subWallet: number; action: ActionHook; hidden: boolean; asset: string }) {
+  const [adapter, setAdapter] = useState<Venus | null>(null);
+  useEffect(() => {
+    void adapterOf("venus").then(setAdapter);
+  }, []);
   const busy = action.busy !== null;
-  const get = (asset: "USDC" | "USDT") =>
-    action.run(`faucet:${asset}`, async (opts) => (await adapterOf("venus")).actions.getTestTokens(subWallet, { asset, amount: FAUCET_AMOUNT }, opts), (r) => r.detail);
+  // USDC and USDT always (the stablecoins most flows start from), plus the market picked in the form.
+  const ids = [...new Set([...(a.pool === "core" ? ["USDC", "USDT"] : [`${a.pool}:USDT`]), asset])].filter((id) => a.markets.find((x) => x.id === id)?.faucet);
+  const wbnb = a.markets.find((m) => m.wrapped);
+  const get = (m: Market, amount: bigint) =>
+    action.run(`faucet:${m.id}`, async (opts) => (await adapterOf("venus")).actions.getTestTokens(subWallet, { asset: m.id, amount }, opts), (r) => r.detail);
+  const unwrap = (amount: bigint) => action.run("unwrap", async (opts) => (await adapterOf("venus")).actions.unwrap(subWallet, { amount }, opts), (r) => r.detail);
   return (
     <Card title="Venus test tokens" extra={<Droplets size={16} aria-hidden />}>
       <p className="prHint">
-        Venus on testnet lends its own test USDC and USDT, not the USDC the relay sent. This sub-wallet mints them itself from Venus&apos;s public faucet: free, worthless, and visible on chain.
+        Venus on testnet lends its own test tokens, not the USDC the relay sent. This sub-wallet mints them itself from public faucets: free, worthless, and visible on chain.
       </p>
-      <div className="ppPositionActions">
-        {(["USDC", "USDT"] as const).map((s) => {
-          const m = a.markets.find((x) => x.asset === s)!;
-          return (
-            <button key={s} type="button" className="prGhost" onClick={() => void get(s)} disabled={busy}>
-              {action.busy === `faucet:${s}` ? <LoaderCircle size={14} className="prSpin" /> : null} Get 100 {s}
-              <small> (have {mask(hidden, fmtUnits(m.wallet, m.decimals, 2))})</small>
-            </button>
-          );
-        })}
+      <div className="ppPositionActions" style={{ flexWrap: "wrap" }}>
+        {adapter &&
+          ids.map((id) => {
+            const m = a.markets.find((x) => x.id === id)!;
+            const amount = adapter.actions.faucetAmount(m);
+            return (
+              <button key={id} type="button" className="prGhost" onClick={() => void get(m, amount)} disabled={busy}>
+                {action.busy === `faucet:${id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Get {fmtUnits(amount, m.decimals)} {m.symbol}
+                <small> (have {mask(hidden, fmtUnits(m.wallet, m.decimals, 2))})</small>
+              </button>
+            );
+          })}
+        {wbnb && wbnb.wallet > 0n && (
+          <button type="button" className="prGhost" onClick={() => void unwrap(wbnb.wallet)} disabled={busy}>
+            {action.busy === "unwrap" ? <LoaderCircle size={14} className="prSpin" /> : null} Unwrap {mask(hidden, fmtUnits(wbnb.wallet, 18))} WBNB to BNB
+          </button>
+        )}
       </div>
-      {action.busy?.startsWith("faucet:") ? <ProgressSteps progress={action.progress} /> : null}
+      {action.busy?.startsWith("faucet:") || action.busy === "unwrap" ? <ProgressSteps progress={action.progress} /> : null}
     </Card>
   );
 }
 
-/** Supply, withdraw, borrow, repay: one form, with the health factor before and after. */
-function Act({ account: a, subWallet, action, hidden }: { account: Account; subWallet: number; action: ActionHook; hidden: boolean }) {
+/** Which markets each action offers: the ones where it can do something, or all of them. */
+function marketsFor(mode: Mode, a: Account): Market[] {
+  const pick = (f: (m: Market) => boolean) => {
+    const l = a.markets.filter(f);
+    return l.length ? l : a.markets;
+  };
+  switch (mode) {
+    case "supply":
+      return pick((m) => m.canSupply || m.wallet > 0n);
+    case "withdraw":
+      return pick((m) => m.supplied > 0n);
+    case "borrow":
+      return pick((m) => m.canBorrow || m.borrowed > 0n);
+    case "repay":
+      return pick((m) => m.borrowed > 0n || m.canBorrow);
+  }
+}
+
+/** Supply, withdraw, borrow, repay (also for another address): one form, with the health factor before and after. */
+function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { account: Account; subWallet: number; action: ActionHook; hidden: boolean; asset: string; setAsset: (id: string) => void }) {
   const [mode, setMode] = useState<Mode>("supply");
-  const [asset, setAsset] = useState<Asset>("USDC");
   const [text, setText] = useState("");
   const [maxed, setMaxed] = useState(false);
   const [collateral, setCollateral] = useState(true);
+  const [forOther, setForOther] = useState(false);
+  const [other, setOther] = useState("");
+  const [otherDebt, setOtherDebt] = useState<bigint | null>(null);
   const [adapter, setAdapter] = useState<Venus | null>(null);
   useEffect(() => {
     void adapterOf("venus").then(setAdapter);
   }, []);
 
-  const markets = mode === "borrow" ? a.markets.filter((m) => m.borrowable) : a.markets;
-  const m = markets.find((x) => x.asset === asset) ?? markets[0]!;
+  const markets = marketsFor(mode, a);
+  const m = markets.find((x) => x.id === asset) ?? markets[0]!;
   useEffect(() => {
-    if (m.asset !== asset) setAsset(m.asset);
-  }, [m.asset, asset]);
+    if (m.id !== asset) setAsset(m.id);
+  }, [m.id, asset, setAsset]);
+
+  const behalf = forOther && (mode === "supply" || mode === "repay");
+  const otherOk = behalf && isAddress(other.trim(), { strict: false });
+  // Their debt, for "repay for another address" (one read naming that address alone).
+  useEffect(() => {
+    setOtherDebt(null);
+    if (!adapter || !otherOk || mode !== "repay") return;
+    let live = true;
+    void adapter.actions
+      .debtOf(other.trim() as `0x${string}`, m.id)
+      .then((d) => live && setOtherDebt(d))
+      .catch(() => live && setOtherDebt(null));
+    return () => {
+      live = false;
+    };
+  }, [adapter, otherOk, other, mode, m.id]);
 
   const max = useMemo(() => {
     if (!adapter) return 0n;
     switch (mode) {
-      case "supply":
-        return m.underlying ? m.wallet : m.wallet > GAS_RESERVE ? m.wallet - GAS_RESERVE : 0n;
+      case "supply": {
+        const room = m.wallet + (m.wrapped && a.gas > GAS_RESERVE ? a.gas - GAS_RESERVE : 0n);
+        return m.underlying ? room : m.wallet > GAS_RESERVE ? m.wallet - GAS_RESERVE : 0n;
+      }
       case "withdraw":
-        return adapter.actions.maxWithdraw(a, m.asset);
+        return adapter.actions.maxWithdraw(a, m.id);
       case "borrow":
-        return adapter.actions.maxBorrow(a, m.asset);
+        return adapter.actions.maxBorrow(a, m.id);
       case "repay":
-        return m.borrowed;
+        return behalf ? (otherDebt ?? 0n) : m.borrowed;
     }
-  }, [adapter, mode, m, a]);
+  }, [adapter, mode, m, a, behalf, otherDebt]);
 
   let amount: bigint | null = null;
   let inputError = "";
@@ -325,28 +435,42 @@ function Act({ account: a, subWallet, action, hidden }: { account: Account; subW
   }
   // "Max" on withdraw and repay means everything (interest included), sent as 'all'.
   const all = maxed && (mode === "withdraw" ? max === m.supplied : mode === "repay") && amount === max;
-  const check = adapter && amount ? adapter.actions.preview(a, { kind: mode, asset: m.asset, amount }) : null;
+  const check = adapter && amount && !behalf ? adapter.actions.preview(a, { kind: mode, asset: m.id, amount }) : null;
   // Repaying everything may mint a little interest from the faucet, so the wallet check doesn't apply to 'all'.
-  const refusal = check?.refusal && !(all && mode === "repay" && m.faucet) ? check.refusal : null;
+  let refusal = check?.refusal && !(all && mode === "repay" && m.faucet) ? check.refusal : null;
+  if (behalf && amount) {
+    if (!otherOk) refusal = "Enter the address you're paying for (0x followed by 40 hex characters)";
+    else if (other.trim().toLowerCase() === a.address.toLowerCase()) refusal = "That is this sub-wallet: turn off “for another address”";
+    else if (mode === "supply" && !m.underlying) refusal = "Venus has no supply-on-behalf for native BNB: use WBNB";
+    else if (mode === "repay" && otherDebt === 0n) refusal = `That address owes no ${m.symbol} in this pool`;
+    else if (mode === "repay" && !all && amount > m.wallet) refusal = `This sub-wallet has only ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`;
+    else if (mode === "supply" && amount > m.wallet) refusal = `This sub-wallet has only ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`;
+  }
 
   const busy = action.busy !== null;
   const label = { supply: "Supply", withdraw: "Withdraw", borrow: "Borrow", repay: "Repay" }[mode];
+  const reset = () => {
+    setText("");
+    setMaxed(false);
+    action.clear();
+  };
 
   const submit = () => {
     if (!adapter || !amount || refusal) return;
     const v = adapter.actions;
+    const to = behalf ? (other.trim() as `0x${string}`) : undefined;
     void action.run(
       `act:${mode}`,
       (opts) => {
         switch (mode) {
           case "supply":
-            return v.supply(subWallet, { asset: m.asset, amount: amount!, collateral: collateral && !m.collateral }, opts);
+            return v.supply(subWallet, { asset: m.id, amount: amount!, collateral: !to && collateral && !m.collateral, onBehalfOf: to }, opts);
           case "withdraw":
-            return v.withdraw(subWallet, { asset: m.asset, amount: all ? "all" : amount! }, opts);
+            return v.withdraw(subWallet, { asset: m.id, amount: all ? "all" : amount! }, opts);
           case "borrow":
-            return v.borrow(subWallet, { asset: m.asset, amount: amount! }, opts);
+            return v.borrow(subWallet, { asset: m.id, amount: amount! }, opts);
           case "repay":
-            return v.repay(subWallet, { asset: m.asset, amount: all ? "all" : amount! }, opts);
+            return v.repay(subWallet, { asset: m.id, amount: all ? "all" : amount!, onBehalfOf: to }, opts);
         }
       },
       (r) => {
@@ -359,12 +483,13 @@ function Act({ account: a, subWallet, action, hidden }: { account: Account; subW
 
   const balanceText =
     mode === "supply" || mode === "repay"
-      ? `In wallet ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}`
+      ? `In wallet ${fmtUnits(m.wallet, m.decimals)} ${m.symbol}${m.wrapped ? " (+ BNB to wrap)" : ""}`
       : mode === "withdraw"
         ? `Supplied ${fmtUnits(m.supplied, m.decimals)} ${m.symbol}`
         : `Up to ${fmtUnits(max, m.decimals)} ${m.symbol}`;
 
   const after = check?.after;
+  const wrap = mode === "supply" && m.wrapped && amount && amount > m.wallet ? amount - m.wallet : 0n;
   return (
     <Card title="Lend and borrow">
       <Segmented<Mode>
@@ -372,9 +497,7 @@ function Act({ account: a, subWallet, action, hidden }: { account: Account; subW
         value={mode}
         onChange={(x) => {
           setMode(x);
-          setText("");
-          setMaxed(false);
-          action.clear();
+          reset();
         }}
         options={[
           { value: "supply", label: "Supply" },
@@ -384,35 +507,52 @@ function Act({ account: a, subWallet, action, hidden }: { account: Account; subW
         ]}
         disabled={busy}
       />
-      <Segmented<Asset>
+      <Chips
         ariaLabel="Market"
-        value={m.asset}
+        value={m.id}
         onChange={(x) => {
           setAsset(x);
           setText("");
           setMaxed(false);
         }}
-        options={markets.map((x) => ({ value: x.asset, label: x.symbol }))}
+        options={markets.map((x) => ({ value: x.id, label: x.symbol }))}
         disabled={busy}
       />
+      {(mode === "supply" || mode === "repay") && (
+        <button
+          type="button"
+          className="prGhost"
+          aria-pressed={forOther}
+          onClick={() => {
+            setForOther((x) => !x);
+            reset();
+          }}
+          disabled={busy}
+        >
+          {forOther ? `${label} for this sub-wallet instead` : `${label} for another address`}
+        </button>
+      )}
+      {behalf && <TextField label={mode === "supply" ? "Supply for (address)" : "Repay the debt of (address)"} value={other} onChange={setOther} placeholder="0x…" disabled={busy} />}
+      {behalf && mode === "repay" && otherOk && otherDebt !== null && <p className="prHint">They owe {fmtUnits(otherDebt, m.decimals)} {m.symbol} in the {poolName(a.pool)}.</p>}
       <AmountInput
         value={text}
         onChange={(v) => {
           setText(v);
-          setMaxed(v === plainUnits(max, m.decimals));
+          setMaxed(v === formatUnits(max, m.decimals));
         }}
         symbol={m.symbol}
         balance={mask(hidden, balanceText)}
-        max={max > 0n ? plainUnits(max, m.decimals) : undefined}
+        max={max > 0n ? formatUnits(max, m.decimals) : undefined}
         disabled={busy}
         ariaLabel={`${label} amount in ${m.symbol}`}
       />
-      {mode === "supply" && !m.collateral && (
+      {mode === "supply" && !behalf && !m.collateral && m.collateralFactor > 0 && (
         <label className="prHint">
           <input type="checkbox" checked={collateral} onChange={(e) => setCollateral(e.target.checked)} disabled={busy} /> Use as collateral (lets you borrow against it; it can then be liquidated)
         </label>
       )}
-      {mode === "borrow" && a.borrowLimitUsd === 0 && <p className="prHint">Supply USDC, USDT or BNB as collateral first.</p>}
+      {mode === "borrow" && a.borrowLimitUsd === 0 && <p className="prHint">Supply something as collateral in this pool first.</p>}
+      {wrap > 0n && <p className="prHint">SNAP! wraps {fmtUnits(wrap, 18)} BNB into WBNB first (same sheet).</p>}
       {after && (
         <Rows
           rows={[
@@ -446,7 +586,11 @@ function Act({ account: a, subWallet, action, hidden }: { account: Account; subW
       <Cancelled show={action.cancelled} />
       <ErrorText text={action.error} />
       <Notice text={action.notice} />
-      <p className="prHint">Venus sees this sub-wallet&apos;s address and its whole position, like anyone on chain. Nothing links it to your main account.</p>
+      <p className="prHint">
+        {behalf
+          ? "Paying for another address links it to this sub-wallet on chain: Venus and everyone can see who paid."
+          : "Venus sees this sub-wallet's address and its whole position, like anyone on chain. Nothing links it to your main account."}
+      </p>
     </Card>
   );
 }
