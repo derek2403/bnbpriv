@@ -8,6 +8,7 @@ import { formatAmount, parseAmount, type Position, type PredictionMarket, type S
 
 import { isCancel } from "../ConfirmSheet";
 import { getSnap } from "../snap";
+import { pollEvery, startPoll } from "./pacing";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { categoryOf, type AppViewProps } from "./catalog";
@@ -16,7 +17,8 @@ import { mainFeePayer } from "../gas";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
-const POLL_MS = 20_000;
+/** Markets and stakes change slowly (each read also decrypts your stakes through the mixnet). */
+const POLL_MS = 30_000;
 
 type Status = "open" | "closed" | "resolved";
 type Filter = "all" | "open" | "settled";
@@ -144,14 +146,15 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
   const alive = useRef(true);
   const panel = useRef<HTMLElement>(null);
 
-  const refresh = useCallback(async () => {
+  /** The markets and your stakes; the private balance (a decryption) only when asked: on open and after an action. */
+  const refresh = useCallback(async (withBalance = true) => {
     try {
       const snap = await getSnap();
-      const [list, mine, balances] = await Promise.all([snap.markets.list(), snap.markets.positions(), snap.balances.private()]);
+      const [list, mine, balances] = await Promise.all([snap.markets.list(), snap.markets.positions(), withBalance ? snap.balances.private() : null]);
       if (!alive.current) return;
       setMarkets(list);
       setPositions(mine);
-      setBalance(balances.find((b) => b.asset === "USDC")?.amount ?? 0n);
+      if (balances) setBalance(balances.find((b) => b.asset === "USDC")?.amount ?? 0n);
       setNow(Date.now());
       setLoadError(null);
     } catch (e) {
@@ -161,11 +164,12 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
 
   useEffect(() => {
     alive.current = true;
-    refresh();
-    const timer = setInterval(refresh, POLL_MS);
+    void refresh();
+    // One read at a time, only while visible (apps/pacing.ts).
+    const stop = startPoll(() => refresh(false), pollEvery(POLL_MS), { immediate: false });
     return () => {
       alive.current = false;
-      clearInterval(timer);
+      stop();
     };
   }, [refresh]);
 

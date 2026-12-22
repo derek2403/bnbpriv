@@ -14,7 +14,7 @@ import type { TunnelState } from "./nym/tunnel";
 /** What the screen is waiting for once the mixnet connection is up. */
 export type LoadingStep = "balance" | "positions" | "activity" | "app" | "send" | "custom";
 
-/** About how long the first mixnet connection takes, in seconds (the setup plus the first request). */
+/** About how long the first mixnet connection takes, in seconds (the setup plus the first answer through it). */
 export const TYPICAL_CONNECT_S = 20;
 
 const STEPS: Record<Exclude<LoadingStep, "custom" | "app">, { title: string; hint: string }> = {
@@ -98,7 +98,7 @@ export default function LoadingNote({
   } else if (connecting) {
     line =
       tunnel.phase === "probing"
-        ? "Checking the private route…"
+        ? "Connected to the mixnet. Waiting for the first answer through it…"
         : seconds > TYPICAL_CONNECT_S + 10
           ? "Still connecting through the Nym mixnet…"
           : `Connecting privately through the Nym mixnet… about ${TYPICAL_CONNECT_S} s`;

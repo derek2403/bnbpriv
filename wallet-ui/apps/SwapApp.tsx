@@ -24,6 +24,7 @@ import { signedPct, tokens, usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { coreMode, getSnap } from "../snap";
+import { pollEvery, startPoll, usePoll } from "./pacing";
 import { isCancel } from "../ConfirmSheet";
 import { priceText, type Quotes } from "../quotes";
 import { displayName, STOCK_SYMBOLS } from "../stocks";
@@ -248,13 +249,10 @@ export default function SwapApp({ app, changed }: AppViewProps) {
     };
   }, [refreshBalances, loadHistory]);
 
-  // Poll every 3 s while any swap is still on its way.
+  // Follow a swap on its way (its batch trades about a minute after it fills): every 10 s, one read at a time, only
+  // while visible. Each read is the batch state and, once claimed, a decryption through the mixnet.
   const unfinished = rows?.some((r) => !FINISHED.includes(r.status.state)) ?? false;
-  useEffect(() => {
-    if (!unfinished) return;
-    const t = setInterval(() => void loadHistory(), 3_000);
-    return () => clearInterval(t);
-  }, [unfinished, loadHistory]);
+  usePoll(loadHistory, unfinished ? pollEvery(10_000) : null, [loadHistory], { immediate: false });
 
   // ---------------------------------------------------------------- the pair
   const fromOptions = useMemo(() => [...new Set(pairs.map((p) => p.from))], [pairs]);
@@ -348,11 +346,12 @@ export default function SwapApp({ app, changed }: AppViewProps) {
       }
     };
     const debounce = setTimeout(() => void run(true), 350);
-    const refresh = setInterval(() => void run(false), 12_000);
+    // An amount is typed (an order form is open): the quote refreshes every 15 s, one read at a time, while visible.
+    const stop = startPoll(() => run(false), pollEvery(15_000), { immediate: false });
     return () => {
       live = false;
       clearTimeout(debounce);
-      clearInterval(refresh);
+      stop();
     };
   }, [snap, from, to, parsed]);
 
@@ -792,7 +791,8 @@ function StockHead({
   canSell: boolean;
   disabled: boolean;
 }) {
-  const { quotes } = useQuotes();
+  // The order form trades at this price: kept fresh while it is open.
+  const { quotes } = useQuotes({ fast: true });
   const q = quotes?.[symbol];
   return (
     <>

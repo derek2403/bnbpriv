@@ -11,6 +11,7 @@ import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
 import { usd } from "../../data";
 import { mask } from "../../privacy";
 import { useStaleWhileRevalidate } from "../fastOpen";
+import { pollEvery } from "../pacing";
 import {
   AmountInput,
   Alerts,
@@ -54,7 +55,8 @@ type View = "perps" | "spot" | "funds" | "history" | "settings";
 type ActionHook = ReturnType<typeof useAction>;
 
 const LEVERAGES = ["1", "2", "5", "10", "20"];
-const POLL_MS = 15_000;
+/** The account and its markets while the panel (an order form) is open; doubled in the extension (pollEvery). */
+const POLL_MS = 20_000;
 /** While claimed test margin is on its way: read the account this often, and stop waiting after this long. */
 const CLAIM_POLL_MS = 5_000;
 const CLAIM_WAIT_MS = 120_000;
@@ -109,7 +111,7 @@ export default function AsterPanel({ subWallet, changed, hidden, app, mode }: Pa
     const [account, markets] = await Promise.all([a.actions.account(subWallet), a.actions.markets()]);
     return { account, markets };
   }, [subWallet]);
-  const r = useStaleWhileRevalidate("panel", `aster:${subWallet}`, read, POLL_MS);
+  const r = useStaleWhileRevalidate("panel", `aster:${subWallet}`, read, pollEvery(POLL_MS));
   const account = r.value?.account ?? null;
   const markets = r.value?.markets ?? [];
   const { reload, loading, stale, savedAt } = r;

@@ -56,6 +56,7 @@ import { cachedBalances, coreMode, getSnap } from "../snap";
 import { fundIntent, receiveText, relayAmount, relayEta, relayQuote, returnIntent } from "../subWalletIntents";
 import { mainnetOnly, type AppViewProps } from "./catalog";
 import { agoText, prefetchApp, quickList, type QuickWallet } from "./fastOpen";
+import { pollEvery, startPoll } from "./pacing";
 import { Freshness, Loading, MAIN_ACCOUNT, type PanelProps } from "./protocols/shared";
 import { errorText } from "../errors";
 
@@ -528,7 +529,8 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   const loadRef = useRef(load);
   loadRef.current = load;
 
-  // Follow every unfinished relay transfer every 2 s. When one finishes, balances have moved: reload.
+  // Follow every unfinished relay transfer every 8 s (a batch fills and waits minutes; each status is several reads
+  // through the mixnet), one round at a time and only while visible. When one finishes, balances have moved: reload.
   const active = tickets.filter((t) => !["done", "failed"].includes(statuses[t.id]?.state ?? "")).map((t) => t.id);
   const activeKey = active.join(",");
   const ticketsRef = useRef(tickets);
@@ -586,11 +588,10 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         })();
       }
     };
-    void poll();
-    const timer = setInterval(() => void poll(), 2000);
+    const stop = startPoll(poll, pollEvery(8_000));
     return () => {
       stopped = true;
-      clearInterval(timer);
+      stop();
     };
     // Everything else it uses is read through refs, so a re-render doesn't restart the 2 s cycle.
     // eslint-disable-next-line react-hooks/exhaustive-deps

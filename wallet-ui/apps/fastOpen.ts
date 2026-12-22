@@ -10,6 +10,7 @@ import type { AssetSymbol, Balance, Protocol, SubWallet } from "@snap/utils/mock
 
 import { errorText } from "../errors";
 import { getSnap } from "../snap";
+import { startPoll } from "./pacing";
 
 type CacheKind = "state" | "balances" | "panel";
 interface Cached<T> {
@@ -36,6 +37,10 @@ export type QuickWallet = SubWallet & { balancesAt?: number };
 export interface UiQuick {
   subWalletsFor(match: { protocol?: Protocol; name?: string }): Promise<QuickWallet[]>;
   balancesOf(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<{ index: number; balances: Balance[]; gas: bigint; at: number }>;
+  /** Every sub-wallet in the records, no chain read (absent on an older core). */
+  all?(): Promise<QuickWallet[]>;
+  /** Resolves once a pending recovery scan has finished: true if there was one (absent on an older core). */
+  untilRecovered?(): Promise<boolean>;
 }
 
 let cacheNow: UiCache | null = null;
@@ -158,12 +163,10 @@ export function useStaleWhileRevalidate<T>(kind: CacheKind, key: string | null, 
     void reload();
   }, [kind, key, reload]);
 
+  // One read at a time (a tick while the last read runs is skipped) and none while the page is hidden.
   useEffect(() => {
     if (!everyMs || !key) return;
-    const t = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void reload();
-    }, everyMs);
-    return () => clearInterval(t);
+    return startPoll(reload, everyMs, { immediate: false });
   }, [everyMs, key, reload]);
 
   return { value, stale, savedAt, error, loading, reload };

@@ -10,6 +10,8 @@ import { explanations } from "./FeatureBanner";
 import TestTokens from "./TestTokens";
 import { useProtectionWatcher } from "./protection";
 import { useRelayWatcher } from "./relayWatcher";
+import { pollEvery, startPoll, startupBegin, startupOpen, useAfterBalance } from "./apps/pacing";
+import { quickList, type QuickWallet } from "./apps/fastOpen";
 import Dialog from "./Dialog";
 import NetworkBanner from "./NetworkBanner";
 import ConnectRequests from "./connect/ConnectRequests";
@@ -23,6 +25,7 @@ import {
   holdings,
   total,
   usd,
+  type Account,
 } from "./data";
 import { coreMode, emptyMainAccount, getFreshness, lastKnownAccounts, loadAccounts, resetFreshness } from "./snap";
 
@@ -87,10 +90,23 @@ function useTokenStars() {
   return { starred, toggleStar };
 }
 
-function WalletApp() {
-  // Liquidation protection and alerts run while the wallet is unlocked (this unmounts on lock).
+/**
+ * Liquidation protection, alerts and the relay-transfer watcher: they run while the wallet is unlocked (this unmounts
+ * on lock), started once the first balance read has answered, so their reads don't compete with it.
+ */
+function Watchers({ arrived }: { arrived: () => void }) {
   useProtectionWatcher();
-  useRelayWatcher(() => void reload());
+  useRelayWatcher(arrived);
+  return null;
+}
+
+/** Home's balance refresh while the wallet is in view (actions in the app reload at once through `changed`). */
+const REFRESH_MS = 60_000;
+
+function WalletApp() {
+  // Live, the first balance read goes out before anything else (apps/pacing.ts): set before any screen renders.
+  useState(() => startupBegin(coreMode() === "live"));
+  const watching = useAfterBalance(1_000);
   const { starred, toggleStar } = useTokenStars();
   const [, setPage] = useState("Home");
   const wide = useWide();
@@ -105,6 +121,15 @@ function WalletApp() {
   const alive = useRef(true);
   const flight = useRef<{ p: Promise<void>; again: boolean } | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The sub-wallets as last listed live: the balances last known on this device never replace them. */
+  const liveSubs = useRef<Account[] | null>(null);
+  // Live: the sub-wallets in the local records (no chain read), so Profile lists them before their balances are read.
+  const [records, setRecords] = useState<QuickWallet[]>([]);
+  const readRecords = () =>
+    void quickList()
+      .then((q) => q?.all?.())
+      .then((list) => list && alive.current && setRecords(list))
+      .catch(() => undefined);
   function reload(): Promise<void> {
     if (flight.current) {
       flight.current.again = true;
@@ -112,7 +137,14 @@ function WalletApp() {
     }
     const f = { p: Promise.resolve(), again: false };
     flight.current = f;
-    f.p = loadAccounts()
+    // Live, the sub-wallets show as soon as their list answers, beside the main account as it is now (last known, or
+    // still empty), rather than after the main account's private balance has decrypted.
+    const subsFirst = (subs: Account[]) => {
+      if (!alive.current) return;
+      liveSubs.current = subs;
+      setAccounts((prev) => [prev[0]!, ...subs]);
+    };
+    f.p = loadAccounts(subsFirst)
       .then(
         (a) => void (alive.current && setAccounts(a)),
         // Live, a first load can fail while the mixnet tunnel is still coming up: try again shortly instead of giving up.
@@ -124,6 +156,9 @@ function WalletApp() {
       )
       .finally(() => {
         flight.current = null;
+        // The first read answered (or failed): the reads Home held back may start.
+        startupOpen();
+        if (alive.current) readRecords();
         if (f.again && alive.current) void reload();
       });
     return f.p;
@@ -134,19 +169,35 @@ function WalletApp() {
       // A newly opened wallet: its real address at once, then the balances last read on this device (marked as
       // updating on Home), then the live read. Each only replaces what came before it, never a newer read.
       resetFreshness();
-      void emptyMainAccount().then((a) => void (alive.current && getFreshness().state === "none" && setAccounts(a)), () => {});
-      void lastKnownAccounts().then((a) => void (a && alive.current && getFreshness().state === "last-known" && setAccounts(a)), () => {});
+      void emptyMainAccount().then((a) => void (alive.current && getFreshness().state === "none" && setAccounts([a[0]!, ...(liveSubs.current ?? [])])), () => {});
+      liveSubs.current = null;
+      void lastKnownAccounts().then(
+        (a) => void (a && alive.current && getFreshness().state === "last-known" && setAccounts(liveSubs.current ? [a[0]!, ...liveSubs.current] : a)),
+        () => {},
+      );
     }
     void reload();
     if (coreMode() !== "live")
       return () => {
         alive.current = false;
       };
-    // Live balances change on their own (incoming payments, settled swaps): refresh while the wallet is in view.
-    const t = setInterval(() => document.visibilityState === "visible" && void reload(), 45_000);
+    readRecords();
+    // A restore's recovery scan finds the old sub-wallets in the background: list them as soon as it has, rather
+    // than at the next refresh.
+    void quickList()
+      .then((q) => q?.untilRecovered?.())
+      .then((found) => {
+        if (!found || !alive.current) return;
+        readRecords();
+        void reload();
+      })
+      .catch(() => undefined);
+    // Live balances change on their own (incoming payments, settled swaps): refresh while the wallet is in view, never
+    // while a read still runs (startPoll skips that tick) or while the page is hidden.
+    const stop = startPoll(() => (flight.current ? undefined : reload()), pollEvery(REFRESH_MS), { immediate: false });
     return () => {
       alive.current = false;
-      clearInterval(t);
+      stop();
       clearTimeout(retry.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -333,9 +384,11 @@ function WalletApp() {
   );
   return (
     <>
+      {watching && <Watchers arrived={() => void reload()} />}
       <Desktop
         layout={wide ? "wide" : "narrow"}
         accounts={accounts}
+        records={records}
         active={shown}
         select={setActive}
         starred={starred}

@@ -12,6 +12,7 @@ import { formatAmount, type ActivityItem } from "@snap/utils/mock";
 import LoadingNote from "./LoadingNote";
 import { mask, useHideBalances } from "./privacy";
 import { coreMode, getSnap, RPC_URL } from "./snap";
+import { pollEvery, startPoll } from "./apps/pacing";
 
 const icons: Record<ActivityItem["kind"], typeof ArrowUpRight> = {
   send: ArrowUpRight,
@@ -72,7 +73,12 @@ async function receivedShields(items: ActivityItem[], main: string): Promise<Set
   return out;
 }
 
-const POLL_MS = 5000;
+/**
+ * Live, each read is the index through the mixnet plus a decryption of the amounts: every 30 s (60 s in the
+ * extension), only while the page is visible, never two at once. Demo reads are local and cheap.
+ */
+const POLL_MS = 30_000;
+const DEMO_POLL_MS = 5_000;
 
 export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
   const [items, setItems] = useState<ActivityItem[] | null>(null);
@@ -104,11 +110,10 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
         busy.current = false;
       }
     };
-    void load();
-    const timer = setInterval(() => void load(), POLL_MS);
+    const stop = startPoll(load, coreMode() === "live" ? pollEvery(POLL_MS) : DEMO_POLL_MS);
     return () => {
       live = false;
-      clearInterval(timer);
+      stop();
     };
   }, [refresh]);
 

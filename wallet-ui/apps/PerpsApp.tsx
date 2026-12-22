@@ -11,6 +11,7 @@ import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { getSnap } from "../snap";
+import { pollEvery, usePoll } from "./pacing";
 import type { AppViewProps } from "./catalog";
 import { errorText } from "../errors";
 import { mainFeePayer } from "../gas";
@@ -295,27 +296,26 @@ export default function PerpsApp({ changed }: AppViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [marketId, setMarketId] = useState(0);
 
-  const load = useCallback(async () => {
+  /** Markets (prices) and positions; the private balance (a decryption) only when asked: on open and after an action. */
+  const load = useCallback(async (withBalance = true) => {
     try {
       const snap = await getSnap();
-      const [m, p, b] = await Promise.all([snap.perps.markets(), snap.perps.positions(), snap.balances.private()]);
+      const [m, p, b] = await Promise.all([snap.perps.markets(), snap.perps.positions(), withBalance ? snap.balances.private() : null]);
       setMarkets(m);
       setPositions(p);
-      setBalance(b.find((x) => x.asset === "USDC")?.amount ?? 0n);
+      if (b) setBalance(b.find((x) => x.asset === "USDC")?.amount ?? 0n);
       setLoadError(null);
     } catch (e) {
       setLoadError(errorText(e));
     }
   }, []);
 
-  // Load now, then keep positions, prices and the balance fresh while the screen is open.
+  // Load now, then keep positions and prices fresh while the screen is open (an order form: every 15 s, 30 s in the
+  // extension), one read at a time and only while visible (apps/pacing.ts). The balance changes only with an action.
   useEffect(() => {
-    load();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") load();
-    }, 6000);
-    return () => clearInterval(timer);
+    void load();
   }, [load]);
+  usePoll(() => load(false), pollEvery(15_000), [load], { immediate: false });
 
   const market = markets?.find((m) => m.id === marketId) ?? markets?.[0];
   const after = () => {
@@ -338,7 +338,7 @@ export default function PerpsApp({ changed }: AppViewProps) {
       {loadError && !markets && (
         <div className="ppCard ppLoadError">
           <p>Couldn&apos;t load the markets: {loadError}</p>
-          <button type="button" className="ppSoft" onClick={load}>
+          <button type="button" className="ppSoft" onClick={() => void load()}>
             <RefreshCw size={14} /> Try again
           </button>
         </div>

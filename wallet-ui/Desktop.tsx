@@ -1,7 +1,7 @@
 "use client";
 // The desktop wallet: a sidebar (Home, Apps, Activity, Profile) and one page at a time beside it, in the style of
 // a full-screen web wallet. Phones and the extension get the same pages with a top bar and bottom tabs.
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import type { Position } from "@snap/utils/mock";
 
-import AccountSettingsDialog from "./AccountSettings";
+import AccountSettingsDialog, { OwnRpcSetting } from "./AccountSettings";
 import FirstRunChecklist, { FIRST_RUN_KEY, useFirstRunDismissed } from "./FirstRunChecklist";
 import LoadingNote from "./LoadingNote";
 import ProtocolPositions, { type HomePositionError } from "./ProtocolPositions";
@@ -54,7 +54,8 @@ import {
   sourceOf,
   subscribeFreshness,
 } from "./snap";
-import { agoText } from "./apps/fastOpen";
+import { agoText, type QuickWallet } from "./apps/fastOpen";
+import { useAfterBalance } from "./apps/pacing";
 import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
 import PublicBalance from "./PublicBalance";
@@ -128,17 +129,32 @@ const sideWord = (p: AnyPosition) => (p.side ? ` ${p.side}` : "");
 /** The last `refresh` the platforms were read again for. */
 let platformsReadFor = 0;
 
-/** Open positions: the native apps' (perps, prediction markets) and the platforms' in each sub-wallet. */
-function usePositions(refresh: number) {
-  const [positions, setPositions] = useState<AnyPosition[]>([]);
-  const [errors, setErrors] = useState<HomePositionError[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [sample, setSample] = useState(false);
+/**
+ * Home's last positions read, for the wallet it was read for and the `refresh` it answered: going back to Home (from
+ * Apps or Activity) shows it at once and reads again only after something changed or once it is a minute old.
+ */
+let keptPositions: { owner: string; refresh: number; at: number; positions: AnyPosition[]; errors: HomePositionError[]; sample: boolean } | null = null;
+const KEEP_POSITIONS_MS = 60_000;
+
+/**
+ * Open positions: the native apps' (perps, prediction markets) and the platforms' in each sub-wallet. Read only once
+ * `enabled` (after the first balance read, see apps/pacing.ts), and once per `refresh`.
+ */
+function usePositions(refresh: number, enabled: boolean, owner: string) {
+  const kept = keptPositions && owner && keptPositions.owner === owner ? keptPositions : null;
+  const [positions, setPositions] = useState<AnyPosition[]>(kept?.positions ?? []);
+  const [errors, setErrors] = useState<HomePositionError[]>(kept?.errors ?? []);
+  const [loaded, setLoaded] = useState(!!kept);
+  const [sample, setSample] = useState(kept?.sample ?? false);
   useEffect(() => {
+    if (!enabled) return;
+    const k = keptPositions;
+    if (k && owner && k.owner === owner && k.refresh === refresh && Date.now() - k.at < KEEP_POSITIONS_MS) return;
     let live = true;
     void getSnap()
       .then(async (s) => {
-        if (live) setSample(s.config.mode === "mock");
+        const mock = s.config.mode === "mock";
+        if (live) setSample(mock);
         const portfolio = s.portfolio as typeof s.portfolio & {
           platformErrors?: () => Promise<HomePositionError[]>;
           refreshPlatforms?: () => void;
@@ -155,13 +171,15 @@ function usePositions(refresh: number) {
         setLoaded(true);
         // Platforms that couldn't be read this time, where the core reports them.
         const failed = (await portfolio.platformErrors?.().catch(() => [])) ?? [];
-        if (live) setErrors(failed);
+        if (!live) return;
+        setErrors(failed);
+        if (owner) keptPositions = { owner, refresh, at: Date.now(), positions: p, errors: failed, sample: mock };
       })
       .catch(() => live && setLoaded(true));
     return () => {
       live = false;
     };
-  }, [refresh]);
+  }, [refresh, enabled, owner]);
   return { positions, errors, loaded, sample };
 }
 
@@ -290,6 +308,93 @@ function ViewToggle({ view, set }: { view: "list" | "chart"; set: (v: "list" | "
   );
 }
 
+/**
+ * The native positions card (SNAP! perps and markets). Its own component so the live price poll (useQuotes) runs only
+ * while there are positions to price, not whenever Home is open.
+ */
+function NativePositions({
+  positions,
+  positionsUsd,
+  positionsPnl,
+  sample,
+  hidden,
+  open,
+  foldButton,
+  launch,
+}: {
+  positions: AnyPosition[];
+  positionsUsd: number;
+  positionsPnl: number;
+  sample: boolean;
+  hidden: boolean;
+  open: boolean;
+  foldButton: ReactNode;
+  launch: (appId: string) => void;
+}) {
+  const { quotes } = useQuotes();
+  const { sorted, headers } = useQuoteSort(quotes);
+  return (
+    <section className={`dkCard dkPositionsCard ${open ? "" : "folded"}`}>
+      {foldButton}
+      <div className="dkCardHead">
+        <div>
+          <span className="dkLabel">Your positions</span>
+          <strong>{mask(hidden, usd(positionsUsd))}</strong>
+          <small className={`dkChange ${positionsPnl > 0 ? "gain" : positionsPnl < 0 ? "loss" : ""}`}>
+            {hidden ? MASK : pnlLine(positionsPnl, positionsUsd - positionsPnl)}
+          </small>
+        </div>
+      </div>
+      {open && (
+        <>
+          {sample && <p className="lqNote">Sample trades: their value and gain or loss are not real. Price and % Chg are live.</p>}
+          <div className="dkPositions">
+            <div className="dkPosition lqHead">
+              <span className="dkPosValue">Value</span>
+              {headers}
+            </div>
+            {sorted(positions, marketOf).map((p) => {
+              const app = appForVenue(p.venue);
+              const side = p.side ? p.side[0]!.toUpperCase() + p.side.slice(1) : "";
+              const up = p.pnlUsd > 0;
+              const down = p.pnlUsd < 0;
+              // What the position is worth to you: the money put in plus profit or loss.
+              // These add up to the card's total; the leveraged size shows as e.g. 5x.
+              const cost = p.marginUsd ?? p.sizeUsd;
+              const leverage = p.marginUsd ? Math.round(p.sizeUsd / p.marginUsd) : 1;
+              return (
+                <button
+                  key={p.id}
+                  className="dkPosition"
+                  disabled={!app}
+                  title={app ? `Open ${app.name}` : undefined}
+                  onClick={() => app && launch(app.id)}
+                >
+                  {app ? <AppIcon app={app} /> : <span className="dkPosIcon" />}
+                  <span className="dkPosMain">
+                    <strong>{p.market}</strong>
+                    <small>
+                      {side && <b className={p.side === "long" || p.side === "yes" ? "bull" : "bear"}>{side}</b>}
+                      {leverage > 1 && ` ${leverage}x`}
+                      {side && " · "}
+                      {app?.name ?? p.venue}
+                    </small>
+                  </span>
+                  <span className="dkPosValue">
+                    <strong>{mask(hidden, usd(cost + p.pnlUsd))}</strong>
+                    <small className={up ? "gain" : down ? "loss" : ""}>{hidden ? MASK : pnlLine(p.pnlUsd, cost)}</small>
+                  </span>
+                  <QuoteCells quote={quotes?.[marketOf(p) ?? ""]} loading={!quotes} />
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function Home({
   accounts,
   account,
@@ -328,12 +433,15 @@ function Home({
   const showChart = !compact || view === "chart";
   const viewToggle = compact && <ViewToggle view={view} set={setView} />;
   const { balance, change, percent } = performance(holdings(...accounts));
-  const { positions: all, errors: platformErrors, loaded: positionsLoaded, sample } = usePositions(refresh);
-  const { quotes } = useQuotes();
-  const { sorted, headers } = useQuoteSort(quotes);
   const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!;
   const mainAddress = sourceOf(main)?.address ?? "";
   const live = coreMode() === "live";
+  // Live, the private balance is read first; the rest of Home follows once it has answered (apps/pacing.ts), a little
+  // apart, so the mixnet carries the balance alone and then one thing at a time.
+  const readPositions = useAfterBalance();
+  const readPublic = useAfterBalance(1_500);
+  const readFirstRun = useAfterBalance(4_000);
+  const { positions: all, errors: platformErrors, loaded: positionsLoaded, sample } = usePositions(refresh, readPositions, mainAddress);
   // Live, the first read of the private balance (decrypted here, through the mixnet) takes a while. Until it answers,
   // Home shows the balances last read on this device, marked as updating, or says it is loading: never a bare $0.00.
   const fresh = useSyncExternalStore(subscribeFreshness, getFreshness, getServerFreshness);
@@ -373,7 +481,7 @@ function Home({
   const { dismissed } = useFirstRunDismissed(firstRunKey);
   const hasTokens = main.values.some((v) => v > 0);
   const hasUsedApp = hasPlatformWallet;
-  const hasSent = useHasSent(mainAddress, refresh, !!mainAddress && !loading && !dismissed);
+  const hasSent = useHasSent(mainAddress, refresh, !!mainAddress && !loading && !dismissed && readFirstRun);
   const showFirstRun = useFirstRun(firstRunKey, !!mainAddress && !loading && hasSent !== undefined, hasTokens && !!hasSent && hasUsedApp);
   const assets = holdings(account);
   return (
@@ -424,8 +532,8 @@ function Home({
             Swap
           </button>
         </div>
-        <PublicBalance shield={() => open("Shield")} refresh={refresh} />
-        <GasRow refresh={refresh} changed={changed} />
+        {readPublic && <PublicBalance shield={() => open("Shield")} refresh={refresh} />}
+        <GasRow refresh={refresh} changed={changed} ready={readPublic} />
       </section>
 
       {showFirstRun && (
@@ -486,66 +594,16 @@ function Home({
       </div>
 
       {positions.length > 0 && (
-        <section className={`dkCard dkPositionsCard ${isOpen("positions") ? "" : "folded"}`}>
-          {foldButton("positions", "your positions")}
-          <div className="dkCardHead">
-            <div>
-              <span className="dkLabel">Your positions</span>
-              <strong>{mask(hidden, usd(positionsUsd))}</strong>
-              <small className={`dkChange ${positionsPnl > 0 ? "gain" : positionsPnl < 0 ? "loss" : ""}`}>
-                {hidden ? MASK : pnlLine(positionsPnl, positionsUsd - positionsPnl)}
-              </small>
-            </div>
-          </div>
-          {isOpen("positions") && (
-          <>
-          {sample && <p className="lqNote">Sample trades: their value and gain or loss are not real. Price and % Chg are live.</p>}
-          <div className="dkPositions">
-            <div className="dkPosition lqHead">
-              <span className="dkPosValue">Value</span>
-              {headers}
-            </div>
-            {sorted(positions, marketOf).map((p) => {
-              const app = appForVenue(p.venue);
-              const side = p.side ? p.side[0]!.toUpperCase() + p.side.slice(1) : "";
-              const up = p.pnlUsd > 0;
-              const down = p.pnlUsd < 0;
-              // What the position is worth to you: the money put in plus profit or loss.
-              // These add up to the card's total; the leveraged size shows as e.g. 5x.
-              const cost = p.marginUsd ?? p.sizeUsd;
-              const leverage = p.marginUsd ? Math.round(p.sizeUsd / p.marginUsd) : 1;
-              return (
-                <button
-                  key={p.id}
-                  className="dkPosition"
-                  disabled={!app}
-                  title={app ? `Open ${app.name}` : undefined}
-                  onClick={() => app && launch(app.id)}
-                >
-                  {app ? <AppIcon app={app} /> : <span className="dkPosIcon" />}
-                  <span className="dkPosMain">
-                    <strong>{p.market}</strong>
-                    <small>
-                      {side && <b className={p.side === "long" || p.side === "yes" ? "bull" : "bear"}>{side}</b>}
-                      {leverage > 1 && ` ${leverage}x`}
-                      {side && " · "}
-                      {app?.name ?? p.venue}
-                    </small>
-                  </span>
-                  <span className="dkPosValue">
-                    <strong>{mask(hidden, usd(cost + p.pnlUsd))}</strong>
-                    <small className={up ? "gain" : down ? "loss" : ""}>
-                      {hidden ? MASK : pnlLine(p.pnlUsd, cost)}
-                    </small>
-                  </span>
-                  <QuoteCells quote={quotes?.[marketOf(p) ?? ""]} loading={!quotes} />
-                </button>
-              );
-            })}
-          </div>
-          </>
-          )}
-        </section>
+        <NativePositions
+          positions={positions}
+          positionsUsd={positionsUsd}
+          positionsPnl={positionsPnl}
+          sample={sample}
+          hidden={hidden}
+          open={isOpen("positions")}
+          foldButton={foldButton("positions", "your positions")}
+          launch={launch}
+        />
       )}
 
       <ProtocolPositions
@@ -587,6 +645,8 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
   const source = sourceOf(account);
   const sub = source?.kind === "sub-wallet";
   const protocolApp = source?.protocol ? apps.find((a) => a.id === source.protocol) : undefined;
+  // Set by the core's list when this sub-wallet's balances couldn't be read (and none was read before): unknown, not 0.
+  const unread = !!(account as Account & { unread?: boolean }).unread;
   return (
     <div className={`acNode ${active ? "active" : ""}`}>
       <button className="acSelect" aria-current={active} onClick={select}>
@@ -599,11 +659,43 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
           <strong>{account.name}</strong>
           <small>{sub ? `Sub-wallet${protocolApp ? ` for ${protocolApp.name}` : ""} · not linked to you` : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
         </span>
-        <span className="dkAccValue">{mask(hidden, usd(account.values.reduce((t, v) => t + v, 0)))}</span>
+        <span className="dkAccValue" title={unread ? "This sub-wallet's balance couldn't be read just now; it is read again on the next refresh" : undefined}>
+          {unread ? "Unavailable" : mask(hidden, usd(account.values.reduce((t, v) => t + v, 0)))}
+        </span>
         {active && <Check size={18} className="dkCheck" aria-label="Active" />}
       </button>
       <button className="acGear" aria-label={`Settings for ${account.name}`} title="Limits and settings" onClick={settings}>
         <Settings size={18} />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * A sub-wallet from the local records that the accounts list doesn't hold yet (its balances are still being read, or
+ * a restore's scan has just found it): listed at once with its last known balance, selectable once read.
+ */
+function PendingNode({ wallet }: { wallet: QuickWallet }) {
+  const { hidden } = useHideBalances();
+  const protocolApp = wallet.protocol ? apps.find((a) => a.id === wallet.protocol) : undefined;
+  const known = wallet.balancesAt !== undefined;
+  const value = wallet.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
+  return (
+    <div className="acNode pending" aria-busy="true">
+      <button className="acSelect" disabled title="Its balance is still being read">
+        {wallet.protocol && hasAppImage(wallet.protocol) ? (
+          <AppImage id={wallet.protocol} name={wallet.label} size={40} />
+        ) : (
+          <span className="dkAvatar">{wallet.label[0]}</span>
+        )}
+        <span className="dkAccText">
+          <strong>{wallet.label}</strong>
+          <small>
+            {wallet.recovered && !wallet.protocol ? "Found again from your recovery phrase" : `Sub-wallet${protocolApp ? ` for ${protocolApp.name}` : ""}`} · reading its
+            balance…
+          </small>
+        </span>
+        <span className="dkAccValue">{known ? mask(hidden, usd(value)) : "…"}</span>
       </button>
     </div>
   );
@@ -657,12 +749,15 @@ function NewSubWallet({ changed }: { changed: () => void }) {
 
 function Profile({
   accounts,
+  records,
   active,
   select,
   changed,
   refresh,
 }: {
   accounts: Account[];
+  /** The sub-wallets in the local records (live), some perhaps not in `accounts` yet. */
+  records: QuickWallet[];
   active: number;
   select: (i: number) => void;
   changed: () => void;
@@ -672,6 +767,8 @@ function Profile({
   const account = accounts[active]!;
   const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0];
   const subs = accounts.filter((a) => a !== main);
+  const listed = new Set(accounts.map((a) => sourceOf(a)?.address?.toLowerCase()).filter(Boolean));
+  const pending = records.filter((w) => !listed.has(w.address.toLowerCase()));
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const editing = accounts.find((a) => a.address === settingsFor);
   return (
@@ -693,6 +790,11 @@ function Profile({
               {subs.map((a) => (
                 <li key={a.address}>
                   <AccountNode account={a} active={a === account} select={() => select(accounts.indexOf(a))} settings={() => setSettingsFor(a.address)} />
+                </li>
+              ))}
+              {pending.map((w) => (
+                <li key={w.address}>
+                  <PendingNode wallet={w} />
                 </li>
               ))}
               <li>
@@ -730,6 +832,7 @@ function Profile({
           Wallet core
           <span className="dkMuted">{coreMode() === "live" ? "Live on BNB testnet · switch to demo" : "Demo with sample data · switch to live"}</span>
         </button>
+        {coreMode() === "live" && <OwnRpcSetting />}
       </section>
       {editing && <AccountSettingsDialog key={editing.address} account={editing} close={() => setSettingsFor(null)} changed={changed} />}
     </div>
@@ -738,6 +841,7 @@ function Profile({
 
 export default function Desktop({
   accounts,
+  records = [],
   active,
   select,
   starred,
@@ -747,6 +851,8 @@ export default function Desktop({
   layout = "wide",
 }: {
   accounts: Account[];
+  /** Live: the sub-wallets in the local records, listed in Profile before their balances are read. */
+  records?: QuickWallet[];
   active: number;
   select: (i: number) => void;
   starred: ReadonlySet<string>;
@@ -895,7 +1001,7 @@ export default function Desktop({
             </section>
           </div>
         )}
-        {page === "Profile" && <Profile accounts={accounts} active={active} select={select} changed={reload} refresh={refresh} />}
+        {page === "Profile" && <Profile accounts={accounts} records={records} active={active} select={select} changed={reload} refresh={refresh} />}
       </main>
       {narrow && (
         <nav className="dkTabs">

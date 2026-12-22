@@ -34,9 +34,13 @@ function tunnelText(t: TunnelState, elapsed: number) {
     case "connecting":
       return { word: "Connecting", tone: "busy", line: `Finding a gateway and an exit · ${elapsed} s` };
     case "probing":
-      return { word: "Connecting", tone: "busy", line: `Checking the exit passes traffic on · ${elapsed} s` };
+      return { word: "Connecting", tone: "busy", line: `Connected to a gateway; waiting for the first answer through the exit · ${elapsed} s` };
     case "ready":
-      return { word: "Connected", tone: "up", line: `Ready in ${secs(t.totalMs)} (connect ${secs(t.setupMs)}, first request ${secs(t.probeMs)})` };
+      return {
+        word: "Connected",
+        tone: "up",
+        line: `Ready in ${secs(t.totalMs)} (connect ${secs(t.setupMs)}, first answer ${secs(t.probeMs)}${t.firstHost ? ` from ${t.firstHost}` : ""})`,
+      };
     case "failed":
       return { word: "Not connected", tone: "down", line: t.error ?? "The mixnet connection failed" };
   }
@@ -113,7 +117,15 @@ export default function NetworkPanel() {
       <div className="nymRow">
         <span className="nymText">
           Websites see
-          <small>{tunnel.exitIp ? "A Nym exit's address, not yours" : "The address of a Nym exit, once connected"}</small>
+          <small>
+            {tunnel.exitIp
+              ? "A Nym exit's address, not yours"
+              : tunnel.phase === "ready" && tunnel.echo === "waiting"
+                ? "Asking an echo service through the mixnet…"
+                : tunnel.phase === "ready" && tunnel.echo === "failed"
+                  ? "The echo service didn't answer. The routing self-test asks again"
+                  : "The address of a Nym exit, once connected"}
+          </small>
         </span>
         <span className="nymValue">{tunnel.exitIp ?? "–"}</span>
       </div>

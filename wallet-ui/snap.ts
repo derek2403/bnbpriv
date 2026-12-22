@@ -2,7 +2,7 @@
 // (a recovery phrase, encrypted with the passcode and kept in this browser), real encrypted balances through Zama,
 // and the SNAP! backend at api.snapwallet.xyz. Demo mode, chosen in Profile, keeps the same keys but shows sample
 // balances, sub-wallets and positions instead.
-import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type SignIntent, type Snap } from "@snap/utils/mock";
+import { createMockSnap, normalizeRpcUrl, parseAmount, PREBSC_RPC_URL, rpcUrlProblem, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type SignIntent, type Snap } from "@snap/utils/mock";
 import { isAddress } from "viem";
 
 import { confirmRequest } from "./ConfirmSheet";
@@ -26,7 +26,100 @@ const browserStore: KeyValueStore = {
 
 /** BNB testnet, and the SNAP! backend (activity index, relay withdrawals, sponsored sweeps, test tokens). */
 export const BACKEND_URL = "https://api.snapwallet.xyz";
-export const RPC_URL = "https://bsc-testnet-rpc.publicnode.com";
+/** The first public BNB testnet node the core uses (utils/src/rpc.ts), for the UI's own few RPC reads. */
+export const RPC_URL = PREBSC_RPC_URL;
+
+// ---- Your own RPC (Profile > Advanced) ------------------------------------------------------------------------------
+// An https endpoint from Alchemy, NodeReal or another provider, tried first for every call but event logs, with the
+// public nodes after it (utils/src/rpc.ts). Kept in this browser only: it holds the user's API key, so it is only ever
+// sent to its own host (through the mixnet when network privacy is on), never logged (the route log shows the path as
+// "/••••", nym/hosts.ts), and shown masked once saved. The core reads it on every request: saving applies at once.
+const OWN_RPC_KEY = "snap-own-rpc";
+const OWN_RPC_EVENT = "snap-own-rpc";
+export function ownRpcUrl(): string | undefined {
+  try {
+    const url = localStorage.getItem(OWN_RPC_KEY);
+    return url && !rpcUrlProblem(url) ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** Saves (or with null removes) the user's own RPC URL. Throws with a plain reason when the URL can't be used. */
+export function setOwnRpcUrl(url: string | null) {
+  if (url !== null) {
+    const problem = rpcUrlProblem(url);
+    if (problem) throw new Error(problem);
+    markRpcHost(url);
+  }
+  try {
+    if (url === null) localStorage.removeItem(OWN_RPC_KEY);
+    else localStorage.setItem(OWN_RPC_KEY, normalizeRpcUrl(url));
+  } catch {}
+  window.dispatchEvent(new Event(OWN_RPC_EVENT));
+}
+export function subscribeOwnRpc(update: () => void) {
+  const onStorage = (e: StorageEvent) => e.key === OWN_RPC_KEY && update();
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(OWN_RPC_EVENT, update);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(OWN_RPC_EVENT, update);
+  };
+}
+
+/** The Nym module once network privacy loaded it, so the own RPC's host is marked before any request goes to it. */
+let nymModule: typeof import("./nym") | undefined;
+/** Marks the host as a blockchain RPC for the route log (which then hides its path, where the API key is). */
+function markRpcHost(url: string) {
+  try {
+    nymModule?.registerHost(new URL(url.trim()).host, "rpc");
+  } catch {}
+}
+
+export type RpcTest = { ok: true; ms: number } | { ok: false; error: string };
+/**
+ * Asks `url` for its chain id the way the wallet will use it (through the mixnet when network privacy is on) and
+ * checks it is BNB testnet (97). Nothing but eth_chainId is sent, and only to that host.
+ */
+export async function testRpcUrl(url: string): Promise<RpcTest> {
+  const problem = rpcUrlProblem(url);
+  if (problem) return { ok: false, error: problem };
+  const target = normalizeRpcUrl(url);
+  let send: typeof fetch = (input, init) => fetch(input, init);
+  if (coreMode() === "live" && nymEnabled()) {
+    const nym = (nymModule ??= await import("./nym"));
+    markRpcHost(target);
+    try {
+      await nym.ensureTunnel(); // the time below is the provider's, not the mixnet connecting
+    } catch (e) {
+      return { ok: false, error: `The mixnet isn't connected, so it couldn't be asked: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    send = nym.routedFetch;
+  }
+  const t0 = performance.now();
+  try {
+    const res = await send(target, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const ms = Math.round(performance.now() - t0);
+    if (res.status === 401 || res.status === 403) return { ok: false, error: `It refused the request (HTTP ${res.status}). Check the API key in the URL, and that BNB testnet is enabled for it.` };
+    if (!res.ok) return { ok: false, error: `It answered HTTP ${res.status}. Check the URL.` };
+    const body = (await res.json().catch(() => null)) as { result?: unknown; error?: { message?: unknown } } | null;
+    if (!body) return { ok: false, error: "It didn't answer like a blockchain RPC. Check the URL." };
+    if (body.error) return { ok: false, error: `It answered with an error: ${String(body.error.message ?? "unknown").slice(0, 160)}` };
+    const id = typeof body.result === "string" ? Number.parseInt(body.result, 16) : NaN;
+    if (id !== 97) return { ok: false, error: Number.isNaN(id) ? "It didn't say which chain it serves. Check the URL." : `It serves chain ${id}, not BNB Smart Chain testnet (97). Use the BNB testnet endpoint.` };
+    return { ok: true, ms };
+  } catch (e) {
+    const name = e instanceof Error ? e.name : "";
+    if (name === "TimeoutError" || name === "AbortError") return { ok: false, error: "It didn't answer within 45 seconds." };
+    // Not the error's own text: it may repeat the URL, and with it the API key.
+    return { ok: false, error: "It couldn't be reached. Check the URL, and that the provider allows requests from a browser." };
+  }
+}
 
 export type CoreMode = "live" | "demo";
 const MODE_KEY = "snap-core-mode";
@@ -79,10 +172,19 @@ function lockToMixnet(fastMode: boolean) {
 /** The fetch the live core uses: through the mixnet when network privacy is on. */
 async function networkFetch(): Promise<typeof fetch | undefined> {
   if (!nymEnabled()) return undefined;
-  const nym = await import("./nym");
+  const nym = (nymModule = await import("./nym"));
   lockToMixnet(nym.isFastMode());
   nym.installGlobalFetch(); // the Zama SDK uses the global fetch
   nym.registerHost(new URL(BACKEND_URL).host, "backend");
+  const own = ownRpcUrl();
+  if (own) {
+    markRpcHost(own);
+    // The core asks it first: opened as soon as the tunnel connects, with the hosts below (eth_chainId names no address).
+    nym.warmOnConnect({ url: own, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) } });
+  }
+  // Connecting also opens connections to the hosts the wallet asks first (nym/tunnel.ts WARM_TARGETS: the first public
+  // RPC node, Zama's, the backend). Started before the mirror's manifest is read below, which only Zama's key reads need.
+  void nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3));
   // Zama's 4.6 MB key and CRS, mirrored on this origin when the app was built: far faster than the mixnet. The SDK
   // still checks them against the on-chain digests. Files not in the mirror (after a key rotation) go through Nym.
   try {
@@ -92,10 +194,6 @@ async function networkFetch(): Promise<typeof fetch | undefined> {
       nym.mirrorHost(mirror.host, "/zama-keys", mirror.paths);
     }
   } catch {}
-  void nym
-    .ensureTunnel()
-    .then(() => nym.warmHosts([...nym.WARM_TARGETS, `${BACKEND_URL}/health`]))
-    .catch(() => nym.reconnectIfFailed(3));
   return nym.routedFetch;
 }
 
@@ -121,7 +219,10 @@ export function getSnap(): Promise<Snap> {
           const core = createSnap({
             mode: "live",
             storage: browserStore,
-            rpcUrl: RPC_URL,
+            // The user's own RPC when set (read on every request), else the public BNB testnet nodes.
+            rpcUrl: ownRpcUrl,
+            // RPC timeouts count from when the tunnel is up, not while it connects.
+            networkReady: fetch ? async () => void (await (nymModule ??= await import("./nym")).ensureTunnel()) : undefined,
             backendUrl: BACKEND_URL,
             fetch,
             confirm: confirmRequest,
@@ -315,7 +416,7 @@ const sealedCache = (snap: Snap) => (snap as unknown as { cache?: SealedCache })
 
 /** Home's sub-wallets and prices as last read, kept beside the core's lastKnown() of the main account's balances. */
 interface HomeSnapshot {
-  subs: { index: number; label: string; address: `0x${string}`; protocol?: string; balances: Balance[] }[];
+  subs: { index: number; label: string; address: `0x${string}`; protocol?: string; balances: Balance[]; unread?: boolean }[];
   prices: Partial<Record<AssetSymbol, number>>;
 }
 const HOME_KEY = "home-accounts";
@@ -347,34 +448,66 @@ export async function lastKnownAccounts(): Promise<Account[] | undefined> {
   const main = snap.keys.address();
   const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(known.balances) }];
   sources.set(short(main), { kind: "main", address: main });
+  if (home?.value && !lastHome) lastHome = home.value;
   for (const w of home?.value.subs ?? []) {
-    accounts.push({ name: w.label, address: short(w.address), values: toValues(w.balances) });
+    const account: Account = { name: w.label, address: short(w.address), values: toValues(w.balances) };
+    accounts.push(w.unread ? ({ ...account, unread: true } as Account) : account);
     sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
   }
   setFreshness({ state: "last-known", savedAt: known.savedAt });
   return accounts;
 }
 
-export async function loadAccounts(): Promise<Account[]> {
+/** A sub-wallet as the live core lists it: `balancesError` when its balances couldn't be read this time. */
+type ListedSub = Awaited<ReturnType<Snap["subWallets"]["list"]>>[number] & { balancesError?: string; balancesAt?: number };
+/** The Home snapshot last read or written on this device: a sub-wallet that can't be read keeps its saved balances. */
+let lastHome: HomeSnapshot | undefined;
+
+/**
+ * A sub-wallet as an account. One whose balances couldn't be read (and that has none from earlier in this session)
+ * shows its balances last saved on this device if there are any, else is marked `unread` ("Unavailable"), never $0.
+ */
+function subAccount(w: ListedSub): { account: Account; balances: Balance[] | undefined } {
+  const unread = !!w.balancesError && w.balances.length === 0 && w.balancesAt === undefined;
+  const saved = unread ? lastHome?.subs.find((s) => s.index === w.index && s.address === w.address)?.balances : undefined;
+  const balances = unread ? saved : w.balances;
+  sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
+  const account: Account = { name: w.label, address: short(w.address), values: toValues(balances ?? []) };
+  return { account: balances ? account : ({ ...account, unread: true } as Account), balances };
+}
+
+/**
+ * The main account (private balances) followed by each sub-wallet. Live, `onSubWallets` gets the sub-wallets as soon
+ * as their list answers: their reads are plain balance reads, while the main account's private balance decrypts through
+ * the mixnet for much longer, and the sub-wallets must not wait for it.
+ */
+export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Promise<Account[]> {
   const snap = await getSnap();
   const owner = sealedCache(snap)?.owner?.();
-  const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), snap.subWallets.list(), snap.balances.prices()]);
+  const listed = snap.subWallets.list() as Promise<ListedSub[]>;
+  if (onSubWallets && coreMode() === "live")
+    void listed.then(
+      (subs) => onSubWallets(subs.map((w) => subAccount(w).account)),
+      () => undefined,
+    );
+  const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), listed, snap.balances.prices()]);
   applyPrices(prices);
   const main = snap.keys.address();
   lastBalances.main = balances;
-  for (const w of subWallets) lastBalances.subs.set(w.index, w.balances);
   const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(balances) }];
   sources.set(short(main), { kind: "main", address: main });
+  const subs: HomeSnapshot["subs"] = [];
   for (const w of subWallets) {
-    accounts.push({ name: w.label, address: short(w.address), values: toValues(w.balances) });
-    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
+    const { account, balances: shown } = subAccount(w);
+    accounts.push(account);
+    if (shown) lastBalances.subs.set(w.index, shown);
+    // An unread sub-wallet with nothing saved is kept in the snapshot with no balances, so a reload still lists it.
+    subs.push({ index: w.index, label: w.label, address: w.address, protocol: w.protocol, balances: shown ?? [], ...(shown ? {} : { unread: true }) });
   }
   setFreshness({ state: "live", savedAt: Date.now() });
   // Kept sealed for the next reload (the core keeps the main account's balances itself), only when it changed.
-  const home: HomeSnapshot = {
-    subs: subWallets.map((w) => ({ index: w.index, label: w.label, address: w.address, protocol: w.protocol, balances: w.balances })),
-    prices,
-  };
+  const home: HomeSnapshot = { subs, prices };
+  lastHome = home;
   const text = JSON.stringify(home, (_, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
   if (text !== savedHome) {
     savedHome = text;

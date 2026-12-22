@@ -3,11 +3,13 @@
 // The main account adds read access for an accountant (and, for an accountant, accounts shared with this wallet),
 // what anyone can see of it, and its one-time receive addresses; a sub-wallet adds its name, what it holds, the
 // approvals it has given, what anyone can see of it and its secret rules.
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   ASSETS,
   formatAmount,
+  maskRpcUrl,
   relayOf,
+  rpcUrlProblem,
   WrongPasscodeError,
   type AssetSymbol,
   type AccessGrant,
@@ -31,7 +33,7 @@ import { AppImage, hasAppImage } from "./Icons";
 import { useAccountSettings, type AccountSettings } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProtection } from "./protection";
-import { getSnap, sourceOf } from "./snap";
+import { coreMode, getSnap, nymEnabled, ownRpcUrl, setOwnRpcUrl, sourceOf, subscribeOwnRpc, testRpcUrl } from "./snap";
 import { returnIntent } from "./subWalletIntents";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
@@ -893,6 +895,106 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
       )}
       {error && <p className="asError">{error}</p>}
     </Section>
+  );
+}
+
+// ------------------------------------------------------------------ Profile > Advanced: your own RPC
+
+const noOwnRpc = () => undefined;
+
+/**
+ * Profile > Advanced: the user's own BNB testnet RPC URL (an Alchemy or NodeReal endpoint), kept on this device only
+ * (snap.ts). Test asks it for its chain id the way the wallet will (through the mixnet when that's on); Save tests it
+ * the same way if it wasn't yet, and only a BNB testnet answer is saved. From then the core tries it first for every
+ * call (no reload), with the public nodes after it. Once saved it is shown masked: the URL
+ * holds the user's API key. Rows for a `dkCard dkSettings` card.
+ */
+export function OwnRpcSetting() {
+  const saved = useSyncExternalStore(subscribeOwnRpc, ownRpcUrl, noOwnRpc);
+  const [editing, setEditing] = useState(false);
+  const [url, setUrl] = useState("");
+  const [result, setResult] = useState<{ testing: true } | { ok: true; text: string; url: string } | { ok: false; text: string } | null>(null);
+  const live = coreMode() === "live";
+  const typed = url.trim();
+  const problem = typed ? rpcUrlProblem(typed) : undefined;
+  const testing = !!result && "testing" in result;
+  const passed = !!result && "ok" in result && result.ok && result.url === typed;
+
+  async function test() {
+    if (!typed || problem) return false;
+    setResult({ testing: true });
+    const r = await testRpcUrl(typed);
+    setResult(r.ok ? { ok: true, url: typed, text: `It answered as BNB testnet (chain 97) in ${(r.ms / 1000).toFixed(1)} s.` } : { ok: false, text: r.error });
+    return r.ok;
+  }
+  /** Saved only once it answered as BNB testnet: another chain's node would show wrong balances. */
+  async function save() {
+    if (!passed && !(await test())) return;
+    try {
+      setOwnRpcUrl(typed);
+      setUrl("");
+      setEditing(false);
+      setResult(null);
+    } catch (e) {
+      setResult({ ok: false, text: plain(e) });
+    }
+  }
+
+  return (
+    <div className="nymBlock ownRpc">
+      <span className="nymText">
+        Your own RPC URL (optional)
+        <small>{saved ? `${maskRpcUrl(saved)} · tried first, public nodes after it` : "None · the public BNB testnet nodes"}</small>
+      </span>
+      <p className="abNote">
+        An Alchemy, NodeReal or other BNB testnet endpoint can make the wallet faster. But your provider can link all your addresses together through the
+        API key in the URL. {live && nymEnabled() ? "Your requests still go through the Nym mixnet, so it doesn't see your IP address." : "With network privacy off, it also sees your IP address."}{" "}
+        That&apos;s why the public nodes are the default. The URL stays on this device.
+      </p>
+      {saved && !editing ? (
+        <div className="abForm">
+          <button type="button" className="asSmallButton" onClick={() => (setEditing(true), setResult(null))}>
+            Change
+          </button>
+          <button type="button" className="asSmallButton" onClick={() => (setOwnRpcUrl(null), setResult(null))}>
+            Remove
+          </button>
+        </div>
+      ) : (
+        <form
+          className="abForm"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <input
+            type="url"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://bnb-testnet.g.alchemy.com/v2/your-key"
+            aria-label="Your own RPC URL"
+            aria-invalid={!!problem}
+            value={url}
+            onChange={(e) => (setUrl(e.target.value), setResult(null))}
+          />
+          <button type="button" className="asSmallButton" disabled={!typed || !!problem || testing} onClick={() => void test()}>
+            {testing ? "Testing…" : "Test"}
+          </button>
+          <button type="submit" className="asSmallButton dark" disabled={!typed || !!problem || testing}>
+            Save
+          </button>
+          {saved && (
+            <button type="button" className="asSmallButton" onClick={() => (setEditing(false), setUrl(""), setResult(null))}>
+              Cancel
+            </button>
+          )}
+          {problem && <p className="asError">{problem}</p>}
+        </form>
+      )}
+      {result && "ok" in result && <p className={result.ok ? "abNote" : "asError"}>{result.text}</p>}
+    </div>
   );
 }
 

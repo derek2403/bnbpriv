@@ -13,6 +13,7 @@ import { errorText } from "./errors";
 import { autoGasEnabled, LOW_GAS_WEI, noteMainGas, setAutoGas } from "./gas";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, getSnap } from "./snap";
+import { quickList } from "./apps/fastOpen";
 
 const USDC = ASSETS.USDC;
 /** A typical transaction's fee on BNB testnet, for "about N transactions". */
@@ -30,8 +31,11 @@ const STEP: Partial<Record<Progress["step"], string>> = {
 let lastAccount: GasAccountView | null = null;
 let lastInfo: GasInfo | null = null;
 
-/** The gas account's balance and info, reloaded on demand. `error` is set when the station can't be reached. */
-function useGasAccount(refresh = 0) {
+/**
+ * The gas account's balance and info, reloaded on demand. `error` is set when the station can't be reached. Nothing
+ * is read until `ready` (Home holds it back until the private balance has answered, apps/pacing.ts).
+ */
+function useGasAccount(refresh = 0, ready = true) {
   const [account, setAccount] = useState<GasAccountView | null>(lastAccount);
   const [info, setInfo] = useState<GasInfo | null>(lastInfo);
   const [error, setError] = useState("");
@@ -53,8 +57,8 @@ function useGasAccount(refresh = 0) {
     }
   }, []);
   useEffect(() => {
-    void load();
-  }, [load, refresh]);
+    if (ready) void load();
+  }, [load, refresh, ready]);
   /** The station says it is switched off (or can't read its book): no top-ups or fees until it is back. */
   const available = info?.enabled !== false;
   return { account, info, error, available, load };
@@ -72,9 +76,10 @@ let lastGas: bigint | undefined;
  * The main account's public BNB (native tBNB, plus any WBNB), which pays its own network fees: undefined until read.
  * Never throws; a failed read keeps the last value.
  */
-function useMainGas(refresh = 0): bigint | undefined {
+function useMainGas(refresh = 0, ready = true): bigint | undefined {
   const [amount, setAmount] = useState<bigint | undefined>(lastGas);
   useEffect(() => {
+    if (!ready) return;
     let live = true;
     void getSnap()
       .then((s) => s.balances.public())
@@ -88,7 +93,7 @@ function useMainGas(refresh = 0): bigint | undefined {
     return () => {
       live = false;
     };
-  }, [refresh]);
+  }, [refresh, ready]);
   return amount;
 }
 
@@ -252,15 +257,23 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
   const [topping, setTopping] = useState(false);
   const [auto, setAuto] = useState(true);
   const [labels, setLabels] = useState<Record<string, string>>({});
+  // The history's names are read only once it is opened: the one-time addresses' list reads each one's status.
+  const [historyOpen, setHistoryOpen] = useState(false);
   useEffect(() => setAuto(autoGasEnabled()), []);
 
   // Local names for the accounts the history mentions: never sent anywhere.
   useEffect(() => {
+    if (!historyOpen) return;
     let live = true;
     void (async () => {
       const snap = await getSnap();
       const names: Record<string, string> = { [snap.keys.address().toLowerCase()]: "Main account" };
-      const [subs, receives] = await Promise.all([snap.subWallets.list().catch(() => []), snap.payments.receiveAddresses().catch(() => [])]);
+      // Live: the sub-wallets' names from the local records, with no balance read for each.
+      const quick = await quickList().catch(() => null);
+      const [subs, receives] = await Promise.all([
+        (quick?.all ? quick.all() : snap.subWallets.list()).catch(() => []),
+        snap.payments.receiveAddresses().catch(() => []),
+      ]);
       for (const w of subs) names[w.address.toLowerCase()] = w.label;
       for (const r of receives) names[r.address.toLowerCase()] = r.label ? `One-time address “${r.label}”` : `One-time address ${r.index + 1}`;
       if (live) setLabels(names);
@@ -268,7 +281,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
     return () => {
       live = false;
     };
-  }, [refresh]);
+  }, [refresh, historyOpen]);
 
   const balance = account?.balanceUsd ?? 0;
   const cover = coverage(balance, info);
@@ -328,7 +341,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
         </span>
         <span className={`dkSwitch ${auto ? "on" : ""}`} aria-hidden />
       </button>
-      <details className="gasHistory">
+      <details className="gasHistory" onToggle={(e) => e.currentTarget.open && setHistoryOpen(true)}>
         <summary>History{history.length ? ` (${history.length})` : ""}</summary>
         {history.length === 0 ? (
           <p className="gasHint">Nothing yet. Top-ups and the fees the station pays show here.</p>
@@ -359,10 +372,10 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
  * account's credit, and a button that explains them and opens the top-up. On a phone the row keeps only the numbers
  * ("Gas · 0.01 BNB · $0.00 credit"); the words in <small> show on wider screens.
  */
-export function GasRow({ refresh = 0, changed }: { refresh?: number; changed?: () => void }) {
+export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: number; changed?: () => void; ready?: boolean }) {
   const { hidden } = useHideBalances();
-  const { account, info, available, error, load } = useGasAccount(refresh);
-  const bnb = useMainGas(refresh);
+  const { account, info, available, error, load } = useGasAccount(refresh, ready);
+  const bnb = useMainGas(refresh, ready);
   const [open, setOpen] = useState(false);
   if (!available && bnb === undefined) return null;
   // Not read yet (or the station can't be reached right now): no credit shown, just the way to top up.
