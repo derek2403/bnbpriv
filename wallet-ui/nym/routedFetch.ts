@@ -4,7 +4,7 @@
 // direct (see FAST_MODE_PATH), and only if the page's Content Security Policy allows the relayer.
 import { classify, FAST_MODE_HOST, FAST_MODE_PATH, rpcMethod } from "./hosts";
 import { errorText, recordRoute, type RouteEntry, type RouteTag } from "./routeLog";
-import { ensureTunnel } from "./tunnel";
+import { ensureTunnel, getTunnelSnapshot, noteMixnetResult, TunnelError } from "./tunnel";
 
 /** Mixnet requests without their own signal give up after this long (the tunnel's own request still finishes). */
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -143,15 +143,41 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
     }
   }
 
+  // A tunnel known to be down: fail at once rather than make every request wait for its timeout.
+  const tunnel = getTunnelSnapshot();
+  if (tunnel.phase === "failed") {
+    const error = new TunnelError(tunnel.error ?? "The mixnet connection is down. Reconnect to try again.");
+    recordRoute({ ...base, via: "mixnet", ms: 0, ok: false, error: error.message });
+    throw error;
+  }
+
   const signal = signalFor(input, init);
   return run("mixnet", async () => {
     const mixFetch = await abortable(ensureTunnel(), signal);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     // mix-fetch would otherwise send a browser's HTML Accept header, and some APIs answer that with a web page.
     if (!headers.has("accept")) headers.set("accept", "application/json");
-    return mixFetch(input, { ...init, headers, signal });
+    const t = performance.now();
+    const write = changesState(method, base.rpc);
+    if (write) writesInFlight++;
+    try {
+      const res = await mixFetch(input, { ...init, headers, signal });
+      noteMixnetResult(true, since(t));
+      return res;
+    } catch (e) {
+      noteMixnetResult(false, since(t));
+      throw e;
+    } finally {
+      if (write) writesInFlight--;
+    }
   });
 }
+
+/** Anything but a GET or a JSON-RPC read: a transaction, a proof upload, a relay or faucet call. */
+const changesState = (method: string, rpc: string | undefined) => method !== "GET" && (rpc === undefined || /eth_send/.test(rpc));
+let writesInFlight = 0;
+/** Mixnet requests that may change something (see changesState) still waiting for their answer. */
+export const mixnetWritesInFlight = () => writesInFlight;
 
 /** A drop-in fetch: pass it as the wallet core's `config.fetch` and viem's `fetchFn`. */
 export function routedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

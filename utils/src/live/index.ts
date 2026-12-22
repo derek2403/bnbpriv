@@ -58,11 +58,12 @@ export interface LiveDeps {
 }
 
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
-  // Through the Nym mixnet a first request to a host can take 20 s or more while the tunnel warms up, so reads get a
-  // long timeout and one retry rather than viem's 10 s default.
+  // Through the Nym mixnet the first requests also wait for the tunnel (20 to 45 s), so reads get a long timeout and
+  // one retry rather than viem's 10 s default. Not longer: once connected a read answers in a few seconds, and a
+  // tunnel that stops answering is noticed by wallet-ui/nym, not by waiting.
   const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', {
     ...(config.fetch ? { fetchFn: config.fetch } : {}),
-    timeout: config.fetch ? 90_000 : 20_000,
+    timeout: config.fetch ? 60_000 : 20_000,
     retryCount: 1,
     // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
     batch: { batchSize: 40, wait: 25 },
