@@ -1,0 +1,257 @@
+/* ---- Gas account (prefix gas, GasCard.tsx): Profile's card and Home's row ---- */
+
+.dkSettings > .gasTop {
+  gap: 12px;
+  padding: 12px 0 14px;
+}
+.gasIcon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.gasSummary {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.gasBalance {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.gasSummary small,
+.gasSwitchText small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.gasTop .asSmallButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dkSettings > .gasTopUp {
+  display: block;
+  padding: 12px 0 14px;
+}
+.gasSwitchText {
+  display: flex;
+  flex-direction: column;
+  padding-right: 12px;
+}
+.dkSettings > button[role="switch"] .dkSwitch {
+  flex-shrink: 0;
+}
+
+/* The top-up form (in the card and in Home's dialog) */
+.gasForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gasField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.gasField > span:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.gasField em {
+  color: var(--muted);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 500;
+}
+.gasInput {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--soft);
+}
+.gasInput:focus-within {
+  border-color: var(--accent);
+}
+dialog .gasInput input,
+.gasInput input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 0;
+  outline: none;
+  background: none;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.gasInput b {
+  color: var(--muted);
+  font-size: 14px;
+}
+.gasMax {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.gasQuick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dkCard p.gasHint,
+.gasHint {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.gasHint svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.dkCard p.gasDone,
+.gasDone {
+  margin: 0;
+  color: var(--up);
+  font-size: 13px;
+  font-weight: 600;
+}
+.gasSubmit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  align-self: flex-start;
+  min-width: 110px;
+  padding: 10px 18px;
+  font-size: 14px;
+}
+dialog .gasSubmit {
+  align-self: stretch;
+}
+
+/* History */
+.dkSettings > .gasHistory {
+  display: block;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--border);
+}
+.gasHistory summary {
+  font-size: 15px;
+  cursor: pointer;
+}
+.gasHistory ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.gasHistory li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+.gasHistory li + li {
+  border-top: 1px solid var(--border);
+}
+.gasHistory li span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gasHistory li b {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gasHistory li small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.gasHistory li em {
+  flex-shrink: 0;
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.gasHistory li em.gain {
+  color: var(--up);
+}
+.gasHistory .gasHint {
+  padding: 8px 0;
+}
+
+/* Home: the gas account's row in the balance card */
+.gasRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 14px;
+}
+.gasRow > svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.gasRow > span {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.gasRow > span small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.gasRow > button {
+  flex-shrink: 0;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.gasRow > button:hover {
+  background: var(--soft-hover);
+}
+.dk.narrow .gasRow {
+  padding: 6px 6px 6px 12px;
+  font-size: 13px;
+}
+.dk.narrow .gasRow > span small {
+  display: none;
+}

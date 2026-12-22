@@ -4,7 +4,7 @@
 // import; v3 positions), Farms (MasterChef v2 and v3) and Approvals. Every action is one confirmation sheet; every
 // read and send goes through snap.protocols (Nym, unbatched) in live mode, or the demo.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, CircleAlert, LoaderCircle, Search } from "lucide-react";
+import { ArrowDownUp, CircleAlert, Info, LoaderCircle, Search } from "lucide-react";
 import type { ProtocolAdapters } from "@snap/utils/mock";
 
 import {
@@ -23,12 +23,14 @@ import {
   Rows,
   Segmented,
   TokenSelect,
+  TopUpProgress,
   adapterOf,
   fmtUnits,
   parseInput,
   plain,
   useAction,
   useProtocolState,
+  useTopUp,
   type PanelProps,
 } from "./shared";
 import { mask } from "../../privacy";
@@ -84,7 +86,7 @@ function useParsed(text: string, decimals: number | undefined): { value: bigint 
   }
 }
 
-export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden }: PanelProps) {
+export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
   const { state, error: stateError, loading, reload } = useProtocolState("pancakeswap", subWallet, 30_000);
   const [meta, setMeta] = useState<Pancake["meta"] | null>(null);
   const [view, setView] = useState<View>("swap");
@@ -135,7 +137,7 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden }:
       }),
     [tokens, balanceOf, hidden],
   );
-  const common = { subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh };
+  const common = { subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode };
 
   return (
     <div className="ppPanel">
@@ -146,15 +148,15 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden }:
         {view === "farms" && <FarmsCard {...common} overview={overview} overviewError={overviewError} />}
         {view === "approvals" && <ApprovalsCard {...common} />}
 
-        <Card title="This sub-wallet" extra={<Reload onClick={() => void reload()} loading={loading} />}>
+        <Card title={mode === "main" ? "Main account (public)" : "This sub-wallet"} extra={<Reload onClick={() => void reload()} loading={loading} />}>
           <ErrorText text={stateError} />
           {!state && !stateError && <Loading />}
           {state && (
             <>
               <Alerts alerts={state.alerts} />
-              <Balances balances={state.balances.filter((b) => b.amount > 0n || b.symbol === "USDC" || b.symbol === "BNB")} hidden={hidden} />
-              <Positions positions={state.positions} hidden={hidden} title="Holdings and positions" empty="Nothing here yet. Fund this sub-wallet with USDC." />
-              <ToUsdc subWallet={subWallet} wallet={wallet} settings={settings} refresh={refresh} />
+              <Balances balances={state.balances.filter((b) => b.amount > 0n || b.symbol === "USDC" || b.symbol === "BNB")} hidden={hidden} title={mode === "main" ? "At your main address" : undefined} />
+              <Positions positions={state.positions} hidden={hidden} title="Holdings and positions" empty={mode === "main" ? "Nothing here yet." : "Nothing here yet. Fund this sub-wallet with USDC."} />
+              {mode !== "main" && <ToUsdc subWallet={subWallet} wallet={wallet} settings={settings} refresh={refresh} />}
             </>
           )}
         </Card>
@@ -173,12 +175,15 @@ interface Common {
   balanceOf: (t: Token | undefined) => bigint | undefined;
   settings: Settings;
   refresh: () => Promise<void>;
+  mode: "private" | "main";
 }
 
 // ------------------------------------------------------------------ swap
 
-function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, saveSettings, onTokenAdded }: Common & { saveSettings: (s: Partial<Settings>) => void; onTokenAdded: () => Promise<void> }) {
+function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode, saveSettings, onTokenAdded }: Common & { saveSettings: (s: Partial<Settings>) => void; onTokenAdded: () => Promise<void> }) {
   const action = useAction(refresh);
+  // On-demand funding: USDC beyond what the sub-wallet holds comes through the relay first (not in main-account mode).
+  const topUp = useTopUp({ subWallet, wallet, changed: refresh, enabled: mode !== "main" });
   const [from, setFrom] = useState("USDC");
   const [to, setTo] = useState("BNB");
   const [amount, setAmount] = useState("");
@@ -240,17 +245,23 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
 
   const wrap = quote ? quote.kind === "wrap" || quote.kind === "unwrap" : (from === "BNB" && to === "WBNB") || (from === "WBNB" && to === "BNB");
   const tooBig = quote ? quote.impactBps >= MAX_IMPACT_BPS : false;
-  const canSwap = !!quote && quote.enough && !tooBig && !action.busy && !quoting;
+  // Short of USDC (the relay's asset): top up privately first, then swap.
+  const shortfall = quote && !quote.enough && topUp.enabled && F?.id === "USDC" && F.source === "snap" && parsed !== null ? parsed - (fromBalance ?? 0n) : 0n;
+  const canSwap = !!quote && (quote.enough || shortfall > 0n) && !tooBig && !action.busy && !quoting && !topUp.busy;
   const swap = () => {
     if (parsed === null) return;
-    void action.run(
-      "swap",
-      async (opts) => (await adapterOf("pancakeswap")).actions.swap(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, approveUnlimited: unlimited, walletLabel: wallet.label }, opts),
-      (r) => {
-        setAmount("");
-        return r.detail;
-      },
-    );
+    const run = () =>
+      action.run(
+        "swap",
+        async (opts) => (await adapterOf("pancakeswap")).actions.swap(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, approveUnlimited: unlimited, walletLabel: wallet.label }, opts),
+        (r) => {
+          setAmount("");
+          return r.detail;
+        },
+      );
+    action.clear();
+    if (shortfall > 0n) void topUp.start(parsed, `swap ${fmtUnits(parsed, F!.decimals)} ${F!.symbol} for ${T?.symbol ?? to}`, run);
+    else void run();
   };
 
   const rows = quote && T
@@ -332,27 +343,38 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
             <CircleAlert size={13} /> {w}
           </p>
         ))}
-        {quote && !quote.enough && <ErrorText text={!quote.fromToken.address ? "Not enough BNB once the network-fee reserve is kept." : `This sub-wallet doesn't hold that much ${quote.fromToken.symbol}.`} />}
+        {quote && !quote.enough && !topUp.job && (shortfall > 0n ? (
+          <p className="prHint" role="status">
+            <Info size={13} /> This sub-wallet holds {mask(hidden, fmtUnits(fromBalance ?? 0n, F!.decimals))} USDC. SNAP! can top it up privately through the relay, then swap.
+          </p>
+        ) : (
+          <ErrorText text={!quote.fromToken.address ? "Not enough BNB once the network-fee reserve is kept." : `This ${mode === "main" ? "account" : "sub-wallet"} doesn't hold that much ${quote.fromToken.symbol}.`} />
+        ))}
         {quote?.needsApproval && (
           <label className="prHint" style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
             <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} disabled={!!action.busy} />
             Allow {quote.fromToken.symbol} once for all future swaps (unlimited; you can revoke it in Approvals)
           </label>
         )}
+        {topUp.job && <TopUpProgress job={topUp.job} walletLabel={wallet.label} hidden={hidden} dismiss={topUp.clear} />}
         {action.busy === "swap" ? (
           <ProgressSteps progress={action.progress} />
-        ) : (
+        ) : topUp.busy ? null : (
           <button type="button" className="prPrimary" onClick={swap} disabled={!canSwap}>
-            {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : quote?.needsApproval ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
+            {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : shortfall > 0n ? "Top up privately and swap" : quote?.needsApproval ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
           </button>
         )}
-        <Cancelled show={action.cancelled} />
+        <Cancelled show={action.cancelled || topUp.cancelled} />
         <ErrorText text={action.error} />
         <Notice text={action.notice} />
         <PasteToken onAdded={async (id) => { await onTokenAdded(); setTo(id); }} />
         <p className="prHint">
-          The swap is public at this sub-wallet&apos;s address: PancakeSwap and anyone reading the chain see the tokens and amounts.
-          Nothing links the sub-wallet to you, since the relay funded it. Prices here are test prices from thin testnet pools.
+          {mode === "main" ? (
+            <>The swap is public at your main address: PancakeSwap and anyone reading the chain see the tokens and amounts, and that they are yours. Prices here are test prices from thin testnet pools.</>
+          ) : (
+            <>The swap is public at this sub-wallet&apos;s address: PancakeSwap and anyone reading the chain see the tokens and amounts.
+            Nothing links the sub-wallet to you, since the relay funded it. Prices here are test prices from thin testnet pools.</>
+          )}
         </p>
       </div>
     </Card>

@@ -23,12 +23,14 @@ import {
   Reload,
   Rows,
   Segmented,
+  TopUpProgress,
   adapterOf,
   fmtUnits,
   parseInput,
   plain,
   useAction,
   useProtocolState,
+  useTopUp,
   type PanelProps,
 } from "./shared";
 import { mask } from "../../privacy";
@@ -88,7 +90,7 @@ function Progress({ value, label }: { value: number; label: string }) {
   );
 }
 
-export default function FlapPanel({ subWallet, changed, hidden }: PanelProps) {
+export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
   const { state, error: stateError, loading: stateLoading, reload } = useProtocolState("flap", subWallet, 30_000);
   const [view, setView] = useState<View>("trade");
   const [meta, setMeta] = useState<Flap["meta"] | null>(null);
@@ -116,6 +118,8 @@ export default function FlapPanel({ subWallet, changed, hidden }: PanelProps) {
     changed();
   }, [reload, changed]);
   const action = useAction(after);
+  // On-demand funding: buying with more USDC than the sub-wallet holds tops it up privately first (not in main-account mode).
+  const topUp = useTopUp({ subWallet, wallet, changed: after, enabled: mode !== "main" });
 
   const loadTokens = useCallback(async () => {
     setListLoading(true);
@@ -266,7 +270,12 @@ export default function FlapPanel({ subWallet, changed, hidden }: PanelProps) {
     }
     const a = await adapterOf("flap");
     if (side === "buy") {
-      await action.run("buy", (opts) => a.actions.buy(subWallet, { token: selected.address, pay, amount: raw, slippageBps: slippage }, opts), (r) => r.detail);
+      const token = selected;
+      const buy = () => action.run("buy", (opts) => a.actions.buy(subWallet, { token: token.address, pay, amount: raw, slippageBps: slippage }, opts), (r) => r.detail);
+      if (shortfallOf(raw) > 0n) {
+        action.clear();
+        await topUp.start(raw, `buy ${token.symbol} with ${fmtUnits(raw, 6)} USDC`, buy);
+      } else await buy();
     } else {
       await action.run("sell", (opts) => a.actions.sell(subWallet, { token: selected.address, amount: raw, receive, slippageBps: slippage }, opts), (r) => r.detail);
     }
@@ -545,7 +554,17 @@ export default function FlapPanel({ subWallet, changed, hidden }: PanelProps) {
     : [];
 
   const tradesShown = history ? (allTrades ? history.trades : history.trades.slice(0, 8)) : [];
-  const busy = !!action.busy;
+  const busy = !!action.busy || topUp.busy;
+  /** USDC a buy needs beyond what the sub-wallet holds (0 when it holds enough, when paying BNB, or in main-account mode). */
+  const shortfallOf = (raw: bigint) => (side === "buy" && pay === "USDC" && topUp.enabled && state && raw > available ? raw - available : 0n);
+  const typed = (() => {
+    try {
+      return amount.trim() ? parseInput(amount, inDecimals) : 0n;
+    } catch {
+      return 0n;
+    }
+  })();
+  const missing = shortfallOf(typed);
   const status = (
     <>
       {action.busy && <ProgressSteps progress={action.progress} />}
@@ -558,7 +577,9 @@ export default function FlapPanel({ subWallet, changed, hidden }: PanelProps) {
   return (
     <div className="ppPanel">
       <p className="ppSummary">
-        Flap sees this sub-wallet&apos;s address and every trade or launch it makes, in public. It doesn&apos;t see you: the relay funded the sub-wallet with no on-chain link to your account.
+        {mode === "main"
+          ? "Flap sees your main address and every trade or launch it makes, in public, tied to everything else that address does."
+          : <>Flap sees this sub-wallet&apos;s address and every trade or launch it makes, in public. It doesn&apos;t see you: the relay funded the sub-wallet with no on-chain link to your account.</>}
       </p>
       <Notes notes={meta?.notes} />
       <Segmented<View>
@@ -704,9 +725,14 @@ export default function FlapPanel({ subWallet, changed, hidden }: PanelProps) {
                   <Rows rows={quoteRows} />
                   <ErrorText text={quoteError} />
                   {status}
-                  <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !amount.trim()}>
-                    {action.busy === "buy" ? "Buying…" : action.busy === "sell" ? "Selling…" : side === "buy" ? `Buy ${selected.symbol}` : `Sell ${selected.symbol}`}
-                  </button>
+                  {topUp.job && <TopUpProgress job={topUp.job} walletLabel={wallet.label} hidden={hidden} dismiss={topUp.clear} />}
+                  <Cancelled show={topUp.cancelled} />
+                  {missing > 0n && !topUp.job && <p className="prHint">This sub-wallet holds {mask(hidden, fmtUnits(available, 6, 2))} USDC. SNAP! can top it up privately through the relay, then buy.</p>}
+                  {!topUp.busy && (
+                    <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !amount.trim()}>
+                      {action.busy === "buy" ? "Buying…" : action.busy === "sell" ? "Selling…" : side === "buy" ? (missing > 0n ? "Top up privately and buy" : `Buy ${selected.symbol}`) : `Sell ${selected.symbol}`}
+                    </button>
+                  )}
                   {side === "sell" && receive === "USDC" && <p className="prHint">USDC can go back to your account through the relay; BNB from a sale stays in this sub-wallet.</p>}
                 </div>
               )}

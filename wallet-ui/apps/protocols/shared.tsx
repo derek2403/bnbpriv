@@ -4,34 +4,50 @@
 // goes through the confirmation sheet and every request through Nym (live) or the demo (mock).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { TokenIcon } from "../../Icons";
-import { Check, CircleAlert, Info, LoaderCircle, RefreshCw } from "lucide-react";
-import type {
-  ActionOptions,
-  Progress,
-  ProtocolAdapters,
-  ProtocolKey,
-  ProtocolPosition,
-  ProtocolState,
-  SignIntent,
-  SubWallet,
-  TokenAmount,
+import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, Shuffle, TriangleAlert } from "lucide-react";
+import {
+  MAIN_ACCOUNT,
+  formatAmount,
+  type ActionOptions,
+  type Progress,
+  type ProtocolAdapters,
+  type ProtocolKey,
+  type ProtocolPosition,
+  type ProtocolState,
+  type RelayStatus,
+  type SignIntent,
+  type SubWallet,
+  type TokenAmount,
 } from "@snap/utils/mock";
 import { formatUnits, parseUnits } from "viem";
 
 import { isCancel } from "../../ConfirmSheet";
 import Dropdown, { type DropdownOption } from "../../Dropdown";
 import { usd } from "../../data";
+import { checkIncoming, checkOutgoing, recordSpend } from "../../limits";
 import { mask } from "../../privacy";
 import { getSnap } from "../../snap";
+import { fundIntent } from "../../subWalletIntents";
 import type { AppEntry } from "../catalog";
 import { errorText } from "../../errors";
 
+/**
+ * The index a panel gets when the user chose to use the platform from the main account, in public (ProtocolApp's
+ * "Use with my main account"): the core's MAIN_ACCOUNT (-1), which every adapter and context takes as the main account.
+ */
+export { MAIN_ACCOUNT };
+
 /** What ProtocolApp passes every panel. */
 export interface PanelProps {
-  /** The selected sub-wallet's index (the one the panel acts for). */
+  /** The selected sub-wallet's index (the one the panel acts for), or MAIN_ACCOUNT in main-account mode. */
   subWallet: number;
-  /** That sub-wallet as subWallets.list() returned it: label, address, relay-funded balances, gas. */
+  /**
+   * That sub-wallet as subWallets.list() returned it: label, address, relay-funded balances, gas. In main-account
+   * mode, the main account as one: its address, public balances and BNB, labelled "Main account (public)".
+   */
   wallet: SubWallet;
+  /** "private": a sub-wallet, which on-demand funding can top up through the relay. "main": the main account, in public. */
+  mode?: "private" | "main";
   app: AppEntry;
   /** Call after anything that changes balances: the host and the wallet on the left reload. */
   changed: () => void;
@@ -457,5 +473,208 @@ export function StatePanel({ protocol, subWallet, hidden }: { protocol: Protocol
         </>
       )}
     </Card>
+  );
+}
+
+// ------------------------------------------------------------------ on-demand funding
+
+/** One top-up through the relay on its way, and the action that runs when it lands. */
+export interface TopUpJob {
+  stage: "plan" | "deposit" | "relay" | "running" | "error";
+  /** USDC units sent (the shortfall, a small buffer and the relay's fee); 0 while it is being worked out. */
+  amount: bigint;
+  /** The action that runs afterwards, e.g. "swap 200 USDC for BNB". */
+  then: string;
+  progress?: Progress;
+  status?: RelayStatus;
+  /** Set while the relay asks whether to withdraw from a small crowd. */
+  crowd?: { have: number; need: number; answer: (ok: boolean) => void };
+  error?: string;
+}
+
+/** What a top-up and the action after it show on the confirmation sheet. */
+function topUpIntent(w: { label: string; address: string }, amount: bigint, then: string): SignIntent {
+  const base = fundIntent(w, formatAmount(amount, 6, 2));
+  return {
+    ...base,
+    title: `Top up ${w.label} privately with ${formatAmount(amount, 6, 2)} USDC`,
+    rows: [...(base.rows ?? []), { label: "Then", value: `${then[0]!.toUpperCase()}${then.slice(1)}: you confirm it once the money arrives` }],
+  };
+}
+
+/**
+ * On-demand funding for a panel: when an action needs more USDC than the sub-wallet holds, `start` tops the
+ * sub-wallet up through the relay (private, from the main account's private balance), waits for the money, then
+ * runs the action. The page must stay open meanwhile. Off in main-account mode (`enabled` false).
+ * `need` is what the action spends in all (USDC units); the core sizes the top-up (snap.protocols.planFunding).
+ */
+export function useTopUp({ subWallet, wallet, changed, enabled = true }: { subWallet: number; wallet: SubWallet; changed: () => unknown; enabled?: boolean }) {
+  const [job, setJob] = useState<TopUpJob | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+  const changedRef = useRef(changed);
+  changedRef.current = changed;
+  const update = (patch: Partial<TopUpJob>) => setJob((j) => (j ? { ...j, ...patch } : j));
+
+  /** Tops up what `need` lacks (plus a buffer and the relay fee), then runs `run` (which shows its own result). */
+  const start = useCallback(
+    async (need: bigint, then: string, run: () => Promise<unknown>) => {
+      if (!enabled || subWallet === MAIN_ACCOUNT) return run();
+      setCancelled(false);
+      setJob({ stage: "plan", amount: 0n, then });
+      try {
+        const snap = await getSnap();
+        const have = wallet.balances.find((b) => b.asset === "USDC")?.amount ?? 0n;
+        const plan = await snap.protocols.planFunding(subWallet, "USDC", need);
+        if (plan.deposit === 0n) {
+          setJob(null);
+          return run();
+        }
+        const amount = plan.deposit;
+        update({ stage: "deposit", amount });
+        const main = snap.keys.address();
+        const dollars = Number(amount) / 1e6;
+        const held = wallet.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
+        // Limits from Profile: the main account's, then the sub-wallet's.
+        checkOutgoing(main, dollars);
+        checkIncoming(wallet.address, dollars, held);
+        await snap.subWallets.fundAndWait(subWallet, "USDC", amount, {
+          intent: topUpIntent(wallet, amount, then),
+          onProgress: (progress) => update({ progress }),
+          onStatus: (status) => update({ stage: "relay", status }),
+          onSmallCrowd: (status) =>
+            new Promise<boolean>((resolve) =>
+              update({
+                crowd: {
+                  have: status.crowd?.have ?? 0,
+                  need: status.crowd?.need ?? 0,
+                  answer: (ok) => {
+                    update({ crowd: undefined });
+                    resolve(ok);
+                  },
+                },
+              }),
+            ),
+        });
+        recordSpend(main, dollars);
+        recordSpend(wallet.address, dollars);
+        update({ stage: "running", crowd: undefined });
+        await changedRef.current();
+        await run();
+        setJob(null);
+      } catch (e) {
+        if (isCancel(e)) {
+          setJob(null);
+          setCancelled(true);
+        } else update({ stage: "error", error: plain(e), crowd: undefined });
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enabled, subWallet, wallet],
+  );
+  const clear = useCallback(() => {
+    setJob(null);
+    setCancelled(false);
+  }, []);
+  return { job, start, clear, cancelled, busy: !!job && job.stage !== "error", enabled };
+}
+
+/** The relay steps of an on-demand top-up, in order. */
+const TOP_UP_STEPS: { key: string; label: string; states: (RelayStatus["state"] | "deposit" | "running")[] }[] = [
+  { key: "deposit", label: "Deposit", states: ["deposit", "depositing"] },
+  { key: "batch", label: "Batch", states: ["waiting-bucket"] },
+  { key: "delay", label: "Delay", states: ["waiting-delay"] },
+  { key: "arrive", label: "Arrive", states: ["withdrawing", "unwrapping"] },
+  { key: "run", label: "Go", states: ["done", "running"] },
+];
+
+/** The top-up's progress card: relay steps, the batch filling, the delay, the small-crowd choice, then the action. */
+export function TopUpProgress({ job, walletLabel, hidden, dismiss }: { job: TopUpJob; walletLabel: string; hidden: boolean; dismiss: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const s = job.status;
+  const now: string = job.stage === "running" ? "running" : job.stage === "deposit" || job.stage === "plan" || !s ? "deposit" : s.state;
+  const at = TOP_UP_STEPS.findIndex((x) => x.states.includes(now as never));
+  const fill = s?.state === "waiting-bucket" ? s.bucketFill : undefined;
+  const left = s?.state === "waiting-delay" && s.readyAt ? Math.max(0, Math.round((s.readyAt - Date.now()) / 1000)) : undefined;
+  const what = job.amount > 0n ? mask(hidden, `${formatAmount(job.amount, 6, 2)} USDC`) : "USDC";
+  let text: string;
+  if (job.stage === "error") text = job.error ?? "The top-up stopped.";
+  else if (job.stage === "running") text = `Arrived in ${walletLabel}. Now: ${job.then}.`;
+  else if (job.stage === "plan") text = "Working out the top-up…";
+  else if (job.stage === "deposit") text = job.progress?.detail ?? "Depositing your hidden amount into the relay…";
+  else if (job.crowd) text = `Waiting for more people to use the relay: ${job.crowd.have} of ${job.crowd.need}`;
+  else if (s?.state === "waiting-bucket") text = fill ? `Waiting for the batch to fill with other people's deposits: ${fill.have} of ${fill.need}` : "Waiting for the batch to fill with other people's deposits";
+  else if (s?.state === "waiting-delay") text = `A random wait before the withdrawal${left !== undefined ? ` (about ${left} s left)` : ""}`;
+  else if (s?.state === "withdrawing" || s?.state === "unwrapping") text = s.detail ?? `Withdrawing to ${walletLabel}…`;
+  else if (s?.state === "done") text = `Arrived in ${walletLabel}`;
+  else text = s?.detail ?? "Following the relay…";
+
+  return (
+    <section className={`ppTopUp ${job.stage === "error" ? "failed" : ""}`} aria-label="Private top-up">
+      <div className="ppTopUpHead">
+        <Shuffle size={15} aria-hidden />
+        <b>
+          Topping up {walletLabel} privately: {what}, then {job.then}
+        </b>
+      </div>
+      <ol className="prTrack" aria-label="Top-up progress">
+        {TOP_UP_STEPS.map((x, i) => (
+          <li key={x.key} className={job.stage === "error" ? (i < at ? "done" : "") : i < at ? "done" : i === at ? "now" : ""}>
+            <i />
+            <span>{x.label}</span>
+          </li>
+        ))}
+      </ol>
+      <p className={job.stage === "error" ? "prError" : "ppTopUpNote"} role={job.stage === "error" ? "alert" : "status"} aria-live="polite">
+        {job.stage === "error" && <CircleAlert size={15} />} {text}
+      </p>
+      {fill && !job.crowd && (
+        <div className="prBar" aria-hidden>
+          <span style={{ width: `${Math.min(100, (fill.have / Math.max(1, fill.need)) * 100)}%` }} />
+        </div>
+      )}
+      {job.crowd && !asking && (
+        <button type="button" className="prLink" onClick={() => setAsking(true)}>
+          Withdraw anyway…
+        </button>
+      )}
+      {job.crowd && asking && (
+        <div className="ppTopUpWarn" role="alert">
+          <p>
+            <TriangleAlert size={15} aria-hidden /> Only {job.crowd.have} {job.crowd.have === 1 ? "person has" : "people have"} used this batch of the relay; SNAP!
+            waits for {job.crowd.need}. With so few, someone watching the chain could link {walletLabel} to your main account.
+          </p>
+          <div>
+            <button type="button" className="prGhost" onClick={() => setAsking(false)}>
+              Keep waiting
+            </button>
+            <button
+              type="button"
+              className="prPrimary ppDanger"
+              onClick={() => {
+                setAsking(false);
+                job.crowd?.answer(true);
+              }}
+            >
+              Withdraw anyway
+            </button>
+          </div>
+        </div>
+      )}
+      {job.stage === "error" ? (
+        <button type="button" className="prGhost" onClick={dismiss}>
+          Close
+        </button>
+      ) : job.stage !== "running" ? (
+        <p className="prHint">
+          <Info size={13} aria-hidden /> Keep this page open: the relay&apos;s last step runs from this device, then {job.then} asks you to confirm.
+          Batching and the random wait take a few minutes.
+        </p>
+      ) : null}
+    </section>
   );
 }

@@ -41,6 +41,7 @@ import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled
 import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
 import PublicBalance from "./PublicBalance";
+import GasCard, { GasRow } from "./GasCard";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
@@ -189,6 +190,7 @@ function Home({
   refresh,
   compact,
   collapsible,
+  changed,
 }: {
   accounts: Account[];
   account: Account;
@@ -201,6 +203,8 @@ function Home({
   compact: boolean;
   /** Extension: each section stands alone and can be collapsed. */
   collapsible: boolean;
+  /** After a top-up of the gas account: balances moved. */
+  changed: () => void;
 }) {
   const [folded, fold] = useFolded();
   const isOpen = (f: Fold) => !collapsible || !folded.has(f);
@@ -251,6 +255,7 @@ function Home({
           </button>
         </div>
         <PublicBalance shield={() => open("Shield")} refresh={refresh} />
+        <GasRow refresh={refresh} changed={changed} />
       </section>
 
       <Alerts />
@@ -433,11 +438,13 @@ function Profile({
   active,
   select,
   changed,
+  refresh,
 }: {
   accounts: Account[];
   active: number;
   select: (i: number) => void;
   changed: () => void;
+  refresh: number;
 }) {
   const { hidden, toggle } = useHideBalances();
   const account = accounts[active]!;
@@ -473,6 +480,7 @@ function Profile({
           </li>
         </ul>
       </section>
+      <GasCard refresh={refresh} changed={changed} />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Privacy</span>
         <button onClick={toggle}>
@@ -611,6 +619,7 @@ export default function Desktop({
             refresh={refresh}
             compact={narrow && !isExtension()}
             collapsible={narrow && isExtension()}
+            changed={reload}
             launch={(id) => {
               setLaunchApp(id);
               setPage("Apps");
@@ -658,7 +667,7 @@ export default function Desktop({
             </section>
           </div>
         )}
-        {page === "Profile" && <Profile accounts={accounts} active={active} select={select} changed={reload} />}
+        {page === "Profile" && <Profile accounts={accounts} active={active} select={select} changed={reload} refresh={refresh} />}
       </main>
       {narrow && (
         <nav className="dkTabs">

@@ -7,6 +7,7 @@ import { isAddress } from "viem";
 
 import { confirmRequest } from "./ConfirmSheet";
 import { tokens, type Account } from "./data";
+import { autoGasEnabled } from "./gas";
 import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { isAsset } from "./stocks";
 
@@ -98,6 +99,12 @@ async function networkFetch(): Promise<typeof fetch | undefined> {
   return nym.routedFetch;
 }
 
+/**
+ * SnapConfig.autoGas: this device's "Cover network fees automatically" switch (Profile > Gas account, gas.ts), read by
+ * the core before each transaction, so turning it off applies at once. On by default.
+ */
+const autoGas = autoGasEnabled;
+
 let snap: Promise<Snap> | undefined;
 /**
  * The core. Its keys may be locked: the onboarding gate (Onboarding.tsx) only shows the wallet once unlocked. The live
@@ -107,11 +114,11 @@ let snap: Promise<Snap> | undefined;
 export function getSnap(): Promise<Snap> {
   snap ??=
     coreMode() === "demo"
-      ? Promise.resolve(createMockSnap({ storage: browserStore, confirm: confirmRequest }))
+      ? Promise.resolve(createMockSnap({ storage: browserStore, confirm: confirmRequest, autoGas }))
       : (async () => {
           const fetch = await networkFetch();
           const { createSnap } = await import("@snap/utils");
-          const core = createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL, fetch, confirm: confirmRequest });
+          const core = createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL, fetch, confirm: confirmRequest, autoGas });
           // Fast mode sends only the main account's encryption proofs direct, never a sub-wallet's (nym/routedFetch.ts).
           if (fetch) (await import("./nym")).setFastModeAccount(() => (core.keys.isUnlocked() ? core.keys.address() : undefined));
           return core;

@@ -12,6 +12,7 @@
 @import "./addressbook.css";
 @import "./connect.css";
 @import "./confirm.css";
+@import "./gas.css";
 * {
   box-sizing: border-box;
 }

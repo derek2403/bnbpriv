@@ -3,6 +3,10 @@
 // nothing on-chain links it back to the main account. Pick or create the app's sub-wallet, fund it, open the app.
 // Protocols wrapped inside SNAP! (snap.protocols) get their own tab too: the protocol's panel
 // (apps/protocols/<Name>Panel.tsx) acts for the selected sub-wallet right here, above the fund and return controls.
+//
+// Opening an app: with a sub-wallet for it, straight in. Without one, a choice: use it privately (a new sub-wallet
+// just for it, which can then be funded) or with the main account, in public. The choice is remembered per app on
+// this device and can be switched from the bar at the top.
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type LazyExoticComponent, type ReactNode } from "react";
 import {
   AppWindow,
@@ -11,16 +15,19 @@ import {
   CircleAlert,
   Copy,
   ExternalLink,
+  Eye,
   Fuel,
   Globe,
   Info,
   LoaderCircle,
   Plus,
+  ShieldCheck,
   Shuffle,
   Undo2,
   Wallet,
 } from "lucide-react";
 import {
+  ASSETS,
   formatAmount,
   parseAmount,
   type AssetSymbol,
@@ -42,7 +49,7 @@ import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
 import { cachedBalances, getSnap } from "../snap";
 import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
-import { Loading, type PanelProps } from "./protocols/shared";
+import { Loading, MAIN_ACCOUNT, type PanelProps } from "./protocols/shared";
 import { errorText } from "../errors";
 
 const ASSET: AssetSymbol = "USDC";
@@ -98,6 +105,39 @@ const ACTION_STEPS: { step: Step; label: string }[] = [
   { step: "sending", label: "Send" },
   { step: "confirming", label: "Confirm" },
 ];
+
+/** How the user chose to use an app: through its own sub-wallet, or from the main account in public. */
+type AppMode = "private" | "main";
+/** Remembered per wallet and app on this device (cleared with the wallet's other local data: snap.ts forgetLocalData). */
+const modeKey = (main: string, app: string) => `snap-account-app-mode:${main.toLowerCase()}:${app}`;
+function savedMode(main: string, app: string): AppMode | null {
+  try {
+    const v = localStorage.getItem(modeKey(main, app));
+    return v === "main" || v === "private" ? v : null;
+  } catch {
+    return null;
+  }
+}
+function saveMode(main: string, app: string, mode: AppMode) {
+  try {
+    localStorage.setItem(modeKey(main, app), mode);
+  } catch {}
+}
+
+/** The main account as a panel's "wallet": its address, public balances and BNB (in wei, as SubWallet.gas). */
+async function mainAsWallet(): Promise<SubWallet> {
+  const snap = await getSnap();
+  const balances = await snap.balances.public().catch(() => []);
+  const bnb = balances.find((b) => b.asset === "BNB")?.amount ?? 0n;
+  return {
+    index: MAIN_ACCOUNT,
+    address: snap.keys.address(),
+    label: "Main account (public)",
+    createdAt: 0,
+    balances: balances.filter((b) => b.asset !== "BNB"),
+    gas: bnb * 10n ** BigInt(18 - ASSETS.BNB.decimals),
+  };
+}
 
 type Action = { kind: "create" } | { kind: "fund"; progress?: Progress } | { kind: "return"; index: number; progress?: Progress };
 
@@ -176,6 +216,15 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   // Where the user last cancelled a confirmation sheet, to say so calmly next to that button.
   const [cancelled, setCancelled] = useState<"fund" | "list" | null>(null);
   const [copied, setCopied] = useState(false);
+  // The remembered choice for this app (null: not chosen yet), the choice card when it shows, and the main account
+  // as the panel's wallet in main-account mode.
+  const [mode, setMode] = useState<AppMode | null>(null);
+  const [modeLoaded, setModeLoaded] = useState(false);
+  const [choosing, setChoosing] = useState<null | "switch">(null);
+  const [mainWallet, setMainWallet] = useState<SubWallet | null>(null);
+  const [mainAddress, setMainAddress] = useState("");
+  // A sub-wallet just made from the choice card: the use tab offers to fund it.
+  const [fundPrompt, setFundPrompt] = useState<number | null>(null);
 
   const changedRef = useRef(changed);
   changedRef.current = changed;
@@ -209,6 +258,36 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       setError({ where: "list", text: plain(e) });
     }
   }, [mine, app.id]);
+
+  // The choice remembered for this app.
+  useEffect(() => {
+    let live = true;
+    setModeLoaded(false);
+    setChoosing(null);
+    setFundPrompt(null);
+    setMainWallet(null);
+    void getSnap().then((snap) => {
+      if (!live) return;
+      const main = snap.keys.address();
+      setMainAddress(main);
+      setMode(savedMode(main, app.id));
+      setModeLoaded(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [app.id]);
+
+  const loadMain = useCallback(async () => {
+    try {
+      setMainWallet(await mainAsWallet());
+    } catch (e) {
+      setError({ where: "list", text: plain(e) });
+    }
+  }, []);
+  useEffect(() => {
+    if (mode === "main") void loadMain();
+  }, [mode, loadMain]);
 
   // A new app starts clean (from its sub-wallets as last loaded in this tab, if any, while they refresh).
   useEffect(() => {
@@ -285,7 +364,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     [wallets, hidden],
   );
 
-  async function create() {
+  async function create(): Promise<SubWallet | null> {
     setAction({ kind: "create" });
     setError(null);
     try {
@@ -296,11 +375,33 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       setSelected(w.index);
       setNotice(`Created ${w.label}. Nothing is on-chain until you fund it.`);
       changedRef.current();
+      return w;
     } catch (e) {
       setError({ where: "list", text: plain(e) });
+      return null;
     } finally {
       setAction(null);
     }
+  }
+
+  /** "Use privately": the app's sub-wallet (a new one if it has none, then the offer to fund it). */
+  async function choosePrivate() {
+    if (mainAddress) saveMode(mainAddress, app.id, "private");
+    setMode("private");
+    setChoosing(null);
+    setTab("use");
+    if (!wallets?.length) {
+      const w = await create();
+      if (w) setFundPrompt(w.index);
+    }
+  }
+  /** "Use with my main account": the panels act from the main address, in public. */
+  function chooseMain() {
+    if (mainAddress) saveMode(mainAddress, app.id, "main");
+    setMode("main");
+    setChoosing(null);
+    setFundPrompt(null);
+    setTab("use");
   }
 
   async function fund() {
@@ -333,6 +434,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       recordSpend(current.address, dollars);
       setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
       setAmount("");
+      setFundPrompt(null);
       setNotice(`Sent into the relay. ${current.label} receives it once the batch clears.`);
       changedRef.current();
       await load();
@@ -381,12 +483,88 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   }
 
   const busy = action !== null;
+  // Who acts in this app: the main account (chosen), the app's sub-wallet (there is one), or not decided yet.
+  const acting: AppMode | null = mode === "main" ? "main" : wallets && wallets.length > 0 ? "private" : null;
+  const showChoice = modeLoaded && (choosing !== null || (wallets !== null && wallets.length === 0 && mode !== "main"));
+
+  const modeBar = modeLoaded && acting && !showChoice && (
+    <div className={`ppMode ${acting === "main" ? "public" : ""}`} role="group" aria-label={`How you use ${app.name}`}>
+      {acting === "main" ? <Eye size={16} aria-hidden /> : <ShieldCheck size={16} aria-hidden />}
+      <span>
+        {acting === "main" ? (
+          <>
+            <b>Main account (public)</b> {app.name} and anyone reading the chain see your main address and what you do here.
+          </>
+        ) : (
+          <>
+            <b>Private</b> {app.name} sees {current ? current.label : "this sub-wallet"}&apos;s activity, not who you are.
+          </>
+        )}
+      </span>
+      {acting === "main" ? (
+        <button type="button" className="prGhost" onClick={() => void choosePrivate()} disabled={busy}>
+          Use privately
+        </button>
+      ) : (
+        <button type="button" className="prGhost" onClick={() => setChoosing("switch")} disabled={busy}>
+          Use main account
+        </button>
+      )}
+    </div>
+  );
+
+  const choice = showChoice && (
+    <section className="prCard ppChoice" aria-label={`How to use ${app.name}`}>
+      <div className="prCardHead">
+        <h3>How do you want to use {app.name}?</h3>
+      </div>
+      {error?.where === "list" && (
+        <div className="prError" role="alert">
+          <CircleAlert size={15} /> {error.text}
+        </div>
+      )}
+      <div className="ppOptions">
+        <button type="button" className="ppOption recommended" onClick={() => void choosePrivate()} disabled={busy}>
+          <i aria-hidden>{action?.kind === "create" ? <LoaderCircle size={20} className="prSpin" /> : <ShieldCheck size={20} />}</i>
+          <span>
+            <b>Use privately (recommended)</b>
+            <small>
+              {wallets?.length
+                ? `Through ${current?.label ?? "its sub-wallet"}, which nothing on-chain links to you.`
+                : `A new sub-wallet just for ${app.name}. You fund it through the relay, so nothing on-chain links it to you.`}
+            </small>
+          </span>
+        </button>
+        <button type="button" className="ppOption" onClick={chooseMain} disabled={busy}>
+          <i aria-hidden>
+            <Eye size={20} />
+          </i>
+          <span>
+            <b>Use with my main account (public)</b>
+            <small>
+              {app.name} and anyone reading the chain see your main address, its public tokens and everything you do here, and can tie them to
+              everything else that address does. Your private balance stays encrypted.
+            </small>
+          </span>
+        </button>
+      </div>
+      <p className="prHint">
+        <Info size={13} /> {choosing ? "Your choice is remembered for this app." : `Remembered for ${app.name} on this device. Switch any time from the top of the app.`}
+      </p>
+      {choosing && (
+        <button type="button" className="prGhost" onClick={() => setChoosing(null)}>
+          Keep it as it is
+        </button>
+      )}
+    </section>
+  );
 
   return (
     <div className="pr">
+      {modeBar}
+      {showChoice ? choice : (
+      <>
       {inApp && (
-        <>
-        <p className="protocolVisibility">{app.name} sees this sub-wallet’s activity.</p>
         <div className="rcvTabs ppTabs" role="tablist" aria-label={`${app.name} in SNAP!`}>
           <button type="button" role="tab" id="pp-tab-use" aria-controls="pp-use" aria-selected={tab === "use"} onClick={() => setTab("use")}>
             {meta.tab}
@@ -395,10 +573,53 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             Sub-wallets
           </button>
         </div>
-        </>
       )}
 
-      {inApp && tab === "use" && (
+      {inApp && tab === "use" && acting === "main" && (
+        <div className="ppHost" role="tabpanel" id="pp-use" aria-labelledby="pp-tab-use">
+          {error?.where === "list" && (
+            <div className="prError" role="alert">
+              {error.text}
+            </div>
+          )}
+          {!mainWallet ? (
+            <Loading text="Loading your main account…" />
+          ) : (
+            <>
+              <div className="ppWalletBar public">
+                <b>Main account (public)</b>
+                <small>
+                  <code title={mainWallet.address}>{short(mainWallet.address)}</code>
+                  <span>{money(usdcOf(mainWallet))} public</span>
+                  <span>{mask(hidden, `${formatAmount(mainWallet.gas, 18, 4)} BNB`)}</span>
+                </small>
+              </div>
+              <PanelBoundary key={`${app.id}:main`} name={app.name}>
+                <Suspense fallback={<Loading text={`Loading ${app.name}…`} />}>
+                  {(() => {
+                    const Panel = PANELS[meta.id];
+                    return (
+                      <Panel
+                        subWallet={MAIN_ACCOUNT}
+                        wallet={mainWallet}
+                        mode="main"
+                        app={app}
+                        hidden={hidden}
+                        changed={() => {
+                          void loadMain();
+                          changedRef.current();
+                        }}
+                      />
+                    );
+                  })()}
+                </Suspense>
+              </PanelBoundary>
+            </>
+          )}
+        </div>
+      )}
+
+      {inApp && tab === "use" && acting !== "main" && (
         <div className="ppHost" role="tabpanel" id="pp-use" aria-labelledby="pp-tab-use">
           {error?.where === "list" && (
             <div className="prError" role="alert">
@@ -431,6 +652,59 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                   Fund or return
                 </button>
               </div>
+              {fundPrompt === current.index && (
+                <section className="prCard ppFundPrompt" aria-label={`Fund ${current.label}`}>
+                  <div className="prCardHead">
+                    <h3>Fund {current.label} to start</h3>
+                  </div>
+                  <p className="prHint">
+                    <Shuffle size={13} /> From your private balance, through the relay: nothing on-chain links it to you. Or skip this: when an
+                    action needs more USDC than {current.label} holds, SNAP! offers to top it up privately then.
+                  </p>
+                  <form
+                    className="prForm"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void fund();
+                    }}
+                  >
+                    <div className="prField">
+                      <span className="prLabel">
+                        Amount
+                        {privateUsdc !== null && <em>Private balance {money(privateUsdc)}</em>}
+                      </span>
+                      <div className="prAmount">
+                        <input inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={busy} aria-label="Amount of USDC to fund" />
+                        <span className="prAsset">USDC</span>
+                      </div>
+                    </div>
+                    {error?.where === "fund" && (
+                      <div className="prError" role="alert">
+                        <CircleAlert size={15} /> {error.text}
+                      </div>
+                    )}
+                    {cancelled === "fund" && (
+                      <p className="prHint" role="status">
+                        <Info size={13} /> {CANCELLED}
+                      </p>
+                    )}
+                    {action?.kind === "fund" && <ActionSteps progress={action.progress} />}
+                    <div className="ppFundButtons">
+                      <button type="submit" className="prPrimary" disabled={busy || !amount.trim()}>
+                        {action?.kind === "fund" ? <LoaderCircle size={16} className="prSpin" /> : <Shuffle size={16} />} Fund privately
+                      </button>
+                      <button type="button" className="prGhost" onClick={() => setFundPrompt(null)} disabled={busy}>
+                        Not now
+                      </button>
+                    </div>
+                  </form>
+                </section>
+              )}
+              {notice && fundPrompt === null && tab === "use" && (
+                <div className="prNotice" role="status">
+                  <Check size={15} /> {notice}
+                </div>
+              )}
               <PanelBoundary key={`${app.id}:${current.index}`} name={app.name}>
                 <Suspense fallback={<Loading text={`Loading ${app.name}…`} />}>
                   {(() => {
@@ -439,6 +713,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                       <Panel
                         subWallet={current.index}
                         wallet={current}
+                        mode="private"
                         app={app}
                         hidden={hidden}
                         changed={() => {
@@ -732,7 +1007,19 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             <div className="prCardHead">
               <h3>Open {app.name}</h3>
             </div>
-            {current ? (
+            {acting === "main" && mainAddress ? (
+              <>
+                <div className="prAddress">
+                  <div>
+                    <span className="prLabel">Connect as your main account</span>
+                    <code title={mainAddress}>{mainAddress}</code>
+                  </div>
+                </div>
+                <p className="prHint">
+                  <Eye size={13} /> In public: {app.name} sees your main address and can tie what you do there to it.
+                </p>
+              </>
+            ) : current ? (
               <>
                 <div className="prAddress">
                   <div>
@@ -749,13 +1036,13 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
               <p className="prHint">Create or pick a sub-wallet to connect with.</p>
             )}
             <a
-              className={`prPrimary ${current ? "" : "off"}`}
+              className={`prPrimary ${current || acting === "main" ? "" : "off"}`}
               href={app.url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-disabled={!current}
+              aria-disabled={!current && acting !== "main"}
               onClick={(e) => {
-                if (!current) e.preventDefault();
+                if (!current && acting !== "main") e.preventDefault();
               }}
             >
               Open {app.name} <ExternalLink size={15} />
@@ -772,6 +1059,8 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         </div>
       </div>
       </div>
+      )}
+      </>
       )}
     </div>
   );

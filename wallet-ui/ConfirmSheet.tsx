@@ -69,10 +69,18 @@ function bnb(wei: bigint): string {
   return frac ? `${whole}.${frac}` : `${whole}`;
 }
 
-export function accountName(a: SigningAccount): string {
+/**
+ * The main account acting for an in-app platform (ProtocolApp's "Use with my main account"): the core flags it
+ * (SigningAccount.public), and what it signs is public and tied to the user, so the sheet says so.
+ */
+function isPublicMain(r: SignRequest): boolean {
+  return r.account.kind === "main" && !!r.account.public;
+}
+
+export function accountName(a: SigningAccount, r?: SignRequest): string {
   switch (a.kind) {
     case "main":
-      return "Main account";
+      return r && isPublicMain(r) ? "Main account (public)" : "Main account";
     case "sub-wallet":
       return a.website ? `Sub-wallet for ${hostOf(a.website)}` : a.label ? `Sub-wallet “${a.label}”` : `Sub-wallet ${a.index + 1}`;
     case "receive":
@@ -102,6 +110,16 @@ function planText(r: SignRequest): string | null {
 
 /** What becomes public and what stays private: the screen's words, else what the request itself shows. */
 function privacy(r: SignRequest): { pub: string[]; priv: string[] } {
+  // A platform used from the main account: the screen's words were written for a sub-wallet, so say it plainly.
+  if (isPublicMain(r))
+    return {
+      pub: [
+        "What this step does, at your main address: anyone reading the chain can tie it to you and to everything else that address does",
+        ...(r.value ? ["The BNB sent with it"] : []),
+        ...(r.kind === "transaction" ? ["The network fee"] : []),
+      ],
+      priv: [],
+    };
   const who = { main: "your main account", "sub-wallet": "this sub-wallet", receive: "this one-time address", other: "this account" }[r.account.kind];
   const hidden = r.args?.some((a) => a.value.startsWith("hidden") || /hidden amounts$/.test(a.value)) ?? false;
   const pub =
@@ -120,9 +138,12 @@ function privacy(r: SignRequest): { pub: string[]; priv: string[] } {
 }
 
 function feeText(r: SignRequest): { value: string; payer?: string } {
-  const payer = r.intent?.feePayer;
-  if (r.fee !== undefined) return { value: `About ${bnb(r.fee)} BNB`, payer: payer ?? `Paid by: ${accountName(r.account)}` };
-  if (r.kind === "transaction") return { value: "A small amount of BNB, set when it's sent", payer: payer ?? `Paid by: ${accountName(r.account)}` };
+  // Automatic gas (SnapConfig.autoGas): the gas station tops the signer up first, paid from the gas account.
+  const gas = r.gasAccount;
+  if (gas) return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer: "Paid from your gas account: the SNAP! gas station sends the BNB first" };
+  const payer = isPublicMain(r) ? "Paid by your main account, in BNB" : r.intent?.feePayer;
+  if (r.fee !== undefined) return { value: `About ${bnb(r.fee)} BNB`, payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
+  if (r.kind === "transaction") return { value: "A small amount of BNB, set when it's sent", payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
   return { value: payer ?? "None from you: signing alone costs nothing" };
 }
 
@@ -196,7 +217,7 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
           <div>
             <dt>Signs with</dt>
             <dd>
-              {accountName(r.account)}
+              {accountName(r.account, r)}
               <small className="cfMono">{r.account.address}</small>
             </dd>
           </div>
