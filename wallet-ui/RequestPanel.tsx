@@ -1,10 +1,10 @@
 "use client";
 // Payment requests, the Request tab of Receive: ask for an amount of a token, share the link or its QR code, and
 // later check whether it was paid. A normal request is an on-chain transaction with the amount hidden; a private
-// one pays a one-time address (USDC only) and nothing goes on-chain until someone pays it.
+// one pays a one-time address (any token with a relay) and nothing goes on-chain until someone pays it.
 import { useEffect, useState } from "react";
 import { Check, Copy, EyeOff, QrCode, RefreshCw } from "lucide-react";
-import { formatAmount, parseAmount, type AssetSymbol, type PaymentRequest, type RequestStatus, type SignIntent } from "@snap/utils/mock";
+import { formatAmount, parseAmount, relayOf, type AssetSymbol, type PaymentRequest, type RequestStatus, type SignIntent } from "@snap/utils/mock";
 
 import { tokens } from "./data";
 import Dropdown from "./Dropdown";
@@ -37,8 +37,8 @@ function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIn
 
 /** Every asset the core knows (stocks included), from its asset list. */
 const ASSETS: AssetSymbol[] = ASSET_SYMBOLS;
-/** Private receive moves money through the relay, and only USDC has one. */
-const PRIVATE_ASSET: AssetSymbol = "USDC";
+/** Private receive moves money through the token's relay: only a token with one can be asked for privately. */
+const canReceivePrivately = (asset: AssetSymbol) => relayOf(asset) !== undefined;
 const MEMO_MAX = 60;
 
 const colorOf = (symbol: string) => tokens.find((t) => t.symbol === symbol)?.color;
@@ -194,7 +194,7 @@ export default function RequestPanel() {
     };
   }, []);
 
-  const canPrivate = asset === PRIVATE_ASSET;
+  const canPrivate = canReceivePrivately(asset);
   const isPrivate = canPrivate && priv;
   const typed = Number(text) || 0;
   const amount = typed > 0 ? parseAmount(text) : 0n;
@@ -204,8 +204,8 @@ export default function RequestPanel() {
     // The dropdown can't be disabled: ignore changes while a request is being made.
     if (progress) return;
     setAsset(next);
-    // Private receive is on by default for USDC and off for everything else.
-    setPriv(next === PRIVATE_ASSET);
+    // Private receive is on by default for every token with a relay, and off for the rest.
+    setPriv(canReceivePrivately(next));
     setError("");
   }
 
@@ -250,7 +250,7 @@ export default function RequestPanel() {
     setText("");
     setMemo("");
     setError("");
-    setPriv(asset === PRIVATE_ASSET);
+    setPriv(canReceivePrivately(asset));
   }
 
   return (
@@ -350,7 +350,7 @@ export default function RequestPanel() {
               <strong>Private receive</strong>
               <small>
                 {!canPrivate
-                  ? `Works with ${PRIVATE_ASSET} only for now.`
+                  ? `${asset} has no relay, so it can't be received privately yet.`
                   : isPrivate
                     ? "Pays a one-time address, so the payer never learns your main address."
                     : "The payer sees your address. The amount stays hidden on-chain, and only you can see whether it was paid in full."}

@@ -5,7 +5,7 @@
 // read and send goes through snap.protocols (Nym, unbatched) in live mode, or the demo.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowDownUp, CircleAlert, Info, LoaderCircle, Search } from "lucide-react";
-import type { ProtocolAdapters } from "@snap/utils/mock";
+import { ASSETS, isAssetSymbol, relayOf, type AssetSymbol, type ProtocolAdapters } from "@snap/utils/mock";
 
 import {
   Alerts,
@@ -178,11 +178,22 @@ interface Common {
   mode: "private" | "main";
 }
 
+/**
+ * The SNAP! asset a PancakeSwap token is, when it has a relay to top it up through: USDC and the stocks as
+ * themselves, WBNB as BNB (BNB's relay pays out WBNB). Native BNB and other tokens have none.
+ */
+function relayAssetOf(t: { id: string; source: string; address?: string } | undefined): AssetSymbol | null {
+  if (!t || t.source !== "snap" || !t.address) return null;
+  const asset = t.id === "WBNB" ? "BNB" : t.id;
+  return isAssetSymbol(asset) && relayOf(asset) ? asset : null;
+}
+
 // ------------------------------------------------------------------ swap
 
 function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode, saveSettings, onTokenAdded }: Common & { saveSettings: (s: Partial<Settings>) => void; onTokenAdded: () => Promise<void> }) {
   const action = useAction(refresh);
-  // On-demand funding: USDC beyond what the sub-wallet holds comes through the relay first (not in main-account mode).
+  // On-demand funding: a SNAP! token beyond what the sub-wallet holds comes through its relay first (not in
+  // main-account mode).
   const topUp = useTopUp({ subWallet, wallet, changed: refresh, enabled: mode !== "main" });
   const [from, setFrom] = useState("USDC");
   const [to, setTo] = useState("BNB");
@@ -245,8 +256,10 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
 
   const wrap = quote ? quote.kind === "wrap" || quote.kind === "unwrap" : (from === "BNB" && to === "WBNB") || (from === "WBNB" && to === "BNB");
   const tooBig = quote ? quote.impactBps >= MAX_IMPACT_BPS : false;
-  // Short of USDC (the relay's asset): top up privately first, then swap.
-  const shortfall = quote && !quote.enough && topUp.enabled && F?.id === "USDC" && F.source === "snap" && parsed !== null ? parsed - (fromBalance ?? 0n) : 0n;
+  // Short of a token with a relay (USDC, a stock, or WBNB through BNB's relay): top up privately first, then swap.
+  // Native BNB is gas, which SNAP! sends on its own.
+  const relayAsset = relayAssetOf(F);
+  const shortfall = quote && !quote.enough && topUp.enabled && relayAsset && parsed !== null ? parsed - (fromBalance ?? 0n) : 0n;
   const canSwap = !!quote && (quote.enough || shortfall > 0n) && !tooBig && !action.busy && !quoting && !topUp.busy;
   const swap = () => {
     if (parsed === null) return;
@@ -260,7 +273,11 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
         },
       );
     action.clear();
-    if (shortfall > 0n) void topUp.start(parsed, `swap ${fmtUnits(parsed, F!.decimals)} ${F!.symbol} for ${T?.symbol ?? to}`, run);
+    if (shortfall > 0n && relayAsset) {
+      // The relay moves SNAP! units (6 decimals); the swap spends the ERC-20's: round the need up.
+      const rate = 10n ** BigInt(Math.max(0, F!.decimals - (ASSETS[relayAsset]?.decimals ?? 6)));
+      void topUp.start((parsed + rate - 1n) / rate, `swap ${fmtUnits(parsed, F!.decimals)} ${F!.symbol} for ${T?.symbol ?? to}`, run, relayAsset);
+    }
     else void run();
   };
 
@@ -345,7 +362,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
         ))}
         {quote && !quote.enough && !topUp.job && (shortfall > 0n ? (
           <p className="prHint" role="status">
-            <Info size={13} /> This sub-wallet holds {mask(hidden, fmtUnits(fromBalance ?? 0n, F!.decimals))} USDC. SNAP! can top it up privately through the relay, then swap.
+            <Info size={13} /> This sub-wallet holds {mask(hidden, fmtUnits(fromBalance ?? 0n, F!.decimals))} {F!.symbol}. SNAP! can top it up privately through the relay, then swap.
           </p>
         ) : (
           <ErrorText text={!quote.fromToken.address ? "Not enough BNB once the network-fee reserve is kept." : `This ${mode === "main" ? "account" : "sub-wallet"} doesn't hold that much ${quote.fromToken.symbol}.`} />
@@ -679,7 +696,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
         <ErrorText text={action.error} />
         <Notice text={action.notice} />
         <p className="prHint">
-          Liquidity is public at this sub-wallet&apos;s address. Remove it before returning funds: only USDC goes back through the relay.
+          Liquidity is public at this sub-wallet&apos;s address. Remove it before returning funds: only the tokens themselves go back through the relay.
         </p>
       </div>
       <LiquidityPositions subWallet={subWallet} wallet={wallet} hidden={hidden} settings={settings} refresh={refresh} overview={overview} overviewError={overviewError} />

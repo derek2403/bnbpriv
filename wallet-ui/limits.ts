@@ -121,6 +121,10 @@ export function checkOutgoing(main: string, usd: number) {
 /** Throws a plain reason if moving `usd` into a sub-wallet holding `balanceUsd` would break its limits. */
 export function checkIncoming(sub: string, usd: number, balanceUsd: number) {
   const s = settingsOf(sub);
+  // As checkOutgoing: an unknown worth (no price) with a limit set is refused, never counted as nothing.
+  if (!Number.isFinite(usd) && (s.maxBalance !== null || s.perDay !== null)) {
+    throw new Error("There's no price for this token right now, so this sub-wallet's limit can't be checked. Try again later.");
+  }
   if (s.maxBalance !== null && balanceUsd + usd > s.maxBalance) {
     throw new Error(`This sub-wallet can hold at most ${money(s.maxBalance)}. Change it in Profile.`);
   }

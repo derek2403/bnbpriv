@@ -1,14 +1,27 @@
 "use client";
 // Private receive, the Private tab of the Receive page: fresh one-time addresses with no on-chain link to the main
-// account. Live, money paid to one is then moved into the private balance through the shared relay (the backend
-// pays the gas and keeps a 0.3 USDC fee; only USDC has a relay so far). The relay transfer only moves forward while
+// account. Live, money paid to one is then moved into the private balance through each token's relay (the backend
+// pays the gas and keeps a small fee per move: 0.3 USDC, or about $0.30 of another token). The relay transfer only
+// moves forward while
 // someone asks for its status, so this tab polls its open transfers (relayWatcher.ts shares the calls with the
 // wallet-wide watcher).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Copy, Plus, QrCode, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
-import { ASSETS, formatAmount, type Progress, type ReceiveAddress, type RelayStatus, type RelayTicket, type SignIntent } from "@snap/utils/mock";
+import { Check, Copy, Plus, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  ASSETS,
+  formatAmount,
+  relayOf,
+  type AssetSymbol,
+  type Balance,
+  type Progress,
+  type ReceiveAddress,
+  type RelayStatus,
+  type RelayTicket,
+  type SignIntent,
+} from "@snap/utils/mock";
 
 import Qr from "./Qr";
+import SmallCrowdStep, { ON_TESTNET } from "./SmallCrowd";
 import { ShareButton, useCopy } from "./ReceivePage";
 import { mask, useHideBalances } from "./privacy";
 import { arrivalHandled, onRelayArrival, pollRelay } from "./relayWatcher";
@@ -19,8 +32,19 @@ import { errorText } from "./errors";
 type Status = ReceiveAddress["status"];
 type Polled = readonly [RelayTicket, RelayStatus];
 
-/** What SNAP! takes for moving a payment in (it pays the gas) (0.3 USDC, in the token's units). */
+/** What SNAP! takes for moving a payment of USDC in (it pays the gas): 0.3 USDC, in the token's units. */
 const FEE = 300_000n;
+/**
+ * The fee for moving `asset` in, in its units (utils live/receive.ts sweepFeeOf): 0.3 USDC, or 3/10 of the token's
+ * relay fee (worth about $0.30); null when the token has no relay.
+ */
+function feeOf(asset: AssetSymbol): bigint | null {
+  if (asset === "USDC") return FEE;
+  const fee = relayOf(asset)?.fee ?? 0n;
+  return fee > 0n ? (fee * 3n + 9n) / 10n : null;
+}
+/** The fee in words, e.g. "0.3 USDC" or "0.00069 BNB". */
+const feeText = (asset: AssetSymbol) => `${formatAmount(feeOf(asset) ?? 0n, ASSETS[asset]?.decimals ?? 6, 6)} ${asset}`;
 const POLL_MS = 8_000;
 const DEMO_POLL_MS = 5_000;
 
@@ -46,23 +70,35 @@ function timeLeft(ms: number) {
   return s < 60 ? `${s} s` : `${Math.ceil(s / 60)} min`;
 }
 
+/** What a one-time address holds that can move in: a token with a relay, more than its fee. USDC first. */
+function movableOf(received: readonly Balance[]): Balance[] {
+  return received
+    .filter((b) => {
+      const fee = feeOf(b.asset);
+      return fee !== null && b.amount > fee;
+    })
+    .sort((x, y) => Number(y.asset === "USDC") - Number(x.asset === "USDC"));
+}
+
 /** The last list read, per wallet, so the tab opens with it while a fresh one loads (live reads are slow). */
 let cache: { owner: string; list: ReceiveAddress[] } | undefined;
 
 /**
  * "Move to private balance", for the confirmation sheet. The one-time address signs an order (EIP-712) for each kind
- * of USDC it holds (public, private: up to two) and, the first time, an EIP-7702 authorization to run SnapSubAccount;
+ * of each token it holds (public, private: up to two per token) and, the first time, an EIP-7702 authorization to run
+ * SnapSubAccount;
  * the SNAP! server sends them. One sheet covers all of it. The relay withdrawal that finishes the move later is a
  * transaction from the main account that the core signs without another sheet: the sheet says so (the core adds it
  * under "Then, on its own"), and it can only pay the main account, which the deposit's lock is bound to.
  */
-function sweepIntent(a: ReceiveAddress, usdc: bigint): SignIntent {
+function sweepIntent(a: ReceiveAddress, moving: Balance[]): SignIntent {
+  const fees = moving.map((b) => feeText(b.asset)).join(", ") || feeText("USDC");
   return {
     title: "Move to private balance",
     rows: [
       { label: "From", value: a.label ? `${a.label} · ${a.address}` : a.address },
-      { label: "Amount", value: `${amountOf(usdc, "USDC")} USDC` },
-      { label: "SNAP! fee", value: "0.3 USDC per move, from the funds" },
+      { label: "Amount", value: moving.map((b) => `${amountOf(b.amount, b.asset)} ${b.asset}`).join(", ") || "What it holds" },
+      { label: "SNAP! fee", value: `${fees} per move, from the funds` },
       { label: "To", value: "Your private balance, through the relay" },
     ],
     public: [
@@ -71,10 +107,10 @@ function sweepIntent(a: ReceiveAddress, usdc: bigint): SignIntent {
       "Later, that your main account took a hidden amount out of the same relay batch, alongside other people's deposits",
     ],
     private: ["Which deposit in the batch was yours", "That the one-time address is yours", "The amount that reaches your private balance"],
-    feePayer: "The SNAP! server pays it and keeps 0.3 USDC per move",
+    feePayer: `The SNAP! server pays it and keeps ${fees} per move`,
     steps: [
       { label: "Set up the address", kind: "authorization", optional: true },
-      { label: "Sign the move", kind: "typed-data", functionName: "Sweep", repeat: 2 },
+      { label: "Sign the move", kind: "typed-data", functionName: "Sweep", repeat: 2 * Math.max(1, moving.length) },
     ],
   };
 }
@@ -87,7 +123,7 @@ type SweepEvent = { index: number; text: string; end?: { error?: string; cancell
 type SweepJob = { index: number; text: string; listener?: (e: SweepEvent) => void };
 let sweeping: SweepJob | undefined;
 
-/** One relay transfer on its way: where it is, in plain words, and the small-crowd opt-in when it is held. */
+/** One relay transfer on its way: where it is, in plain words, and the small-crowd step when it is held. */
 function RelayProgress({
   ticket,
   status,
@@ -101,8 +137,6 @@ function RelayProgress({
   hidden: boolean;
   accept: (t: RelayTicket) => Promise<void>;
 }) {
-  const [asking, setAsking] = useState(false);
-  const [accepting, setAccepting] = useState(false);
   const prefix = showAmount ? `${mask(hidden, amountOf(ticket.amount, ticket.asset))} ${ticket.asset}: ` : "";
   const crowd = status?.crowd && status.crowd.have < status.crowd.need ? status.crowd : undefined;
   const fill = status?.state === "waiting-bucket" && !crowd ? status.bucketFill : undefined;
@@ -117,7 +151,9 @@ function RelayProgress({
       break;
     case "waiting-bucket":
       text = crowd
-        ? `Waiting for more people to use the relay: ${crowd.have} of ${crowd.need}`
+        ? ON_TESTNET
+          ? `In the relay: ${crowd.have} of ${crowd.need} people so far`
+          : `Waiting for more people to use the relay: ${crowd.have} of ${crowd.need}`
         : fill
           ? `Waiting for other deposits to mix with: ${fill.have} of ${fill.need}`
           : "Waiting for other deposits to mix with";
@@ -153,38 +189,7 @@ function RelayProgress({
         </span>
       )}
       {status?.state === "withdrawing" && status.detail && <p className="prvSmall">{status.detail}</p>}
-      {crowd && !asking && (
-        <button type="button" className="prvLink" onClick={() => setAsking(true)}>
-          Move it anyway…
-        </button>
-      )}
-      {crowd && asking && (
-        <div className="prvWarn" role="alert">
-          <p>
-            <TriangleAlert size={16} />
-            Only {crowd.have} {crowd.have === 1 ? "person has" : "people have"} used this batch of the relay; SNAP! waits for {crowd.need}. With
-            so few, someone watching the chain could link this payment to your main account.
-          </p>
-          <div>
-            <button type="button" className="prvGhost" onClick={() => setAsking(false)} disabled={accepting}>
-              Keep waiting
-            </button>
-            <button
-              type="button"
-              className="prvDanger"
-              disabled={accepting}
-              onClick={async () => {
-                setAccepting(true);
-                await accept(ticket);
-                setAccepting(false);
-                setAsking(false);
-              }}
-            >
-              {accepting ? "Moving…" : "Move anyway"}
-            </button>
-          </div>
-        </div>
-      )}
+      {crowd && <SmallCrowdStep have={crowd.have} need={crowd.need} who="this payment" onContinue={() => accept(ticket)} />}
     </div>
   );
 }
@@ -207,7 +212,7 @@ function Show({ address, live }: { address: ReceiveAddress; live: boolean }) {
       </div>
       <p className="prvSmall prvCenter">
         {live
-          ? "Ask the payer to send USDC on BNB Smart Chain testnet. Use this address for one payment."
+          ? "Ask the payer to send USDC (or another SNAP! token) on BNB Smart Chain testnet. Use this address for one payment."
           : "Demo only: a sample payment shows up here after about 20 seconds."}
       </p>
     </div>
@@ -447,13 +452,13 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
     try {
       const snap = await getSnap();
       if (!snap.payments.sweepReceive) throw new Error("Moving into the private balance works in live mode only");
-      const usdc = (a.received ?? []).find((b) => b.asset === "USDC")?.amount ?? 0n;
+      const moving = movableOf(a.received ?? []);
       await snap.payments.sweepReceive(a.index, {
         onProgress: (p) => {
           job.text = p.detail ?? STEP[p.step] ?? "Working…";
           job.listener?.({ index: a.index, text: job.text });
         },
-        intent: sweepIntent(a, usdc),
+        intent: sweepIntent(a, moving),
       });
     } catch (err) {
       // Cancelled in the confirmation sheet: nothing was signed, and the button is ready again.
@@ -493,12 +498,16 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
     const status = statusOf(a, mine);
     const isOpen = open === a.index;
     const received = (a.received ?? []).filter((b) => b.amount > 0n);
-    const usdc = received.find((b) => b.asset === "USDC")?.amount ?? 0n;
-    const others = received.filter((b) => b.asset !== "USDC").map((b) => b.asset);
-    const movedIn = mine.filter((t) => statuses[t.id]?.state === "done").reduce((sum, t) => sum + t.amount, 0n);
+    // What can move in (a relay, and more than its fee), and what stays: no relay, or too little for the fee.
+    const movable = movableOf(received);
+    const staying = received.filter((b) => !movable.includes(b));
+    const noRelay = staying.filter((b) => feeOf(b.asset) === null).map((b) => b.asset);
+    const tooLittle = staying.filter((b) => feeOf(b.asset) !== null).map((b) => b.asset);
+    const movedIn = new Map<string, bigint>();
+    for (const t of mine) if (statuses[t.id]?.state === "done") movedIn.set(t.asset, (movedIn.get(t.asset) ?? 0n) + t.amount);
     const amounts =
-      status === "arrived" && movedIn > 0n
-        ? `${mask(hidden, amountOf(movedIn, "USDC"))} USDC moved in`
+      status === "arrived" && movedIn.size > 0
+        ? `${[...movedIn].map(([asset, amount]) => `${mask(hidden, amountOf(amount, asset))} ${asset}`).join(", ")} moved in`
         : received.length
           ? received.map((b) => `${mask(hidden, amountOf(b.amount, b.asset))} ${b.asset}`).join(", ")
           : status === "waiting"
@@ -528,20 +537,22 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
 
         {status === "paid" && live && canSweep && (
           <div className="prvMore">
-            {usdc > FEE ? (
+            {movable.length > 0 ? (
               <>
                 <button type="button" className="prvMove" disabled={!!sweep} onClick={() => void move(a)} aria-live="polite">
                   {sweeping ? sweep?.text : "Move to private balance"}
                 </button>
                 <p className="prvSmall">
-                  SNAP! takes 0.3 USDC per move for the gas it pays.{others.length > 0 && ` ${others.join(" and ")} can’t be moved yet and stays here.`}
+                  SNAP! takes {movable.map((b) => feeText(b.asset)).join(" and ")} per move for the gas it pays.
+                  {noRelay.length > 0 && ` ${noRelay.join(" and ")} has no relay, so it stays here.`}
+                  {tooLittle.length > 0 && ` ${tooLittle.join(" and ")} is less than its fee, so it stays here.`}
                 </p>
               </>
             ) : (
               <p className="prvSmall">
-                {usdc > 0n
-                  ? "Less than the 0.3 USDC fee for moving it, so it can’t be moved."
-                  : `${others.join(" and ") || "This"} can’t be moved yet: only USDC goes through the relay so far.`}
+                {tooLittle.length > 0
+                  ? `Less than the fee for moving it (${tooLittle.map((x) => feeText(x)).join(", ")}), so it can’t be moved.`
+                  : `${noRelay.join(" and ") || "This"} can’t be moved: it has no relay.`}
               </p>
             )}
           </div>
@@ -600,7 +611,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
             <p>Give a payer a one-time address instead of your main one. Nothing on the chain links it to you.</p>
             <p>
               Once paid, <b>Move to private balance</b> brings the money in through the relay, mixed with other people’s deposits.
-              SNAP! takes 0.3 USDC per move for the gas it pays, and only USDC can be moved for now.
+              SNAP! takes a small fee per move for the gas it pays: 0.3 USDC, or about $0.30 worth of another token.
             </p>
             <p className="prvSmall">
               Public: what lands at the one-time address, that it went into the relay, and that your main account later took a hidden

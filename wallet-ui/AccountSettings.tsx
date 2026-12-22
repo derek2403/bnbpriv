@@ -7,7 +7,9 @@ import { useEffect, useState } from "react";
 import {
   ASSETS,
   formatAmount,
+  relayOf,
   WrongPasscodeError,
+  type AssetSymbol,
   type AccessGrant,
   type ActivityItem,
   type Approval,
@@ -669,9 +671,12 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index]);
 
-  const usdc = wallet?.balances.find((b) => b.asset === "USDC")?.amount ?? 0n;
+  // Every token it holds that has a relay can go back privately, USDC first.
+  const movable = (wallet?.balances ?? [])
+    .filter((b) => b.amount > 0n && relayOf(b.asset))
+    .sort((a, b) => (a.asset === "USDC" ? -1 : b.asset === "USDC" ? 1 : 0));
 
-  async function giveBack() {
+  async function giveBack(asset: AssetSymbol, held: bigint) {
     if (!wallet) return;
     setError("");
     setNotice("");
@@ -679,9 +684,9 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
     setWorking("Starting");
     try {
       const snap = await getSnap();
-      await snap.subWallets.returnFunds(index, "USDC", {
+      await snap.subWallets.returnFunds(index, asset, {
         onProgress: (p) => setWorking(p.detail ?? p.step),
-        intent: returnIntent(wallet, usdc > 0n ? formatAmount(usdc, 6) : null),
+        intent: returnIntent(wallet, held > 0n ? formatAmount(held, ASSETS[asset]?.decimals ?? 6) : null, asset),
       });
       setNotice("On its way back to your private balance through the relay. It arrives once the batch clears.");
       changed();
@@ -748,9 +753,21 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
             <span className="asValue">{mask(hidden, `${formatAmount(wallet.gas, 18, 4)} BNB`)}</span>
           </div>
         )}
-        <button className="asWide" disabled={!!working || usdc === 0n} onClick={giveBack}>
-          {working ? `${working[0]!.toUpperCase()}${working.slice(1)}…` : "Return USDC to private balance"}
-        </button>
+        {working ? (
+          <button className="asWide" disabled>
+            {`${working[0]!.toUpperCase()}${working.slice(1)}…`}
+          </button>
+        ) : movable.length === 0 ? (
+          <button className="asWide" disabled>
+            Return USDC to private balance
+          </button>
+        ) : (
+          movable.map((b) => (
+            <button key={b.asset} className="asWide" onClick={() => void giveBack(b.asset, b.amount)}>
+              Return {b.asset} to private balance
+            </button>
+          ))
+        )}
         {notice && <p className="asNote">{notice}</p>}
         {cancelled === "holdings" && <p className="asNote">{CANCELLED}</p>}
       </Section>

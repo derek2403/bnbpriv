@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, SlidersHorizontal, Star } from "lucide-react";
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
 import { TokenIcon } from "./Icons";
+import LoadingNote from "./LoadingNote";
 import { coreMode } from "./snap";
 import { mask, useHideBalances } from "./privacy";
 
@@ -27,11 +28,14 @@ export default function Holdings({
   toggleStar,
   account,
   open,
+  loading = false,
 }: {
   starred: ReadonlySet<string>;
   toggleStar: (symbol: string) => void;
   account: Account;
   open: (name: string) => void;
+  /** Live: the first read of the balances is still under way, so an empty list means "not read yet", not "none". */
+  loading?: boolean;
 }) {
   const [filter, setFilter] = useState("All");
   const [asc, setAsc] = useState(false);
@@ -149,7 +153,12 @@ export default function Holdings({
           })}
         </div>
       ))}
-      {!list.length && <p className="assetEmpty">{all.length ? "Nothing matches this filter" : "No assets in this account yet"}</p>}
+      {!list.length &&
+        (!all.length && loading ? (
+          <LoadingNote step="balance" compact />
+        ) : (
+          <p className="assetEmpty">{all.length ? "Nothing matches this filter" : "No assets in this account yet"}</p>
+        ))}
       </div>
       </div>
       {more && (

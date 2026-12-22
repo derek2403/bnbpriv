@@ -6,6 +6,7 @@ import { lazy, Suspense, useState, type ComponentType } from "react";
 import { AppWindow, ArrowLeft, ExternalLink, Lock, Search, Shield } from "lucide-react";
 
 import { apps, categoryOf, type AppEntry, type AppViewProps } from "./apps/catalog";
+import { prefetchApp } from "./apps/fastOpen";
 import { AppImage, hasAppImage } from "./Icons";
 
 const SwapApp = lazy(() => import("./apps/SwapApp"));
@@ -21,6 +22,12 @@ const screens: Record<AppEntry["view"], ComponentType<AppViewProps>> = {
 };
 
 const filters = ["All", "Trade", "Predict", "RWA", "Earn"] as const;
+
+/**
+ * Hover, focus or a touch on a sub-wallet app's card starts loading what opening it needs (its code and its saved
+ * reads; no mixnet traffic), so the click paints at once (apps/fastOpen.ts).
+ */
+const warm = (a: AppEntry) => (a.view === "protocol" ? { onPointerEnter: () => prefetchApp(a.id), onFocus: () => prefetchApp(a.id), onTouchStart: () => prefetchApp(a.id) } : {});
 
 function Mark({ app, size = 48 }: { app: AppEntry; size?: number }) {
   if (hasAppImage(app.id)) return <AppImage id={app.id} name={app.name} size={size} />;
@@ -49,8 +56,13 @@ function Badge({ app }: { app: AppEntry }) {
 }
 
 export default function Workspace({ changed, launch }: { changed: () => void; launch?: string }) {
-  const [active, setActive] = useState<AppEntry | null>(() => apps.find((a) => a.id === launch) ?? null);
+  const [active, setActive] = useState<AppEntry | null>(() => {
+    const a = apps.find((x) => x.id === launch) ?? null;
+    if (a?.view === "protocol") prefetchApp(a.id);
+    return a;
+  });
   const open = (a: AppEntry) => {
+    if (a.view === "protocol") prefetchApp(a.id);
     setActive(a);
     pushBack(() => setActive(null));
   };
@@ -149,7 +161,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <div className="wsGrid">
             {shielded.map((a) => (
-              <button key={a.id} className="wsCard" onClick={() => open(a)}>
+              <button key={a.id} className="wsCard" onClick={() => open(a)} {...warm(a)}>
                 <Mark app={a} size={44} />
                 <span className="wsCardText">
                   <strong>{a.name}</strong>

@@ -7,6 +7,7 @@ import { ArrowLeft, Check, Copy, Share2, ShieldCheck } from "lucide-react";
 import PrivateReceive from "./PrivateReceive";
 import Qr from "./Qr";
 import RequestPanel from "./RequestPanel";
+import WhatOthersSee from "./WhatOthersSee";
 import { coreMode, getSnap } from "./snap";
 
 export type ReceiveTab = "address" | "private" | "request";
@@ -40,7 +41,7 @@ export function ShareButton({ text, title, label = "Share" }: { text: string; ti
   );
 }
 
-function AddressTab({ shield }: { shield: () => void }) {
+function AddressTab({ shield, publicView }: { shield: () => void; publicView?: () => void }) {
   const [address, setAddress] = useState("");
   const { copied, copy } = useCopy();
   useEffect(() => {
@@ -67,6 +68,7 @@ function AddressTab({ shield }: { shield: () => void }) {
         <ShieldCheck size={17} />
         Shield or unshield tokens
       </button>
+      <WhatOthersSee address={live && address ? address : undefined} onPublicView={publicView} />
     </div>
   );
 }
@@ -75,6 +77,7 @@ export default function ReceivePage({
   back,
   shield,
   changed,
+  publicView,
   initial = "address",
 }: {
   back: () => void;
@@ -82,6 +85,8 @@ export default function ReceivePage({
   shield: () => void;
   /** Called after anything that moves balances. */
   changed: () => void;
+  /** Opens what anyone can see of the main account (its settings' public view). */
+  publicView?: () => void;
   initial?: ReceiveTab;
 }) {
   const [tab, setTab] = useState<ReceiveTab>(initial);
@@ -103,7 +108,7 @@ export default function ReceivePage({
             </button>
           ))}
         </div>
-        {tab === "address" && <AddressTab shield={shield} />}
+        {tab === "address" && <AddressTab shield={shield} publicView={publicView} />}
         {tab === "private" && <PrivateReceive changed={changed} />}
         {tab === "request" && <RequestPanel />}
       </div>

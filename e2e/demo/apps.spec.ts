@@ -93,3 +93,22 @@ test("sub-wallet for a public protocol: create one, then fund it through the rel
   await expect(transfer.getByRole("list", { name: "Relay progress" }).getByRole("listitem")).not.toHaveCount(0);
   expect(await sheetsShown(page)).toHaveLength(1);
 });
+
+test("any token with a relay: fund a sub-wallet with BNB through its relay", async ({ page }) => {
+  await openApp(page, "Aster");
+  await page.getByRole("tablist", { name: "Aster in SNAP!" }).getByRole("tab", { name: "Sub-wallets" }).click();
+  const list = page.getByRole("listbox", { name: "Sub-wallets for Aster" });
+  await expect(list.getByRole("option").first()).toBeVisible();
+  const name = (await list.getByRole("option", { selected: true }).innerText()).match(/Aster perps/)![0];
+
+  // Each token has its own relay: pick BNB, and the amount and its private balance follow.
+  await page.getByRole("button", { name: "Token to fund with" }).click();
+  await page.getByRole("listbox", { name: "Token to fund with" }).getByRole("option", { name: /^BNB/ }).click();
+  await page.getByRole("textbox", { name: "Amount of BNB" }).fill("0.5");
+  await page.getByRole("button", { name: `Fund ${name}` }).click();
+  await confirmSheet(page, "Fund Aster perps with 0.5 BNB");
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: `Sent into the relay. ${name} receives it once the batch clears.` })).toBeVisible();
+  const transfer = page.locator(".prTransfer").filter({ hasText: `To ${name}` });
+  await expect(transfer).toHaveCount(1);
+  await expect(transfer).toContainText("0.5 BNB");
+});

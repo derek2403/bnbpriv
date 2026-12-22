@@ -1,0 +1,668 @@
+/* UX help on Home and loading screens: LoadingNote.tsx (ln), WhatOthersSee.tsx (wos), FirstRunChecklist.tsx (fr),
+   ProtocolPositions.tsx (pp). Only the theme variables from wallet.css, so light and dark both follow. */
+
+/* ---------------------------------------------------------------- LoadingNote */
+.lnNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  text-align: left;
+}
+.lnNote.compact {
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 14px;
+}
+.lnNote.failed {
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+}
+.lnIcon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.lnNote.compact .lnIcon {
+  width: 26px;
+  height: 26px;
+}
+.lnNote.failed .lnIcon {
+  background: transparent;
+  color: var(--warn);
+}
+.lnSpin {
+  animation: lnSpin 0.9s linear infinite;
+}
+@keyframes lnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lnSpin {
+    animation-duration: 2.4s;
+  }
+}
+.lnText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.lnLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.lnNote.compact .lnLine {
+  font-size: 14px;
+}
+.lnClock {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.lnText small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.lnBar {
+  display: block;
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.lnBar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 1s linear;
+}
+/* On a phone the button drops under the text instead of squeezing it. */
+.lnNote.failed {
+  flex-wrap: wrap;
+}
+.lnNote.failed .lnText {
+  flex-basis: 200px;
+}
+.lnRetry {
+  flex-shrink: 0;
+  align-self: center;
+  margin-left: auto;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--warn-line);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- WhatOthersSee */
+.wosCard {
+  padding: 18px 24px;
+}
+.wosHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+}
+button.wosHead {
+  margin: -6px -8px;
+  padding: 6px 8px;
+  width: calc(100% + 16px);
+}
+.wosChevron {
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.wosHead[aria-expanded="true"] .wosChevron {
+  transform: rotate(180deg);
+}
+.wosList {
+  display: flex;
+  flex-direction: column;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.wosList li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.wosList li:first-child {
+  border-top: 0;
+}
+.wosMark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--muted);
+}
+.wosList li.wosHidden .wosMark {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.wosText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.wosText strong {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wosText em {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 650;
+}
+.wosList li.wosHidden .wosText em {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.wosText small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.wosLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.wosLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.wosLink:hover {
+  background: var(--soft-hover);
+}
+.dkCard p.wosFoot {
+  margin-top: 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- FirstRunChecklist */
+.frCard {
+  padding: 18px 24px;
+}
+.frHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.frCount {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.frDismiss {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.frList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.frRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 10px;
+  border-radius: 14px;
+  text-align: left;
+}
+.frItem.next .frRow {
+  background: var(--accent-soft);
+}
+.frItem.next .frRow:hover {
+  background: var(--soft-hover);
+}
+.frTick {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+.frItem.next .frTick {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.frItem.done .frTick {
+  border-color: var(--up-solid);
+  background: var(--up-solid);
+  color: white;
+}
+.frText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.frText strong {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.frItem.done .frText strong {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+.frText small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.frGo {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.frItem.next .frGo {
+  background: var(--primary);
+  color: white;
+}
+.frHide {
+  margin: 10px 0 0 auto;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- ProtocolPositions */
+.ppCard {
+  padding: 18px 24px;
+}
+.ppHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ppTotal {
+  display: block;
+  margin-top: 4px;
+  font-size: 22px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.ppCount {
+  color: var(--muted);
+  font-size: 13px;
+}
+.dkCard p.ppNote {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.ppErrors {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
+  list-style: none;
+}
+.ppErrors strong {
+  display: inline;
+  margin: 0;
+  font-size: inherit;
+  font-weight: 650;
+}
+.ppList {
+  display: flex;
+  flex-direction: column;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ppList li + li {
+  border-top: 1px solid var(--border);
+}
+.ppRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 12px 8px;
+  border-radius: 14px;
+  text-align: left;
+}
+.ppMain {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.ppMain strong {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+/* Up to two lines, so a long market name still reads on a phone. */
+.ppLabel {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.3;
+  overflow-wrap: break-word;
+}
+.ppTest {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 650;
+  vertical-align: 1px;
+}
+.ppMain small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.ppRisk {
+  display: block;
+  width: min(140px, 100%);
+  height: 5px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.ppRisk i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--faint);
+}
+.ppRisk.high i {
+  background: var(--down-solid);
+}
+.ppValue {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  gap: 1px;
+  text-align: right;
+}
+.ppValue strong {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.ppValue small {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ppValue small.gain {
+  color: var(--up);
+}
+.ppValue small.loss {
+  color: var(--down);
+}
+.ppValue small.ppRiskText {
+  color: var(--down);
+  font-weight: 600;
+}
+.ppGo {
+  color: var(--faint);
+}
+.ppList li.ppSkeleton {
+  border-top: 0;
+}
+.ppSkeleton {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+.ppDot {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.ppBars {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+.ppBars i {
+  display: block;
+  width: 60%;
+  height: 10px;
+  border-radius: 6px;
+  background: var(--soft);
+  animation: ppPulse 1.4s ease-in-out infinite;
+}
+.ppBars i + i {
+  width: 35%;
+}
+@keyframes ppPulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* ---------------------------------------------------------------- Home placement */
+/* The loading line in place of the total while live balances are first read. */
+.dkBalance .lnNote {
+  margin: 8px 0 4px;
+  max-width: none;
+}
+/* Inside the assets and allocation cards, while they wait for the same read. */
+.assets .lnNote,
+.portfolio .lnNote {
+  margin: 12px 0;
+}
+.portfolio .ppCard {
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+/* Receive: the explainer under the address, at the panel's width. */
+.rcvPanel .wosCard {
+  width: 100%;
+  margin-top: 8px;
+}
+
+/* ---------------------------------------------------------------- The relay's small-crowd step (SmallCrowd.tsx) */
+.scStep {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--subtle);
+}
+.scStep.quiet {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.scStep p.scTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.scStep p.scNote {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.scActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.scActions small {
+  flex: 1 1 180px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.scContinue {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+}
+.scContinue:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+.scContinue:disabled {
+  background: var(--line);
+  color: var(--muted);
+  cursor: default;
+}
+.scLink {
+  justify-self: start;
+  padding: 4px 0;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+.scLink:hover {
+  background: none;
+  text-decoration: underline;
+}
+.scWarn {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: 12px;
+  background: var(--warn-soft);
+}
+.scWarn p {
+  margin: 0;
+  color: var(--warn);
+  font-size: 13px;
+}
+.scWarn p svg {
+  margin: -2px 6px 0 0;
+  vertical-align: middle;
+}
+.scWarn .scActions {
+  justify-content: flex-end;
+}
+.scGhost,
+.scDanger {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.scGhost {
+  background: var(--card);
+}
+.scDanger {
+  background: var(--down-soft);
+  color: var(--down);
+}

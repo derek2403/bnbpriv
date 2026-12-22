@@ -4,11 +4,14 @@
 // goes through the confirmation sheet and every request through Nym (live) or the demo (mock).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { TokenIcon } from "../../Icons";
-import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, Shuffle, TriangleAlert } from "lucide-react";
+import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, Shuffle } from "lucide-react";
 import {
+  ASSETS,
   MAIN_ACCOUNT,
-  formatAmount,
+  fundingAmountText,
+  relayOf,
   type ActionOptions,
+  type AssetSymbol,
   type Progress,
   type ProtocolAdapters,
   type ProtocolKey,
@@ -27,8 +30,10 @@ import { usd } from "../../data";
 import { checkIncoming, checkOutgoing, recordSpend } from "../../limits";
 import { mask } from "../../privacy";
 import { getSnap } from "../../snap";
+import SmallCrowdStep from "../../SmallCrowd";
 import { fundIntent } from "../../subWalletIntents";
 import type { AppEntry } from "../catalog";
+import { agoText, useStaleWhileRevalidate } from "../fastOpen";
 import { errorText } from "../../errors";
 
 /**
@@ -88,39 +93,33 @@ export async function adapterOf<K extends ProtocolKey>(key: K): Promise<Protocol
 /**
  * The sub-wallet's state at the protocol: loads on mount and when the sub-wallet changes, reloads on demand and,
  * with `everyMs`, on a timer while the tab is visible.
+ *
+ * Stale-while-revalidate (fastOpen.ts): live, the last state read for this sub-wallet (kept sealed on this device) is
+ * shown at once while the fresh read goes through the mixnet; `stale` is true while what is shown is that saved copy,
+ * and `savedAt` says when it was read (show <Freshness/>). Demo mode has no saved copy: read, then show.
  */
 export function useProtocolState(key: ProtocolKey, subWallet: number, everyMs?: number) {
-  const [state, setState] = useState<ProtocolState | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const seq = useRef(0);
-  const reload = useCallback(async () => {
-    const id = ++seq.current;
-    setLoading(true);
-    try {
-      const s = await (await adapterOf(key)).state(subWallet);
-      if (id !== seq.current) return;
-      setState(s);
-      setError("");
-    } catch (e) {
-      if (id === seq.current) setError(plain(e));
-    } finally {
-      if (id === seq.current) setLoading(false);
-    }
-  }, [key, subWallet]);
-  useEffect(() => {
-    setState(null);
-    setError("");
-    void reload();
-  }, [reload]);
-  useEffect(() => {
-    if (!everyMs) return;
-    const t = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void reload();
-    }, everyMs);
-    return () => clearInterval(t);
-  }, [everyMs, reload]);
-  return { state, error, loading, reload };
+  const r = useStaleWhileRevalidate<ProtocolState>("state", `${key}:${subWallet}`, async () => (await adapterOf(key)).state(subWallet), everyMs);
+  return { state: r.value, error: r.error, loading: r.loading, reload: r.reload, stale: r.stale, savedAt: r.savedAt };
+}
+
+/**
+ * The quiet marker for a value shown from the saved copy: "Updating…" while the fresh read runs, "Last known, 3 min
+ * ago" when it couldn't refresh. Nothing once the value is fresh.
+ */
+export function Freshness({ stale, loading, savedAt }: { stale: boolean; loading?: boolean; savedAt?: number | null }) {
+  if (!stale) return null;
+  return (
+    <small role="status" style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--muted)", fontSize: 12, fontWeight: 400 }}>
+      {loading ? (
+        <>
+          <LoaderCircle size={11} className="prSpin" aria-hidden /> Updating…
+        </>
+      ) : (
+        <>Last known{savedAt ? `, ${agoText(savedAt)}` : ""}</>
+      )}
+    </small>
+  );
 }
 
 /**
@@ -460,9 +459,17 @@ export function Card({ title, extra, children, className = "" }: { title: string
  * its builder replaces it.
  */
 export function StatePanel({ protocol, subWallet, hidden }: { protocol: ProtocolKey; subWallet: number; hidden: boolean }) {
-  const { state, error, loading, reload } = useProtocolState(protocol, subWallet);
+  const { state, error, loading, reload, stale, savedAt } = useProtocolState(protocol, subWallet);
   return (
-    <Card title="Your position" extra={<Reload onClick={() => void reload()} loading={loading} />}>
+    <Card
+      title="Your position"
+      extra={
+        <>
+          <Freshness stale={stale} loading={loading} savedAt={savedAt} />
+          <Reload onClick={() => void reload()} loading={loading} />
+        </>
+      }
+    >
       <ErrorText text={error} />
       {!state && !error && <Loading />}
       {state && (
@@ -481,7 +488,9 @@ export function StatePanel({ protocol, subWallet, hidden }: { protocol: Protocol
 /** One top-up through the relay on its way, and the action that runs when it lands. */
 export interface TopUpJob {
   stage: "plan" | "deposit" | "relay" | "running" | "error";
-  /** USDC units sent (the shortfall, a small buffer and the relay's fee); 0 while it is being worked out. */
+  /** The token sent (each has its own relay); USDC unless the action spends another. */
+  asset: AssetSymbol;
+  /** Units of `asset` sent (the shortfall, a small buffer and the relay's fee); 0 while it is being worked out. */
   amount: bigint;
   /** The action that runs afterwards, e.g. "swap 200 USDC for BNB". */
   then: string;
@@ -493,20 +502,22 @@ export interface TopUpJob {
 }
 
 /** What a top-up and the action after it show on the confirmation sheet. */
-function topUpIntent(w: { label: string; address: string }, amount: bigint, then: string): SignIntent {
-  const base = fundIntent(w, formatAmount(amount, 6, 2));
+function topUpIntent(w: { label: string; address: string }, asset: AssetSymbol, amount: bigint, then: string): SignIntent {
+  const shown = fundingAmountText(asset, amount, relayOf(asset)?.fee ?? 0n);
+  const base = fundIntent(w, shown, asset);
   return {
     ...base,
-    title: `Top up ${w.label} privately with ${formatAmount(amount, 6, 2)} USDC`,
+    title: `Top up ${w.label} privately with ${shown} ${asset}`,
     rows: [...(base.rows ?? []), { label: "Then", value: `${then[0]!.toUpperCase()}${then.slice(1)}: you confirm it once the money arrives` }],
   };
 }
 
 /**
- * On-demand funding for a panel: when an action needs more USDC than the sub-wallet holds, `start` tops the
- * sub-wallet up through the relay (private, from the main account's private balance), waits for the money, then
- * runs the action. The page must stay open meanwhile. Off in main-account mode (`enabled` false).
- * `need` is what the action spends in all (USDC units); the core sizes the top-up (snap.protocols.planFunding).
+ * On-demand funding for a panel: when an action needs more of a token than the sub-wallet holds, `start` tops the
+ * sub-wallet up through that token's relay (private, from the main account's private balance), waits for the money,
+ * then runs the action. The page must stay open meanwhile. Off in main-account mode (`enabled` false).
+ * `need` is what the action spends in all, in the token's SNAP! units (6 decimals, as balances); USDC by default.
+ * The core sizes the top-up (snap.protocols.planFunding).
  */
 export function useTopUp({ subWallet, wallet, changed, enabled = true }: { subWallet: number; wallet: SubWallet; changed: () => unknown; enabled?: boolean }) {
   const [job, setJob] = useState<TopUpJob | null>(null);
@@ -517,14 +528,13 @@ export function useTopUp({ subWallet, wallet, changed, enabled = true }: { subWa
 
   /** Tops up what `need` lacks (plus a buffer and the relay fee), then runs `run` (which shows its own result). */
   const start = useCallback(
-    async (need: bigint, then: string, run: () => Promise<unknown>) => {
-      if (!enabled || subWallet === MAIN_ACCOUNT) return run();
+    async (need: bigint, then: string, run: () => Promise<unknown>, asset: AssetSymbol = "USDC") => {
+      if (!enabled || subWallet === MAIN_ACCOUNT || !relayOf(asset)) return run();
       setCancelled(false);
-      setJob({ stage: "plan", amount: 0n, then });
+      setJob({ stage: "plan", asset, amount: 0n, then });
       try {
         const snap = await getSnap();
-        const have = wallet.balances.find((b) => b.asset === "USDC")?.amount ?? 0n;
-        const plan = await snap.protocols.planFunding(subWallet, "USDC", need);
+        const plan = await snap.protocols.planFunding(subWallet, asset, need);
         if (plan.deposit === 0n) {
           setJob(null);
           return run();
@@ -532,13 +542,17 @@ export function useTopUp({ subWallet, wallet, changed, enabled = true }: { subWa
         const amount = plan.deposit;
         update({ stage: "deposit", amount });
         const main = snap.keys.address();
-        const dollars = Number(amount) / 1e6;
+        // In dollars at today's price (USDC: the amount), for the limits.
+        const prices: Partial<Record<string, number>> = asset === "USDC" ? {} : await snap.balances.prices().catch(() => ({}));
+        // No price: NaN, so a set limit refuses rather than counting the top-up as $0 (limits.ts).
+        const price = asset === "USDC" ? 1 : prices[asset];
+        const dollars = price && price > 0 ? (Number(amount) / 10 ** (ASSETS[asset]?.decimals ?? 6)) * price : NaN;
         const held = wallet.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
         // Limits from Profile: the main account's, then the sub-wallet's.
         checkOutgoing(main, dollars);
         checkIncoming(wallet.address, dollars, held);
-        await snap.subWallets.fundAndWait(subWallet, "USDC", amount, {
-          intent: topUpIntent(wallet, amount, then),
+        await snap.subWallets.fundAndWait(subWallet, asset, amount, {
+          intent: topUpIntent(wallet, asset, amount, then),
           onProgress: (progress) => update({ progress }),
           onStatus: (status) => update({ stage: "relay", status }),
           onSmallCrowd: (status) =>
@@ -589,7 +603,6 @@ const TOP_UP_STEPS: { key: string; label: string; states: (RelayStatus["state"] 
 
 /** The top-up's progress card: relay steps, the batch filling, the delay, the small-crowd choice, then the action. */
 export function TopUpProgress({ job, walletLabel, hidden, dismiss }: { job: TopUpJob; walletLabel: string; hidden: boolean; dismiss: () => void }) {
-  const [asking, setAsking] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 1000);
@@ -600,7 +613,7 @@ export function TopUpProgress({ job, walletLabel, hidden, dismiss }: { job: TopU
   const at = TOP_UP_STEPS.findIndex((x) => x.states.includes(now as never));
   const fill = s?.state === "waiting-bucket" ? s.bucketFill : undefined;
   const left = s?.state === "waiting-delay" && s.readyAt ? Math.max(0, Math.round((s.readyAt - Date.now()) / 1000)) : undefined;
-  const what = job.amount > 0n ? mask(hidden, `${formatAmount(job.amount, 6, 2)} USDC`) : "USDC";
+  const what = job.amount > 0n ? mask(hidden, `${fundingAmountText(job.asset, job.amount, relayOf(job.asset)?.fee ?? 0n)} ${job.asset}`) : job.asset;
   let text: string;
   if (job.stage === "error") text = job.error ?? "The top-up stopped.";
   else if (job.stage === "running") text = `Arrived in ${walletLabel}. Now: ${job.then}.`;
@@ -637,33 +650,8 @@ export function TopUpProgress({ job, walletLabel, hidden, dismiss }: { job: TopU
           <span style={{ width: `${Math.min(100, (fill.have / Math.max(1, fill.need)) * 100)}%` }} />
         </div>
       )}
-      {job.crowd && !asking && (
-        <button type="button" className="prLink" onClick={() => setAsking(true)}>
-          Withdraw anyway…
-        </button>
-      )}
-      {job.crowd && asking && (
-        <div className="ppTopUpWarn" role="alert">
-          <p>
-            <TriangleAlert size={15} aria-hidden /> Only {job.crowd.have} {job.crowd.have === 1 ? "person has" : "people have"} used this batch of the relay; SNAP!
-            waits for {job.crowd.need}. With so few, someone watching the chain could link {walletLabel} to your main account.
-          </p>
-          <div>
-            <button type="button" className="prGhost" onClick={() => setAsking(false)}>
-              Keep waiting
-            </button>
-            <button
-              type="button"
-              className="prPrimary ppDanger"
-              onClick={() => {
-                setAsking(false);
-                job.crowd?.answer(true);
-              }}
-            >
-              Withdraw anyway
-            </button>
-          </div>
-        </div>
+      {job.crowd && (
+        <SmallCrowdStep have={job.crowd.have} need={job.crowd.need} who={walletLabel} onContinue={() => job.crowd?.answer(true)} />
       )}
       {job.stage === "error" ? (
         <button type="button" className="prGhost" onClick={dismiss}>

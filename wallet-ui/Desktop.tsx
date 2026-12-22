@@ -1,7 +1,7 @@
 "use client";
 // The desktop wallet: a sidebar (Home, Apps, Activity, Profile) and one page at a time beside it, in the style of
 // a full-screen web wallet. Phones and the extension get the same pages with a top bar and bottom tabs.
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -23,6 +23,12 @@ import {
 import type { Position } from "@snap/utils/mock";
 
 import AccountSettingsDialog from "./AccountSettings";
+import FirstRunChecklist, { FIRST_RUN_KEY, useFirstRunDismissed } from "./FirstRunChecklist";
+import LoadingNote from "./LoadingNote";
+import ProtocolPositions, { type HomePositionError } from "./ProtocolPositions";
+import WhatOthersSee from "./WhatOthersSee";
+import type { AccountPosition } from "./Portfolio";
+import { reloadToReconnect } from "./nym/tunnel";
 import Alerts from "./Alerts";
 import ActivityList from "./Activity";
 import { AppImage, hasAppImage } from "./Icons";
@@ -37,7 +43,7 @@ import AddressBookCard from "./AddressBook.tsx";
 import { ConnectedSitesCard } from "./connect/ConnectRequests";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
-import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
+import { cachedBalances, coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
 import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
 import PublicBalance from "./PublicBalance";
@@ -71,6 +77,7 @@ const venueApp: Record<string, string> = {
   venus: "venus",
   predictfun: "predictfun",
   pancakeswap: "pancakeswap",
+  flap: "flap",
 };
 const appForVenue = (venue: string) => apps.find((a) => a.id === venueApp[venue]);
 
@@ -92,23 +99,112 @@ function AppIcon({ app }: { app: AppEntry }) {
   );
 }
 
-/** Open positions in the native apps (perps, prediction markets). */
+/**
+ * A position as the core's portfolio lists it. Platform positions (Aster, Venus, Predict.fun, PancakeSwap, Flap, read
+ * from their sub-wallets) also carry these: the platform's own label, their worth, and whether it is the platform's
+ * test money (shown, never counted).
+ */
+type AnyPosition = Position & { label?: string; valueUsd?: number | null; testOnly?: boolean; debt?: boolean };
+/** Native positions (SNAP! perps and markets) belong to the main account; platform ones sit in a sub-wallet. */
+const onPlatform = (p: AnyPosition) => p.holder !== "main";
+/** What a position is worth to you: what was put in plus profit or loss (negative for a debt). */
+const worth = (p: AnyPosition) => p.valueUsd ?? (p.marginUsd ?? p.sizeUsd) + p.pnlUsd;
+const sideWord = (p: AnyPosition) => (p.side ? ` ${p.side}` : "");
+
+/** The last `refresh` the platforms were read again for. */
+let platformsReadFor = 0;
+
+/** Open positions: the native apps' (perps, prediction markets) and the platforms' in each sub-wallet. */
 function usePositions(refresh: number) {
-  const [positions, setPositions] = useState<Position[]>([]);
+  const [positions, setPositions] = useState<AnyPosition[]>([]);
+  const [errors, setErrors] = useState<HomePositionError[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [sample, setSample] = useState(false);
   useEffect(() => {
     let live = true;
     void getSnap()
-      .then((s) => {
+      .then(async (s) => {
         if (live) setSample(s.config.mode === "mock");
-        return s.portfolio.positions();
+        const portfolio = s.portfolio as typeof s.portfolio & {
+          platformErrors?: () => Promise<HomePositionError[]>;
+          refreshPlatforms?: () => void;
+        };
+        // After something changed (a trade in an app, a top-up), read the platforms again rather than the kept read.
+        // Once per change: Home opening again later uses the core's kept read.
+        if (refresh > platformsReadFor) {
+          platformsReadFor = refresh;
+          portfolio.refreshPlatforms?.();
+        }
+        const p: AnyPosition[] = await portfolio.positions();
+        if (!live) return;
+        setPositions(p);
+        setLoaded(true);
+        // Platforms that couldn't be read this time, where the core reports them.
+        const failed = (await portfolio.platformErrors?.().catch(() => [])) ?? [];
+        if (live) setErrors(failed);
       })
-      .then((p) => live && setPositions(p), () => {});
+      .catch(() => live && setLoaded(true));
     return () => {
       live = false;
     };
   }, [refresh]);
-  return { positions, sample };
+  return { positions, errors, loaded, sample };
+}
+
+/**
+ * Whether the main account ever sent privately, for the first-run checklist. Once true it is remembered on this
+ * device, so the activity is only read while the answer is still no (and only while the checklist could show).
+ */
+function useHasSent(address: string, refresh: number, wanted: boolean): boolean | undefined {
+  const key = `snap-first-run-sent-${address.toLowerCase()}`;
+  const [sent, setSent] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (!address || !wanted) return;
+    try {
+      if (localStorage.getItem(key) === "1") return setSent(true);
+    } catch {}
+    let live = true;
+    void getSnap()
+      .then((s) => s.activity.list({ limit: 50 }))
+      .then(
+        (items) => {
+          const yes = items.some((a) => a.kind === "send");
+          if (yes)
+            try {
+              localStorage.setItem(key, "1");
+            } catch {}
+          if (live) setSent(yes);
+        },
+        () => live && setSent((was) => was ?? false),
+      );
+    return () => {
+      live = false;
+    };
+  }, [address, key, refresh, wanted]);
+  return sent;
+}
+
+/**
+ * The first-run checklist is for new wallets: it shows while a step is still open, and once seen it stays until it is
+ * hidden (so finishing the last step shows "You're all set"). A wallet that had done all three before this device
+ * first checked never sees it.
+ */
+function useFirstRun(key: string, ready: boolean, allDone: boolean) {
+  const seenKey = `${key}-seen`;
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    try {
+      setSeen(localStorage.getItem(seenKey) === "1");
+    } catch {}
+  }, [seenKey]);
+  useEffect(() => {
+    if (!ready || allDone) return;
+    try {
+      localStorage.setItem(seenKey, "1");
+    } catch {}
+    setSeen(true);
+  }, [ready, allDone, seenKey]);
+  return ready && (!allDone || seen);
 }
 
 const VIEW_KEY = "snap-assets-view";
@@ -187,6 +283,8 @@ function Home({
   toggleStar,
   open,
   launch,
+  openApps,
+  publicView,
   refresh,
   compact,
   collapsible,
@@ -198,6 +296,10 @@ function Home({
   toggleStar: (symbol: string) => void;
   open: (modal: string) => void;
   launch: (appId: string) => void;
+  /** Opens the Apps gallery. */
+  openApps: () => void;
+  /** Opens what anyone can see of the main account (its settings' public view). */
+  publicView: () => void;
   refresh: number;
   /** Phone: the assets list and the allocation chart share one card, with a toggle. */
   compact: boolean;
@@ -215,11 +317,51 @@ function Home({
   const showChart = !compact || view === "chart";
   const viewToggle = compact && <ViewToggle view={view} set={setView} />;
   const { balance, change, percent } = performance(holdings(...accounts));
-  const { positions, sample } = usePositions(refresh);
+  const { positions: all, errors: platformErrors, loaded: positionsLoaded, sample } = usePositions(refresh);
   const { quotes } = useQuotes();
   const { sorted, headers } = useQuoteSort(quotes);
-  const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
+  const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!;
+  const mainAddress = sourceOf(main)?.address ?? "";
+  const live = coreMode() === "live";
+  // Live, the first read of the private balance (decrypted here, through the mixnet) takes a while: until it answers,
+  // say so rather than show $0.00.
+  const loading = live && !cachedBalances(sourceOf(main));
+
+  // Native positions keep their card; the platforms' (one per sub-wallet position) get their own list.
+  const positions = all.filter((p) => !onPlatform(p));
+  const positionsUsd = positions.reduce((t, p) => t + worth(p), 0);
   const positionsPnl = positions.reduce((t, p) => t + p.pnlUsd, 0);
+  const subAccount = (index: number) => accounts.find((a) => sourceOf(a)?.subWallet === index);
+  const platform: AccountPosition[] = all.filter(onPlatform).map((p) => {
+    const index = typeof p.holder === "object" ? p.holder.subWallet : -1;
+    const owner = subAccount(index);
+    return {
+      id: p.id,
+      venue: p.venue,
+      label: p.label ?? `${p.market}${sideWord(p)}`,
+      subWallet: index,
+      // Null where the platform gives no price: shown as such, never guessed.
+      valueUsd: p.valueUsd === undefined ? worth(p) : p.valueUsd,
+      pnlUsd: p.pnlUsd,
+      risk: p.risk,
+      testOnly: p.testOnly,
+      debt: p.debt,
+      account: owner?.address,
+      accountName: owner?.name,
+    };
+  });
+  // Test money (the platforms' own faucets) shows but stays out of the total, as the core's countedTotals does.
+  const platformUsd = platform.reduce((t, p) => t + (p.testOnly ? 0 : (p.valueUsd ?? 0)), 0);
+  const hasPlatformWallet = accounts.some((a) => !!sourceOf(a)?.protocol);
+  const openPlatform = (venue: string) => launch(venueApp[venue] ?? venue);
+
+  // First run: three steps, ticked from what the wallet already knows.
+  const firstRunKey = `${FIRST_RUN_KEY}-${mainAddress.toLowerCase()}`;
+  const { dismissed } = useFirstRunDismissed(firstRunKey);
+  const hasTokens = main.values.some((v) => v > 0);
+  const hasUsedApp = hasPlatformWallet;
+  const hasSent = useHasSent(mainAddress, refresh, !!mainAddress && !loading && !dismissed);
+  const showFirstRun = useFirstRun(firstRunKey, !!mainAddress && !loading && hasSent !== undefined, hasTokens && !!hasSent && hasUsedApp);
   const assets = holdings(account);
   return (
     <div className="dkHome">
@@ -227,10 +369,16 @@ function Home({
         <div className="dkCardTop">
           <div>
             <span className="dkLabel">Total balance</span>
-            <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd))}</strong>
-            <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
-              {hidden ? `${signedPct(percent)} today` : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)}) today`}
-            </span>
+            {loading ? (
+              <LoadingNote step="balance" onRetry={reloadToReconnect} />
+            ) : (
+              <>
+                <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd + platformUsd))}</strong>
+                <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
+                  {hidden ? `${signedPct(percent)} today` : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)}) today`}
+                </span>
+              </>
+            )}
           </div>
           <button className="dkRound" aria-label={hidden ? "Show balances" : "Hide balances"} aria-pressed={hidden} onClick={toggle}>
             {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -258,6 +406,20 @@ function Home({
         <GasRow refresh={refresh} changed={changed} />
       </section>
 
+      <WhatOthersSee address={live && mainAddress ? mainAddress : undefined} onPublicView={publicView} />
+
+      {showFirstRun && (
+        <FirstRunChecklist
+          hasTokens={hasTokens}
+          hasSent={!!hasSent}
+          hasUsedApp={hasUsedApp}
+          onGetTokens={() => open("Buy")}
+          onSend={() => open("Send")}
+          onOpenApps={openApps}
+          storageKey={firstRunKey}
+        />
+      )}
+
       <Alerts />
 
       <div className="dkColumns">
@@ -271,7 +433,9 @@ function Home({
                 <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
               </div>
             </div>
-            {isOpen("assets") && <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />}
+            {isOpen("assets") && (
+              <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} loading={loading} />
+            )}
           </section>
         )}
         {showChart && (
@@ -280,7 +444,14 @@ function Home({
             {foldButton("allocation", "asset allocation")}
             {isOpen("allocation") ? (
               <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
-                <Portfolio accounts={accounts} starred={starred} eye={false} />
+                <Portfolio
+                  accounts={accounts}
+                  starred={starred}
+                  eye={false}
+                  loading={loading}
+                  positions={platform}
+                  openPosition={(venue) => openPlatform(venue)}
+                />
               </Suspense>
             ) : (
               <div className="dkCardHead">
@@ -355,8 +526,38 @@ function Home({
           )}
         </section>
       )}
+
+      <ProtocolPositions
+        positions={platform}
+        errors={platformErrors}
+        loading={!positionsLoaded && hasPlatformWallet}
+        open={(venue) => openPlatform(venue)}
+        subWalletName={(p) => p.accountName ?? `Sub-wallet ${Number(p.subWallet) + 1}`}
+      />
     </div>
   );
+}
+
+/**
+ * The main account's settings, opened at "What anyone can see" with the lookup started: where "See your public view"
+ * leads from Home and Receive.
+ */
+function PublicViewDialog({ account, close, changed }: { account: Account; close: () => void; changed: () => void }) {
+  const done = useRef(false);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (done.current) return;
+      done.current = true;
+      const dialog = document.querySelector('dialog[open][aria-label="Account settings"]');
+      const section = [...(dialog?.querySelectorAll(".asSection") ?? [])].find((s) => s.querySelector("h3")?.textContent === "What anyone can see");
+      if (!section) return;
+      section.scrollIntoView({ block: "start", behavior: "smooth" });
+      const look = [...section.querySelectorAll("button")].find((b) => b.textContent === "Show what's public");
+      look?.click();
+    }, 50);
+    return () => clearTimeout(timer);
+  }, []);
+  return <AccountSettingsDialog account={account} close={close} changed={changed} />;
 }
 
 /** One account in the Profile tree: pick it to make it active, or open its settings from the gear. */
@@ -569,6 +770,17 @@ export default function Desktop({
     setTab((n) => n + 1);
   };
   const narrow = layout === "narrow";
+  // "See your public view" (Home and Receive): the main account's settings at its public view.
+  const [publicFor, setPublicFor] = useState<Account | null>(null);
+  const showPublicView = () => setPublicFor(accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!);
+  const launch = (id?: string) => {
+    setLaunchApp(id);
+    setPage("Apps");
+    pushBack(() => {
+      setLaunchApp(undefined);
+      setPage("Home");
+    });
+  };
   return (
     <div className={`dk ${narrow ? "narrow" : ""} ${fullPages.includes(page) ? "full" : ""}`}>
       {narrow ? (
@@ -620,14 +832,9 @@ export default function Desktop({
             compact={narrow && !isExtension()}
             collapsible={narrow && isExtension()}
             changed={reload}
-            launch={(id) => {
-              setLaunchApp(id);
-              setPage("Apps");
-              pushBack(() => {
-                setLaunchApp(undefined);
-                setPage("Home");
-              });
-            }}
+            launch={launch}
+            openApps={() => launch()}
+            publicView={showPublicView}
           />
         )}
         {page === "Send" && (
@@ -648,7 +855,9 @@ export default function Desktop({
           />
         )}
         <Suspense fallback={null}>
-          {page === "Receive" && <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} />}
+          {page === "Receive" && (
+            <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} publicView={showPublicView} />
+          )}
           {page === "Shield" && <ShieldPage back={() => goBack() || go("Home")} changed={reload} />}
           {page === "Pay" && payLink && <PayPage key={payLink} link={payLink} back={() => goBack() || go("Home")} paid={reload} />}
         </Suspense>
@@ -679,6 +888,7 @@ export default function Desktop({
           ))}
         </nav>
       )}
+      {publicFor && <PublicViewDialog key={publicFor.address} account={publicFor} close={() => setPublicFor(null)} changed={reload} />}
     </div>
   );
 }

@@ -13,6 +13,7 @@
 @import "./connect.css";
 @import "./confirm.css";
 @import "./gas.css";
+@import "./onboarding-help.css";
 * {
   box-sizing: border-box;
 }

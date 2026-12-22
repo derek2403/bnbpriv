@@ -28,9 +28,11 @@ import {
 } from "lucide-react";
 import {
   ASSETS,
+  RELAY_ASSETS,
   formatAmount,
   parseAmount,
   type AssetSymbol,
+  type Balance,
   type Progress,
   type Protocol,
   type ProtocolKey,
@@ -46,15 +48,24 @@ import Dropdown from "../Dropdown";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
-import { cachedBalances, getSnap } from "../snap";
+import LoadingNote from "../LoadingNote";
+import { reloadToReconnect } from "../nym/tunnel";
+import SmallCrowdStep from "../SmallCrowd";
+import { cachedBalances, coreMode, getSnap } from "../snap";
 import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
-import { Loading, MAIN_ACCOUNT, type PanelProps } from "./protocols/shared";
+import { prefetchApp, quickList, type QuickWallet } from "./fastOpen";
+import { Freshness, Loading, MAIN_ACCOUNT, type PanelProps } from "./protocols/shared";
 import { errorText } from "../errors";
 
+/** The token shown first, and the default to fund with; any token with a relay can be moved (RELAY_ASSETS). */
 const ASSET: AssetSymbol = "USDC";
+/** Tokens that can move privately to and from a sub-wallet, USDC first. */
+const MOVABLE: AssetSymbol[] = [ASSET, ...RELAY_ASSETS.filter((a) => a !== ASSET)];
 /** Each app's sub-wallets as last loaded in this tab, so reopening an app shows them at once while they refresh. */
-const listCache = new Map<string, SubWallet[]>();
+const listCache = new Map<string, QuickWallet[]>();
+/** A sub-wallet's balances read this recently (in this tab) are not read again just because it was selected. */
+const FRESH_MS = 20_000;
 const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "flap", "fourmeme"];
 
 /** Each integrated protocol's panel, loaded only when its tab opens. */
@@ -82,6 +93,8 @@ class PanelBoundary extends Component<{ children: ReactNode; name: string }, { e
     return this.props.children;
   }
 }
+/** After an action in a platform: Home's platform positions read again instead of showing the kept read. */
+const platformsChanged = () => void getSnap().then((s) => s.portfolio.refreshPlatforms?.(), () => undefined);
 const protocolOf = (id: string): Protocol => (PROTOCOLS.includes(id as Protocol) ? (id as Protocol) : "other");
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
@@ -203,9 +216,21 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   }, [app.id]);
   const inApp = meta !== null;
 
-  const [wallets, setWallets] = useState<SubWallet[] | null>(null);
-  const [privateUsdc, setPrivateUsdc] = useState<bigint | null>(null);
-  const [price, setPrice] = useState(1);
+  // Live: from the local records at once (no chain read), each with its last known balances; the selected one's
+  // balances then refresh in one request (fastOpen.ts quickList). Demo mode: subWallets.list() as before.
+  const [wallets, setWallets] = useState<QuickWallet[] | null>(null);
+  // The selected sub-wallet's balance refresh: which one, and whether it is running or failed.
+  const [balanceRead, setBalanceRead] = useState<{ index: number; state: "running" | "failed" } | null>(null);
+  /** When each sub-wallet's balances were read in this tab, and the reads running now. */
+  const readAt = useRef(new Map<number, number>());
+  const reading = useRef(new Map<number, Promise<void>>());
+  // Whether the list came from the records (live): then balances never read on this device are unknown, not zero.
+  const [fromRecords, setFromRecords] = useState(false);
+  // The main account's private balances (null until read) and prices, for the token being funded.
+  const [privateBalances, setPrivateBalances] = useState<Balance[] | null>(null);
+  const [prices, setPrices] = useState<Record<string, number>>({});
+  /** The token to fund the sub-wallet with. */
+  const [fundAsset, setFundAsset] = useState<AssetSymbol>(ASSET);
   const [tickets, setTickets] = useState<RelayTicket[]>([]);
   const [statuses, setStatuses] = useState<Record<string, RelayStatus>>({});
   const [selected, setSelected] = useState<number | null>(null);
@@ -235,29 +260,91 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     [protocol, app.name],
   );
 
-  /** Reloads this app's sub-wallets, the private USDC balance and the relay transfers that touch them. */
+  /**
+   * Live: one sub-wallet's USDC, other tokens and BNB in one request naming only it (quickList.balancesOf), merged
+   * into the list and saved for the next open. `force` reads again even if it was read moments ago.
+   */
+  const refreshBalances = useCallback(
+    async (index: number, force = false) => {
+      const quick = await quickList();
+      if (!quick || index < 0) return;
+      const running = reading.current.get(index);
+      if (running && !force) return running;
+      if (!force && Date.now() - (readAt.current.get(index) ?? 0) < FRESH_MS) return;
+      const job = (async () => {
+        if (running) await running.catch(() => undefined);
+        setBalanceRead({ index, state: "running" });
+        try {
+          const b = await quick.balancesOf(index);
+          readAt.current.set(index, b.at);
+          const merge = (ws: QuickWallet[] | null) =>
+            ws ? ws.map((w) => (w.index === b.index ? { ...w, balances: b.balances, gas: b.gas, balancesAt: b.at } : w)) : ws;
+          setWallets(merge);
+          const kept = listCache.get(app.id);
+          if (kept) listCache.set(app.id, merge(kept)!);
+          setBalanceRead((r) => (r?.index === index ? null : r));
+        } catch {
+          setBalanceRead((r) => (r?.index === index ? { index, state: "failed" } : r));
+        }
+      })();
+      reading.current.set(index, job);
+      void job.finally(() => {
+        if (reading.current.get(index) === job) reading.current.delete(index);
+      });
+      return job;
+    },
+    [app.id],
+  );
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  /** Reloads this app's sub-wallets, the private balances and the relay transfers that touch them. */
   const load = useCallback(async () => {
     try {
       const snap = await getSnap();
       // The sub-wallets first: the in-app tab needs only them. The private balance (a slow decrypt through the
       // mixnet), prices and relay transfers follow without holding the screen up.
       const rest = Promise.all([snap.balances.private(), snap.balances.prices(), snap.subWallets.transfers()]);
-      const list = (await snap.subWallets.list()).filter(mine);
+      // Live: this app's sub-wallets from the local records (no chain read), so the panel mounts at once and its
+      // state() read starts now; only the selected one's balances are read, in one request, behind it.
+      const quick = await quickList();
+      const list: QuickWallet[] = quick ? await quick.subWalletsFor({ protocol, name: app.name }) : (await snap.subWallets.list()).filter(mine);
       const indexes = new Set(list.map((w) => w.index));
-      listCache.set(app.id, list);
-      setWallets(list);
-      setSelected((s) => (s !== null && indexes.has(s) ? s : (list[0]?.index ?? null)));
+      // Balances already read in this tab are newer than (or the same as) what the records list carries.
+      const known = new Map((listCache.get(app.id) ?? []).map((w) => [w.index, w]));
+      const shown = list.map((w) => {
+        const k = known.get(w.index);
+        return k && (k.balancesAt ?? 0) > (w.balancesAt ?? 0) ? { ...w, balances: k.balances, gas: k.gas, balancesAt: k.balancesAt } : w;
+      });
+      listCache.set(app.id, shown);
+      setFromRecords(!!quick);
+      setWallets(shown);
+      const pick = selectedRef.current !== null && indexes.has(selectedRef.current) ? selectedRef.current : (list[0]?.index ?? null);
+      setSelected(pick);
+      if (quick && pick !== null && modeRef.current !== "main") void refreshBalances(pick, true);
       // A failure here (often the slow decrypt) leaves the screen usable; the next reload tries again.
       const extra = await rest.catch(() => null);
       if (!extra) return;
       const [balances, prices, transfers] = extra;
-      setPrivateUsdc(balances.find((b) => b.asset === ASSET)?.amount ?? 0n);
-      setPrice(prices[ASSET] ?? 1);
+      setPrivateBalances(balances);
+      setPrices(prices);
       setTickets(transfers.filter((t) => t.subWallet !== undefined && indexes.has(t.subWallet)));
     } catch (e) {
       setError({ where: "list", text: plain(e) });
     }
-  }, [mine, app.id]);
+  }, [mine, app.id, protocol, app.name, refreshBalances]);
+
+  // Another sub-wallet selected: its balances refresh (unless read moments ago).
+  useEffect(() => {
+    if (selected !== null && mode !== "main") void refreshBalances(selected);
+  }, [selected, mode, refreshBalances]);
+
+  // The app's code and its saved reads start loading now if the gallery hasn't already (fastOpen.ts).
+  useEffect(() => {
+    prefetchApp(app.id);
+  }, [app.id]);
 
   // The choice remembered for this app.
   useEffect(() => {
@@ -294,11 +381,11 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     const cached = listCache.get(app.id) ?? null;
     setWallets(cached);
     const home = cachedBalances({ kind: "main" } as Parameters<typeof cachedBalances>[0]);
-    const usdc = home?.find((b) => b.asset === ASSET)?.amount;
-    if (usdc !== undefined) setPrivateUsdc(usdc);
+    if (home) setPrivateBalances(home);
     setTickets([]);
     setStatuses({});
     statusesRef.current = {};
+    setBalanceRead(null);
     setSelected(cached?.[0]?.index ?? null);
     setAmount("");
     setError(null);
@@ -325,10 +412,14 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       const prev = statusesRef.current;
       const next = { ...prev };
       let finished = false;
+      const landed: number[] = [];
       pending.forEach((t, i) => {
         const r = results[i];
         if (!r) return;
-        if (r.state === "done" && prev[t.id]?.state !== "done") finished = true;
+        if (r.state === "done" && prev[t.id]?.state !== "done") {
+          finished = true;
+          if (t.subWallet !== undefined) landed.push(t.subWallet);
+        }
         next[t.id] = r;
       });
       statusesRef.current = next;
@@ -338,6 +429,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         await new Promise((r) => setTimeout(r, 400));
         if (stopped) return;
         await load();
+        for (const i of landed) void refreshBalances(i, true);
         changedRef.current();
       }
     };
@@ -347,11 +439,26 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       stopped = true;
       clearInterval(timer);
     };
-  }, [activeKey, load]);
+  }, [activeKey, load, refreshBalances]);
 
   const current = wallets?.find((w) => w.index === selected);
   const usdcOf = (w: SubWallet) => w.balances.find((b) => b.asset === ASSET)?.amount ?? 0n;
-  const money = (amount: bigint, symbol: string = ASSET) => mask(hidden, `${formatAmount(amount, 6, 2)} ${symbol}`);
+  /** USDC with 2 decimals; other tokens (worth more per unit) with up to 6. */
+  const amountText = (amount: bigint, symbol: string) => formatAmount(amount, ASSETS[symbol]?.decimals ?? 6, symbol === ASSET ? 2 : 6);
+  const money = (amount: bigint, symbol: string = ASSET) => mask(hidden, `${amountText(amount, symbol)} ${symbol}`);
+  /** The tokens other than USDC a sub-wallet holds that can go back through a relay. */
+  const otherHeld = (w: SubWallet) => w.balances.filter((b) => b.asset !== ASSET && b.amount > 0n && MOVABLE.includes(b.asset));
+  /** Every token a sub-wallet holds that can go back through a relay, USDC first. */
+  const returnable = (w: SubWallet) => [...(usdcOf(w) > 0n ? [{ asset: ASSET, amount: usdcOf(w) }] : []), ...otherHeld(w)];
+  const privateOf = (asset: AssetSymbol) => (privateBalances ? (privateBalances.find((b) => b.asset === asset)?.amount ?? 0n) : null);
+  const privateFund = privateOf(fundAsset);
+  const priceOf = (asset: AssetSymbol) => prices[asset] ?? (asset === ASSET ? 1 : 0);
+  /** Never read on this device yet (live): shown as "…", not as 0. */
+  const unknown = (w: QuickWallet) => fromRecords && w.balancesAt === undefined;
+  const walletMoney = (w: QuickWallet) => (unknown(w) ? "… USDC" : money(usdcOf(w)));
+  const walletGas = (w: QuickWallet) => (unknown(w) ? "… BNB" : mask(hidden, `${formatAmount(w.gas, 18, 4)} BNB`));
+  // The selected sub-wallet's balances are the saved copy while its read runs or after it failed.
+  const currentRead = current && balanceRead?.index === current.index ? balanceRead.state : null;
   const labelOf = (index?: number) => wallets?.find((w) => w.index === index)?.label ?? "the sub-wallet";
 
   const options = useMemo(
@@ -359,9 +466,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       (wallets ?? []).map((w) => ({
         value: String(w.index),
         label: w.label,
-        hint: mask(hidden, `${formatAmount(w.balances.find((b) => b.asset === ASSET)?.amount ?? 0n, 6, 2)} USDC`),
+        hint: fromRecords && w.balancesAt === undefined ? "… USDC" : mask(hidden, `${formatAmount(w.balances.find((b) => b.asset === ASSET)?.amount ?? 0n, 6, 2)} USDC`),
       })),
-    [wallets, hidden],
+    [wallets, hidden, fromRecords],
   );
 
   async function create(): Promise<SubWallet | null> {
@@ -413,22 +520,25 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     try {
       value = parseAmount(amount);
       if (value <= 0n) throw new Error("Enter an amount above zero");
-      if (privateUsdc !== null && value > privateUsdc) throw new Error("That's more USDC than your private balance holds");
+      if (privateFund !== null && value > privateFund) throw new Error(`That's more ${fundAsset} than your private balance holds`);
     } catch (e) {
       setError({ where: "fund", text: plain(e) });
       return;
     }
     setAction({ kind: "fund" });
+    const asset = fundAsset;
     try {
       const snap = await getSnap();
-      // USDC, so dollars are the amount. Limits from Profile: the main account's, then the sub-wallet's.
-      const dollars = Number(value) / 1e6;
+      // In dollars at today's price (USDC: the amount). Limits from Profile: the main account's, then the sub-wallet's.
+      // No price yet (prices still loading): NaN, so a set limit refuses rather than counting it as $0.
+      const price = asset === ASSET ? 1 : prices[asset];
+      const dollars = price && price > 0 ? (Number(value) / 10 ** (ASSETS[asset]?.decimals ?? 6)) * price : NaN;
       const held = current.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
       checkOutgoing(snap.keys.address(), dollars);
       checkIncoming(current.address, dollars, held);
-      const ticket = await snap.subWallets.fund(current.index, ASSET, value, {
+      const ticket = await snap.subWallets.fund(current.index, asset, value, {
         onProgress: (progress) => setAction({ kind: "fund", progress }),
-        intent: fundIntent(current, formatAmount(value, 6)),
+        intent: fundIntent(current, formatAmount(value, ASSETS[asset]?.decimals ?? 6), asset),
       });
       recordSpend(snap.keys.address(), dollars);
       recordSpend(current.address, dollars);
@@ -447,22 +557,23 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     }
   }
 
-  async function giveBack(w: SubWallet) {
+  async function giveBack(w: SubWallet, asset: AssetSymbol = ASSET) {
     setError(null);
     setNotice("");
     setCancelled(null);
     setAction({ kind: "return", index: w.index });
     try {
       const snap = await getSnap();
-      const held = usdcOf(w);
-      const ticket = await snap.subWallets.returnFunds(w.index, ASSET, {
+      const held = w.balances.find((b) => b.asset === asset)?.amount ?? 0n;
+      const ticket = await snap.subWallets.returnFunds(w.index, asset, {
         onProgress: (progress) => setAction({ kind: "return", index: w.index, progress }),
-        intent: returnIntent(w, held > 0n ? formatAmount(held, 6) : null),
+        intent: returnIntent(w, held > 0n ? formatAmount(held, ASSETS[asset]?.decimals ?? 6) : null, asset),
       });
       setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
-      setNotice(`Returning ${w.label}'s USDC to your private balance through the relay.`);
+      setNotice(`Returning ${w.label}'s ${asset} to your private balance through the relay.`);
       changedRef.current();
       await load();
+      void refreshBalances(w.index, true);
     } catch (e) {
       if (isCancel(e)) setCancelled("list");
       else setError({ where: "list", text: plain(e) });
@@ -483,6 +594,26 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   }
 
   const busy = action !== null;
+  // Which token to fund with: any that has a relay, each with the private balance there is of it.
+  const tokenField = MOVABLE.length > 1 && (
+    <div className="prField">
+      <span className="prLabel">Token</span>
+      <Dropdown
+        className="prDropdown"
+        ariaLabel="Token to fund with"
+        value={fundAsset}
+        options={MOVABLE.map((a) => {
+          const have = privateOf(a);
+          return { value: a, label: a, hint: have === null ? undefined : money(have, a) };
+        })}
+        onChange={(v) => {
+          setFundAsset(v as AssetSymbol);
+          setAmount("");
+          setError(null);
+        }}
+      />
+    </div>
+  );
   // Who acts in this app: the main account (chosen), the app's sub-wallet (there is one), or not decided yet.
   const acting: AppMode | null = mode === "main" ? "main" : wallets && wallets.length > 0 ? "private" : null;
   const showChoice = modeLoaded && (choosing !== null || (wallets !== null && wallets.length === 0 && mode !== "main"));
@@ -583,7 +714,13 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             </div>
           )}
           {!mainWallet ? (
-            <Loading text="Loading your main account…" />
+            <LoadingNote
+              step="custom"
+              title="Reading your main account's public balances…"
+              hint="Read through the mixnet, so the server doesn't see your IP address."
+              live={coreMode() === "live"}
+              onRetry={reloadToReconnect}
+            />
           ) : (
             <>
               <div className="ppWalletBar public">
@@ -607,6 +744,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                         hidden={hidden}
                         changed={() => {
                           void loadMain();
+                          platformsChanged();
                           changedRef.current();
                         }}
                       />
@@ -645,8 +783,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                 ) : <b>{current.label}</b>}
                 <small>
                   <code title={current.address}>{short(current.address)}</code>
-                  <span>{money(usdcOf(current))}</span>
-                  <span>{mask(hidden, `${formatAmount(current.gas, 18, 4)} BNB`)}</span>
+                  <span>{walletMoney(current)}</span>
+                  <span>{walletGas(current)}</span>
+                  <Freshness stale={currentRead !== null} loading={currentRead === "running"} savedAt={current.balancesAt} />
                 </small>
                 <button type="button" className="prGhost" onClick={() => setTab("funds")}>
                   Fund or return
@@ -659,7 +798,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                   </div>
                   <p className="prHint">
                     <Shuffle size={13} /> From your private balance, through the relay: nothing on-chain links it to you. Or skip this: when an
-                    action needs more USDC than {current.label} holds, SNAP! offers to top it up privately then.
+                    action needs more than {current.label} holds, SNAP! offers to top it up privately then.
                   </p>
                   <form
                     className="prForm"
@@ -668,14 +807,15 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                       void fund();
                     }}
                   >
+                    {tokenField}
                     <div className="prField">
                       <span className="prLabel">
                         Amount
-                        {privateUsdc !== null && <em>Private balance {money(privateUsdc)}</em>}
+                        {privateFund !== null && <em>Private balance {money(privateFund, fundAsset)}</em>}
                       </span>
                       <div className="prAmount">
-                        <input inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={busy} aria-label="Amount of USDC to fund" />
-                        <span className="prAsset">USDC</span>
+                        <input inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={busy} aria-label={`Amount of ${fundAsset} to fund`} />
+                        <span className="prAsset">{fundAsset}</span>
                       </div>
                     </div>
                     {error?.where === "fund" && (
@@ -718,6 +858,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                         hidden={hidden}
                         changed={() => {
                           void load();
+                          platformsChanged();
                           changedRef.current();
                         }}
                       />
@@ -822,6 +963,8 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             <ul className="prList" role="listbox" aria-label={`Sub-wallets for ${app.name}`}>
               {wallets.map((w) => {
                 const held = usdcOf(w);
+                const others = otherHeld(w);
+                const back = returnable(w);
                 const returning = action?.kind === "return" && action.index === w.index;
                 return (
                   <li key={w.index}>
@@ -844,22 +987,29 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                         <code>{short(w.address)}</code>
                       </div>
                       <div className="prWalletBal">
-                        <b>{money(held)}</b>
+                        <b>{walletMoney(w)}</b>
                         <span>
-                          {mask(hidden, usd((Number(held) / 1e6) * price))}
+                          {unknown(w) ? "" : mask(hidden, usd((Number(held) / 1e6) * priceOf(ASSET)))}
                           <Fuel size={12} aria-label="Gas" />
-                          {mask(hidden, `${formatAmount(w.gas, 18, 4)} BNB`)}
+                          {walletGas(w)}
                         </span>
+                        {!unknown(w) && others.length > 0 && <span className="prOthers">{others.map((b) => money(b.amount, b.asset)).join(" · ")}</span>}
                       </div>
                     </div>
-                    {held > 0n && (
+                    {back.length > 0 && (
                       <div className="prWalletActions">
                         {returning ? (
                           <ActionSteps progress={action.progress} />
-                        ) : (
+                        ) : back.length === 1 && back[0]!.asset === ASSET ? (
                           <button type="button" className="prLink" onClick={() => giveBack(w)} disabled={busy}>
                             <Undo2 size={14} /> Return funds to private balance
                           </button>
+                        ) : (
+                          back.map((b) => (
+                            <button key={b.asset} type="button" className="prLink" onClick={() => giveBack(w, b.asset)} disabled={busy}>
+                              <Undo2 size={14} /> Return {money(b.amount, b.asset)} to private balance
+                            </button>
+                          ))
                         )}
                       </div>
                     )}
@@ -906,12 +1056,15 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                       </div>
                     )}
                     {status?.crowd && status.crowd.have < status.crowd.need && (
-                      <div className="prCrowd">
-                        <p>Fewer people than usual are using the relay, so this transfer is waiting for a crowd to hide in.</p>
-                        <button type="button" className="prLink" onClick={() => void getSnap().then((s) => s.subWallets.acceptSmallCrowd?.(t))}>
-                          Withdraw anyway (it may be linkable to you)
-                        </button>
-                      </div>
+                      <SmallCrowdStep
+                        have={status.crowd.have}
+                        need={status.crowd.need}
+                        who={t.direction === "to-sub-wallet" ? label : `this return from ${label}`}
+                        onContinue={async () => {
+                          const snap = await getSnap();
+                          await snap.subWallets.acceptSmallCrowd?.(t);
+                        }}
+                      />
                     )}
                   </div>
                 );
@@ -950,10 +1103,11 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                   <span className="prMuted">Create a sub-wallet first</span>
                 )}
               </div>
+              {tokenField}
               <div className="prField">
                 <span className="prLabel">
                   Amount
-                  {privateUsdc !== null && <em>Private balance {money(privateUsdc)}</em>}
+                  {privateFund !== null && <em>Private balance {money(privateFund, fundAsset)}</em>}
                 </span>
                 <div className="prAmount">
                   <input
@@ -962,19 +1116,19 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     disabled={busy}
-                    aria-label="Amount of USDC"
+                    aria-label={`Amount of ${fundAsset}`}
                   />
-                  {privateUsdc !== null && privateUsdc > 0n && (
+                  {privateFund !== null && privateFund > 0n && (
                     <button
                       type="button"
                       className="prMax"
-                      onClick={() => setAmount(formatAmount(privateUsdc, 6, 6).replace(/,/g, ""))}
+                      onClick={() => setAmount(formatAmount(privateFund, ASSETS[fundAsset]?.decimals ?? 6, 6).replace(/,/g, ""))}
                       disabled={busy}
                     >
                       Max
                     </button>
                   )}
-                  <span className="prAsset">USDC</span>
+                  <span className="prAsset">{fundAsset}</span>
                 </div>
               </div>
               {error?.where === "fund" && (

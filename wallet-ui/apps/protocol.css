@@ -347,10 +347,22 @@
 .prWalletBal svg {
   margin-left: 6px;
 }
+.prWalletBal span.prOthers {
+  display: block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .prWalletActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   padding: 8px 14px 10px 42px;
   border-top: 1px solid var(--border);
   background: var(--subtle);
+}
+.prWalletActions > .prSteps {
+  flex: 1 1 100%;
 }
 
 /* Action progress: encrypt, sign, send, confirm */

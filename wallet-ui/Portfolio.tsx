@@ -4,6 +4,8 @@ import { useEffect, useState, useMemo } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Dropdown from "./Dropdown";
+import LoadingNote from "./LoadingNote";
+import ProtocolPositions, { type HomePosition } from "./ProtocolPositions";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { STOCK_SYMBOLS } from "./stocks";
@@ -206,15 +208,27 @@ function QuotePanel({
   );
 }
 
+/** A platform position with the account (its displayed address) whose sub-wallet holds it. */
+export type AccountPosition = HomePosition & { account?: string; accountName?: string };
+
 export default function Portfolio({
   accounts,
   starred,
   eye = true,
+  loading = false,
+  positions = [],
+  openPosition,
 }: {
   accounts: Account[];
   starred: ReadonlySet<string>;
   /** Show the hide-balances button here (off where another control has it, e.g. the desktop balance card). */
   eye?: boolean;
+  /** Live: the first read of the balances is still under way. */
+  loading?: boolean;
+  /** Platform positions (Aster, Venus...), listed under the chart when one sub-wallet is picked. */
+  positions?: readonly AccountPosition[];
+  /** Opens the platform a position is on. */
+  openPosition?: (venue: string, position: AccountPosition) => void;
 }) {
   const [scope, setScope] = useState("all");
   /** A category shown on its own ("" for every category). */
@@ -230,6 +244,8 @@ export default function Portfolio({
     return { included, all, view };
   }, [accounts, scope, starred, focus]);
   const { slices, total, change, percent } = view;
+  // The picked account's own platform positions (a sub-wallet's Venus supply, Aster trade...).
+  const scoped = scope === "all" ? [] : positions.filter((p) => p.account === scope);
   const categories = [...new Map(all.slices.map((s) => [s.group, palette[s.group as keyof typeof palette].base])).entries()];
   const selected = slices.find((s) => s.name === (hover || pinned));
   const focusShare = focus && all.total ? ((view.total / all.total) * 100).toFixed(1) + "% of funds" : "";
@@ -389,6 +405,8 @@ export default function Portfolio({
           </ResponsiveContainer>
           {selected && <QuotePanel slice={selected} quotes={quotes} hidden={hidden} />}
         </div>
+      ) : loading ? (
+        <LoadingNote step="balance" compact />
       ) : (
         <p>
           <strong>{mask(hidden, usd(0))}</strong>No assets in this account
@@ -428,6 +446,14 @@ export default function Portfolio({
               ))}
           </div>
         )
+      )}
+      {scope !== "all" && openPosition && scoped.length > 0 && (
+        <ProtocolPositions
+          positions={scoped}
+          open={openPosition}
+          title={`On platforms · ${accounts.find((a) => a.address === scope)?.name ?? "this account"}`}
+          subWalletName={(p) => p.accountName ?? `Sub-wallet ${Number(p.subWallet) + 1}`}
+        />
       )}
     </section>
   );
