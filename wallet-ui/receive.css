@@ -127,7 +127,12 @@
   flex: none;
 }
 .netBanner strong {
+  display: inline;
+  margin: 0;
+  font-size: inherit;
   font-weight: 650;
+  line-height: inherit;
+  letter-spacing: normal;
 }
 .netBannerButtons {
   display: flex;
