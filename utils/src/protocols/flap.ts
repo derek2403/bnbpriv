@@ -1705,7 +1705,8 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         swapGuard(s);
         bnbIn = minOut(s.amountOut, 100);
       } else if (buy) bnbIn = buy.amount;
-      const needBnb = gas + lockFee + (buy?.pay === 'BNB' ? bnbIn : 0n);
+      // With automatic gas the fee comes from the gas account: only the BNB the launch sends must be there.
+      const needBnb = (ctx.autoGas?.() ? 0n : gas) + lockFee + (buy?.pay === 'BNB' ? bnbIn : 0n);
       if (bal < needBnb) {
         throw new Error(
           `Not enough BNB: this launch needs about ${fmt(needBnb, 18, 5)} BNB (${fmt(gas, 18, 5)} for gas${lockFee ? `, ${fmt(lockFee, 18, 3)} to reserve the address` : ''}${buy?.pay === 'BNB' ? ', the first buy' : ''}) and the sub-wallet has ${fmt(bal, 18, 5)}. Swap some USDC to BNB in the PancakeSwap app, or fund the sub-wallet again.`,

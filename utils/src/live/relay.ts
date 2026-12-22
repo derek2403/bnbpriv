@@ -14,6 +14,7 @@ import {
 import type { ActionOptions, Address, AssetSymbol, Hex, RelayStatus, RelayTicket, SubWallet, SubWalletsApi } from '../api.ts';
 import { ASSETS, CHAIN_ID, assetOf } from '../chain.ts';
 import { followUp, PLACEHOLDER_HANDLE } from '../confirm.ts';
+import { fundingDeposit, type FundingPlan } from '../funding.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
@@ -176,7 +177,10 @@ export function relayTickets(d: Pick<LiveModuleDeps, 'records' | 'ready'>) {
   };
 }
 
-export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create' | 'rename' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & { acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']> } {
+export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create' | 'rename' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & {
+  acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']>;
+  planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
+} {
   const main = () => d.session().main;
   /** Batched reads for the main account only (deps.ts): a sub-wallet's go one request at a time. */
   const clientFor = (account: HDAccount) => (account.address === main().address ? d.publicClient : d.soloClient);
@@ -251,6 +255,20 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     if (!ev) throw new Error('The relay did not record the deposit');
     return tickets.patch(t.id, { hash, depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
   }
+
+  /** The relay's fee and the least a transfer to `recipient` may move (a first payout must reach minGasPayout to bring gas). */
+  async function relayTerms(relay: Address, recipient: Address) {
+    const [fee, minGas, hasGas] = await Promise.all([
+      d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'relayFee' }),
+      d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'minGasPayout' }),
+      // Names the sub-wallet: never in the same batch as the main account's reads.
+      d.soloClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }),
+    ]);
+    return { fee, minGas, hasGas, least: fee + (hasGas || minGas === 0n ? 1n : minGas) };
+  }
+
+  /** One status check per ticket at a time: fundAndWait and the app's relay watcher may ask together, and each step must run once. */
+  const statusInFlight = new Map<string, Promise<RelayStatus>>();
 
   async function subWalletRecords() {
     await d.ready();
@@ -507,14 +525,10 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       const recipient = d.session().subWallet(index).address;
       // Checked before anything is sent: the payout is the amount less the relay fee, and a sub-wallet's first
       // payout must reach minGasPayout to bring it BNB for gas. A deposit above the balance would move zero.
-      const [fee, minGas, hasGas, handle] = await Promise.all([
-        d.publicClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'relayFee' }),
-        d.publicClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'minGasPayout' }),
-        // Names the sub-wallet: not in the same batch as the main account's balance below.
-        d.soloClient.readContract({ address: relay.address, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }),
+      const [{ fee, minGas, hasGas, least }, handle] = await Promise.all([
+        relayTerms(relay.address, recipient),
         d.publicClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [m.address] }) as Promise<Hex>,
       ]);
-      const least = fee + (hasGas || minGas === 0n ? 1n : minGas);
       if (amount < least) {
         throw new Error(
           `Send at least ${fmt(asset, least)} ${asset}: the relay takes a ${fmt(asset, fee)} ${asset} fee` +
@@ -550,69 +564,27 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
      * Reports where a transfer is, and takes its next step when it is due: finds a deposit whose answer was lost,
      * and withdraws once the bucket is full, holds enough people, and the random delay has passed.
      */
-    async relayStatus(ticket) {
-      let t = (await tickets.all()).find((x) => x.id === ticket.id);
-      if (!t) throw new Error('Unknown transfer');
-      if (t.done) return { state: 'done' };
-      if (t.error) return { state: 'failed', detail: t.error };
-      if (t.depositIndex === undefined) {
-        const r = await recoverDeposit(t);
-        if ('state' in r) return r;
-        t = r;
-      }
-      const relay = { address: t.relay, abi: snapRelayAbi } as const;
-      const size = relayInfo(t.asset).bucketSize;
-      const bucket = BigInt(t.depositIndex!) / size;
-
-      if (!t.withdrawHash) {
-        const count = await d.publicClient.readContract({ ...relay, functionName: 'depositCount' });
-        if (count < (bucket + 1n) * size) {
-          return { state: 'waiting-bucket', bucketFill: { have: Number(count - bucket * size), need: Number(size) } } satisfies RelayStatus;
-        }
-        // A full bucket never changes, so its count is kept once every deposit in it has been read.
-        // A minimum of one (tests on a quiet testnet) is always met: no need to read the bucket's deposits.
-        let crowd = t.crowd ?? (minCrowd <= 1 ? 1 : undefined);
-        if (crowd === undefined) {
-          const counted = await crowdOf(t, bucket, size);
-          crowd = counted.crowd;
-          if (counted.complete) t = await tickets.patch(t.id, { crowd });
-        }
-        if (crowd < minCrowd && !t.acceptSmallCrowd) {
-          return {
-            state: 'waiting-bucket',
-            bucketFill: { have: Number(size), need: Number(size) },
-            crowd: { have: crowd, need: minCrowd },
-            detail: `Bucket ${bucket} filled up with deposits from only ${crowd} of the ${minCrowd} people needed (the backend's cover deposits and your own addresses don't count). ` +
-              'Withdrawing now could link this transfer to you, so SNAP! holds it.',
-          } satisfies RelayStatus;
-        }
-        const delay = d.delayMs ?? DEFAULT_DELAY_MS;
-        if (!t.readyAt) t = await tickets.patch(t.id, { readyAt: Date.now() + delay.min + Math.random() * (delay.max - delay.min) });
-        if (Date.now() < t.readyAt!) return { state: 'waiting-delay', readyAt: t.readyAt };
-        try {
-          // A withdrawal already sent is followed up first: a second one would only move zero.
-          const earlier = t.withdrawSent ? await earlierWithdrawal(t) : undefined;
-          if (earlier === 'pending') return { state: 'withdrawing', detail: 'The withdrawal is waiting to be confirmed' };
-          const res = earlier ?? (t.direction === 'to-sub-wallet' ? await withdrawToSubWallet(t) : await withdrawToMain(t));
-          t = await tickets.patch(t.id, res);
-        } catch (error) {
-          // Not fatal: the next status call tries again.
-          return { state: 'withdrawing', detail: `Not withdrawn yet, trying again on the next check: ${error instanceof Error ? error.message : String(error)}` };
-        }
-        if (t.direction === 'to-main') {
-          await tickets.patch(t.id, { done: true });
-          return { state: 'done' };
-        }
-      }
-      // A public payout: done once the backend has finalized the unwrap.
-      if (t.unwrapRequestId) {
-        const requester = await d.soloClient.readContract({
-          address: assetOf(t.asset).confidential, abi: confidentialAssetAbi, functionName: 'unwrapRequester', args: [t.unwrapRequestId],
-        });
-        if (requester !== ZERO_ADDRESS) return { state: 'unwrapping' };
-      }
-      await tickets.patch(t.id, { done: true });
-      return { state: 'done' };
+    relayStatus(ticket) {
+      const running = statusInFlight.get(ticket.id);
+      if (running) return running;
+      const p = relayStatus(ticket).finally(() => statusInFlight.delete(ticket.id));
+      statusInFlight.set(ticket.id, p);
+      return p;
+    },
+    /**
+     * What topping sub-wallet `index` up to `need` (the asset's units) through the relay would take: the shortfall
+     * against its public balance, plus a buffer and the relay fee, rounded up, and at least what the relay accepts.
+     */
+    async planFunding(index, asset, need) {
+      const a = assetOf(asset);
+      const relay = relayInfo(asset);
+      const recipient = d.session().subWallet(index).address;
+      const raw = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [recipient] });
+      const have = raw / 10n ** BigInt(a.underlyingDecimals - a.decimals);
+      const shortfall = need > have ? need - have : 0n;
+      if (shortfall === 0n) return { asset, have, need, shortfall, deposit: 0n, fee: 0n };
+      const { fee, least } = await relayTerms(relay.address, recipient);
+      return { asset, have, need, shortfall, deposit: fundingDeposit(asset, shortfall, fee, least), fee };
     },
     /** The user accepts withdrawing a held transfer from a bucket with fewer people than relayMinCrowd. */
     async acceptSmallCrowd(ticket) {
@@ -622,4 +594,69 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       return (await tickets.all()).map(toTicket);
     },
   };
+
+  async function relayStatus(ticket: RelayTicket): Promise<RelayStatus> {
+    let t = (await tickets.all()).find((x) => x.id === ticket.id);
+    if (!t) throw new Error('Unknown transfer');
+    if (t.done) return { state: 'done' };
+    if (t.error) return { state: 'failed', detail: t.error };
+    if (t.depositIndex === undefined) {
+      const r = await recoverDeposit(t);
+      if ('state' in r) return r;
+      t = r;
+    }
+    const relay = { address: t.relay, abi: snapRelayAbi } as const;
+    const size = relayInfo(t.asset).bucketSize;
+    const bucket = BigInt(t.depositIndex!) / size;
+
+    if (!t.withdrawHash) {
+      const count = await d.publicClient.readContract({ ...relay, functionName: 'depositCount' });
+      if (count < (bucket + 1n) * size) {
+        return { state: 'waiting-bucket', bucketFill: { have: Number(count - bucket * size), need: Number(size) } } satisfies RelayStatus;
+      }
+      // A full bucket never changes, so its count is kept once every deposit in it has been read.
+      // A minimum of one (tests on a quiet testnet) is always met: no need to read the bucket's deposits.
+      let crowd = t.crowd ?? (minCrowd <= 1 ? 1 : undefined);
+      if (crowd === undefined) {
+        const counted = await crowdOf(t, bucket, size);
+        crowd = counted.crowd;
+        if (counted.complete) t = await tickets.patch(t.id, { crowd });
+      }
+      if (crowd < minCrowd && !t.acceptSmallCrowd) {
+        return {
+          state: 'waiting-bucket',
+          bucketFill: { have: Number(size), need: Number(size) },
+          crowd: { have: crowd, need: minCrowd },
+          detail: `Bucket ${bucket} filled up with deposits from only ${crowd} of the ${minCrowd} people needed (the backend's cover deposits and your own addresses don't count). ` +
+            'Withdrawing now could link this transfer to you, so SNAP! holds it.',
+        } satisfies RelayStatus;
+      }
+      const delay = d.delayMs ?? DEFAULT_DELAY_MS;
+      if (!t.readyAt) t = await tickets.patch(t.id, { readyAt: Date.now() + delay.min + Math.random() * (delay.max - delay.min) });
+      if (Date.now() < t.readyAt!) return { state: 'waiting-delay', readyAt: t.readyAt };
+      try {
+        // A withdrawal already sent is followed up first: a second one would only move zero.
+        const earlier = t.withdrawSent ? await earlierWithdrawal(t) : undefined;
+        if (earlier === 'pending') return { state: 'withdrawing', detail: 'The withdrawal is waiting to be confirmed' };
+        const res = earlier ?? (t.direction === 'to-sub-wallet' ? await withdrawToSubWallet(t) : await withdrawToMain(t));
+        t = await tickets.patch(t.id, res);
+      } catch (error) {
+        // Not fatal: the next status call tries again.
+        return { state: 'withdrawing', detail: `Not withdrawn yet, trying again on the next check: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      if (t.direction === 'to-main') {
+        await tickets.patch(t.id, { done: true });
+        return { state: 'done' };
+      }
+    }
+    // A public payout: done once the backend has finalized the unwrap.
+    if (t.unwrapRequestId) {
+      const requester = await d.soloClient.readContract({
+        address: assetOf(t.asset).confidential, abi: confidentialAssetAbi, functionName: 'unwrapRequester', args: [t.unwrapRequestId],
+      });
+      if (requester !== ZERO_ADDRESS) return { state: 'unwrapping' };
+    }
+    await tickets.patch(t.id, { done: true });
+    return { state: 'done' };
+  }
 }

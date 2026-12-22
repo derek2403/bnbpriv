@@ -2,6 +2,7 @@ import {
   createPublicClient,
   createWalletClient,
   erc20Abi,
+  formatEther,
   getAddress,
   http,
   parseAbi,
@@ -16,6 +17,7 @@ import type {
   AssetSymbol,
   Balance,
   BalancesApi,
+  FundAndWaitOptions,
   Hex,
   KeyValueStore,
   PaymentsApi,
@@ -26,12 +28,15 @@ import type {
   SwapTicket,
 } from '../api.ts';
 import { ASSETS, BATCHERS, CONTRACTS, assetOf } from '../chain.ts';
-import { createGate, PLACEHOLDER_HANDLE, type Gate } from '../confirm.ts';
+import { createGate, followUp, PLACEHOLDER_HANDLE, type Gate } from '../confirm.ts';
+import { fundAndWaitWith } from '../funding.ts';
+import { AUTO_GAS_TARGET, DRIP_STEP, gasNote, refOfAccount } from '../gas.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore, roleOf } from '../keys.ts';
 import type { Session } from '../keys.ts';
 import { createAccess } from './access.ts';
 import { createApprovals } from './approvals.ts';
+import { createGas, type LiveGas } from './gas.ts';
 import type { LiveModuleDeps, Write } from './deps.ts';
 import { createPublicView } from './publicView.ts';
 import { createMarkets, MARKETS } from './markets.ts';
@@ -62,6 +67,11 @@ export interface LiveDeps {
   /** The store the keys use too (createSnap passes it); defaults to config.storage, else memory. */
   store?: KeyValueStore;
 }
+
+/** Gas assumed for a sheet asked ahead of an encrypted call (about what a confidential transfer or relay deposit uses). */
+const AHEAD_GAS_UNITS = 1_000_000n;
+/** How long that sheet waits for the balance read before showing without the gas-account note. */
+const AHEAD_GAS_READ_MS = 4_000;
 
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
   // Through the Nym mixnet the first requests also wait for the tunnel (20 to 45 s), so reads get a long timeout and
@@ -123,28 +133,76 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     }
     return { kind: 'other', address };
   }
-  const gate: Gate = createGate({ confirm: config.confirm, accountOf });
+  /**
+   * A sheet asked ahead of the encryption (Gate.ahead) can't estimate the fee yet: with automatic gas, an account
+   * holding less than 1.5x a typical encrypted call's fee gets the gas-account note on that sheet already. Bounded so
+   * a slow read never holds the sheet back (no note then; the write still drips if it must).
+   */
+  async function gasExtra(account: { address: Address }) {
+    if (!autoGas()) return undefined;
+    const ref = refOfAccount(session().main.address, account);
+    if (!ref) return undefined;
+    const client = clientFor(account.address);
+    const read = Promise.all([client.getGasPrice(), client.getBalance({ address: account.address })]);
+    const timeout = new Promise<undefined>((resolve) => setTimeout(resolve, AHEAD_GAS_READ_MS, undefined));
+    const got = await Promise.race([read, timeout]);
+    if (!got) return undefined;
+    const [quoted, balance] = got;
+    const fee = AHEAD_GAS_UNITS * quoted * 2n;
+    if (balance >= (fee * 3n) / 2n) return undefined;
+    return gasNote(ref, fee * AUTO_GAS_TARGET - balance);
+  }
+  const gate: Gate = createGate({ confirm: config.confirm, accountOf, gasExtra });
+
+  /** SnapConfig.autoGas, read before every transaction. */
+  const autoGas = () => (typeof config.autoGas === 'function' ? config.autoGas() : !!config.autoGas);
+  /** Set below, once the payments it tops up with exist (write is needed first). */
+  let gas: LiveGas;
 
   /**
    * Sends one transaction from `account`, reporting progress. Offers twice the quoted gas price (testnet nodes
    * refuse the floor). With a confirmation hook, asks it after the simulation passes and before signing (unless the
    * call was confirmed ahead, see Gate.ahead). `onSent` gets the hash before the wait for confirmation.
+   *
+   * With SnapConfig.autoGas, an account holding less BNB than 1.5x the estimated fee (plus the BNB it sends) first
+   * gets BNB from the gas account (one drip, after the sheet, which says so), then the transaction goes ahead.
    */
   const write: Write = async (account, call, opts, onSent) => {
     opts?.onProgress?.({ step: 'signing' });
     const ask = gate.active && !gate.isAhead(opts, account, call);
+    const ref = autoGas() ? refOfAccount(session().main.address, account) : undefined;
     const client = clientFor(account.address);
-    // The fee estimate rides in the same JSON-RPC batch as the gas price, so asking costs no extra round trip.
-    const [quoted, gas] = await Promise.all([
+    // The fee estimate (and the balance, for automatic gas) ride in the same JSON-RPC batch as the gas price, so
+    // asking costs no extra round trip for the main account.
+    const [quoted, gasUnits, balance] = await Promise.all([
       client.getGasPrice(),
       // By address, not the local account: viem would otherwise fill nonce and fees first, in extra round trips.
-      ask ? client.estimateContractGas({ ...call, account: account.address } as never).catch(() => undefined) : undefined,
+      ask || ref ? client.estimateContractGas({ ...call, account: account.address } as never).catch(() => undefined) : undefined,
+      ref ? client.getBalance({ address: account.address }) : undefined,
     ]);
     const gasPrice = quoted * 2n;
-    const { request } = await client.simulateContract({ ...call, account, gasPrice } as never);
-    if (ask) await gate.transaction(account, call, opts, gas === undefined ? undefined : gas * gasPrice);
+    const fee = gasUnits === undefined ? undefined : gasUnits * gasPrice;
+    const value = call.value ?? 0n;
+    const short = ref !== undefined && fee !== undefined && balance! < value + (fee * 3n) / 2n;
+    if (short && balance! < value) {
+      throw new Error(`This sends ${formatEther(value)} BNB and the account holds ${formatEther(balance!)}: the gas account only pays network fees. Add BNB to this account.`);
+    }
+    const target = fee === undefined ? 0n : value + fee * AUTO_GAS_TARGET;
+    // Without the BNB for the fee yet, the node would refuse a simulation at a gas price: simulated without one.
+    const { request } = await client.simulateContract({ ...call, account, ...(short ? {} : { gasPrice }) } as never);
+    if (ask) await gate.transaction(account, call, opts, fee, short ? gasNote(ref!, target - balance!) : undefined);
+    if (short) {
+      // Confirmed with the transaction above (or by the action's plan, or the autoGas setting): no second sheet.
+      try {
+        await gas.drip(ref!, target, balance!, { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress: opts?.onProgress });
+      } catch (error) {
+        // The account holds the fee, only not the 1.5x margin: a station that can't help (empty, off, unreachable)
+        // shouldn't stop a transaction that can pay for itself.
+        if (balance! < value + fee!) throw error;
+      }
+    }
     opts?.onProgress?.({ step: 'sending' });
-    const hash = await wallet(account).writeContract(request as never);
+    const hash = await wallet(account).writeContract({ ...(request as object), gasPrice } as never);
     await onSent?.(hash);
     opts?.onProgress?.({ step: 'confirming' });
     const receipt = await client.waitForTransactionReceipt({ hash });
@@ -356,11 +414,23 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
     write,
     gate,
+    autoGas,
   };
   const recovery = createRecovery(base);
   const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
 
-  const subWallets = createRelay({ ...deps, delayMs: config.relayDelayMs, minCrowd: config.relayMinCrowd });
+  gas = createGas({ ...deps, send: payments.send });
+  const relay = createRelay({ ...deps, delayMs: config.relayDelayMs, minCrowd: config.relayMinCrowd });
+  const waitFor = (ms: number, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const t = setTimeout(resolve, ms);
+      signal?.addEventListener('abort', () => (clearTimeout(t), reject(signal.reason)), { once: true });
+    });
+  const subWallets = {
+    ...relay,
+    fundAndWait: (index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => fundAndWaitWith(relay, waitFor, 15_000, index, asset, amount, opts),
+  };
   const requests = createRequests({ ...deps, send: payments.send });
   const perps = createPerps(deps);
   const markets = createMarkets(deps);
@@ -369,7 +439,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const access = createAccess({ ...deps, prices });
   const approvals = createApprovals({ ...deps, known: async () => (await records.load<{ index: number }[]>('subwallets', [])).map((r) => r.index) });
   const publicView = createPublicView({ ...deps, publicBalances: balances.public });
-  const protocols = createProtocols(deps);
+  const protocols = createProtocols(deps, { planFunding: relay.planFunding, fundAndWait: subWallets.fundAndWait });
   const portfolio = createPortfolio({
     privateBalances: balances.private,
     subWalletBalances: async () => (await subWallets.list()).flatMap((w) => w.balances),
@@ -399,6 +469,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       },
     },
     swaps,
+    /** The prepaid gas account (gas.ts). */
+    gas: { info: gas.info, account: gas.account, topUp: gas.topUp, ensureGas: gas.ensureGas },
     subWallets: { ...subWallets, ...approvals, setStopLoss: subRules.setStopLoss, rules: subRules.listRules, cancelRule: subRules.cancelRule },
     activity: requests.activity,
     perps,

@@ -3,6 +3,7 @@ import { erc20Abi, getAddress, keccak256, parseAbi, toHex, type HDAccount } from
 import type {
   AccessApi,
   AccessGrant,
+  AccountRef,
   ActionOptions,
   ActivityApi,
   ActivityItem,
@@ -11,6 +12,8 @@ import type {
   AssetSymbol,
   Balance,
   BalancesApi,
+  GasApi,
+  GasHistoryItem,
   Hex,
   MarketsApi,
   PaymentRequest,
@@ -33,12 +36,16 @@ import type {
   SwapTicket,
   TxResult,
 } from './api.ts';
+import { GasAccountEmptyError } from './api.ts';
 import { ASSETS, BATCHERS, ZAMA_ACL, assetOf } from './chain.ts';
 import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './confirm.ts';
+import { fundAndWaitWith, fundingDeposit, type FundingPlan } from './funding.ts';
+import { dripOptions, gasDripTyped, dripNonce, topUpIntent } from './gas.ts';
 import deployment from './generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, paymentRequestsAbi, snapMarketsAbi, snapPerpsAbi, snapRelayAbi } from './generated/abis.ts';
 import { roleOf, type Session } from './keys.ts';
 import type { MockLedger } from './protocols/mock-context.ts';
+import { MAIN_ACCOUNT } from './protocols/types.ts';
 import { aclAbi, grantCalls, revokeCalls, tokenContracts } from './live/access.ts';
 import { relayLater } from './live/relay.ts';
 
@@ -368,7 +375,10 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   };
 
   // ---------------------------------------------------------------- sub-wallets
-  const relayStates = new Map<string, { started: number }>();
+  /** `scale` shortens the timeline (on-demand funding runs about 5 times faster); `credit` lands the funds once. */
+  const relayStates = new Map<string, { started: number; scale: number; credit: () => void }>();
+  /** Demo on-demand top-ups: the whole relay timeline in about 11 s. */
+  const QUICK = 0.2;
   const RELAY_TIMELINE: [number, RelayStatus['state']][] = [
     [0, 'depositing'],
     [5_000, 'waiting-bucket'],
@@ -383,6 +393,35 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     if (!w) throw new Error(`No sub-wallet ${index}`);
     return w;
   };
+  async function fundWith(index: number, asset: AssetSymbol, amount: bigint, scale: number, opts?: ActionOptions): Promise<RelayTicket> {
+    const w = sub(index);
+    checkSpend(asset, amount);
+    await ask(main(), [{ address: RELAY, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], opts, relayLater('to-sub-wallet'));
+    spend(asset, amount);
+    const r = await tx(opts);
+    const ticket: RelayTicket = { id: r.hash, direction: 'to-sub-wallet', subWallet: index, asset, amount, createdAt: Date.now() };
+    transfers.unshift(ticket);
+    let landed = false;
+    const credit = () => {
+      if (landed) return;
+      landed = true;
+      const bal = w.balances.find((b) => b.asset === asset);
+      if (bal) (bal.amount += amount), (bal.usd = usd(asset, bal.amount));
+      else w.balances.push({ asset, amount, usd: usd(asset, amount) });
+      w.gas += 2_000_000_000_000_000n;
+    };
+    relayStates.set(ticket.id, { started: Date.now(), scale, credit });
+    setTimeout(credit, 55_000 * speed * scale);
+    log({ kind: 'relay', asset, amount, description: `Funding "${w.label}" through the relay` }, r.hash);
+    return ticket;
+  }
+  /** The demo relay takes no fee and pays the whole amount out. */
+  async function planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan> {
+    await sleep(150);
+    const have = sub(index).balances.find((b) => b.asset === asset)?.amount ?? 0n;
+    const shortfall = need > have ? need - have : 0n;
+    return { asset, have, need, shortfall, deposit: fundingDeposit(asset, shortfall, 0n, 0n), fee: 0n };
+  }
   const subWalletsApi: SubWalletsApi = {
     async list() {
       subWalletsReady();
@@ -400,24 +439,10 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     async rename(index, label) {
       sub(index).label = label;
     },
-    async fund(index, asset, amount, opts) {
-      const w = sub(index);
-      checkSpend(asset, amount);
-      await ask(main(), [{ address: RELAY, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], opts, relayLater('to-sub-wallet'));
-      spend(asset, amount);
-      const r = await tx(opts);
-      const ticket: RelayTicket = { id: r.hash, direction: 'to-sub-wallet', subWallet: index, asset, amount, createdAt: Date.now() };
-      transfers.unshift(ticket);
-      relayStates.set(ticket.id, { started: Date.now() });
-      setTimeout(() => {
-        const bal = w.balances.find((b) => b.asset === asset);
-        if (bal) bal.amount += amount;
-        else w.balances.push({ asset, amount, usd: usd(asset, amount) });
-        w.gas += 2_000_000_000_000_000n;
-      }, 55_000 * speed);
-      log({ kind: 'relay', asset, amount, description: `Funding "${w.label}" through the relay` }, r.hash);
-      return ticket;
-    },
+    fund: (index, asset, amount, opts) => fundWith(index, asset, amount, 1, opts),
+    fundAndWait: (index, asset, amount, opts) =>
+      fundAndWaitWith({ ...subWalletsApi, fund: (i, a, x, o) => fundWith(i, a, x, QUICK, o) }, sleep, 1_000, index, asset, amount, opts),
+    async acceptSmallCrowd() {},
     async returnFunds(index, asset, opts) {
       const w = sub(index);
       const bal = w.balances.find((b) => b.asset === asset);
@@ -435,8 +460,12 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       const r = await tx(opts);
       const ticket: RelayTicket = { id: r.hash, direction: 'to-main', subWallet: index, asset, amount, createdAt: Date.now() };
       transfers.unshift(ticket);
-      relayStates.set(ticket.id, { started: Date.now() });
-      setTimeout(() => (privateBal[asset] += amount), 55_000 * speed);
+      let landed = false;
+      const credit = () => {
+        if (!landed) (landed = true), (privateBal[asset] += amount);
+      };
+      relayStates.set(ticket.id, { started: Date.now(), scale: 1, credit });
+      setTimeout(credit, 55_000 * speed);
       log({ kind: 'relay', asset, amount, description: `Returning funds from "${w.label}"` }, r.hash);
       return ticket;
     },
@@ -444,12 +473,13 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       await sleep(150);
       const s = relayStates.get(ticket.id);
       if (!s) return { state: 'failed' };
-      const elapsed = (Date.now() - s.started) / Math.max(speed, 1e-6);
+      const elapsed = (Date.now() - s.started) / Math.max(speed * s.scale, 1e-6);
       let state: RelayStatus['state'] = 'depositing';
       for (const [at, st] of RELAY_TIMELINE) if (elapsed >= at) state = st;
       const status: RelayStatus = { state };
       if (state === 'waiting-bucket') status.bucketFill = { have: Math.min(32, 24 + Math.floor((elapsed - 5_000) / 2_000)), need: 32 };
-      if (state === 'waiting-delay') status.readyAt = s.started + 35_000 * speed;
+      if (state === 'waiting-delay') status.readyAt = s.started + 35_000 * speed * s.scale;
+      if (state === 'done') s.credit();
       return status;
     },
     async transfers() {
@@ -641,9 +671,17 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   };
 
   /** The demo sub-wallets' balances, for the in-app protocol adapters (protocols/mock-context.ts). */
+  /** The demo main account's public BNB in wei (publicBal keeps 6-decimal units). */
+  const WEI_PER_UNIT = 10n ** 12n;
   const ledger: MockLedger = {
-    balance: (i, asset) => sub(i).balances.find((b) => b.asset === asset)?.amount ?? 0n,
+    balance: (i, asset) => (i === MAIN_ACCOUNT ? (publicBal[asset] ?? 0n) : (sub(i).balances.find((b) => b.asset === asset)?.amount ?? 0n)),
     adjust(i, asset, delta) {
+      if (i === MAIN_ACCOUNT) {
+        const next = (publicBal[asset] ?? 0n) + delta;
+        if (next < 0n) throw new Error(`Your main account doesn't hold enough public ${asset}`);
+        publicBal[asset] = next;
+        return;
+      }
       const w = sub(i);
       let bal = w.balances.find((b) => b.asset === asset);
       const next = (bal?.amount ?? 0n) + delta;
@@ -652,15 +690,100 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       bal.amount = next;
       bal.usd = usd(asset, next);
     },
-    gas: (i) => sub(i).gas,
+    gas: (i) => (i === MAIN_ACCOUNT ? (publicBal.BNB ?? 0n) * WEI_PER_UNIT : sub(i).gas),
     spendGas(i, wei) {
+      if (i === MAIN_ACCOUNT) {
+        const units = (wei + WEI_PER_UNIT - 1n) / WEI_PER_UNIT;
+        if ((publicBal.BNB ?? 0n) < units) throw new Error('Your main account has too little BNB for the network fee');
+        publicBal.BNB -= units;
+        return;
+      }
       const w = sub(i);
       if (w.gas < wei) throw new Error(`"${w.label}" has too little BNB for the network fee`);
       w.gas -= wei;
     },
+    addGas(i, wei) {
+      if (i === MAIN_ACCOUNT) publicBal.BNB = (publicBal.BNB ?? 0n) + wei / WEI_PER_UNIT;
+      else sub(i).gas += wei;
+    },
   };
 
-  return { gate, ledger, areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access } };
+  // ---------------------------------------------------------------- the gas station
+  const STATION = fakeAddress('snap-gas-station');
+  const BNB_USD = PRICES.BNB ?? 620.4;
+  const GAS_INFO = { enabled: true, station: STATION, feeBps: 500, minTopUp: unit(1), maxDripWei: 5_000_000_000_000_000n, bnbUsd: BNB_USD };
+  /** The station's own transfer: 21,000 gas at 2 gwei. */
+  const DRIP_GAS_WEI = 21_000n * 2_000_000_000n;
+  let gasBalance = unit(2.4);
+  const gasHistory: GasHistoryItem[] = [
+    { at: now - 4 * DAY, kind: 'topup', amount: unit(3), usd: 3, hash: fakeHash() },
+    { at: now - 2 * DAY, kind: 'drip', amount: unit(0.6), usd: 0.6, hash: fakeHash() },
+  ];
+  const gasRefAddress = (ref: AccountRef): Address => {
+    if (ref.kind === 'main') return main().address;
+    if (ref.kind === 'subWallet') return sub(ref.index).address;
+    throw new Error('The demo gas station only serves the main account and sub-wallets');
+  };
+  const gasIndex = (ref: AccountRef) => (ref.kind === 'main' ? MAIN_ACCOUNT : ref.kind === 'subWallet' ? ref.index : NaN);
+  const gas: GasApi = {
+    async info() {
+      await sleep(150);
+      return { ...GAS_INFO };
+    },
+    async account() {
+      await sleep(400);
+      subWalletsReady();
+      const history = gasHistory.map((h) => {
+        if (!h.to) return { ...h };
+        const w = subWallets.find((x) => x.address === h.to);
+        const account = h.to === main().address ? { kind: 'main' as const } : w ? { kind: 'subWallet' as const, index: w.index, label: w.label } : undefined;
+        return { ...h, ...(account ? { account } : {}) };
+      }).sort((a, c) => c.at - a.at);
+      return { balance: gasBalance, balanceUsd: Number(gasBalance) / 1e6, history, pending: 0 };
+    },
+    async topUp(amount, opts) {
+      if (amount < GAS_INFO.minTopUp) throw new Error(`Top up at least ${fmt(GAS_INFO.minTopUp)} USDC`);
+      checkSpend('USDC', amount);
+      const o = { ...opts, intent: opts?.intent ?? topUpIntent(amount, STATION) };
+      await ask(main(), [{ address: assetOf('USDC').confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [STATION, PH, '0x'] }], o);
+      spend('USDC', amount);
+      const r = await tx(o);
+      gasBalance += amount;
+      gasHistory.unshift({ at: Date.now(), kind: 'topup', amount, usd: Number(amount) / 1e6, hash: r.hash });
+      log({ kind: 'send', counterparty: STATION, asset: 'USDC', amount, description: `Topped up the gas account with ${fmt(amount)} USDC` }, r.hash);
+      return { ...r, credited: true, amount, balanceUsd: Number(gasBalance) / 1e6 };
+    },
+    async ensureGas(ref, wantWei, opts) {
+      const to = gasRefAddress(ref);
+      const i = gasIndex(ref);
+      const have = ledger.gas(i);
+      const want = wantWei > GAS_INFO.maxDripWei ? GAS_INFO.maxDripWei : wantWei;
+      if (have >= want) return { toppedUp: false };
+      const sent = want - have;
+      // The BNB sent and the station's own transfer at the station's BNB price, plus its fee, in micro-USD.
+      const price = BigInt(Math.round(BNB_USD * 1e6));
+      const cost = (((sent + DRIP_GAS_WEI) * price) / 10n ** 18n) * BigInt(10_000 + GAS_INFO.feeBps) / 10_000n + 1n;
+      if (gasBalance < cost) throw new GasAccountEmptyError(`it holds $${fmt(gasBalance)}, this needs $${fmt(cost)}`);
+      const m = main();
+      const typed = gasDripTyped({ main: m.address, to, wantWei: want, nonce: dripNonce(), deadline: BigInt(Math.floor(Date.now() / 1000) + 600) });
+      await gate.typedData(m, typed, dripOptions(opts, ref, to, want));
+      opts?.onProgress?.({ step: 'sending', detail: 'Getting the network fee from your gas account' });
+      await sleep(800, opts?.signal);
+      const hash = fakeHash();
+      ledger.addGas(i, sent);
+      gasBalance -= cost;
+      gasHistory.unshift({ at: Date.now(), kind: 'drip', amount: cost, usd: Number(cost) / 1e6, to, hash });
+      return { toppedUp: true, hash, sentWei: sent, costUsd: Number(cost) / 1e6, balanceUsd: Number(gasBalance) / 1e6 };
+    },
+  };
+
+  return {
+    gate,
+    ledger,
+    /** For the in-app protocols' on-demand funding (protocols/mock-context.ts). */
+    funding: { planFunding, fundAndWait: subWalletsApi.fundAndWait },
+    areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access, gas },
+  };
 }
 
 function fmt(amount: bigint) {

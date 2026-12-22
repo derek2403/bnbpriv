@@ -52,7 +52,10 @@ function fakeCtx() {
     },
     signTypedData: async () => '0x',
     signMessage: async () => '0x',
+    ensureFunds: () => Promise.reject(new Error('no funding in this test')),
+    planFunding: () => Promise.reject(new Error('no funding in this test')),
     wallet: {
+      addGas() {},
       balance: (_i: number, a: AssetSymbol) => (a === 'USDC' ? (usdc.get(0) ?? 0n) : 0n),
       adjust(_i: number, a: AssetSymbol, d: bigint) {
         if (a !== 'USDC') return;

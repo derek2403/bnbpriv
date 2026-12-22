@@ -103,12 +103,15 @@ export function createApprovals(d: LiveModuleDeps & { known: () => Promise<numbe
       const s = getAddress(spender);
       opts?.onProgress?.({ step: 'signing', detail: 'Checking the sub-wallet has BNB for the fee' });
       const [balance, gasPrice] = await Promise.all([d.soloClient.getBalance({ address: sub.address }), d.soloClient.getGasPrice()]);
-      if (balance === 0n) {
-        throw new Error('This sub-wallet has no BNB to pay the network fee. It gets a little with its first payout from the relay.');
-      }
-      const fee = REVOKE_GAS * gasPrice * 2n;
-      if (balance < fee) {
-        throw new Error(`This sub-wallet has ${formatEther(balance)} BNB, not enough for the network fee (about ${formatEther(fee)} BNB).`);
+      // With automatic gas the write path tops the sub-wallet up from the gas account first.
+      if (!d.autoGas?.()) {
+        if (balance === 0n) {
+          throw new Error('This sub-wallet has no BNB to pay the network fee. It gets a little with its first payout from the relay.');
+        }
+        const fee = REVOKE_GAS * gasPrice * 2n;
+        if (balance < fee) {
+          throw new Error(`This sub-wallet has ${formatEther(balance)} BNB, not enough for the network fee (about ${formatEther(fee)} BNB).`);
+        }
       }
       return isConfidential(t)
         ? d.write(sub, { address: t, abi: confidentialAssetAbi, functionName: 'setOperator', args: [s, 0] }, opts)

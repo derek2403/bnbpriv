@@ -291,6 +291,16 @@ export interface Gate {
 }
 
 const AHEAD = Symbol('snap-confirmed-ahead');
+const IN_PUBLIC = Symbol('snap-main-in-public');
+
+/**
+ * Options for a platform's call made from the main account (main-account mode, protocols/types.ts MAIN_ACCOUNT): the
+ * sheet marks the signer public (SigningAccount.public). The intent object is kept, so one action still asks once.
+ */
+export function inPublic(opts?: ActionOptions): ActionOptions {
+  return { ...opts, [IN_PUBLIC]: true } as ActionOptions;
+}
+const isInPublic = (opts?: ActionOptions) => !!opts && (opts as Record<symbol, unknown>)[IN_PUBLIC] === true;
 const aheadKey = (account: { address: Address }, call: ContractCall) =>
   `${getAddress(account.address)}:${getAddress(call.address)}:${call.functionName}`;
 
@@ -298,9 +308,14 @@ export interface GateDeps {
   confirm?: (request: SignRequest) => Promise<boolean>;
   /** Who an account is (main, sub-wallet n and its label, receive address n, a website's sub-wallet). */
   accountOf: (account: { address: Address }) => Promise<SigningAccount>;
+  /**
+   * For a sheet asked ahead (Gate.ahead), before the fee can be estimated: what to add when the network fee will come
+   * from the gas account (SnapConfig.autoGas and an account low on BNB), or undefined.
+   */
+  gasExtra?: (account: { address: Address }) => Promise<Partial<Draft> | undefined>;
 }
 
-export function createGate({ confirm, accountOf }: GateDeps): Gate {
+export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
   /** Per action: keyed by the intent object the screen passes for every call of that action. */
   const actions = new WeakMap<SignIntent, ActionState>();
 
@@ -322,7 +337,9 @@ export function createGate({ confirm, accountOf }: GateDeps): Gate {
       if (intent!.steps) state!.used[slot]!++;
       return;
     }
-    const ok = await confirm({ ...draft, intent, account: await accountOf(account), step, planned: planned || !intent });
+    const who = await accountOf(account);
+    const signer = who.kind === 'main' && isInPublic(opts) ? { ...who, public: true } : who;
+    const ok = await confirm({ ...draft, intent, account: signer, step, planned: planned || !intent });
     if (!ok) throw new UserRejectedError();
     if (planned) {
       state!.confirmed = true;
@@ -364,7 +381,9 @@ export function createGate({ confirm, accountOf }: GateDeps): Gate {
     },
     async ahead(account, call, opts, extra) {
       if (!confirm) return opts;
-      await transaction(account, call, opts, undefined, extra);
+      const gas = await gasExtra?.(account).catch(() => undefined);
+      const merged = gas ? { ...gas, ...extra, notes: [...(gas.notes ?? []), ...(extra?.notes ?? [])] } : extra;
+      await transaction(account, call, opts, undefined, merged);
       return { ...opts, [AHEAD]: aheadKey(account, call) } as ActionOptions;
     },
     isAhead(opts, account, call) {

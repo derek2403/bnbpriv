@@ -7,18 +7,18 @@ import { createFlap } from './flap.ts';
 import { createPancakeSwap } from './pancakeswap.ts';
 import { createPredictFun } from './predictfun.ts';
 import { createProtocolsApi } from './registry.ts';
-import type { ProtocolsApi } from './types.ts';
+import type { FundingDeps, ProtocolsApi } from './types.ts';
 import { createVenus } from './venus.ts';
 
 export { createMockProtocols } from './mock-index.ts';
 export * from './types.ts';
 
-export function createProtocols(d: LiveModuleDeps): ProtocolsApi {
+export function createProtocols(d: LiveModuleDeps, funding: FundingDeps): ProtocolsApi {
   return createProtocolsApi({
-    pancakeswap: () => createPancakeSwap(createProtocolContext(d, 'pancakeswap')),
-    aster: () => createAster(createProtocolContext(d, 'aster')),
-    venus: () => createVenus(createProtocolContext(d, 'venus')),
-    predictfun: () => createPredictFun(createProtocolContext(d, 'predictfun')),
-    flap: () => createFlap(createProtocolContext(d, 'flap')),
-  });
+    pancakeswap: () => createPancakeSwap(createProtocolContext(d, 'pancakeswap', funding)),
+    aster: () => createAster(createProtocolContext(d, 'aster', funding)),
+    venus: () => createVenus(createProtocolContext(d, 'venus', funding)),
+    predictfun: () => createPredictFun(createProtocolContext(d, 'predictfun', funding)),
+    flap: () => createFlap(createProtocolContext(d, 'flap', funding)),
+  }, funding);
 }

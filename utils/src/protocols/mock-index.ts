@@ -15,5 +15,5 @@ export function createMockProtocols(d: MockContextDeps): ProtocolsApi {
     venus: () => createVenusMock(createMockProtocolContext(d, 'venus')),
     predictfun: () => createPredictFunMock(createMockProtocolContext(d, 'predictfun')),
     flap: () => createFlapMock(createMockProtocolContext(d, 'flap')),
-  });
+  }, d.funding);
 }

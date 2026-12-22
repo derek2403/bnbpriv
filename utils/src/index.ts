@@ -7,10 +7,12 @@ import { createMockSnap } from './mock-entry.ts';
 
 export * from './api.ts';
 export {
+  MAIN_ACCOUNT,
   NotBuiltYetError,
   PROTOCOL_KEYS,
   ProtocolHttpError,
   type ActionResult as ProtocolActionResult,
+  type EnsureFundsResult,
   type KnownContract,
   type ProtocolAdapter,
   type ProtocolAdapters,
@@ -26,6 +28,8 @@ export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, STOCKS, STOCK_LIST, ZAMA_RELAYER_URL, bscTestnet, isAssetSymbol, stocksFrom, type StockDeployment } from './chain.ts';
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
 export { KNOWN_CONTRACTS, contractName } from './confirm.ts';
+export { relayDetail, type FundingPlan } from './funding.ts';
+export { DRIP_STEP, GAS_DOMAIN, GAS_TYPES } from './gas.ts';
 export { createZama, type DecryptItem, type Zama } from './live/zama.ts';
 export { bindingOf, relayInfo } from './live/relay.ts';
 export { equity, fromTriggers, liquidationPrice, payoutAt, riskOf, toTriggers } from './live/perps.ts';
@@ -82,6 +86,7 @@ export function createSnap(config: SnapConfig): Snap {
     perps: live.perps,
     markets: live.markets,
     portfolio: live.portfolio,
+    gas: live.gas,
     prewarm: () => live.zama.prewarm(),
     protocols: live.protocols,
     dapps: createDapps({ publicClient: live.siteClient, session, store, subWallets: live.subWallets, gate: live.gate }),

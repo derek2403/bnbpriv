@@ -20,6 +20,8 @@ export type Write = (
 
 /** What every live module gets from createLive (see live/index.ts). */
 export interface LiveModuleDeps {
+  /** SnapConfig.autoGas right now: when true, the write path tops an account up from the gas account, so modules must not refuse an action just because the account holds no BNB for the fee. */
+  autoGas?: () => boolean;
   /**
    * Batched (JSON-RPC batches and Multicall3): for the main account and for reads that name none of this wallet's
    * addresses. Reads made together share one HTTP request, so anything naming a sub-wallet or a one-time receive

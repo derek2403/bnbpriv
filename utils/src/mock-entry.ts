@@ -11,10 +11,12 @@ import { createMockProtocols } from './protocols/mock-index.ts';
 
 export * from './api.ts';
 export {
+  MAIN_ACCOUNT,
   NotBuiltYetError,
   PROTOCOL_KEYS,
   ProtocolHttpError,
   type ActionResult as ProtocolActionResult,
+  type EnsureFundsResult,
   type KnownContract,
   type ProtocolAdapter,
   type ProtocolAdapters,
@@ -29,12 +31,15 @@ export {
 export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS, STOCKS, STOCK_LIST, isAssetSymbol, type StockDeployment } from './chain.ts';
 export { contractName } from './confirm.ts';
+export { relayDetail, type FundingPlan } from './funding.ts';
+export { DRIP_STEP } from './gas.ts';
 
 export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
   const keys = createKeys(config.storage ?? memoryStore());
-  const { gate, ledger, areas } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
+  const { gate, ledger, funding, areas } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
   const { session: _session, storedAddress: _stored, ...publicKeys } = keys;
   const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate });
-  const protocols = createMockProtocols({ session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger });
+  const autoGas = () => (typeof config.autoGas === 'function' ? config.autoGas() : !!config.autoGas);
+  const protocols = createMockProtocols({ session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger, funding, gas: areas.gas, autoGas });
   return { config: Object.freeze({ ...config, mode: 'mock' as const }), keys: publicKeys, ...areas, dapps, protocols };
 }

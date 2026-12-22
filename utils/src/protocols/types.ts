@@ -1,7 +1,8 @@
 import type { Abi, LocalAccount, PublicClient, TypedDataDefinition } from 'viem';
 
-import type { ActionOptions, Address, AssetSymbol, Hex, SignIntent, TxResult } from '../api.ts';
+import type { ActionOptions, Address, AssetSymbol, FundAndWaitOptions, Hex, RelayTicket, SignIntent, TxResult } from '../api.ts';
 import type { Draft } from '../confirm.ts';
+import type { FundingPlan } from '../funding.ts';
 import type { AsterActions } from './aster.ts';
 import type { FlapActions } from './flap.ts';
 import type { PancakeSwapActions } from './pancakeswap.ts';
@@ -18,6 +19,14 @@ import type { VenusActions } from './venus.ts';
  * touch keys, clients or fetch directly: they get a ProtocolContext (live) or MockProtocolContext (demo) that does
  * it the private way.
  */
+
+/**
+ * Main-account mode: pass MAIN_ACCOUNT (-1) wherever an adapter or a context takes a sub-wallet index, and the
+ * platform is used publicly from the main address (ctx.address(-1) is the main address, ctx.send(-1, ...) sends from
+ * the main account, the confirmation sheet shows the main account as the signer). Everything the platform sees is
+ * then linked to the main account: the app must say so. On-demand funding (ensureFunds) is for sub-wallets only.
+ */
+export const MAIN_ACCOUNT = -1;
 
 /** The protocols wrapped inside the app. The key is also the app id in wallet-ui/apps/catalog.ts. */
 export type ProtocolKey = 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'flap';
@@ -119,6 +128,31 @@ export interface ProtocolAdapters {
   flap: ProtocolAdapter<FlapActions>;
 }
 
+/** What ensureFunds did. */
+export interface EnsureFundsResult {
+  /** False when the sub-wallet already held enough (nothing moved). */
+  funded: boolean;
+  plan: FundingPlan;
+  /** The relay transfer, when one was made (done by the time this resolves). */
+  ticket?: RelayTicket;
+}
+
+/**
+ * On-demand funding for an action (both modes; USDC first, the one asset with a relay): when sub-wallet `subWallet`
+ * holds less than `amount` of `asset` (the asset's 6-decimal units), moves the shortfall plus a small buffer and the
+ * relay fee from the private balance through the relay (subWallets.fundAndWait), and resolves once it has arrived,
+ * so the action can go on. Resolves at once when it already holds enough. Throws for MAIN_ACCOUNT.
+ */
+export type EnsureFunds = (subWallet: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => Promise<EnsureFundsResult>;
+/** What ensureFunds would move, without moving anything (for a "Top up privately and ..." button). */
+export type PlanFunding = (subWallet: number, asset: AssetSymbol, amount: bigint) => Promise<FundingPlan>;
+
+/** What the funding helpers need from the core: the relay's sizing and subWallets.fundAndWait. */
+export interface FundingDeps {
+  planFunding(subWallet: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
+  fundAndWait(subWallet: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions): Promise<{ ticket: RelayTicket }>;
+}
+
 /** On the Snap object as `snap.protocols` (both modes). */
 export interface ProtocolsApi {
   /** The integrated protocols' metadata. */
@@ -126,6 +160,8 @@ export interface ProtocolsApi {
   /** Whether an app id has an in-app integration. */
   has(id: string): id is ProtocolKey;
   get<K extends ProtocolKey>(id: K): ProtocolAdapters[K];
+  planFunding: PlanFunding;
+  ensureFunds: EnsureFunds;
 }
 
 // ------------------------------------------------------------------ the live context
@@ -176,6 +212,8 @@ export class NotBuiltYetError extends Error {
  * clients route through config.fetch (Nym), `client` never batches, signatures pass the confirmation gate.
  */
 export interface ProtocolContext {
+  /** Whether network fees come from the gas account (SnapConfig.autoGas): then an action need not check the account holds BNB for gas, only for any BNB it sends. */
+  autoGas?(): boolean;
   key: ProtocolKey;
   /**
    * Unbatched, no multicall: one HTTP request per read. Use it for everything naming a sub-wallet (balances,
@@ -188,7 +226,7 @@ export interface ProtocolContext {
    * name none of the user's addresses and aren't part of a sub-wallet action (rates, caps, market lists).
    */
   sharedClient: PublicClient;
-  /** The sub-wallet's address (throws LockedError while locked). */
+  /** The sub-wallet's address (throws LockedError while locked). MAIN_ACCOUNT gives the main address. */
   address(subWallet: number): Address;
   /**
    * Sends one contract call from the sub-wallet: simulates it, asks the confirmation hook (unless an earlier step of
@@ -213,6 +251,9 @@ export interface ProtocolContext {
   fetch: typeof fetch;
   /** fetch + JSON with a timeout; throws ProtocolHttpError on a non-2xx answer. */
   json<T = unknown>(url: string, request?: JsonRequest): Promise<T>;
+  /** On-demand funding before an action that needs more than the sub-wallet holds (see EnsureFunds). */
+  ensureFunds: EnsureFunds;
+  planFunding: PlanFunding;
   /** This protocol's local records (encrypted at rest, per wallet), e.g. a JWT or signed orders. */
   store: {
     load<T>(name: string, fallback: T): Promise<T>;
@@ -239,16 +280,21 @@ export interface MockProtocolContext {
   confirm(subWallet: number, draft: Draft, opts?: ActionOptions): Promise<void>;
   /**
    * The demo sub-wallet's balances (the same ones subWallets.list() shows). `adjust` adds `delta` (negative to spend)
-   * and throws when it would go below zero. Assets beyond SNAP!'s four live in `tokens`.
+   * and throws when it would go below zero. Assets beyond SNAP!'s four live in `tokens`. MAIN_ACCOUNT reads and
+   * changes the demo main account's public balances.
    */
   wallet: {
     balance(subWallet: number, asset: AssetSymbol): bigint;
     adjust(subWallet: number, asset: AssetSymbol, delta: bigint): void;
     gas(subWallet: number): bigint;
     spendGas(subWallet: number, wei: bigint): void;
+    addGas(subWallet: number, wei: bigint): void;
   };
   /** Per-protocol, per-sub-wallet in-memory state for the demo. */
   memory<T>(subWallet: number, init: () => T): T;
+  /** As the live context's (simulated quickly). */
+  ensureFunds: EnsureFunds;
+  planFunding: PlanFunding;
 }
 
 /** Re-exported for adapters' intents. */

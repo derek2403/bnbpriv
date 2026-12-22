@@ -59,6 +59,13 @@ export interface SnapConfig {
    * Without a hook, everything is signed as before (tests, scripts).
    */
   confirm?: (request: SignRequest) => Promise<boolean>;
+  /**
+   * Cover network fees from the gas account (`Snap.gas`): before a transaction from an account holding less BNB than
+   * 1.5 times its estimated fee (plus any BNB it sends), the gas station sends that account BNB first, paid from the
+   * gas account, then the transaction goes ahead. A function is read before every transaction, so a switch in the UI
+   * takes effect at once. Off when unset (tests, scripts); the apps turn it on.
+   */
+  autoGas?: boolean | (() => boolean);
 }
 
 // ------------------------------------------------------------------ clear signing
@@ -104,7 +111,15 @@ export interface SignIntent {
 
 /** The account that signs. */
 export type SigningAccount =
-  | { kind: 'main'; address: Address }
+  | {
+      kind: 'main';
+      address: Address;
+      /**
+       * The main account acting for an in-app platform in main-account mode (protocols/types.ts MAIN_ACCOUNT): what it
+       * signs is public and tied to the user, so the sheet names it "Main account (public)".
+       */
+      public?: boolean;
+    }
   | { kind: 'sub-wallet'; address: Address; index: number; label?: string; /** The website it was made for. */ website?: string }
   | { kind: 'receive'; address: Address; index: number; label?: string }
   | { kind: 'other'; address: Address };
@@ -137,6 +152,11 @@ export interface SignRequest {
   later?: string[];
   /** Extra plain-language notes from the core, e.g. what an EIP-7702 authorization allows. */
   notes?: string[];
+  /**
+   * Set when the network fee comes from the gas account (SnapConfig.autoGas): the gas station first sends the signer
+   * up to `wei` BNB, paid from the gas account, so the sheet should say the fee is paid from there.
+   */
+  gasAccount?: { wei: bigint };
 }
 
 /** The user cancelled a confirmation sheet: nothing was signed or sent. */
@@ -426,6 +446,41 @@ export interface RelayStatus {
   detail?: string;
 }
 
+/** subWallets.fundAndWait: fund through the relay, then follow the transfer until the funds have arrived. */
+export interface FundAndWaitOptions extends ActionOptions {
+  /** Every status read while waiting (bucket fill, crowd, delay), with the ticket. */
+  onStatus?: (status: RelayStatus, ticket: RelayTicket) => void;
+  /**
+   * Asked once when the full bucket holds fewer people than `SnapConfig.relayMinCrowd` (RelayStatus.crowd). Resolve
+   * true to withdraw anyway (it may link the transfer to you: say so, as the Receive page does). Without it, or on
+   * false, fundAndWait rejects with `RelayHeldError` and the transfer stays held in the relay.
+   */
+  onSmallCrowd?: (status: RelayStatus, ticket: RelayTicket) => boolean | Promise<boolean>;
+  /** How often to check the relay, in ms. Default 15 s live; demo mode about 1 s (scaled by mockSpeed). */
+  pollMs?: number;
+}
+
+export interface FundAndWaitResult {
+  ticket: RelayTicket;
+  /** The last status: always `done`. */
+  status: RelayStatus;
+}
+
+/** fundAndWait stopped because the full bucket holds too few people and the user didn't accept it (see onSmallCrowd). */
+export class RelayHeldError extends Error {
+  readonly ticket: RelayTicket;
+  readonly status: RelayStatus;
+  constructor(ticket: RelayTicket, status: RelayStatus) {
+    super(
+      'The relay batch holds too few people to withdraw without linking this transfer to you, so SNAP! holds it. ' +
+        'The money stays in the relay; you can move it on from Sub-wallets.',
+    );
+    this.name = 'RelayHeldError';
+    this.ticket = ticket;
+    this.status = status;
+  }
+}
+
 export interface Approval {
   token: Address;
   tokenSymbol: string;
@@ -446,8 +501,15 @@ export interface SubWalletsApi {
   returnFunds(index: number, asset: AssetSymbol, opts?: ActionOptions): Promise<RelayTicket>;
   relayStatus(ticket: RelayTicket): Promise<RelayStatus>;
   /**
-   * Live only: withdraw a transfer the relay is holding because its bucket has fewer people than
-   * `relayMinCrowd` (see RelayStatus.crowd). Only on the user's explicit choice: it may link the transfer to them.
+   * On-demand funding: `fund`, then follows `relayStatus` until the funds are at the sub-wallet, reporting each status
+   * (opts.onStatus, and onProgress with plain detail). Resolves when done; rejects when the transfer fails, on
+   * opts.signal, or with RelayHeldError when the bucket's crowd is too small and opts.onSmallCrowd doesn't accept it.
+   * The relay only moves while something asks for its status, so the page must stay open while this runs.
+   */
+  fundAndWait(index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions): Promise<FundAndWaitResult>;
+  /**
+   * Withdraw a transfer the relay is holding because its bucket has fewer people than `relayMinCrowd` (see
+   * RelayStatus.crowd). Only on the user's explicit choice: it may link the transfer to them. (Demo mode: no-op.)
    */
   acceptSmallCrowd?(ticket: RelayTicket): Promise<void>;
   transfers(): Promise<RelayTicket[]>;
@@ -627,6 +689,100 @@ export interface SharedAccount {
   transactions: ActivityItem[];
 }
 
+// ------------------------------------------------------------------ the gas station
+
+/** One of this wallet's accounts. */
+export type AccountRef = { kind: 'main' } | { kind: 'subWallet'; index: number } | { kind: 'receive'; index: number };
+
+/** The SNAP! gas station (GET /gas/info). */
+export interface GasInfo {
+  /** False while the station is switched off or can't read its book (top-ups and drips are refused then). */
+  enabled: boolean;
+  /** Where top-ups go: the station's (the backend keeper's) address. */
+  station: Address;
+  /** The station's fee on each drip, in basis points of its cost. */
+  feeBps: number;
+  /** The smallest top-up, in USDC units (6 decimals, i.e. micro-USD). */
+  minTopUp: bigint;
+  /** The most BNB one drip brings an account up to, in wei. */
+  maxDripWei: bigint;
+  /** The BNB price the station charges at; null while it has no fresh price (drips wait for one). */
+  bnbUsd: number | null;
+}
+
+export interface GasHistoryItem {
+  /** ms since epoch. */
+  at: number;
+  kind: 'topup' | 'drip';
+  /** Credited (top-up) or debited (drip), in USDC units (micro-USD). */
+  amount: bigint;
+  usd: number;
+  /** A drip's recipient, and the BNB it got (wei). */
+  to?: Address;
+  sentWei?: bigint;
+  /** Which of this wallet's accounts `to` is, from this device's records (labels are the UI's own). */
+  account?: AccountRef & { label?: string };
+  hash: Hex;
+}
+
+export interface GasAccountView {
+  /** In USDC units (micro-USD). */
+  balance: bigint;
+  balanceUsd: number;
+  /** Newest first. */
+  history: GasHistoryItem[];
+  /** Top-ups sent but not credited yet (each read tries to credit them again). */
+  pending: number;
+}
+
+export interface GasTopUpResult extends TxResult {
+  /** False when the transfer went out but the station hasn't credited it yet: the next account() read retries. */
+  credited: boolean;
+  /** What the station credited, in USDC units (0 if the transfer moved nothing). */
+  amount?: bigint;
+  balanceUsd?: number;
+}
+
+export interface EnsureGasResult {
+  /** False when the account already held enough BNB (nothing signed or sent). */
+  toppedUp: boolean;
+  /** The station's BNB transfer. */
+  hash?: Hex;
+  sentWei?: bigint;
+  /** What the gas account paid, in USD. */
+  costUsd?: number;
+  balanceUsd?: number;
+}
+
+/**
+ * A prepaid gas account, like Rabby's gas top-up: the user pays the SNAP! gas station in private USDC once, and the
+ * station then sends BNB for network fees to any of the wallet's accounts when they run low (SnapConfig.autoGas does
+ * it before each transaction). The account is keyed by the main address. The station (the SNAP! backend) learns
+ * which accounts it sends BNB to for this wallet; on-chain, its transfers look like the relay's gas allowances.
+ */
+export interface GasApi {
+  info(): Promise<GasInfo>;
+  /** The balance and history, read with a signature by the main account (it moves nothing, so no sheet). */
+  account(): Promise<GasAccountView>;
+  /** A confidential USDC transfer from the main account to the station, then credited. Through the confirmation sheet. */
+  topUp(amount: bigint, opts?: ActionOptions): Promise<GasTopUpResult>;
+  /**
+   * Brings `account`'s BNB up to `wantWei` (at most GasInfo.maxDripWei) from the gas account; nothing when it already
+   * holds that much. The main account signs the request: through the confirmation sheet as "Network fee from your gas
+   * account", unless it is a planned step of a confirmed action (kind 'typed-data', functionName 'GasDrip').
+   * Rejects with GasAccountEmptyError when the gas account can't cover it.
+   */
+  ensureGas(account: AccountRef, wantWei: bigint, opts?: ActionOptions): Promise<EnsureGasResult>;
+}
+
+/** The gas account can't pay for the BNB a transaction needs. */
+export class GasAccountEmptyError extends Error {
+  constructor(detail?: string) {
+    super(`Top up your gas account or add BNB${detail ? ` (${detail})` : ''}`);
+    this.name = 'GasAccountEmptyError';
+  }
+}
+
 // ------------------------------------------------------------------ the whole wallet
 
 export interface Snap {
@@ -641,6 +797,8 @@ export interface Snap {
   markets: MarketsApi;
   activity: ActivityApi;
   access: AccessApi;
+  /** The prepaid gas account (both modes; demo mode keeps it in memory). */
+  gas: GasApi;
   /** Live only: start fetching Zama's encryption key and parameters now, so the first private action doesn't wait. */
   prewarm?(): void;
   /** Websites connected through the browser extension, each to its own sub-wallet (see DappsApi below). */

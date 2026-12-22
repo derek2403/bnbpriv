@@ -264,7 +264,9 @@ function mockCtx() {
       return '0x';
     },
     signMessage: async () => '0x',
-    wallet: { balance: (_i: number, _a: AssetSymbol) => 0n, adjust() {}, gas: () => 0n, spendGas() {} },
+    wallet: { balance: (_i: number, _a: AssetSymbol) => 0n, adjust() {}, gas: () => 0n, spendGas() {}, addGas() {} },
+    ensureFunds: () => Promise.reject(new Error('no funding in this test')),
+    planFunding: () => Promise.reject(new Error('no funding in this test')),
     memory<T>(i: number, init: () => T): T {
       if (!mem.has(i)) mem.set(i, init());
       return mem.get(i) as T;

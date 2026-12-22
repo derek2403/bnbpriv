@@ -1,21 +1,29 @@
 import { concat, keccak256, toBytes } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
+import type { ActionOptions } from '../api.ts';
+import { inPublic } from '../confirm.ts';
 import type { LiveModuleDeps } from '../live/deps.ts';
-import { ProtocolHttpError, type JsonRequest, type ProtocolContext, type ProtocolKey } from './types.ts';
+import { createFunding } from './funding.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, type ProtocolContext, type ProtocolKey } from './types.ts';
 
 /**
  * The live context each protocol adapter gets: the sub-wallet's key never leaves the core, every send goes through
  * the core's write() (simulate, confirmation hook, 2x gas price, unbatched transport for sub-wallets), every read
  * naming a sub-wallet through the unbatched client, every HTTP request through the routed fetch (Nym in the apps).
+ * MAIN_ACCOUNT (-1) acts as the main account (main-account mode, types.ts): same sends and sheets, from the main key.
  */
-export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey): ProtocolContext {
+export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, funding: FundingDeps): ProtocolContext {
   const account = (i: number) => {
+    if (i === MAIN_ACCOUNT) return d.session().main;
     if (!Number.isInteger(i) || i < 0) throw new Error('No such sub-wallet');
     return d.session().subWallet(i);
   };
+  const { ensureFunds, planFunding } = createFunding(funding);
+  /** Main-account mode: the sheet marks the main account public (SigningAccount.public). */
+  const as = (i: number, opts?: ActionOptions) => (i === MAIN_ACCOUNT ? inPublic(opts) : opts);
 
-  /** One agent key per wallet, protocol and sub-wallet: keccak of a tag and the sub-wallet's private key. */
+  /** One agent key per wallet, protocol and sub-wallet (or the main account): keccak of a tag and that account's private key. */
   const agents = new Map<string, ReturnType<typeof privateKeyToAccount>>();
   const agent = (i: number) => {
     const sub = account(i);
@@ -61,31 +69,35 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey): Prot
   }
 
   return {
+    autoGas: () => d.autoGas?.() ?? false,
     key,
     client: d.soloClient,
     sharedClient: d.publicClient,
     address: (i) => account(i).address,
-    send: (i, call, opts) => d.write(account(i), call, opts),
+    send: (i, call, opts) => d.write(account(i), call, as(i, opts)),
     async signTypedData(i, def, opts, extra) {
       const a = account(i);
-      await d.gate.typedData(a, def, opts, extra);
+      await d.gate.typedData(a, def, as(i, opts), extra);
       return a.signTypedData(def);
     },
     async signMessage(i, message, opts) {
       const a = account(i);
-      await d.gate.message(a, message, opts);
+      await d.gate.message(a, message, as(i, opts));
       return a.signMessage({ message });
     },
     agent,
     async signTypedDataAsAgent(i, def, opts, extra) {
       const a = agent(i);
-      // Shown as the sub-wallet's: the agent only ever acts for it.
-      await d.gate.typedData(account(i), def, opts, { ...extra, notes: [`Signed by this sub-wallet's ${key} trading key ${a.address}, which holds no funds.`, ...(extra?.notes ?? [])] });
+      // Shown as the sub-wallet's (or the main account's): the agent only ever acts for it.
+      const whose = i === MAIN_ACCOUNT ? 'your main account' : 'this sub-wallet';
+      await d.gate.typedData(account(i), def, as(i, opts), { ...extra, notes: [`Signed by ${whose}'s ${key} trading key ${a.address}, which holds no funds.`, ...(extra?.notes ?? [])] });
       return a.signTypedData(def);
     },
-    confirm: (i, draft, opts) => d.gate.check(account(i), draft, opts),
+    confirm: (i, draft, opts) => d.gate.check(account(i), draft, as(i, opts)),
     fetch: d.fetch,
     json,
+    ensureFunds,
+    planFunding,
     store: {
       async load<T>(name: string, fallback: T) {
         const all = await d.records.load<Record<string, Record<string, unknown>>>('protocols', {});

@@ -1635,6 +1635,11 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
 
   /** Refuses before the sheet when the sub-wallet's BNB can't pay for `calls`' gas (plus `value`). */
   async function checkGas(have: bigint, names: string[], value = 0n) {
+    // With automatic gas the write path tops the sub-wallet up first: only BNB it sends must already be there.
+    if (ctx.autoGas?.()) {
+      if (have < value) throw new Error(`This needs ${fmt(value, 18, 6)} BNB in the sub-wallet and it has ${fmt(have, 18, 6)}.`);
+      return;
+    }
     const price = (await ctx.client.getGasPrice()) * 2n;
     const need = names.reduce((s, n) => s + (GAS[n] ?? 300_000n), 0n) * price + value;
     if (have < need) throw new Error(`Not enough BNB for gas: this needs about ${fmt(need, 18, 6)} BNB and the sub-wallet has ${fmt(have, 18, 6)}. Fund it again first.`);

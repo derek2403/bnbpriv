@@ -170,6 +170,8 @@ function liveCtx() {
     },
     agent: () => account,
     signTypedDataAsAgent: async () => '0x',
+    ensureFunds: () => Promise.reject(new Error('no funding in this test')),
+    planFunding: () => Promise.reject(new Error('no funding in this test')),
     async confirm(_i, draft, opts) {
       sheets.push(`confirm:${draft.functionName}:${opts?.intent?.title}`);
     },
@@ -407,7 +409,10 @@ function mockCtx() {
     },
     signTypedData: async (_i, def) => account.signTypedData(def),
     signMessage: async (_i, message) => account.signMessage({ message }),
+    ensureFunds: () => Promise.reject(new Error('no funding in this test')),
+    planFunding: () => Promise.reject(new Error('no funding in this test')),
     wallet: {
+      addGas() {},
       balance: (_i: number, _a: AssetSymbol) => 0n,
       adjust() {},
       gas: () => gas,
