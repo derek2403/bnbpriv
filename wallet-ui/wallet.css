@@ -3312,6 +3312,417 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* ---- Profile: accounts as a tree, main account at the root, sub-wallets branching off it ---- */
+.acTree,
+.acBranch {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.acTree {
+  margin-top: 10px;
+}
+.acNode {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.acSelect {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.acSelect:hover {
+  background: var(--soft);
+}
+.acSelect .dkAccText {
+  min-width: 0;
+}
+.acSelect .dkAccText small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acGear {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.acGear:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+/* The branch line runs down from the centre of the main account's avatar (8px padding + 20px). */
+.acBranch {
+  margin-left: 27px;
+}
+.acBranch > li {
+  position: relative;
+  padding-left: 22px;
+}
+.acBranch > li::before,
+.acBranch > li::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  border-color: var(--line-strong);
+  border-style: solid;
+  border-width: 0;
+}
+.acBranch > li::before {
+  top: 0;
+  bottom: 0;
+  border-left-width: 2px;
+}
+.acBranch > li:last-child::before {
+  display: none;
+}
+.acBranch > li::after {
+  top: 0;
+  width: 18px;
+  height: 30px;
+  border-left-width: 2px;
+  border-bottom-width: 2px;
+  border-bottom-left-radius: 12px;
+}
+.acBranch > li:first-child::before,
+.acBranch > li:first-child::after {
+  top: -10px;
+}
+.acBranch > li:first-child::after {
+  height: 40px;
+}
+.acNew {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.acNew:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.acNew svg {
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  padding: 10px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 50%;
+}
+.acNewForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 8px 8px;
+}
+.acNewForm input {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  font: inherit;
+  font-size: 15px;
+}
+.acNewForm .asError {
+  flex-basis: 100%;
+}
+
+/* ---- Account settings (the gear) ---- */
+dialog:has(.asHead) {
+  width: min(480px, 94%);
+}
+.asHead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.asAvatar {
+  width: 48px;
+  height: 48px;
+  font-size: 18px;
+}
+.asHeadText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.asHeadText small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.asName {
+  font-size: 18px;
+  font-weight: 650;
+}
+dialog input.asName {
+  width: 100%;
+  margin: -4px 0 0 -7px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 650;
+}
+dialog input.asName:hover,
+dialog input.asName:focus {
+  border-color: var(--border);
+  background: var(--soft);
+}
+.asAddress {
+  margin-top: 14px;
+}
+.asSection {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.asSection h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+dialog .asNote,
+.asNote {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.asLimit {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.asLimit:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.asLimitHead,
+.asItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.asItem {
+  padding: 10px 0;
+}
+.asLimitText,
+.asItemText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.asLimitText strong,
+.asItemText strong,
+.asSub > strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+.asLimitText small,
+.asItemText small {
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 13px;
+}
+button.dkSwitch {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+dialog label.asMoney {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  font-size: 15px;
+}
+dialog label.asMoney input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.asMoney small {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.asValue {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.asSmallButton {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.asSmallButton.dark {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--card);
+}
+.asSmallButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.asGrant {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+dialog .asGrant input {
+  flex: 1 1 200px;
+  width: auto;
+  margin: 0;
+  padding: 9px 12px;
+}
+dialog .asGrant select {
+  width: auto;
+  margin: 0;
+  padding: 9px 10px;
+}
+.asStatus {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.asStatus.arrived {
+  background: var(--up-soft);
+  color: var(--up);
+}
+dialog .asEmpty,
+.asEmpty {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+dialog .asError,
+.asError {
+  margin: 10px 0 0;
+  color: var(--down);
+  font-size: 13px;
+}
+.asWide {
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.asWide:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.asSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.asPair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+dialog .asPair label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+dialog .asPair select {
+  margin-top: 5px;
+  padding: 10px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.asSub {
+  margin-top: 8px;
+}
+.acNew {
+  justify-content: flex-start;
+}
+.acSelect .dkAccText strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dk.narrow .acSelect {
+  gap: 12px;
+  padding: 10px 6px;
+}
+.dk.narrow .acNode .dkCheck {
+  display: none;
+}
+.dk.narrow .acBranch {
+  margin-left: 25px;
+}
 
 /* ---- Live prices: chart, price and change badge (LiveQuote.tsx) ---- */
 .dkPositions {
@@ -3487,4 +3898,101 @@ body {
 .dkTop .themeToggle {
   width: 32px;
   height: 32px;
+}
+
+/* ---- Your assets: a card of fixed height; the list scrolls inside it with no scrollbar ---- */
+.dkAssets {
+  height: 470px;
+}
+.dkAssets .assets {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.assetScrollArea {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.assetScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.assetScroll::-webkit-scrollbar {
+  display: none;
+}
+/* While more is below: the last rows fade out and a round arrow sits over them. */
+.assetScrollArea:has(.assetMore)::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 56px;
+  background: linear-gradient(to bottom, transparent, var(--card));
+  pointer-events: none;
+}
+.assetMore {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+.assetMore:hover {
+  background: var(--soft);
+}
+.assetMore svg {
+  margin: 0;
+}
+/* The chip row scrolls sideways, which clipped the focus ring: give it room, and draw the ring inside the edge. */
+.dkAssets .assetChips {
+  margin: 15px -4px 1px;
+  padding: 3px 4px;
+}
+.assetChips button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.dk.narrow .dkAssets {
+  height: 440px;
+}
+/* The logo beside the name (public/snap-logo.png in each app). */
+.brandLogo {
+  display: block;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.dkBrand:has(.brandLogo) {
+  gap: 8px;
+  padding-left: 4px;
+}
+.dkTop .dkBrand:has(.brandLogo) {
+  gap: 6px;
+  padding-left: 0;
+}
+.dkTop .addrChip,
+.dkTop .addrChip span {
+  white-space: nowrap;
+}
+@media (max-width: 420px) {
+  .dkTop .dkNet {
+    display: none;
+  }
 }

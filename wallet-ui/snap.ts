@@ -6,6 +6,7 @@
 import { createMockSnap, parseAmount, type AssetSymbol, type Balance, type Progress, type Snap } from "@snap/utils/mock";
 
 import { tokens, type Account } from "./data";
+import { checkOutgoing, recordSpend } from "./limits";
 
 /** The preview's demo wallet lives in memory only; this passcode protects nothing real. */
 const DEMO_PASSCODE = "snap-preview-demo";
@@ -25,6 +26,8 @@ export interface AccountSource {
   kind: "main" | "sub-wallet";
   address: `0x${string}`;
   subWallet?: number;
+  /** The protocol a sub-wallet was made for, e.g. "aster". */
+  protocol?: string;
 }
 const sources = new Map<string, AccountSource>();
 export const sourceOf = (account: Account) => sources.get(account.address);
@@ -50,7 +53,7 @@ export async function loadAccounts(): Promise<Account[]> {
   sources.set(short(main), { kind: "main", address: main });
   for (const w of subWallets) {
     accounts.push({ name: w.label, address: short(w.address), values: toValues(w.balances) });
-    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index });
+    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
   }
   return accounts;
 }
@@ -62,5 +65,11 @@ export const sendable = (symbol: string): symbol is AssetSymbol => ["USDC", "BNB
 export async function sendPrivately(symbol: AssetSymbol, to: string, amount: string, onProgress: (p: Progress) => void) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(to.trim())) throw new Error("Enter a full 0x address");
   const snap = await getSnap();
-  return snap.payments.send(symbol, to.trim() as `0x${string}`, parseAmount(amount), { onProgress });
+  const main = snap.keys.address();
+  const value = parseAmount(amount);
+  const dollars = (Number(value) / 1e6) * ((await snap.balances.prices())[symbol] ?? 0);
+  checkOutgoing(main, dollars);
+  const result = await snap.payments.send(symbol, to.trim() as `0x${string}`, value, { onProgress });
+  recordSpend(main, dollars);
+  return result;
 }

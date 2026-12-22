@@ -8,21 +8,24 @@ import {
   ArrowUpRight,
   Check,
   CircleDollarSign,
-  Copy,
   Eye,
   EyeOff,
   History,
   House,
   LayoutGrid,
+  Plus,
+  Settings,
   UserRound,
 } from "lucide-react";
 import type { Position } from "@snap/utils/mock";
 
+import AccountSettingsDialog from "./AccountSettings";
 import ActivityList from "./Activity";
 import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
+import CopyAddress from "./CopyAddress";
 import { LiveTag, QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { getSnap, sourceOf } from "./snap";
@@ -67,29 +70,6 @@ function AppIcon({ app }: { app: AppEntry }) {
     <svg className="dkPosIcon" viewBox="0 0 80 80" aria-hidden style={{ background: c.background }}>
       <path fill={c.ink} fillRule="evenodd" d={c.mark} />
     </svg>
-  );
-}
-
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
-
-function CopyAddress({ account, className = "" }: { account: Account; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  const full = sourceOf(account)?.address ?? account.address;
-  return (
-    <button
-      className={`addrChip ${className}`}
-      title="Copy address"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(full);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
-        } catch {}
-      }}
-    >
-      <span>{copied ? "Copied" : full.startsWith("0x") && full.length === 42 ? short(full) : account.address}</span>
-      {copied ? <Check size={15} /> : <Copy size={15} />}
-    </button>
   );
 }
 
@@ -251,17 +231,97 @@ function Home({
   );
 }
 
+/** One account in the Profile tree: pick it to make it active, or open its settings from the gear. */
+function AccountNode({ account, active, select, settings }: { account: Account; active: boolean; select: () => void; settings: () => void }) {
+  const { hidden } = useHideBalances();
+  const source = sourceOf(account);
+  const sub = source?.kind === "sub-wallet";
+  const protocolApp = source?.protocol ? apps.find((a) => a.id === source.protocol) : undefined;
+  return (
+    <div className={`acNode ${active ? "active" : ""}`}>
+      <button className="acSelect" aria-current={active} onClick={select}>
+        {sub && source?.protocol && hasAppImage(source.protocol) ? (
+          <AppImage id={source.protocol} name={account.name} size={40} />
+        ) : (
+          <span className="dkAvatar">{account.name[0]}</span>
+        )}
+        <span className="dkAccText">
+          <strong>{account.name}</strong>
+          <small>{sub ? `Sub-wallet${protocolApp ? ` for ${protocolApp.name}` : ""} · not linked to you` : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
+        </span>
+        <span className="dkAccValue">{mask(hidden, usd(account.values.reduce((t, v) => t + v, 0)))}</span>
+        {active && <Check size={18} className="dkCheck" aria-label="Active" />}
+      </button>
+      <button className="acGear" aria-label={`Settings for ${account.name}`} title="Limits and settings" onClick={settings}>
+        <Settings size={18} />
+      </button>
+    </div>
+  );
+}
+
+/** Derive another sub-wallet from the recovery phrase. Nothing goes on-chain until it is funded. */
+function NewSubWallet({ changed }: { changed: () => void }) {
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!naming)
+    return (
+      <button className="acNew" onClick={() => setNaming(true)}>
+        <Plus size={18} />
+        New sub-wallet
+      </button>
+    );
+  return (
+    <form
+      className="acNewForm"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!name.trim()) return;
+        setBusy(true);
+        setError("");
+        try {
+          const snap = await getSnap();
+          await snap.subWallets.create(name.trim());
+          setName("");
+          setNaming(false);
+          changed();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Couldn't create it. Try again.");
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <input autoFocus placeholder="Name, e.g. Venus savings" value={name} onChange={(e) => setName(e.target.value)} aria-label="Sub-wallet name" />
+      <button type="submit" className="asSmallButton dark" disabled={busy || !name.trim()}>
+        {busy ? "Creating…" : "Create"}
+      </button>
+      <button type="button" className="asSmallButton" onClick={() => setNaming(false)}>
+        Cancel
+      </button>
+      {error && <p className="asError">{error}</p>}
+    </form>
+  );
+}
+
 function Profile({
   accounts,
   active,
   select,
+  changed,
 }: {
   accounts: Account[];
   active: number;
   select: (i: number) => void;
+  changed: () => void;
 }) {
   const { hidden, toggle } = useHideBalances();
   const account = accounts[active]!;
+  const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0];
+  const subs = accounts.filter((a) => a !== main);
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const editing = accounts.find((a) => a.address === settingsFor);
   return (
     <div className="dkPage">
       <h1 className="dkTitle">Profile</h1>
@@ -274,23 +334,20 @@ function Profile({
       </section>
       <section className="dkCard">
         <span className="dkLabel">Accounts</span>
-        <ul className="dkAccounts">
-          {accounts.map((a, i) => {
-            const kind = sourceOf(a)?.kind;
-            return (
-              <li key={a.address}>
-                <button aria-current={i === active} onClick={() => select(i)}>
-                  <span className="dkAvatar">{a.name[0]}</span>
-                  <span className="dkAccText">
-                    <strong>{a.name}</strong>
-                    <small>{kind === "sub-wallet" ? "Sub-wallet · not linked to you on-chain" : kind === "main" ? "Main account · private balance" : "Demo account"}</small>
-                  </span>
-                  <span className="dkAccValue">{mask(hidden, usd(a.values.reduce((t, v) => t + v, 0)))}</span>
-                  {i === active && <Check size={18} className="dkCheck" />}
-                </button>
+        <ul className="acTree">
+          <li>
+            {main && <AccountNode account={main} active={main === account} select={() => select(accounts.indexOf(main))} settings={() => setSettingsFor(main.address)} />}
+            <ul className="acBranch">
+              {subs.map((a) => (
+                <li key={a.address}>
+                  <AccountNode account={a} active={a === account} select={() => select(accounts.indexOf(a))} settings={() => setSettingsFor(a.address)} />
+                </li>
+              ))}
+              <li>
+                <NewSubWallet changed={changed} />
               </li>
-            );
-          })}
+            </ul>
+          </li>
         </ul>
       </section>
       <section className="dkCard dkSettings">
@@ -326,6 +383,7 @@ function Profile({
           <span className="dkMuted">Demo wallet (mock mode)</span>
         </div>
       </section>
+      {editing && <AccountSettingsDialog key={editing.address} account={editing} close={() => setSettingsFor(null)} changed={changed} />}
     </div>
   );
 }
@@ -368,7 +426,7 @@ export default function Desktop({
       {narrow ? (
         <header className="dkTop">
           <div className="dkBrand">
-            {/* The logo goes here. */}
+            <img className="brandLogo" src="/snap-logo.png" alt="" width={34} height={34} />
             <span className="brand">Snap!</span>
             <span className="dkNet">Testnet</span>
           </div>
@@ -380,7 +438,7 @@ export default function Desktop({
       ) : (
       <aside className="dkSide">
         <div className="dkBrand">
-          {/* The logo goes here. */}
+          <img className="brandLogo" src="/snap-logo.png" alt="" width={44} height={44} />
           <span className="brand">Snap!</span>
           <span className="dkNet">Testnet</span>
         </div>
@@ -435,7 +493,7 @@ export default function Desktop({
             </section>
           </div>
         )}
-        {page === "Profile" && <Profile accounts={accounts} active={active} select={select} />}
+        {page === "Profile" && <Profile accounts={accounts} active={active} select={select} changed={reload} />}
       </main>
       {narrow && (
         <nav className="dkTabs">

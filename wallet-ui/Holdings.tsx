@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, SlidersHorizontal, Star } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, SlidersHorizontal, Star } from "lucide-react";
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
@@ -37,6 +37,23 @@ export default function Holdings({
   const [options, setOptions] = useState(false);
   const [hideSmall, setHideSmall] = useState(false);
   const { hidden } = useHideBalances();
+  // The list scrolls inside a card of fixed height, with no scrollbar; an arrow shows while more is below.
+  const scroller = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const measure = () => {
+    const el = scroller.current;
+    if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+  };
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [filter, asc, hideSmall, account.address]);
 
   const all = holdings(account);
   const present = groups.filter((g) => all.some((t) => category(t.group) === g));
@@ -86,6 +103,9 @@ export default function Holdings({
           ))}
         </div>
       )}
+      <div className="assetScrollArea">
+      <div className="assetScroll" ref={scroller} onScroll={measure}>
+      <div>
       {sections.map(({ group, assets }) => (
         <div key={group || "list"} className="assetGroup">
           {group && (
@@ -129,6 +149,18 @@ export default function Holdings({
         </div>
       ))}
       {!list.length && <p className="assetEmpty">{all.length ? "Nothing matches this filter" : "No assets in this account yet"}</p>}
+      </div>
+      </div>
+      {more && (
+        <button
+          className="assetMore"
+          aria-label="Show more assets"
+          onClick={() => scroller.current?.scrollBy({ top: scroller.current.clientHeight * 0.7, behavior: "smooth" })}
+        >
+          <ChevronDown size={18} />
+        </button>
+      )}
+      </div>
     </section>
   );
 }
