@@ -1,9 +1,23 @@
 "use client";
 // One account's settings, opened from its gear on the Profile page. Every account has spending limits and alerts.
-// The main account adds read access for an accountant and its one-time receive addresses; a sub-wallet adds its
-// name, what it holds, the approvals it has given and its secret rules.
+// The main account adds read access for an accountant (and, for an accountant, accounts shared with this wallet),
+// what anyone can see of it, and its one-time receive addresses; a sub-wallet adds its name, what it holds, the
+// approvals it has given, what anyone can see of it and its secret rules.
 import { useEffect, useState } from "react";
-import { formatAmount, WrongPasscodeError, type AccessGrant, type Approval, type ReceiveAddress, type SubWallet, type SubWalletRule } from "@snap/utils/mock";
+import {
+  ASSETS,
+  formatAmount,
+  WrongPasscodeError,
+  type AccessGrant,
+  type ActivityItem,
+  type Approval,
+  type Progress,
+  type PublicView,
+  type ReceiveAddress,
+  type SharedAccount,
+  type SubWallet,
+  type SubWalletRule,
+} from "@snap/utils/mock";
 
 import CopyAddress from "./CopyAddress";
 import type { Account } from "./data";
@@ -18,6 +32,214 @@ import { getSnap, sourceOf } from "./snap";
 const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const date = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const isAddress = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a.trim());
+/** An area the live core doesn't cover yet: its section hides rather than breaking the panel. */
+const notLive = (e: unknown) => e instanceof Error && e.name === "NotLiveYetError";
+const STEP: Record<Progress["step"], string> = {
+  encrypting: "Hiding the amount",
+  signing: "Signing",
+  sending: "Sending",
+  confirming: "Waiting for confirmation",
+  decrypting: "Reading",
+  "waiting-batch": "Waiting",
+  "waiting-relay": "In the relay",
+  unwrapping: "Finishing up",
+};
+const stepText = (p: Progress) => `${p.detail ?? STEP[p.step]}…`;
+
+/** An allowance in its token's own units: public tokens have their own decimals, private ones 6. */
+function allowanceText(a: Approval) {
+  if (a.allowance === null) return "Unlimited";
+  const asset = Object.values(ASSETS).find((x) => x.underlying.toLowerCase() === a.token.toLowerCase());
+  return formatAmount(a.allowance, asset?.underlyingDecimals ?? 6, 4);
+}
+
+/** Transfers, newest first, with the amount where it can be read and "Hidden" where it can't. */
+function Transfers({ items, hidden, empty }: { items: ActivityItem[]; hidden: boolean; empty: string }) {
+  if (!items.length) return <p className="asEmpty">{empty}</p>;
+  return (
+    <>
+      {items.map((t) => (
+        <div className="asItem" key={t.id}>
+          <span className="asItemText">
+            <strong>{t.description}</strong>
+            <small>
+              {t.counterparty && !/^0x0{40}$/i.test(t.counterparty) ? `${shortAddress(t.counterparty)} · ` : ""}
+              {date(t.at)}
+            </small>
+          </span>
+          <span className="asValue">
+            {t.amount !== null
+              ? mask(hidden, `${formatAmount(t.amount)} ${t.asset ?? ""}`)
+              : t.kind === "shield" || t.kind === "unshield"
+                ? "Public"
+                : "Hidden"}
+          </span>
+        </div>
+      ))}
+    </>
+  );
+}
+
+/**
+ * What anyone can learn about an address: which private balances it has (not how much), its public tokens, and its
+ * transfers with the amounts hidden, except where the chain shows them (shielding and unshielding). Read on request,
+ * since each read goes through the mixnet.
+ */
+function PublicViewSection({ address, isSub }: { address: string; isSub?: boolean }) {
+  const { hidden } = useHideBalances();
+  const [view, setView] = useState<PublicView | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  async function load() {
+    setError("");
+    setLoading(true);
+    try {
+      const snap = await getSnap();
+      setView(await snap.balances.publicView(address as `0x${string}`));
+    } catch (e) {
+      setError(notLive(e) ? "Not available on testnet yet." : plain(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <Section
+      title="What anyone can see"
+      note={
+        isSub
+          ? "Anyone can look this sub-wallet up on-chain. Funded through the relay, it shows no direct transfer from your main account."
+          : "Anyone can look your address up on-chain. This is what they find."
+      }
+    >
+      {view && (
+        <>
+          <div className="asItem">
+            <span className="asItemText">
+              <strong>Private balances</strong>
+              <small>{view.confidentialTokens.length ? `${view.confidentialTokens.join(", ")} · amounts hidden` : "None"}</small>
+            </span>
+          </div>
+          <div className="asSub">
+            <strong>Public tokens</strong>
+            {view.publicBalances.filter((b) => b.amount > 0n).length ? (
+              view.publicBalances
+                .filter((b) => b.amount > 0n)
+                .map((b) => (
+                  <div className="asItem" key={b.asset}>
+                    <span className="asItemText">
+                      <strong>{b.asset}</strong>
+                    </span>
+                    <span className="asValue">{mask(hidden, formatAmount(b.amount, ASSETS[b.asset].decimals, 4))}</span>
+                  </div>
+                ))
+            ) : (
+              <p className="asEmpty">None.</p>
+            )}
+          </div>
+          <div className="asSub">
+            <strong>Transfers</strong>
+            <p className="asNote">
+              Who and when are public. Amounts are hidden, except when shielding or unshielding: those are shown, or marked Public when too
+              old to load here.
+            </p>
+            <Transfers items={view.transactions.slice(0, 10)} hidden={hidden} empty="None yet." />
+          </div>
+        </>
+      )}
+      <button className="asWide" disabled={loading} onClick={load}>
+        {loading ? "Looking it up…" : view ? "Check again" : "Show what's public"}
+      </button>
+      {error && <p className="asError">{error}</p>}
+    </Section>
+  );
+}
+
+/**
+ * The accountant's side of read access: this wallet's main address (to give the owner), and the account an owner
+ * shared with it, read with this wallet's own key.
+ */
+function SharedWithMe() {
+  const { hidden } = useHideBalances();
+  const [me, setMe] = useState("");
+  const [owner, setOwner] = useState("");
+  const [shared, setShared] = useState<SharedAccount | null>(null);
+  const [working, setWorking] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void getSnap()
+      .then((snap) => setMe(snap.keys.address()))
+      .catch(() => {});
+  }, []);
+  async function view(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (!isAddress(owner)) return setError("Enter the owner's full 0x address");
+    setWorking("Starting…");
+    try {
+      const snap = await getSnap();
+      setShared(await snap.access.readAs(owner.trim() as `0x${string}`, { onProgress: (p) => setWorking(stepText(p)) }));
+    } catch (err) {
+      setShared(null);
+      setError(notLive(err) ? "Not available on testnet yet." : plain(err));
+    } finally {
+      setWorking("");
+    }
+  }
+  return (
+    <Section title="View an account shared with you" note="If someone gave your address read access, see their private balances and transfers here.">
+      {me && (
+        <div className="asItem">
+          <span className="asItemText">
+            <strong>Your address to give them</strong>
+            <small>{shortAddress(me)}</small>
+          </span>
+          <button
+            className="asSmallButton"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(me);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1400);
+              } catch {}
+            }}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+      )}
+      <form className="asGrant" onSubmit={view}>
+        <input placeholder="Owner's 0x address" value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Owner's address" />
+        <button type="submit" className="asSmallButton dark" disabled={!!working || !owner.trim()}>
+          View
+        </button>
+      </form>
+      {working && <p className="asNote">{working}</p>}
+      {shared && !working && (
+        <>
+          <p className="asNote">
+            {shortAddress(shared.owner)} · shared until {date(shared.until)}
+          </p>
+          {shared.balances.map((b) => (
+            <div className="asItem" key={b.asset}>
+              <span className="asItemText">
+                <strong>{b.asset}</strong>
+                <small>{mask(hidden, formatAmount(b.amount))}</small>
+              </span>
+              <span className="asValue">{mask(hidden, usd(b.usd ?? 0))}</span>
+            </div>
+          ))}
+          <div className="asSub">
+            <strong>Transfers</strong>
+            <Transfers items={shared.transactions.slice(0, 20)} hidden={hidden} empty="None yet." />
+          </div>
+        </>
+      )}
+      {error && <p className="asError">{error}</p>}
+    </Section>
+  );
+}
 
 function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
   return (
@@ -154,57 +376,80 @@ function Protection({ settings, save, isSub }: { settings: AccountSettings; save
   );
 }
 
-function MainSections({ settings, save }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void }) {
+function MainSections({ settings, save, address }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; address: string }) {
   const [grants, setGrants] = useState<AccessGrant[] | null | undefined>(null);
   const [receives, setReceives] = useState<ReceiveAddress[] | null>(null);
   const [viewer, setViewer] = useState("");
   const [days, setDays] = useState(30);
-  const [busy, setBusy] = useState(false);
+  // What is running: "grant", or the viewer being revoked, with its progress.
+  const [busy, setBusy] = useState<{ what: string; text: string } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [accessError, setAccessError] = useState("");
   const [error, setError] = useState("");
 
-  async function load() {
+  async function loadGrants() {
     const snap = await getSnap();
-    // Read access isn't live on testnet yet: its section hides rather than breaking the panel.
-    const [g, r] = await Promise.allSettled([snap.access.list(), snap.payments.receiveAddresses()]);
-    setGrants(g.status === "fulfilled" ? g.value : undefined);
-    if (r.status === "fulfilled") setReceives(r.value);
-    else throw r.reason;
+    try {
+      setGrants(await snap.access.list());
+    } catch (e) {
+      if (notLive(e)) setGrants(undefined);
+      else {
+        setGrants([]);
+        setAccessError(`Couldn't check who has access: ${plain(e)}`);
+      }
+    }
+  }
+  async function loadReceives() {
+    const snap = await getSnap();
+    setReceives(await snap.payments.receiveAddresses());
   }
   useEffect(() => {
-    load().catch((e) => setError(plain(e)));
+    void loadGrants();
+    loadReceives().catch((e) => setError(plain(e)));
   }, []);
 
   async function grant(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    if (!/^0x[0-9a-fA-F]{40}$/.test(viewer.trim())) return setError("Enter the accountant's full 0x address");
-    setBusy(true);
+    setAccessError("");
+    setNotice("");
+    if (!isAddress(viewer)) return setAccessError("Enter the accountant's full 0x address");
+    setBusy({ what: "grant", text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.access.grant(viewer.trim() as `0x${string}`, days, "Accountant");
+      await snap.access.grant(viewer.trim() as `0x${string}`, days, "Accountant", { onProgress: (p) => setBusy({ what: "grant", text: stepText(p) }) });
       setViewer("");
-      await load();
+      setNotice("Access given. It can take a few minutes before they can read it.");
+      await loadGrants();
     } catch (err) {
-      setError(plain(err));
+      setAccessError(plain(err));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
-  async function revoke(address: `0x${string}`) {
-    setError("");
+  async function revoke(who: `0x${string}`) {
+    setAccessError("");
+    setNotice("");
+    setBusy({ what: who, text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.access.revoke(address);
-      await load();
+      await snap.access.revoke(who, { onProgress: (p) => setBusy({ what: who, text: stepText(p) }) });
+      setNotice("Access ended.");
+      await loadGrants();
     } catch (err) {
-      setError(plain(err));
+      setAccessError(plain(err));
+    } finally {
+      setBusy(null);
     }
   }
 
   return (
     <>
       {grants !== undefined && (
-      <Section title="Read access" note="Let an accountant see your balances and activity until a date you choose. They can't move anything.">
+      <Section
+        title="Read access"
+        note="Let an accountant's wallet see your private balances and transfer amounts until a date you choose. They can't move anything. Perps and market positions stay hidden."
+      >
+        {grants === null && <p className="asEmpty">Checking…</p>}
         {grants?.map((g) => (
           <div className="asItem" key={g.viewer}>
             <span className="asItemText">
@@ -213,8 +458,8 @@ function MainSections({ settings, save }: { settings: AccountSettings; save: (p:
                 {shortAddress(g.viewer)} · until {date(g.until)}
               </small>
             </span>
-            <button className="asSmallButton" onClick={() => revoke(g.viewer)}>
-              Revoke
+            <button className="asSmallButton" disabled={!!busy} onClick={() => revoke(g.viewer)}>
+              {busy?.what === g.viewer ? "Ending…" : "Revoke"}
             </button>
           </div>
         ))}
@@ -226,12 +471,21 @@ function MainSections({ settings, save }: { settings: AccountSettings; save: (p:
             <option value={90}>90 days</option>
             <option value={365}>1 year</option>
           </select>
-          <button type="submit" className="asSmallButton dark" disabled={busy || !viewer.trim()}>
-            {busy ? "Giving…" : "Give access"}
+          <button type="submit" className="asSmallButton dark" disabled={!!busy || !viewer.trim()}>
+            {busy?.what === "grant" ? "Giving…" : "Give access"}
           </button>
         </form>
+        {busy && <p className="asNote">{busy.text}</p>}
+        <p className="asNote">
+          Giving and ending access are public on-chain: anyone can see that your address shared with theirs, and until when, but not what
+          they see. The list shows access given from this device.
+        </p>
+        {notice && <p className="asNote">{notice}</p>}
+        {accessError && <p className="asError">{accessError}</p>}
       </Section>
       )}
+      <SharedWithMe />
+      <PublicViewSection address={address} />
       <Section title="Secret rules" note="The keeper only learns when to act, never your numbers.">
         <Protection settings={settings} save={save} />
         <p className="asEmpty">Stop-loss and take-profit for SNAP! perps are set on each position.</p>
@@ -261,11 +515,19 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
   const [working, setWorking] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [revoking, setRevoking] = useState<{ id: string; text: string } | null>(null);
+  const [approvalError, setApprovalError] = useState("");
 
   async function load() {
     const snap = await getSnap();
-    // Approvals aren't live on testnet yet: the section hides rather than breaking the panel.
-    const [list, a] = await Promise.all([snap.subWallets.list(), snap.subWallets.approvals(index).catch(() => undefined)]);
+    const [list, a] = await Promise.all([
+      snap.subWallets.list(),
+      snap.subWallets.approvals(index).catch((e) => {
+        // An area not live yet hides its section; any other failure shows.
+        if (!notLive(e)) setApprovalError(`Couldn't read the approvals: ${plain(e)}`);
+        return notLive(e) ? undefined : [];
+      }),
+    ]);
     setWallet(list.find((w) => w.index === index) ?? null);
     setApprovals(a);
     setRules(snap.subWallets.rules ? (await snap.subWallets.rules(index)).filter((r) => r.state === "active") : null);
@@ -294,13 +556,17 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
     }
   }
   async function revoke(a: Approval) {
-    setError("");
+    setApprovalError("");
+    const id = `${a.token}-${a.spender}`;
+    setRevoking({ id, text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.subWallets.revokeApproval(index, a.token, a.spender);
+      await snap.subWallets.revokeApproval(index, a.token, a.spender, { onProgress: (p) => setRevoking({ id, text: stepText(p) }) });
       setApprovals((list) => list?.filter((x) => !(x.token === a.token && x.spender === a.spender)) ?? null);
     } catch (e) {
-      setError(plain(e));
+      setApprovalError(plain(e));
+    } finally {
+      setRevoking(null);
     }
   }
   async function cancel(rule: SubWalletRule) {
@@ -342,23 +608,30 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
         {notice && <p className="asNote">{notice}</p>}
       </Section>
       {approvals !== undefined && (
-      <Section title="Approvals" note="What this sub-wallet has allowed a protocol to spend.">
+      <Section
+        title="Approvals"
+        note="What this sub-wallet lets an app or contract take from it. Revoking is a transaction from the sub-wallet, paid with its BNB."
+      >
+        {approvals === null && <p className="asEmpty">Checking…</p>}
         {approvals && !approvals.length && <p className="asEmpty">None.</p>}
         {approvals?.map((a) => (
           <div className="asItem" key={`${a.token}-${a.spender}`}>
             <span className="asItemText">
               <strong>{a.spenderName ?? shortAddress(a.spender)}</strong>
               <small>
-                {a.tokenSymbol} · {a.allowance === null ? "Unlimited" : formatAmount(a.allowance)}
+                {a.tokenSymbol} · {allowanceText(a)}
               </small>
             </span>
-            <button className="asSmallButton" onClick={() => revoke(a)}>
-              Revoke
+            <button className="asSmallButton" disabled={!!revoking} onClick={() => revoke(a)}>
+              {revoking?.id === `${a.token}-${a.spender}` ? "Revoking…" : "Revoke"}
             </button>
           </div>
         ))}
+        {revoking && <p className="asNote">{revoking.text}</p>}
+        {approvalError && <p className="asError">{approvalError}</p>}
       </Section>
       )}
+      {wallet && <PublicViewSection address={wallet.address} isSub />}
       <Section title="Secret rules" note="The keeper only learns when to act, never your numbers.">
         <Protection settings={settings} save={save} isSub />
         <div className="asSub">
@@ -546,7 +819,7 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
         )}
       </Section>
 
-      {isSub && source?.subWallet !== undefined ? <SubSections index={source.subWallet} settings={settings} save={save} changed={changed} /> : <MainSections settings={settings} save={save} />}
+      {isSub && source?.subWallet !== undefined ? <SubSections index={source.subWallet} settings={settings} save={save} changed={changed} /> : <MainSections settings={settings} save={save} address={address} />}
 
       <Section title="Alerts" note="Shown on Home, and as browser notifications if you allow them.">
         <Switch
