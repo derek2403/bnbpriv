@@ -21,11 +21,15 @@ The app opens in **live mode**: real keys, real encrypted balances on BNB testne
 5. **Private perps.** **Apps**, then **SNAP! perps**. Pick Long or Short, a margin and leverage, and open. The screen is ready in about 24 s; opening a 10 USDC long and the keeper filling it took about 236 s (about 4 minutes).
 6. **Check the network.** **Profile**, then the **Network privacy** card: tunnel state and setup time, the exit IP websites see, **Run** for the self-test (direct requests blocked, mixnet answers), latency per kind of request, and **Copy routing report**.
 
+Also on Home: **Receive** shows your address as a QR code, makes one-time addresses for private receive (**Private**) and payment requests with a QR code and a link (**Request**). Opening a request link in the address bar, or pasting it into Send, opens the Pay page. The **Shield** page (linked from Receive, and from a Home row when public tokens sit at your address) moves tokens between your public and private balance. Measured through the mixnet on the live site: a normal request takes about 30 s to create and 32 s to pay, a private one is instant to create; a one-time address payment reached the private balance about 5 minutes after "Move to private balance" (most of it the relay's wait for a full bucket and a random delay); unshield about 35 s plus the backend's release, shield about 16 s.
+
 Want to look around without waiting? Profile, then Advanced, then Wallet core switches to **demo mode** with sample balances and positions (no network requests).
+
+**Mobile app:** [https://m.snapwallet.xyz](https://m.snapwallet.xyz), the same wallet UI in a mobile layout, also in live mode by default. Open it in your phone's browser and add it to the home screen to install it as an app.
 
 **Browser extension** (Chrome, MV3 side panel): build it with `cd apps/ext && npx wxt zip`. That writes `apps/ext/.output/snapext-0.1.0-chrome.zip` and the unpacked build in `apps/ext/.output/chrome-mv3`. To load it, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick `apps/ext/.output/chrome-mv3`. Click the toolbar icon to open the wallet in the side panel. It runs the same wallet UI and routes through the mixnet the same way. Zama's key isn't mirrored in the extension, so its first encryption waits for the ~4.6 MB key to download through the mixnet.
 
-**Backend:** [https://api.snapwallet.xyz](https://api.snapwallet.xyz) (health, activity index, relay withdrawals, sponsored private-receive sweeps, the test-token faucet, swap batches, perps keeper, rules, market settlement, pool keeper).
+**Backend:** [https://api.snapwallet.xyz](https://api.snapwallet.xyz) (health, activity index, relay withdrawals, sponsored private-receive sweeps, unshield releases, the test-token faucet, swap batches, perps keeper, rules, market settlement, pool keeper).
 
 ## The idea
 
@@ -96,12 +100,12 @@ sequenceDiagram
 
 A private transfer hides the amount but not the addresses: everyone can see that the payer sent something to you. To hide that too, receive into a sub-wallet:
 
-1. **Get a one-time address.** Tap "Private receive" or create a payment request; the app derives a fresh sub-wallet and shows its address or QR code. Use one per payer or per payment, so two payers can't tell they paid the same person.
+1. **Get a one-time address.** Open Receive, then **Private**, and tap "New one-time address" (with an optional label), or create a payment request with "Private receive" on (the default for USDC). The app derives a fresh sub-wallet and shows its address with a QR code, or a request link that pays it. Use one per payer or per payment, so two payers can't tell they paid the same person.
 2. **The payer pays it.** They see an address with no history. They never see your main address, your balance or your other payments.
-3. **The money moves into your private balance.** The sub-wallet deposits it into the relay, encrypted, and your main wallet withdraws it later, after a random delay. Nothing on-chain connects the one-time address to you.
-4. **Your portfolio shows it as incoming** until it arrives.
+3. **The money moves into your private balance.** Tap "Move to private balance": the one-time address deposits it into the relay, encrypted and locked to your main account, and your main wallet withdraws it later, after a random delay. On-chain, your main account is seen taking an amount-hidden payout from the same relay bucket, alongside other people's deposits, so it isn't shown which deposit was yours. If the bucket holds fewer people than the minimum crowd, the app waits, and offers a warned "Move anyway".
+4. **The Private tab shows each one-time address** as waiting, paid, moving or arrived, and what it received.
 
-A fresh address has no BNB for gas, and sending it some from your main wallet would link the two. So SNAP!'s backend pays the gas for that relay deposit and takes a small fee from the received amount (this uses EIP-7702, which works on BNB testnet; the sweep is tested end to end there). A payment received in BNB can pay its own gas.
+A fresh address has no BNB for gas, and sending it some from your main wallet would link the two. So the one-time address signs the sweep, SNAP!'s backend submits it and pays the gas (this uses EIP-7702, which works on BNB testnet), and takes 0.3 USDC per move from the received amount. Only USDC can be moved for now, because it is the only token with a relay.
 
 If the payer sends confidential tokens, even the amount stays hidden. If they send ordinary tokens, the amount paid to the one-time address is public, but not that it was paid to you.
 
@@ -112,7 +116,6 @@ Rules are stored encrypted. The keeper checks them against public prices and lea
 
 This section describes the product. What is live on testnet today is in [Status](#status); the marks below flag what isn't:
 - *(not live yet)*: designed and shown in demo mode, but hidden in live mode until the wallet core supports it.
-- *(no screen yet)*: works in the wallet core and was tested end to end on testnet, but the app has no screen for it yet.
 - *(not built yet)*: planned, not built.
 
 ### Wallet basics
@@ -120,9 +123,10 @@ This section describes the product. What is live on testnet today is in [Status]
 - **Get test tokens:** one tap gives a new wallet 0.01 tBNB for gas plus 100 USDC, 1 NVDA and 1 TSLA, already private. One claim per address per 24 hours.
 - **Private balance:** dollars (Zama's official confidential USDC), BNB and other assets, all encrypted, readable only by you.
 - **Send** to any address. The amount is encrypted.
-- **Receive** with your address. **Payment requests** ("$45 for dinner") *(no screen yet)*: only you can see whether it was paid in full. The amount is encrypted, but the payer sees your address. A QR code *(not built yet)*.
-- **Private receive** *(no screen yet; the one-time addresses are listed in account settings)*: get a fresh one-time address for each payer or payment request. The payer never learns your main address, and nothing on-chain links the payment to you. The app then moves the money into your private balance through the relay.
-- **Shield and unshield** *(no screen yet)*: turn public tokens into private ones and back.
+- **Receive** with your address, shown as a QR code, with Copy and Share.
+- **Payment requests** ("$45 for dinner", with an optional note): a QR code and a link as a web address (for example `https://snapwallet.xyz/#snap:pay?r=...`; the request rides in the URL fragment, which browsers never send to the server). Opening the link, or pasting it into Send, opens a Pay page that shows the amount, who gets it and what is public, and pays from the main account. The amount and note are readable by anyone with the link; on-chain the amount stays hidden. A normal request is an on-chain transaction: the payer sees your address, and only you can see whether it was paid in full. A private request (USDC only) is off-chain and pays a fresh one-time address.
+- **Private receive** (USDC only): get a fresh one-time address for each payer or payment request, with a QR code. The payer never learns your main address. "Move to private balance" then moves the money into your private balance through the relay; SNAP!'s backend takes 0.3 USDC per move for the gas it pays.
+- **Shield and unshield:** turn public tokens (USDC, BNB, NVDA, TSLA) into private ones and back; the amount crossing is public. A Home row offers to shield public tokens sitting at your address. Unshielded BNB comes back as WBNB.
 - **Activity history** of everything you did, readable only by you.
 - **Public view** *(not live yet)*: see your wallet the way everyone else sees it: addresses and times, every amount blacked out.
 - **Accountant view** *(not live yet)*: let an accountant read your account for a fixed period, then it expires.
@@ -172,7 +176,7 @@ This section describes the product. What is live on testnet today is in [Status]
 
 ### Apps
 - **Web app** for desktop, live at [snapwallet.xyz](https://snapwallet.xyz).
-- **Mobile app** (`apps/mobile`), the same wallet UI in a mobile layout, installable on your phone as a progressive web app. Not hosted yet.
+- **Mobile app** (`apps/mobile`), the same wallet UI in a mobile layout, installable on your phone as a progressive web app, live at [m.snapwallet.xyz](https://m.snapwallet.xyz).
 - **Browser extension**, a Chrome side panel running the same wallet UI and the same mixnet routing. Standing in for your wallet on websites, with one sub-wallet per site, is planned and not built.
 
 ## What stays private
@@ -188,11 +192,12 @@ This section describes the product. What is live on testnet today is in [Status]
 
 Honest limits:
 - **A normal send or receive hides the amount, not the addresses:** anyone can see who paid whom. Private receive hides that a payment was to you.
-- **Amounts crossing the public boundary are public:** shielding, unshielding, funding a sub-wallet out of the relay, and ordinary tokens paid to a one-time receive address.
+- **Amounts crossing the public boundary are public:** shielding, unshielding, funding a sub-wallet out of the relay, and ordinary tokens paid to a one-time receive address. A payment link's amount and note are readable by anyone who has the link.
+- **Private receive is USDC only** (the only token with a relay), and SNAP!'s backend takes 0.3 USDC per move for the gas it pays; a one-time address that received both public and private USDC is moved in two sweeps, 0.3 USDC each. A moving payment only advances while a wallet is open, because the wallet itself sends the relay withdrawal.
 - **Unlinkability depends on the crowd:** a sub-wallet funded right after you deposit, with a matching amount, can be correlated. The relay batches and delays payouts to make this hard; it can't make it impossible with few users.
 - **Public protocols see their own positions:** a sub-wallet's position on Aster is public; it's just not yours as far as anyone can tell.
 - **Zama's official confidential USDC** lets observers chosen by Zama's DAO decrypt balances, as a compliance feature.
-- **The mixnet is slow:** a private send takes about 39 s and a swap about 2.5 minutes end to end. Fast mode trades some of that for showing your IP to Zama's relayer.
+- **The mixnet is slow:** a private send takes about 39 s and a swap about 2.5 minutes end to end. Fast mode trades some of that for showing your IP to Zama's relayer. The extension also downloads Zama's ~4.6 MB key through the mixnet before its first encryption (the web and mobile apps serve their own copy).
 - **Our backend** submits relay withdrawals and sweeps, runs the faucet, and serves the activity index, so it sees which addresses it acts for and which address's activity is asked for (through the mixnet, so not from which IP).
 - **Spending limits and liquidation protection run in the app.** Limits are checked before signing, not on-chain. Protection places its hidden stop-losses only while the wallet is unlocked in an open tab (the keeper then enforces them without the app).
 - **Testnet first:** Zama on BNB Chain runs on testnet until its mainnet launch, planned for Q1 2027. Protocols that only exist on mainnet are connected through sub-wallets once SNAP! runs there.
@@ -232,15 +237,17 @@ As of 22 December 2026.
 | Wallet core (`utils`) live on testnet | Keys, balances, shield, send, swaps, sub-wallets and relay, payment requests, private receive, activity, perps, prediction markets, sub-wallet rules, portfolio; demo mode for everything. Blockchain reads are batched (JSON-RPC batches and Multicall3); routed RPC calls time out after 90 s and retry once |
 | Backend | Running on the home server at `https://api.snapwallet.xyz`: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, sub-wallet rules, prediction market settlement, sponsored private-receive sweeps, the test-token faucet, and the pool keeper |
 | Web app | Live at `https://snapwallet.xyz`: Next.js standalone build in Docker on the home server, behind Traefik and a Cloudflare Tunnel. Live mode by default, demo mode in Profile |
+| Mobile app | Live at `https://m.snapwallet.xyz`: its own Docker service on the home server, behind the same Traefik and Cloudflare Tunnel. The same wallet UI, installable as a progressive web app |
 | Onboarding and keys | Create (passcode, 12 words, 3-word check), restore, unlock, auto-lock, lock, show phrase, reveal one account's private key, remove wallet |
-| Zama in the browser | Cross-origin isolated pages (COOP `same-origin`, COEP `credentialless`), so encryption is multi-threaded (Safari ignores `credentialless` and runs single-threaded, which still works). On the web app, Zama's public key and CRS are mirrored on snapwallet.xyz at build time and still checked against on-chain digests (the extension and the mobile app download them through the mixnet); the key starts loading at unlock |
+| Zama in the browser | Cross-origin isolated pages (COOP `same-origin`, COEP `credentialless`), so encryption is multi-threaded (Safari ignores `credentialless` and runs single-threaded, which still works). On the web and mobile apps, Zama's public key and CRS are mirrored on their own site (snapwallet.xyz, m.snapwallet.xyz) at build time and still checked against on-chain digests (the extension downloads them through the mixnet); the key starts loading at unlock |
 | Nym routing | Live in web, mobile and the extension: every request to another host goes through the mixnet, a Content Security Policy blocks direct HTTP connections, no clearnet fallback. Network panel, self-test and routing report built. Measured in [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md) |
 | Test-token faucet | Buy, then Get test tokens: 0.01 tBNB plus 100 USDC, 1 NVDA and 1 TSLA wrapped straight into the private balance. One claim per address per 24 h, 30 claims per hour overall; it refuses while the keeper holds less than 0.31 tBNB |
 | Pool keeper | Every 10 minutes, trades the PancakeSwap testnet pools behind the swap batchers back to the oracle price when they are more than 1% off. The batchers cancel any batch more than 3% from the oracle (the sandwich guard); before this job, testnet pools had drifted 2 to 7% and USDC to BNB batches were cancelled. The USDC/WBNB pool was also deepened to about 1,051 USDC and 2.40 BNB |
 | Liquidation protection and alerts | Hidden stop-loss at the chosen health level on SNAP! perps, enforced by the keeper; alerts on Home and opt-in browser notifications. The app places the stops while the wallet is unlocked; the keeper enforces them. Main account only; not for sub-wallet positions on public protocols yet |
 | Spending limits | Per account, checked in the app before signing; not enforced on-chain |
 | Browser extension | Chrome MV3 side panel with the same UI and routing. The injected website provider (one sub-wallet per site) is not built |
-| Screens not finished | Payment requests, private receive (one-time addresses are only listed in account settings), shield and unshield work in the core but have no screen yet. No separate confirmation sheet, address book or QR code yet |
+| Receive, payment requests, shield | Receive page with Address (QR code), Private (one-time addresses, "Move to private balance" through the USDC relay, relay progress) and Request (QR code and link, "Check payment"); the Pay page for request links; the Shield page and a Home row for public tokens worth shielding. Private receive is USDC only, 0.3 USDC per move; a moving payment advances only while a wallet is open (the wallet checks every 30 s). In demo mode, requests live in memory only |
+| Screens not finished | No separate confirmation sheet or address book yet |
 | Not live in the core yet (hidden in live mode) | Accountant read access, the sub-wallet approvals list and revoke, manual swap claim (the backend claims for users), public view |
 | EIP-7702 on BNB testnet | Checked with real transactions; works with gas paid by the backend |
 | Protocol connectors beyond PancakeSwap (Aster, Venus, …) | Mainnet only; on the roadmap |

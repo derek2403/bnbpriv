@@ -23,7 +23,7 @@ import { createSnap } from "@snap/utils";
 import { ensureTunnel, installGlobalFetch, mirrorHost, reconnectIfFailed, registerHost, routedFetch, warmHosts, ZAMA_KEY_HOST } from "../wallet-ui/nym";
 
 installGlobalFetch(); // window.fetch -> routedFetch (the Zama SDK calls the global fetch), plus the XHR/sendBeacon guard
-mirrorHost(ZAMA_KEY_HOST, "/zama-keys"); // only if the app serves Zama's key bucket from its own origin (ARCHITECTURE §9)
+mirrorHost(ZAMA_KEY_HOST, "/zama-keys"); // only if the app serves Zama's key bucket from its own origin, as the web and mobile apps do (ARCHITECTURE §9)
 registerHost(new URL(backendUrl).host, "backend"); // so the panel names it
 
 ensureTunnel()
@@ -77,7 +77,7 @@ The first request to a host through the mixnet takes 7 to 23 s, because the exit
 - `https://ethereum-sepolia-rpc.publicnode.com`: `eth_chainId` (Zama key check)
 - `https://relayer.testnet.zama.org/v2/keyurl` (Zama relayer)
 
-Add the SNAP! backend, and any price API the browser calls directly. On the web, quotes come from the app's own `/api/quotes` route, which is same origin.
+Add the SNAP! backend, and any price API the browser calls directly. On the web and mobile apps, quotes come from the app's own `/api/quotes` route, which is same origin.
 
 ## Self-test and routing report
 

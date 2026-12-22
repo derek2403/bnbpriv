@@ -13,6 +13,7 @@ Code: [`wallet-ui/nym/`](../wallet-ui/nym/) ([README](../wallet-ui/nym/README.md
 - **How:** headless Chromium, with a cold tunnel on each run (a fresh page load, so mix-fetch picks a new gateway and exit). A script created a wallet and ran the real flows: claim test tokens, private send, private swap, perps. The browser's network log was recorded to see which hosts it connected to directly.
 - **The report itself** comes from the wallet: Profile, then the Network privacy card, then **Run** (the self-test), then **Copy routing report**. The wallet builds it from its route log, which records each request's host, kind, route, time and status. Bodies and query strings are never stored.
 - **Anyone can reproduce it** the same way on the live site, or in the Chrome extension's side panel.
+- **Changed since the measurement (22 December 2026):** the mobile app is now hosted at [https://m.snapwallet.xyz](https://m.snapwallet.xyz), with its own mirror of Zama's key, so only the extension still downloads the key through the mixnet. The mobile app was not part of the measurement; the numbers below are unchanged.
 
 ## 2. Flows
 
@@ -25,8 +26,8 @@ Every outbound flow the wallet makes, and its route.
 | Ethereum Sepolia RPC (the Zama SDK's key check) | Mixnet | – |
 | SNAP! backend (`api.snapwallet.xyz`): activity, faucet, relay withdrawals, sweeps | Mixnet | – |
 | IP echo (`api.ipify.org`): tunnel probe and IP comparison | Mixnet | – |
-| Zama public key and CRS (~4.6 MB), web app | Same origin | Mirrored on snapwallet.xyz at build time, because it takes minutes through the mixnet. The Zama SDK still checks it against the on-chain digests. A file not in the mirror (after a key rotation) goes through the mixnet |
-| Zama public key and CRS, extension and mobile app | Mixnet | – (not mirrored there) |
+| Zama public key and CRS (~4.6 MB), web and mobile apps | Same origin | Mirrored on snapwallet.xyz and m.snapwallet.xyz (the mobile app since 22 December 2026, after the measurement) at build time, because it takes minutes through the mixnet. The Zama SDK still checks it against the on-chain digests. A file not in the mirror (after a key rotation) goes through the mixnet |
+| Zama public key and CRS, extension | Mixnet | – (not mirrored there) |
 | Price quotes, web and mobile | Same origin | The app's own `/api/quotes` route fetches Binance and Yahoo on the server, for everyone, so no user IP reaches them |
 | Price quotes, extension | Mixnet | The extension asks `https://snapwallet.xyz/api/quotes` through the mixnet |
 | App pages, scripts, token logos | Same origin | Our own server, which serves the app; it learns nothing it doesn't already know. Logos are self-hosted PNGs, with no third-party image hosts |
@@ -106,6 +107,10 @@ The per-request table has not been re-captured since batching. The end-to-end ti
 | Private swap, 10 USDC to BNB | 43 s to encrypt and join the batch; BNB received 110 s later (0.02259 BNB, oracle 0.0228). Backend log: dispatched, traded on PancakeSwap, 1 share claimed | – |
 | Perps screen ready | 24 s | over 120 s |
 | Perps: 10 USDC long opened and filled | about 236 s, including the keeper's fill | – |
+| Payment request, normal, 2 USDC (added later on 22 December, after the Receive screens shipped) | Created in 30 s (an on-chain transaction); paid from a second wallet through its link in 32 s; "Check payment" showed paid in full in 14 s | – |
+| Payment request, private, 3 USDC (same run) | Created at once (off-chain); paid in 26 s; checked in 11 s | – |
+| Private receive: move into the private balance (same run) | The sweep was submitted in about 42 s; the backend's cover deposits filled the bucket in about 2 minutes; with 1 of 3 people, "Move anyway" was chosen; after the random wait (about 2 minutes) 2.7 USDC arrived (3 USDC less the 0.3 USDC fee), 320 s after tapping the button | – |
+| Unshield 1 USDC, then shield it back (same day) | Unshield 31 to 38 s; the backend released the public USDC 7 s to 4.5 min later; shield 16 s (approve, then shield) | – |
 
 For comparison, from the earlier spike (21 December, mixnet vs direct): a blockchain read 0.7 s vs 0.18 s; public decryption 4.1 s vs 3.1 s; encryption with proof upload 35 s vs 3.8 s. The proof upload is the largest single cost, which is why fast mode exists.
 
@@ -121,10 +126,10 @@ For comparison, from the earlier spike (21 December, mixnet vs direct): a blockc
 
 ## 7. Limits and known leaks
 
-- **Loading the app.** Pages and scripts come from snapwallet.xyz over the clearnet, so our server (and Cloudflare in front of it) sees the user's IP when the app loads. The same-origin requests after that (price quotes, Zama's public key) are the same for every user and carry no address. Everything that names an address or a transaction goes through the mixnet, including requests to our own backend, so those requests don't carry the IP. The same operator runs the site and the backend, so it could still try to match page-load times with backend requests; the mixnet's delays make that harder, not impossible.
+- **Loading the app.** Pages and scripts come from snapwallet.xyz (or m.snapwallet.xyz for the mobile app) over the clearnet, so our server (and Cloudflare in front of it) sees the user's IP when the app loads. The same-origin requests after that (price quotes, Zama's public key) are the same for every user and carry no address. Everything that names an address or a transaction goes through the mixnet, including requests to our own backend, so those requests don't carry the IP. The same operator runs the site and the backend, so it could still try to match page-load times with backend requests; the mixnet's delays make that harder, not impossible.
 - **Joining the mixnet.** The Nym directory (`validator.nymtech.net`) and the entry gateway see the user's IP and that they use Nym. They don't see the destinations or contents.
 - **Cloudflare's analytics beacon.** Cloudflare injected a beacon (`static.cloudflareinsights.com`) into the page, and it was seen in the capture. The CSP's `connect-src` doesn't govern script loads. The site owner is turning it off in Cloudflare; the report will be re-captured after that.
-- **The extension and the mobile app download Zama's key through the mixnet.** The ~4.6 MB key and CRS are mirrored only on the web app, so the first encryption in the extension or the mobile app waits for that download. It is slow, not a leak.
+- **The extension downloads Zama's key through the mixnet.** The ~4.6 MB key and CRS are mirrored on the web app and (since 22 December 2026) the mobile app, not in the extension, so the first encryption in the extension waits for that download. It is slow, not a leak.
 - **The backend sees which address's activity is asked for.** The activity index, faucet, relay withdrawals and sweeps are served by our backend. Requests reach it through the mixnet, so it doesn't learn the IP, but it does learn which address is being asked about or acted for.
 - **Fast mode** shows the user's IP to Zama's relayer for proof uploads, by the user's choice.
 - **Network privacy can be turned off** by the user; the Network privacy row in Profile then says "Direct".

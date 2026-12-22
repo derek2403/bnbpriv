@@ -143,13 +143,13 @@ Zama's limits are 20M HCU and 5M depth per transaction, so the contract refuses 
 A confidential transfer hides the amount, but the sender and recipient addresses are public. Private receive gives the payer a one-time address instead of the main account.
 
 - **Derivation:** a separate branch, `m/44'/60'/2'/0/i`, one index per payer or payment request, never reused. Recovery scans this branch with a gap limit (stop after 20 unused addresses in a row), as ordinary HD wallets do.
-- **Payment requests** carry the one-time address; the encrypted expected amount and the "paid in full" check work as before.
-- **Watching:** the app (through the backend's event index) watches open receive addresses and shows payments as incoming.
-- **Sweep:** once paid, the one-time address moves the funds into the relay with a new voucher, after a random delay. Public tokens are wrapped first; confidential tokens go in as they are. The main account withdraws them later, encrypted, like any relay return.
-- **Gas:** the address has no BNB. It signs an EIP-7702 authorization delegating to `SnapSubAccount` plus an EIP-712 sweep instruction (token, fee cap, relay deposit). The backend sends it as a type-4 transaction and takes its fee from the received tokens. A payment received in BNB can pay its own gas.
+- **Payment requests:** a private request (USDC only; on by default for USDC) is kept off-chain, and its link carries a fresh one-time address; "paid" is read from what that address received. A normal request is a `PaymentRequests` transaction from the main account: the payer sees the requester's address, and the encrypted expected amount and the "paid in full" check work as in section 3.
+- **Watching:** the Receive page (Private tab) reads each one-time address's balances and shows it as waiting, paid, moving or arrived, with what it received.
+- **Sweep:** once paid, the user taps "Move to private balance": the one-time address deposits the funds into the relay with a new voucher locked to the main account. Public USDC is wrapped first; confidential USDC goes in as it is, in a second sweep. Only USDC can be moved, because it is the only token with a relay; other tokens stay at the address. The main account withdraws them later, encrypted, like any relay return, once the bucket is full and a random delay has passed. If the full bucket holds fewer people than the minimum crowd, the app waits and offers a warned "Move anyway". The wallet sends that withdrawal itself, so a moving payment advances only while a wallet is open (`wallet-ui/relayWatcher.ts` checks every 30 s).
+- **Gas:** the address has no BNB. It signs an EIP-7702 authorization delegating to `SnapSubAccount` plus an EIP-712 sweep instruction (token, fee cap, relay deposit). The backend sends it as a type-4 transaction and takes its fee from the received tokens: 0.3 USDC per sweep, so an address that received both public and private USDC pays it twice.
 - **EIP-7702 works on BNB testnet**, so the fallback below isn't needed. A sweep of funds that are already confidential can't check the fee before taking it, so a bad order can cost the backend gas; the backend decrypts the fee it received and stops serving addresses that paid nothing.
 - **Fallback without EIP-7702** (not needed on BNB testnet): the backend sends a small fixed amount of BNB for gas from one shared SNAP! gas address. Every user's receive addresses get the same drip from the same address, so it shows that an address belongs to some SNAP! user, not which one. The fee is taken back from the swept funds.
-- **What stays visible:** ordinary tokens paid to the address (the amount, but not that Linh received it); the timing of the sweep (mitigated by the delay); and, to the backend, which receive addresses it swept (but not whose they are).
+- **What stays visible:** ordinary tokens paid to the address (the amount, but not that Linh received it); the timing of the sweep and of the withdrawal (mitigated by the full bucket and the delay); that the main account withdrew an amount-hidden payout from the same relay bucket the address deposited into, alongside other people's deposits, but not which deposit was its own; and, to the backend, which receive addresses it swept (but not whose they are). The payer never learns the main address.
 
 ## 6. Native modules
 
@@ -203,7 +203,7 @@ Confidential wrappers of stock tokens (test tokens on testnet), bought and sold 
 | Test-token faucet (`backend/src/faucet.ts`) | `POST /faucet`: sends 0.01 tBNB for gas, then mints test USDC, NVDA and TSLA to the keeper and wraps 100 USDC, 1 NVDA and 1 TSLA straight into the user's confidential balance (`wrap(to=user)`). No signature needed. One claim per address per 24 hours, 30 per hour overall, one claim at a time; refuses while the keeper holds less than 0.31 tBNB, so prices and keeper jobs keep their gas |
 | Pool keeper (`backend/src/jobs/pools.ts`) | Every 10 minutes, trades each PancakeSwap testnet pool behind a swap batcher back to the oracle price if it is more than 1% off. Batchers cancel a batch whose trade would land more than 3% from the oracle (the sandwich guard), and nobody else trades these testnet pools, so they drift: before this job they were 2 to 7% off and USDC to BNB batches were cancelled. Test tokens are minted; BNB is wrapped from the keeper's tBNB, at most 0.05 per run and never below a 0.35 tBNB floor. The USDC/WBNB pool was also deepened to about 1,051 USDC and 2.40 BNB |
 
-The backend runs in Docker Compose on the team's home server behind Traefik and a Cloudflare Tunnel, at `https://api.snapwallet.xyz`. Users' swap shares are claimed by the backend, so the app has no manual claim in live mode.
+The backend runs in Docker Compose on the team's home server behind Traefik and a Cloudflare Tunnel, at `https://api.snapwallet.xyz`. The same `compose.yaml` runs the web app and the mobile app (services `backend`, `web` and `mobile`). Users' swap shares are claimed by the backend, so the app has no manual claim in live mode.
 
 Transactions go out one at a time per key, urgent ones (prices, answers that fill or close, withdrawals) ahead of routine checks. Each step runs even when another fails. All of this is carried over from the earlier keeper.
 
@@ -214,7 +214,7 @@ All three apps share one TypeScript core in `utils/` (keys, encryption and decry
 | App | State |
 |---|---|
 | Web (`apps/web`) | Live at `https://snapwallet.xyz`: Next.js standalone build in Docker on the home server, behind Traefik and a Cloudflare Tunnel. Desktop layout |
-| Mobile (`apps/mobile`) | The same wallet UI as an installable PWA, mobile layout. Not hosted yet, and it has no Zama key mirror, so the key downloads through the mixnet |
+| Mobile (`apps/mobile`) | Live at `https://m.snapwallet.xyz`: the same wallet UI as an installable PWA, mobile layout. Next.js standalone build in Docker (compose service `mobile`) on the same home server, behind the same Traefik and Cloudflare Tunnel. Its own Zama key mirror is fetched at build time (`apps/web/scripts/mirror-zama-keys.mjs apps/mobile`) |
 | Extension (`apps/ext`) | Chrome MV3 side panel running the same wallet UI and routing (`npx wxt zip`, or load `apps/ext/.output/chrome-mv3` unpacked). Planned, not built: an injected EIP-1193 provider that connects each website to its own sub-wallet, with a confirmation popup |
 
 | UI feature | State |
@@ -222,8 +222,10 @@ All three apps share one TypeScript core in `utils/` (keys, encryption and decry
 | Onboarding and keys | Create (passcode, 12 words, 3-word check), restore, unlock, auto-lock (every time, 5 min, 15 min by default, 1 h, 4 h, 1 day), lock, show phrase, reveal one account's private key behind the passcode, remove wallet |
 | Home, Send, Receive, Activity, Portfolio, accounts | Live |
 | Sub-wallets: create, fund through the relay, return funds, rules | Live (from Apps, on a public protocol, and in account settings) |
-| Payment requests, private receive links, shield and unshield | Live in the core and tested end to end on testnet; no screen for them yet (one-time receive addresses are only listed in account settings) |
-| Confirmation sheet for every transaction, address book, receive QR code | Not built yet |
+| Receive page: Address (QR code, copy, share), Private (one-time addresses moved into the private balance, section 5.1), Request (payment requests with a QR code and a link) | Live, and in demo mode. Private receive is USDC only, at 0.3 USDC per move (two moves if both public and private USDC arrived); a moving payment advances only while a wallet is open. Demo-mode requests live in memory only |
+| Payment links and the Pay page | Live. A link is a web address on the app's own site (`https://snapwallet.xyz/#snap:pay?r=…`; snapwallet.xyz from the extension) whose request rides in the URL fragment, which browsers never send to the server. Opening it, or pasting it into Send's recipient field, opens Pay: amount, token, note, who gets it and what is public, under the same spending limits as a private send. The amount and note are readable by anyone with the link; on-chain the amount stays hidden and the payer's address shows as the sender |
+| Shield page (shield and unshield) and a Home row for public tokens worth shielding | Live for USDC, BNB, NVDA and TSLA. The amount crossing is public both ways; Max keeps 0.01 tBNB for network fees when shielding BNB. The backend releases unshielded tokens within a few minutes; unshielded BNB comes back as WBNB, which the app counts as public BNB |
+| Confirmation sheet for every transaction, address book | Not built yet |
 | Buy, then Get test tokens | Live, through the backend faucet (section 7) |
 | Private swap, SNAP! perps, SNAP! markets, private stocks | Live |
 | Liquidation protection and alerts (`wallet-ui/protection.ts`) | Live for SNAP! perps on the main account. The app places and updates the stops while the wallet is unlocked in an open tab; the keeper enforces them on its own. SnapPerps has no add-margin and no partial close, so protection is a hidden stop-loss at the price where the position's health would reach the chosen level (1.1, 1.2, 1.5 or 2.0), enforced by the keeper's one-bit check; a position already at or below the level is closed; "Top up margin" is shown as not supported. Alerts card on Home and opt-in browser notifications. Sub-wallet positions on public protocols aren't protected automatically: each protocol needs its own `SnapRules` close action |
@@ -232,7 +234,7 @@ All three apps share one TypeScript core in `utils/` (keys, encryption and decry
 
 Key handling: the recovery phrase is generated in the browser, encrypted with a key derived from the passcode (scrypt, then AES-GCM), and stored in the browser's local storage (the extension's side panel has its own).
 
-Decryption: one signed permit per session, covering the confidential tokens and the native modules. Zama's large key files are served from our own origin on the web app (section 9).
+Decryption: one signed permit per session, covering the confidential tokens and the native modules. Zama's large key files are served from our own origin on the web and mobile apps (section 9).
 
 ## 9. Nym routing
 
@@ -247,8 +249,8 @@ Live in the web app, the mobile app and the extension (as of 22 December 2026), 
 | Ethereum Sepolia RPC (Zama key check), SNAP! backend | Mixnet | Same routed fetch |
 | Price quotes, web and mobile | Same origin | The app's own `/api/quotes` route fetches Binance and Yahoo on the server, so no user IP reaches them |
 | Price quotes, extension | Mixnet | The extension asks `https://snapwallet.xyz/api/quotes` through the mixnet (one request, about 2 s once warm) |
-| Zama public key and CRS (~4.6 MB), web app | Same origin | Mirrored at build time by `apps/web/scripts/mirror-zama-keys.mjs`; the SDK still checks them against on-chain digests. A file not in the mirror (after a key rotation) goes through the mixnet |
-| Zama public key and CRS, extension and mobile app | Mixnet | Not mirrored there, so it downloads through the mixnet |
+| Zama public key and CRS (~4.6 MB), web and mobile apps | Same origin | Mirrored at build time by `apps/web/scripts/mirror-zama-keys.mjs` (each app's Docker image runs it; the mobile app passes `apps/mobile`); the SDK still checks them against on-chain digests. A file not in the mirror (after a key rotation) goes through the mixnet |
+| Zama public key and CRS, extension | Mixnet | Not mirrored there, so it downloads through the mixnet |
 | IP echo (`api.ipify.org`): tunnel probe and self-test | Mixnet | The direct request in the self-test is expected to be blocked |
 | App pages, assets, token logos | Same origin | Our own server; logos are self-hosted rendered PNGs, with no third-party image hosts |
 | Nym directory (`validator.nymtech.net`) and entry gateway (`wss:`) | Clearnet | Needed to join the mixnet; they see that you use Nym, not what for |
