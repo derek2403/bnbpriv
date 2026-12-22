@@ -61,6 +61,7 @@ export function createSnap(config: SnapConfig): Snap {
     perps: live.perps,
     markets: live.markets,
     portfolio: live.portfolio,
+    prewarm: () => live.zama.prewarm(),
   };
 }
 

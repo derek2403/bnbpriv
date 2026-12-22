@@ -1,9 +1,6 @@
-// Every logo the wallet shows, in one place. Each URL was checked to load (HTTP 200, an image type) on
-// 21 December 2026. Most are SVG; a few projects publish only PNG.
-//
-// Privacy note: these load from third-party hosts (jsDelivr, Wikimedia, project sites), which see the IP address
-// of whoever loads them. Before mainnet, copy them into the app and serve them from our own origin (or route them
-// through Nym like every other request).
+// Every logo the wallet shows, in one place. They are served from the app's own origin (public/logos/ in each app):
+// each was downloaded once from its project's site or a public icon set and rendered to a 128px PNG, so loading one
+// reveals nothing to a third party and no third-party SVG script can ever run on our origin.
 
 export interface ImageAsset {
   url: string;
@@ -17,36 +14,36 @@ export interface ImageAsset {
 
 /** Coins, stablecoins and tokenized stocks, by ticker. */
 export const coinImages: Record<string, ImageAsset> = {
-  BNB: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/bnb.svg" },
-  USDC: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/usdc.svg" },
-  USDT: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/usdt.svg" },
-  ETH: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/eth.svg" },
-  BTC: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/btc.svg" },
-  SOL: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/sol.svg" },
-  PEPE: { url: "https://cryptologos.cc/logos/pepe-pepe-logo.svg" },
-  SHIB: { url: "https://cryptologos.cc/logos/shiba-inu-shib-logo.svg" },
-  PAXG: { url: "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/paxg.svg" },
+  BNB: { url: "/logos/BNB.png" },
+  USDC: { url: "/logos/USDC.png" },
+  USDT: { url: "/logos/USDT.png" },
+  ETH: { url: "/logos/ETH.png" },
+  BTC: { url: "/logos/BTC.png" },
+  SOL: { url: "/logos/SOL.png" },
+  PEPE: { url: "/logos/PEPE.png" },
+  SHIB: { url: "/logos/SHIB.png" },
+  PAXG: { url: "/logos/PAXG.png" },
   // NVIDIA's mark is a single black path: shown white on NVIDIA green.
-  NVDA: { url: "https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/nvidia.svg", bg: "#76B900", invert: true, pad: 0.22 },
-  TSLA: { url: "https://upload.wikimedia.org/wikipedia/commons/b/bb/Tesla_T_symbol.svg", bg: "#ffffff", pad: 0.18 },
+  NVDA: { url: "/logos/NVDA.png", bg: "#76B900", invert: true, pad: 0.22 },
+  TSLA: { url: "/logos/TSLA.png", bg: "#ffffff", pad: 0.18 },
   // Energy Fuels publishes only a wide wordmark.
-  UUUU: { url: "https://www.energyfuels.com/wp-content/uploads/2025/01/EnergyFuels-Logo.png", bg: "#ffffff", pad: 0.12 },
+  UUUU: { url: "/logos/UUUU.png", bg: "#ffffff", pad: 0.12 },
 };
 
 /** Protocols and apps, by the ids in apps/catalog.ts. SNAP!'s own apps use their category mark. */
 export const appImages: Record<string, ImageAsset> = {
-  pancakeswap: { url: "https://cdn.jsdelivr.net/gh/pancakeswap/token-list@main/lists/images/symbol/cake.svg" },
-  aster: { url: "https://static.asterdexstatic.com/cloud-futures/static/images/aster/favicon.svg" },
-  predictfun: { url: "https://predict.fun/images/app-icons/256.png" },
-  sofa: { url: "https://docs.sofa.org/static/brand/favicon.svg" },
+  pancakeswap: { url: "/logos/pancakeswap.png" },
+  aster: { url: "/logos/aster.png" },
+  predictfun: { url: "/logos/predictfun.png" },
+  sofa: { url: "/logos/sofa.png" },
   // bStocks is issued by Binance and has no mark of its own.
-  bstocks: { url: "https://upload.wikimedia.org/wikipedia/commons/e/e8/Binance_Logo.svg", bg: "#ffffff", pad: 0.16 },
-  xstocks: { url: "https://xstocks.com/favicon.svg" },
-  ondo: { url: "https://ondo.finance/icon.svg", bg: "#ffffff", pad: 0.14 },
-  venus: { url: "https://cdn.jsdelivr.net/gh/VenusProtocol/venus-protocol-documentation@main/public/assets/brand_kit/sign/venus_sign.svg", bg: "#ffffff", pad: 0.14 },
-  lista: { url: "https://cdn.jsdelivr.net/gh/trustwallet/assets@master/blockchains/smartchain/assets/0xFceB31A79F71AC9CBDCF853519c1b12D379EdC46/logo.png" },
+  bstocks: { url: "/logos/bstocks.png", bg: "#ffffff", pad: 0.16 },
+  xstocks: { url: "/logos/xstocks.png" },
+  ondo: { url: "/logos/ondo.png", bg: "#ffffff", pad: 0.14 },
+  venus: { url: "/logos/venus.png", bg: "#ffffff", pad: 0.14 },
+  lista: { url: "/logos/lista.png" },
   // The square logo file name carries a build hash on four.meme; the touch icon is the stable fallback.
-  fourmeme: { url: "https://four.meme/apple-touch-icon.png" },
-  usyc: { url: "https://cdn.prod.website-files.com/636c603534d44ac26b4891e0/65d8d46e6fe71f368b10d48c_USYC.svg" },
-  buidl: { url: "https://assets.coingecko.com/coins/images/36291/large/blackrock.png" },
+  fourmeme: { url: "/logos/fourmeme.png" },
+  usyc: { url: "/logos/usyc.png" },
+  buidl: { url: "/logos/buidl.png" },
 };

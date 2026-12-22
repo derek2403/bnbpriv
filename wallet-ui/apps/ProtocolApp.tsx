@@ -471,6 +471,14 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                         </small>
                       </div>
                     )}
+                    {status?.crowd && status.crowd.have < status.crowd.need && (
+                      <div className="prCrowd">
+                        <p>Fewer people than usual are using the relay, so this transfer is waiting for a crowd to hide in.</p>
+                        <button type="button" className="prLink" onClick={() => void getSnap().then((s) => s.subWallets.acceptSmallCrowd?.(t))}>
+                          Withdraw anyway (it may be linkable to you)
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

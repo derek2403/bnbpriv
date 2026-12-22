@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { mnemonicToAccount } from 'viem/accounts';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { createSnap, formatAmount, memoryStore, parseAmount, voucherSecret, WrongPasscodeError, type KeyValueStore } from '../src/index.ts';
 import { createKeys } from '../src/keys.ts';
@@ -42,6 +42,47 @@ void describe('keys', () => {
     await again.keys.changePasscode('correct horse', 'battery staple');
     await assert.rejects(again.keys.unlock('correct horse'), WrongPasscodeError);
     await again.keys.unlock('battery staple');
+  });
+
+  void it('remembers an unlocked session until it expires, is locked, or the key is wrong', async () => {
+    const store = memoryStore();
+    const snap = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    const { address } = await snap.keys.create('correct horse');
+    const token = await snap.keys.rememberSession(60_000);
+
+    // A reload: a new instance on the same storage opens with the key, no passcode.
+    const reloaded = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    assert.equal(reloaded.keys.isUnlocked(), false);
+    assert.equal((await reloaded.keys.resumeSession(token))?.address, address);
+    assert.equal(reloaded.keys.address(), address);
+
+    // A wrong key opens nothing and clears the remembered session.
+    const other = createSnap({ mode: 'mock', storage: store, mockSpeed: 0 });
+    assert.equal(await other.keys.resumeSession('0x' + '11'.repeat(32)), null);
+    assert.equal(await createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.resumeSession(token), null);
+
+    // Locking ends it; so does running out of time.
+    const again = await snap.keys.rememberSession(60_000);
+    snap.keys.lock();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(await createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.resumeSession(again), null);
+    await snap.keys.unlock('correct horse');
+    const brief = await snap.keys.rememberSession(1);
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(await createSnap({ mode: 'mock', storage: store, mockSpeed: 0 }).keys.resumeSession(brief), null);
+  });
+
+  void it('reveals one account\'s private key, only with the passcode', async () => {
+    const snap = createSnap({ mode: 'mock', mockSpeed: 0 });
+    await snap.keys.restore(PHRASE, 'pass1234');
+    const main = await snap.keys.revealPrivateKey('pass1234', { kind: 'main' });
+    assert.equal(privateKeyToAccount(main).address, mnemonicToAccount(PHRASE).address);
+    const sub = await snap.keys.revealPrivateKey('pass1234', { kind: 'subWallet', index: 2 });
+    assert.equal(privateKeyToAccount(sub).address, mnemonicToAccount(PHRASE, { accountIndex: 1, addressIndex: 2 }).address);
+    const receive = await snap.keys.revealPrivateKey('pass1234', { kind: 'receive', index: 0 });
+    assert.equal(privateKeyToAccount(receive).address, mnemonicToAccount(PHRASE, { accountIndex: 2, addressIndex: 0 }).address);
+    await assert.rejects(snap.keys.revealPrivateKey('wrong pass', { kind: 'main' }), WrongPasscodeError);
+    await assert.rejects(snap.keys.revealPrivateKey('pass1234', { kind: 'subWallet', index: -1 }), /No such account/);
   });
 
   void it('derives the documented paths and restores the same addresses', async () => {

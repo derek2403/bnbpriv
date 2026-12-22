@@ -125,6 +125,24 @@ export interface KeysApi {
   address(): Address;
   /** The recovery phrase, after checking the passcode again. */
   revealPhrase(passcode: string): Promise<string>;
+  /**
+   * One account's private key, after checking the passcode again: the main account, a sub-wallet or a receive
+   * address. It lets that single account be used in another wallet; restoring still needs the phrase, which is the
+   * only thing that derives every sub-wallet and receive address.
+   */
+  revealPrivateKey(passcode: string, account: { kind: 'main' } | { kind: 'subWallet' | 'receive'; index: number }): Promise<Hex>;
+  /**
+   * Keeps the wallet openable without the passcode for `ms`, e.g. across reloads: the phrase is sealed with a fresh
+   * random key, stored with an expiry, and the key is returned for the app to keep. Anyone with both, on this
+   * device, can open the wallet until it expires; `lock()` and `forget()` remove it.
+   */
+  rememberSession(ms: number): Promise<string>;
+  /** Unlocks with a key from `rememberSession`, if it hasn't expired. Returns null (and clears it) otherwise. */
+  resumeSession(key: string): Promise<{ address: Address } | null>;
+  /** Pushes a remembered session's expiry to `ms` from now, e.g. while the wallet is in use. */
+  extendSession(ms: number): Promise<void>;
+  /** Ends a remembered session without locking the wallet now. */
+  forgetSession(): Promise<void>;
   /** The new passcode needs at least 8 characters. */
   changePasscode(oldPasscode: string, newPasscode: string): Promise<void>;
   /** Removes the wallet, and in live mode its local records (transfers, requests, sub-wallet names), from this device. */
@@ -138,7 +156,7 @@ export interface BalancesApi {
   assets(): Asset[];
   /** The main account's private (confidential) balances, decrypted. */
   private(): Promise<Balance[]>;
-  /** Public balances of an address (BNB and ERC-20s); the main account by default. */
+  /** Public balances of an address (ERC-20s; BNB is native tBNB plus WBNB); the main account by default. */
   public(address?: Address): Promise<Balance[]>;
   /** USD prices per asset. */
   prices(): Promise<Record<AssetSymbol, number>>;
@@ -278,6 +296,8 @@ export interface RelayTicket {
   id: string;
   direction: 'to-sub-wallet' | 'to-main';
   subWallet?: number;
+  /** Live: the one-time receive address a sweep came from (direction 'to-main'). */
+  receive?: number;
   asset: AssetSymbol;
   amount: bigint;
   createdAt: number;
@@ -496,6 +516,8 @@ export interface Snap {
   markets: MarketsApi;
   activity: ActivityApi;
   access: AccessApi;
+  /** Live only: start fetching Zama's encryption key and parameters now, so the first private action doesn't wait. */
+  prewarm?(): void;
 }
 
 export class LockedError extends Error {

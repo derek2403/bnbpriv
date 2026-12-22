@@ -7,6 +7,9 @@ import {
   LayoutGrid,
 } from "lucide-react";
 import { explanations } from "./FeatureBanner";
+import TestTokens from "./TestTokens";
+import { useProtectionWatcher } from "./protection";
+import { useRelayWatcher } from "./relayWatcher";
 import Dialog from "./Dialog";
 
 import { Address } from "./Accounts";
@@ -18,9 +21,10 @@ import {
   total,
   usd,
 } from "./data";
-import { loadAccounts } from "./snap";
+import { coreMode, emptyMainAccount, loadAccounts } from "./snap";
 
 import Desktop from "./Desktop";
+import WalletGate from "./Onboarding";
 
 /** Wide screens get the split layout: the wallet on the left, the apps workspace on the right. */
 const wideQuery = "(min-width: 1100px)";
@@ -80,16 +84,28 @@ function useTokenStars() {
   return { starred, toggleStar };
 }
 
-export default function Wallet() {
+function WalletApp() {
+  // Liquidation protection and alerts run while the wallet is unlocked (this unmounts on lock).
+  useProtectionWatcher();
+  useRelayWatcher(() => void reload());
   const { starred, toggleStar } = useTokenStars();
   const [, setPage] = useState("Home");
   const wide = useWide();
   const [, setPicker] = useState(false);
-  const [accounts, setAccounts] = useState(samples);
-  // Accounts from the wallet core: the main account and its sub-wallets. Samples show until it answers.
-  const reload = () => loadAccounts().then(setAccounts, () => {});
+  // Accounts from the wallet core: the main account and its sub-wallets. Until it answers, demo mode shows samples
+  // and live mode shows an empty main account, so no made-up balance ever flashes up.
+  const [accounts, setAccounts] = useState(() =>
+    coreMode() === "demo" ? samples : [{ name: "Main account", address: "", values: samples[0]!.values.map(() => 0) }],
+  );
+  // Live, a first load can fail while the mixnet tunnel is still coming up: try again shortly instead of giving up.
+  const reload = (): Promise<void> => loadAccounts().then(setAccounts, () => void setTimeout(() => void reload(), 15_000));
   useEffect(() => {
+    if (coreMode() === "live") void emptyMainAccount().then(setAccounts, () => {});
     void reload();
+    if (coreMode() !== "live") return;
+    // Live balances change on their own (incoming payments, settled swaps): refresh while the wallet is in view.
+    const t = setInterval(() => document.visibilityState === "visible" && void reload(), 45_000);
+    return () => clearInterval(t);
   }, []);
   const [active, setActive] = useState(0);
   const [info] = useState(0);
@@ -191,7 +207,11 @@ export default function Wallet() {
               </button>
             </>
           )}
-          {Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>}
+          {modal === "Buy" && coreMode() === "live" ? (
+            <TestTokens done={() => void reload()} />
+          ) : (
+            Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>
+          )}
           {category && (
             <>
               <p>{category.mode} &middot; Preview only</p>
@@ -261,13 +281,6 @@ export default function Wallet() {
               <button className="primary">Create</button>
             </form>
           )}
-          {modal === "Receive" && (
-            <>
-              <h3>{account.name}</h3>
-              <Address account={account} />
-              <p>Demo identifier only. This wallet cannot receive funds.</p>
-            </>
-          )}
         </Dialog>
       )}
     </>
@@ -286,5 +299,14 @@ export default function Wallet() {
       />
       {dialogs}
     </>
+  );
+}
+
+/** The wallet, behind the way in: create, restore or unlock first. */
+export default function Wallet() {
+  return (
+    <WalletGate>
+      <WalletApp />
+    </WalletGate>
   );
 }

@@ -695,3 +695,15 @@
     flex-wrap: wrap;
   }
 }
+
+/* The side column can shrink to the phone's width instead of the amount field's natural width. */
+.pmSide {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pmPanel,
+.pmStakes {
+  min-width: 0;
+}
+.pmInput input {
+  width: 0;
+}

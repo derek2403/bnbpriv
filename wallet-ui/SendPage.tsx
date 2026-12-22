@@ -1,8 +1,9 @@
 "use client";
 // Send, as a full page: who it goes to, how much of which token, and one button. Choosing the recipient or the
 // token opens a list in place of the form. Balances and the transfer come from the wallet core.
+import { goBack, pushBack } from "./backStack";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, Search, UserRound, Wallet } from "lucide-react";
+import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, ReceiptText, Search, UserRound, Wallet } from "lucide-react";
 import { formatAmount, parseAmount, type AssetSymbol } from "@snap/utils/mock";
 
 import { signedPct, tokens, usd, type Account } from "./data";
@@ -10,7 +11,8 @@ import Dropdown from "./Dropdown";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
-import { getSnap, sendPrivately, sourceOf } from "./snap";
+import { linkFrom } from "./payLinks";
+import { cachedBalances, getSnap, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 
 interface Held {
@@ -30,7 +32,8 @@ function useHeld(account: Account, quotes: Quotes | null): Held[] | null {
   const source = sourceOf(account);
   const kind = source?.kind;
   const subWallet = source?.subWallet;
-  const [balances, setBalances] = useState<{ asset: AssetSymbol; amount: bigint; usd: number | null }[] | null>(null);
+  // Start from the balances Home last loaded, then refresh them quietly.
+  const [balances, setBalances] = useState<{ asset: AssetSymbol; amount: bigint; usd: number | null }[] | null>(() => cachedBalances(source) ?? null);
   useEffect(() => {
     if (!kind) return;
     let live = true;
@@ -100,24 +103,37 @@ function Head({ title, back, disabled, children }: { title: string; back: () => 
   );
 }
 
-function RecipientList({ value, choose, back }: { value: string; choose: (address: string) => void; back: () => void }) {
+function RecipientList({
+  value,
+  choose,
+  back,
+  payLink,
+}: {
+  value: string;
+  choose: (address: string) => void;
+  back: () => void;
+  /** Opens a pasted payment link on the Pay page. */
+  payLink?: (link: string) => void;
+}) {
   const [text, setText] = useState(value);
   const recent = useRecent();
   const address = text.trim();
-  const wrong = address !== "" && !isAddress(address);
+  const link = payLink ? linkFrom(address) : null;
+  const wrong = address !== "" && !isAddress(address) && !link;
   return (
     <form
       className="sndBody"
       onSubmit={(e) => {
         e.preventDefault();
-        if (isAddress(address)) choose(address);
+        if (link) payLink!(link);
+        else if (isAddress(address)) choose(address);
       }}
     >
       <Head title="Select address" back={back} />
       <input
         className="sndField"
         aria-label="Recipient address"
-        placeholder="Paste a 0x address"
+        placeholder={payLink ? "Paste a 0x address or a payment link" : "Paste a 0x address"}
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-invalid={wrong}
@@ -127,7 +143,12 @@ function RecipientList({ value, choose, back }: { value: string; choose: (addres
       />
       {wrong && (
         <p className="sndError" role="alert">
-          Enter a full address: 0x and 40 characters
+          Enter a full address (0x and 40 characters) or a SNAP! payment link
+        </p>
+      )}
+      {link && (
+        <p className="sndNote">
+          <ReceiptText size={15} /> A payment request. Open it to see what it asks for before you pay.
         </p>
       )}
       {recent.length > 0 && (
@@ -146,8 +167,8 @@ function RecipientList({ value, choose, back }: { value: string; choose: (addres
         </>
       )}
       <footer className="sndFoot">
-        <button className="primary" disabled={!isAddress(address)}>
-          Use this address
+        <button className="primary" disabled={!isAddress(address) && !link}>
+          {link ? "Open payment request" : "Use this address"}
         </button>
       </footer>
     </form>
@@ -202,6 +223,7 @@ export default function SendPage({
   select,
   sent,
   back,
+  payLink,
 }: {
   accounts: Account[];
   active: number;
@@ -209,12 +231,19 @@ export default function SendPage({
   /** Called once a transfer has gone through, so balances reload. */
   sent: () => void;
   back: () => void;
+  /** Opens a payment link pasted as the recipient. */
+  payLink?: (link: string) => void;
 }) {
   const account = accounts[active]!;
   const { quotes } = useQuotes();
   const { hidden } = useHideBalances();
   const held = useHeld(account, quotes);
   const [view, setView] = useState<"form" | "to" | "token">("form");
+  const openView = (v: "to" | "token") => {
+    setView(v);
+    pushBack(() => setView("form"));
+  };
+  const toForm = () => goBack() || setView("form");
   const [to, setTo] = useState("");
   const [chosen, setChosen] = useState<AssetSymbol>();
   const [text, setText] = useState("");
@@ -277,11 +306,12 @@ export default function SendPage({
       <section className="dkCard snd">
         <RecipientList
           value={to}
-          back={() => setView("form")}
+          back={toForm}
+          payLink={payLink}
           choose={(a) => {
             setTo(a);
             setError("");
-            setView("form");
+            toForm();
           }}
         />
       </section>
@@ -293,12 +323,12 @@ export default function SendPage({
         <TokenList
           held={held}
           quotes={quotes}
-          back={() => setView("form")}
+          back={toForm}
           choose={(symbol) => {
             if (symbol !== token?.symbol) setText("");
             setChosen(symbol);
             setError("");
-            setView("form");
+            toForm();
           }}
         />
       </section>
@@ -324,7 +354,7 @@ export default function SendPage({
         </Head>
 
         <h2>To</h2>
-        <button type="button" className="sndTo" onClick={() => setView("to")} disabled={!!progress}>
+        <button type="button" className="sndTo" onClick={() => openView("to")} disabled={!!progress}>
           <span className="sndPerson">
             <UserRound size={21} />
           </span>
@@ -352,7 +382,7 @@ export default function SendPage({
                 }}
               />
             </label>
-            <button type="button" className="sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => setView("token")} disabled={!held?.length || !!progress}>
+            <button type="button" className="sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => openView("token")} disabled={!held?.length || !!progress}>
               {token ? (
                 <>
                   <NetworkIcon symbol={token.symbol} size={30} />

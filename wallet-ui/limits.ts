@@ -11,12 +11,16 @@ export interface AccountSettings {
   perDay: number | null;
   /** Sub-wallet: the most it may hold. A protocol can only reach what is in it. */
   maxBalance: number | null;
-  /** Top up margin or reduce a position before it is liquidated. The threshold stays hidden. */
+  /**
+   * Main account: give each SNAP! perps position a hidden stop-loss where its health would fall to `protectAt`, so
+   * the keeper closes it before liquidation (protection.ts). The threshold stays encrypted on-chain.
+   */
   protection: boolean;
-  /** Act when a position's health factor falls to this. */
+  /** Act when a position's health factor (equity over maintenance margin) falls to this. */
   protectAt: number;
+  /** "reduce" closes the position (SnapPerps has no partial close). "top-up" isn't supported on SNAP! perps yet. */
   protectBy: "top-up" | "reduce";
-  /** Alert when a position nears liquidation or a rule fires. */
+  /** Alert when a position nears liquidation or protection acts. */
   alerts: boolean;
 }
 
@@ -26,7 +30,7 @@ export const defaultSettings: AccountSettings = {
   maxBalance: null,
   protection: false,
   protectAt: 1.2,
-  protectBy: "top-up",
+  protectBy: "reduce",
   alerts: true,
 };
 

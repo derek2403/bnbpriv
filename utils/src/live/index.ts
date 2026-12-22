@@ -58,8 +58,17 @@ export interface LiveDeps {
 }
 
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
-  const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', config.fetch ? { fetchFn: config.fetch } : undefined);
-  const publicClient = createPublicClient({ chain: bscTestnet, transport }) as PublicClient;
+  // Through the Nym mixnet a first request to a host can take 20 s or more while the tunnel warms up, so reads get a
+  // long timeout and one retry rather than viem's 10 s default.
+  const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', {
+    ...(config.fetch ? { fetchFn: config.fetch } : {}),
+    timeout: config.fetch ? 90_000 : 20_000,
+    retryCount: 1,
+    // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
+    batch: { batchSize: 40, wait: 25 },
+  });
+  // Plain contract reads (no sender, no gas) made together are folded into one Multicall3 call as well.
+  const publicClient = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { wait: 25 } } }) as PublicClient;
   // Contracts the session's decryption permit covers: the tokens and payment requests.
   const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS, PERPS, MARKETS];
   const zama: Zama = createZama(publicClient, permitContracts);
@@ -119,10 +128,13 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const p = await prices();
       return Promise.all(
         Object.values(ASSETS).map(async (a): Promise<Balance> => {
-          // Public BNB is the native balance (what pays gas); the others are the ERC-20 behind each asset.
-          const raw = a.symbol === 'BNB'
-            ? await publicClient.getBalance({ address: who })
-            : await publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] });
+          // Public BNB is the native balance (what pays gas) plus WBNB, which is what unshielding BNB returns and what
+          // shielding BNB uses first; the others are the ERC-20 behind each asset.
+          const [token, native] = await Promise.all([
+            publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] }),
+            a.symbol === 'BNB' ? publicClient.getBalance({ address: who }) : 0n,
+          ]);
+          const raw = token + native;
           const amount = raw / rate(a.symbol);
           return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * p[a.symbol] };
         }),

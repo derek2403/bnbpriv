@@ -9,7 +9,7 @@ export const reason = (error: unknown) =>
 /**
  * Transactions go out one at a time so their nonces never clash. Lanes drain in order: price posts first, so
  * nothing (user requests included) can ever delay a price; then urgent ones (batch callbacks, relay withdrawals,
- * sweeps, check answers); then routine ones (new checks, claims, unwrap finalization).
+ * sweeps, check answers, faucet claims); then routine ones (new checks, claims, unwrap finalization).
  */
 export type Lane = 'prices' | 'urgent' | 'routine';
 type Job = { tag?: string; run: () => Promise<TransactionReceipt>; resolve: (r: TransactionReceipt) => void; reject: (e: unknown) => void };
@@ -60,8 +60,17 @@ const MIN_TIP = parseGwei('0.2');
  * (`queuedTagged`) without counting everyone else's.
  */
 export function send(call: Call, lane: Lane = 'urgent', tag?: string): Promise<TransactionReceipt> {
+  return enqueue(lane, tag, () => sendNow(call.functionName, () => broadcast(call)));
+}
+
+/** Queues a plain value transfer (no calldata), estimated first so a transfer the node would refuse costs nothing. */
+export function sendValue(to: Address, value: bigint, lane: Lane = 'urgent', tag?: string): Promise<TransactionReceipt> {
+  return enqueue(lane, tag, () => sendNow('transfer', () => broadcastValue(to, value)));
+}
+
+function enqueue(lane: Lane, tag: string | undefined, run: () => Promise<TransactionReceipt>): Promise<TransactionReceipt> {
   return new Promise((resolve, reject) => {
-    lanes[lane].push({ tag, run: () => sendNow(call), resolve, reject });
+    lanes[lane].push({ tag, run, resolve, reject });
     void drain();
   });
 }
@@ -90,10 +99,10 @@ async function drain() {
 
 const next = () => lanes.prices.shift() ?? lanes.urgent.shift() ?? lanes.routine.shift();
 
-async function sendNow(call: Call): Promise<TransactionReceipt> {
+async function sendNow(label: string, broadcastIt: () => Promise<Hex>): Promise<TransactionReceipt> {
   let hash: Hex;
   try {
-    hash = await broadcast(call);
+    hash = await broadcastIt();
   } catch (error) {
     if (typeof error === 'object' && error !== null) unsent.add(error);
     throw error;
@@ -109,7 +118,7 @@ async function sendNow(call: Call): Promise<TransactionReceipt> {
   }
   stalled = undefined;
   if (sentWith) confirmedNext = sentWith.nonce + 1;
-  if (receipt.status !== 'success') throw new Reverted(call.functionName, hash);
+  if (receipt.status !== 'success') throw new Reverted(label, hash);
   return receipt;
 }
 
@@ -164,4 +173,11 @@ async function broadcast(call: Call): Promise<Hex> {
     hash = await walletClient.writeContract({ ...(request as object), nonce, gasPrice } as never);
   }
   return hash;
+}
+
+async function broadcastValue(to: Address, value: bigint): Promise<Hex> {
+  // The estimate doubles as the simulation: a recipient contract that refuses the value fails it here.
+  const gas = await publicClient.estimateGas({ account, to, value });
+  const { nonce, gasPrice } = await nextNonceAndPrice();
+  return walletClient.sendTransaction({ account, chain: walletClient.chain, to, value, gas, nonce, gasPrice });
 }

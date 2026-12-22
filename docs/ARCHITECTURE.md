@@ -1,6 +1,6 @@
 # SNAP!: architecture and build plan
 
-Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: draft, 21 December 2026. Targets: Zama track (main) and Nym track, on BNB Smart Chain testnet (chain 97).
+Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: updated 22 December 2026. Sections 3 to 6 are the design, with each contract's state in section 3; sections 7 to 9 say what is built and live on testnet, and what isn't yet. Targets: Zama track (main) and Nym track, on BNB Smart Chain testnet (chain 97).
 
 ## 1. System overview
 
@@ -143,13 +143,13 @@ Zama's limits are 20M HCU and 5M depth per transaction, so the contract refuses 
 A confidential transfer hides the amount, but the sender and recipient addresses are public. Private receive gives the payer a one-time address instead of the main account.
 
 - **Derivation:** a separate branch, `m/44'/60'/2'/0/i`, one index per payer or payment request, never reused. Recovery scans this branch with a gap limit (stop after 20 unused addresses in a row), as ordinary HD wallets do.
-- **Payment requests** carry the one-time address; the encrypted expected amount and the "paid in full" check work as before.
-- **Watching:** the app (through the backend's event index) watches open receive addresses and shows payments as incoming.
-- **Sweep:** once paid, the one-time address moves the funds into the relay with a new voucher, after a random delay. Public tokens are wrapped first; confidential tokens go in as they are. The main account withdraws them later, encrypted, like any relay return.
-- **Gas:** the address has no BNB. It signs an EIP-7702 authorization delegating to `SnapSubAccount` plus an EIP-712 sweep instruction (token, fee cap, relay deposit). The backend sends it as a type-4 transaction and takes its fee from the received tokens. A payment received in BNB can pay its own gas.
+- **Payment requests:** a private request (USDC only; on by default for USDC) is kept off-chain, and its link carries a fresh one-time address; "paid" is read from what that address received. A normal request is a `PaymentRequests` transaction from the main account: the payer sees the requester's address, and the encrypted expected amount and the "paid in full" check work as in section 3.
+- **Watching:** the Receive page (Private tab) reads each one-time address's balances and shows it as waiting, paid, moving or arrived, with what it received.
+- **Sweep:** once paid, the user taps "Move to private balance": the one-time address deposits the funds into the relay with a new voucher locked to the main account. Public USDC is wrapped first; confidential USDC goes in as it is, in a second sweep. Only USDC can be moved, because it is the only token with a relay; other tokens stay at the address. The main account withdraws them later, encrypted, like any relay return, once the bucket is full and a random delay has passed. If the full bucket holds fewer people than the minimum crowd, the app waits and offers a warned "Move anyway". The wallet sends that withdrawal itself, so a moving payment advances only while a wallet is open (`wallet-ui/relayWatcher.ts` checks every 30 s).
+- **Gas:** the address has no BNB. It signs an EIP-7702 authorization delegating to `SnapSubAccount` plus an EIP-712 sweep instruction (token, fee cap, relay deposit). The backend sends it as a type-4 transaction and takes its fee from the received tokens: 0.3 USDC per sweep, so an address that received both public and private USDC pays it twice.
 - **EIP-7702 works on BNB testnet**, so the fallback below isn't needed. A sweep of funds that are already confidential can't check the fee before taking it, so a bad order can cost the backend gas; the backend decrypts the fee it received and stops serving addresses that paid nothing.
 - **Fallback without EIP-7702** (not needed on BNB testnet): the backend sends a small fixed amount of BNB for gas from one shared SNAP! gas address. Every user's receive addresses get the same drip from the same address, so it shows that an address belongs to some SNAP! user, not which one. The fee is taken back from the swept funds.
-- **What stays visible:** ordinary tokens paid to the address (the amount, but not that Linh received it); the timing of the sweep (mitigated by the delay); and, to the backend, which receive addresses it swept (but not whose they are).
+- **What stays visible:** ordinary tokens paid to the address (the amount, but not that Linh received it); the timing of the sweep and of the withdrawal (mitigated by the full bucket and the delay); that the main account withdrew an amount-hidden payout from the same relay bucket the address deposited into, alongside other people's deposits, but not which deposit was its own; and, to the backend, which receive addresses it swept (but not whose they are). The payer never learns the main address.
 
 ## 6. Native modules
 
@@ -200,41 +200,99 @@ Confidential wrappers of stock tokens (test tokens on testnet), bought and sold 
 | Private receive sweeps | Submit a receive address's signed sweep into the relay (EIP-7702) and take the fee from the funds; or, as a fallback, send the gas drip |
 | Unwrap finalization | Public decryption and finalize for unshields and relay payouts |
 | Event index | Activity history for each address, served through an API reachable through Nym |
+| Test-token faucet (`backend/src/faucet.ts`) | `POST /faucet`: sends 0.01 tBNB for gas, then mints test USDC, NVDA and TSLA to the keeper and wraps 100 USDC, 1 NVDA and 1 TSLA straight into the user's confidential balance (`wrap(to=user)`). No signature needed. One claim per address per 24 hours, 30 per hour overall, one claim at a time; refuses while the keeper holds less than 0.31 tBNB, so prices and keeper jobs keep their gas |
+| Pool keeper (`backend/src/jobs/pools.ts`) | Every 10 minutes, trades each PancakeSwap testnet pool behind a swap batcher back to the oracle price if it is more than 1% off. Batchers cancel a batch whose trade would land more than 3% from the oracle (the sandwich guard), and nobody else trades these testnet pools, so they drift: before this job they were 2 to 7% off and USDC to BNB batches were cancelled. Test tokens are minted; BNB is wrapped from the keeper's tBNB, at most 0.05 per run and never below a 0.35 tBNB floor. The USDC/WBNB pool was also deepened to about 1,051 USDC and 2.40 BNB |
+
+The backend runs in Docker Compose on the team's home server behind Traefik and a Cloudflare Tunnel, at `https://api.snapwallet.xyz`. The same `compose.yaml` runs the web app and the mobile app (services `backend`, `web` and `mobile`). Users' swap shares are claimed by the backend, so the app has no manual claim in live mode.
 
 Transactions go out one at a time per key, urgent ones (prices, answers that fill or close, withdrawals) ahead of routine checks. Each step runs even when another fails. All of this is carried over from the earlier keeper.
 
 ## 8. Apps
 
-All three apps share one TypeScript core in `utils/`: keys, encryption and decryption, contract addresses and ABIs, protocol adapters, and Nym routing.
+All three apps share one TypeScript core in `utils/` (keys, encryption and decryption, contract addresses and ABIs, protocol adapters, portfolio maths) and one React wallet UI in `wallet-ui/`, which includes the Nym routing (`wallet-ui/nym/`). The UI runs the live core on BNB testnet by default; demo mode (Profile, Advanced, Wallet core) uses sample data and makes no network requests.
 
-| App | Notes |
+| App | State |
 |---|---|
-| Web (`apps/web`) | Full product, desktop layout |
-| Mobile (`apps/mobile`) | The same product as an installable PWA, mobile layout |
-| Extension (`apps/ext`) | Injects an EIP-1193 wallet provider into websites. Each site is connected to its own sub-wallet; requests open a confirmation popup. |
+| Web (`apps/web`) | Live at `https://snapwallet.xyz`: Next.js standalone build in Docker on the home server, behind Traefik and a Cloudflare Tunnel. Desktop layout |
+| Mobile (`apps/mobile`) | Live at `https://m.snapwallet.xyz`: the same wallet UI as an installable PWA, mobile layout. Next.js standalone build in Docker (compose service `mobile`) on the same home server, behind the same Traefik and Cloudflare Tunnel. Its own Zama key mirror is fetched at build time (`apps/web/scripts/mirror-zama-keys.mjs apps/mobile`) |
+| Extension (`apps/ext`) | Chrome MV3 side panel running the same wallet UI and routing (`npx wxt zip`, or load `apps/ext/.output/chrome-mv3` unpacked). Planned, not built: an injected EIP-1193 provider that connects each website to its own sub-wallet, with a confirmation popup |
 
-Key handling: the recovery phrase is generated in the browser, encrypted with a key derived from the passcode (scrypt, then AES-GCM), and stored in IndexedDB (extension: `chrome.storage.local`).
+| UI feature | State |
+|---|---|
+| Onboarding and keys | Create (passcode, 12 words, 3-word check), restore, unlock, auto-lock (every time, 5 min, 15 min by default, 1 h, 4 h, 1 day), lock, show phrase, reveal one account's private key behind the passcode, remove wallet |
+| Home, Send, Receive, Activity, Portfolio, accounts | Live |
+| Sub-wallets: create, fund through the relay, return funds, rules | Live (from Apps, on a public protocol, and in account settings) |
+| Receive page: Address (QR code, copy, share), Private (one-time addresses moved into the private balance, section 5.1), Request (payment requests with a QR code and a link) | Live, and in demo mode. Private receive is USDC only, at 0.3 USDC per move (two moves if both public and private USDC arrived); a moving payment advances only while a wallet is open. Demo-mode requests live in memory only |
+| Payment links and the Pay page | Live. A link is a web address on the app's own site (`https://snapwallet.xyz/#snap:pay?r=…`; snapwallet.xyz from the extension) whose request rides in the URL fragment, which browsers never send to the server. Opening it, or pasting it into Send's recipient field, opens Pay: amount, token, note, who gets it and what is public, under the same spending limits as a private send. The amount and note are readable by anyone with the link; on-chain the amount stays hidden and the payer's address shows as the sender |
+| Shield page (shield and unshield) and a Home row for public tokens worth shielding | Live for USDC, BNB, NVDA and TSLA. The amount crossing is public both ways; Max keeps 0.01 tBNB for network fees when shielding BNB. The backend releases unshielded tokens within a few minutes; unshielded BNB comes back as WBNB, which the app counts as public BNB |
+| Confirmation sheet for every transaction, address book | Not built yet |
+| Buy, then Get test tokens | Live, through the backend faucet (section 7) |
+| Private swap, SNAP! perps, SNAP! markets, private stocks | Live |
+| Liquidation protection and alerts (`wallet-ui/protection.ts`) | Live for SNAP! perps on the main account. The app places and updates the stops while the wallet is unlocked in an open tab; the keeper enforces them on its own. SnapPerps has no add-margin and no partial close, so protection is a hidden stop-loss at the price where the position's health would reach the chosen level (1.1, 1.2, 1.5 or 2.0), enforced by the keeper's one-bit check; a position already at or below the level is closed; "Top up margin" is shown as not supported. Alerts card on Home and opt-in browser notifications. Sub-wallet positions on public protocols aren't protected automatically: each protocol needs its own `SnapRules` close action |
+| Spending limits per account | Main account: per transaction and per day. Sub-wallets: the most it can hold and the most moved in per day. Checked in the app before signing; not enforced on-chain |
+| Accountant read access, sub-wallet approvals and revoke, manual swap claim, public view | Not in the live core yet; hidden in live mode |
 
-Decryption: one signed permit per session, covering the confidential tokens and the native modules. Zama's large key files are served from our own origin.
+Key handling: the recovery phrase is generated in the browser, encrypted with a key derived from the passcode (scrypt, then AES-GCM), and stored in the browser's local storage (the extension's side panel has its own).
+
+Decryption: one signed permit per session, covering the confidential tokens and the native modules. Zama's large key files are served from our own origin on the web and mobile apps (section 9).
 
 ## 9. Nym routing
 
-Proven in a browser spike on 21 December 2026, with Zama's multithreaded encryption running alongside:
+Live in the web app, the mobile app and the extension (as of 22 December 2026), with Zama's multi-threaded encryption running alongside. The code is in `wallet-ui/nym/` (see its [README](../wallet-ui/nym/README.md)); the Nym track's routing report is [ROUTING-REPORT.md](ROUTING-REPORT.md).
 
-| Flow | Route |
+### 9.1 What is routed where
+
+| Flow | Route | How |
+|---|---|---|
+| BNB testnet RPC: reads and transactions | Mixnet | The core's viem transport gets the routed fetch as `fetchFn` |
+| Zama relayer: input proofs, user and public decryption | Mixnet | `window.fetch` is replaced by the routed fetch, because the Zama SDK calls the global `fetch` |
+| Ethereum Sepolia RPC (Zama key check), SNAP! backend | Mixnet | Same routed fetch |
+| Price quotes, web and mobile | Same origin | The app's own `/api/quotes` route fetches Binance and Yahoo on the server, so no user IP reaches them |
+| Price quotes, extension | Mixnet | The extension asks `https://snapwallet.xyz/api/quotes` through the mixnet (one request, about 2 s once warm) |
+| Zama public key and CRS (~4.6 MB), web and mobile apps | Same origin | Mirrored at build time by `apps/web/scripts/mirror-zama-keys.mjs` (each app's Docker image runs it; the mobile app passes `apps/mobile`); the SDK still checks them against on-chain digests. A file not in the mirror (after a key rotation) goes through the mixnet |
+| Zama public key and CRS, extension | Mixnet | Not mirrored there, so it downloads through the mixnet |
+| IP echo (`api.ipify.org`): tunnel probe and self-test | Mixnet | The direct request in the self-test is expected to be blocked |
+| App pages, assets, token logos | Same origin | Our own server; logos are self-hosted rendered PNGs, with no third-party image hosts |
+| Nym directory (`validator.nymtech.net`) and entry gateway (`wss:`) | Clearnet | Needed to join the mixnet; they see that you use Nym, not what for |
+| Zama relayer proof upload, in fast mode | Clearnet | Only when the user turns fast mode on |
+| Cloudflare's injected analytics beacon (`static.cloudflareinsights.com`) | Clearnet | Not ours: Cloudflare adds it in front of the site. Seen in the measurement below; being turned off in Cloudflare |
+
+### 9.2 How it works
+
+- **Tunnel.** `@nymproject/mix-fetch` 3.1.2 is loaded with a dynamic import in the browser only (about 6.5 MB gzipped), when the live core starts. Some of Nym's exits report ready but forward nothing, so the tunnel counts as ready only after one probe request (to the IP echo service) has come back through it.
+- **Routed fetch, no fallback.** `routedFetch` sends every request to another host through the mixnet. If the tunnel is down, the request fails; nothing falls back to clearnet. GET requests to a mirrored host are served from the app's own origin instead.
+- **Bypass protection.** In live mode with network privacy on, the page adds a meta Content Security Policy, `connect-src 'self' data: blob: https://validator.nymtech.net wss:`. Any direct `fetch`, XHR, `sendBeacon` or `EventSource` to another host is blocked by the browser, including from the Zama SDK's `blob:` workers. `wss:` stays open to any host, because the entry gateway is chosen at run time, so a secure WebSocket is the one direct path the policy doesn't close; neither the wallet's code nor the Zama SDK opens one. A meta policy can only be added, never removed, so turning network privacy off in Profile reloads the page.
+- **Warm-up.** The first request to a host through the mixnet takes 7 to 23 s, because the exit resolves the host and opens a TLS connection. Once the tunnel is ready, `warmHosts()` sends one cheap request to the BNB RPC, the Sepolia RPC, the Zama relayer and the backend's `/health`, in parallel. At unlock, the core's prewarm starts loading the Zama key.
+- **Fewer requests.** The core batches blockchain reads (JSON-RPC batches and Multicall3). A routed RPC call times out after 90 s and is retried once. Batching cut a private send from 82 s to 39 s and the perps screen from over 120 s to 24 s.
+- **Reconnect by reload.** mix-fetch sets up its tunnel once per page and can't set it up again. If the tunnel fails, the app reloads the page to get a new one, up to 3 page loads in all (counted in `sessionStorage`). The Network panel also has Connect and Reconnect buttons.
+- **Fast mode.** Off by default, stored on the device. When on, only Zama relayer requests under `/v2/input-proof` (the encryption proof upload and its polls) go direct, and the CSP allows `https://relayer.testnet.zama.org`. It saves about 30 s per encrypted transaction; the relayer then sees the user's IP address.
+- **Cross-origin isolation.** Pages are served with COOP `same-origin` and COEP `credentialless`, so Zama encrypts multi-threaded. Safari ignores `credentialless` and runs single-threaded, which still works.
+- **Network panel and self-test** (Profile): tunnel state and setup time, the exit IP seen by an echo service and that a direct request is blocked, fast mode, the self-test, latency per kind of request, the recent route log (host, kind, route, time, status; never bodies or query strings) and "Copy routing report".
+
+### 9.3 Extension specifics
+
+The Chrome MV3 side panel runs the same code. Checked in Chrome for Testing with the unpacked build:
+- mix-fetch's worker is inlined and started from a `blob:` URL, and its WebAssembly is compiled from an inlined copy, so the manifest needs `'wasm-unsafe-eval'` and nothing else. Chrome exempts `blob:chrome-extension://` workers from the extension's `script-src` and `worker-src`.
+- The `connect-src` policy is the same meta tag as on the web, not a manifest entry: a manifest policy would apply in every mode, including demo mode and fast mode. Chrome enforces the meta tag on the side panel and on the `blob:` workers it starts.
+- Prices come from `https://snapwallet.xyz/api/quotes` through the mixnet, because about 20 direct price requests per poll each timed out through the mixnet.
+- Zama's key is not mirrored, so the first encryption waits for it to download through the mixnet.
+
+### 9.4 Measured
+
+On the public site, 22 December 2026, headless Chromium, a cold tunnel on each run:
+
+| What | Time |
 |---|---|
-| BNB testnet RPC: reads and transactions | Mixnet (viem transport with `fetchFn`) |
-| Zama relayer: input proofs, user and public decryption | Mixnet (`window.fetch` replaced, because the Zama SDK calls the global `fetch`) |
-| Price data, backend API, Ethereum Sepolia RPC (Zama key check) | Mixnet |
-| Zama public key and parameters (~4.6 MB) | Same origin, mirrored and checked against on-chain digests |
-| App pages and assets | Same origin, clearnet |
-| Nym directory and entry gateway | Clearnet by design |
-| Encryption proof upload in "fast mode" | Clearnet, only when the user chooses it |
+| Tunnel ready after page load | 17.7 to 34.7 s (connect about 11.5 s; first request 5.8 to 22.7 s) |
+| Test-token claim | 14 to 29 s (4 steps); the private balance shows the tokens 20 to 29 s later |
+| Private send of 1 USDC | 39 s (82 s before batching); about 30 s of it is encrypting the amount and uploading the proof |
+| Private swap, 10 USDC to BNB | 43 s to encrypt and join the batch; BNB received 110 s after that (0.02259 BNB, oracle 0.0228) |
+| Perps screen ready | 24 s (over 120 s before batching) |
+| Perps: 10 USDC long opened and filled | about 236 s, including the keeper's fill |
 
-- **Bypass protection:** a Content Security Policy allows only `'self'`, `https://validator.nymtech.net` and `wss:` for connections, so direct calls fail. The routed fetch never falls back to clearnet.
-- **Reliability:** about half of Nym's exit nodes report ready but forward nothing. After connecting, the app sends one probe request and reconnects if it fails. In the spike, every session worked within two tries.
-- **Measured** (mixnet vs direct): blockchain read 0.7 s vs 0.18 s; price data 1.9 s vs 0.09 s; public decryption 4.1 s vs 3.1 s; encryption with proof upload 35 s vs 3.8 s; first private request after opening the app 12 to 20 s.
-- `@nymproject/mix-fetch` 3.1.2 is loaded with a dynamic import in the browser only (about 6.5 MB gzipped).
+Self-test: IP comparison passed (the echo service saw a Nym exit, 148.113.172.80 or 128.127.180.150; the direct request was blocked by the CSP) and the bypass check passed (direct RPC blocked; the same request through the mixnet returned a block in 2.9 s). Latency per request, before batching: blockchain median 5.6 s, p90 38.0 s (108 requests); Zama key check median 1.0 s; backend median 1.6 s; Zama relayer 0.9 s; IP echo 2.5 s. Besides the app's own origin, the browser connected directly only to `validator.nymtech.net` and one `wss:` Nym gateway, plus Cloudflare's injected analytics beacon, which is being turned off.
+
+From the earlier spike (21 December, mixnet vs direct): blockchain read 0.7 s vs 0.18 s; public decryption 4.1 s vs 3.1 s; encryption with proof upload 35 s vs 3.8 s.
 
 ## 10. Testing
 
@@ -248,6 +306,8 @@ Proven in a browser spike on 21 December 2026, with Zama's multithreaded encrypt
 | Security | Independent adversarial review of contracts and backend before submission | Review agents, as done for the earlier designs |
 
 ## 11. Build plan
+
+The original plan, kept for reference. As of 22 December the contracts, backend, wallet core, Nym routing, onboarding and live mode are already done; see [job.md](job.md) for what is left.
 
 | Dates | Milestone | Done when |
 |---|---|---|
@@ -270,7 +330,8 @@ Cut order if late: extension, prediction markets, secret rules on public protoco
 | Payout amounts make relay links guessable | Standard denominations and delays; stated in the privacy model |
 | EIP-7702 not available or unreliable on BNB testnet | Checked: it works, with the gas paid by the backend. If a node stops accepting it, private receive falls back to the shared gas drip |
 | Most public protocols are mainnet-only | Demo uses PancakeSwap and native modules on testnet; mainnet adapters on the roadmap |
-| Nym tunnel unreliability and slow encryption uploads | Probe and reconnect; progress UI; opt-in fast mode |
+| Nym tunnel unreliability and slow encryption uploads | Probe and reconnect by reload; warm-up; batched reads; progress UI; opt-in fast mode |
+| Testnet pools drift from the oracle, so swap batches cancel | Pool keeper re-pegs them every 10 minutes (section 7) |
 | Scope for one person in 3.5 weeks | Cut order above; prototypes reused |
 
 ## 13. Path to mainnet

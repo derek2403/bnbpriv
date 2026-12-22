@@ -4,6 +4,10 @@
 @import "./apps/markets.css";
 @import "./apps/protocol.css";
 @import "./send.css";
+@import "./receive.css";
+@import "./private-receive.css";
+@import "./requests.css";
+@import "./shield.css";
 * {
   box-sizing: border-box;
 }
@@ -3812,25 +3816,6 @@ dialog .asPair select {
 .lqSort[data-on="true"] {
   color: var(--ink);
 }
-.lqLive {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.lqLive::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--line-strong);
-}
-.lqLive[data-live="true"]::before {
-  background: var(--up-solid);
-}
 .dkCard p.lqNote {
   margin-top: 10px;
   font-size: 13px;
@@ -3995,4 +3980,1098 @@ dialog .asPair select {
   .dkTop .dkNet {
     display: none;
   }
+}
+
+/* ---- Getting in: welcome, create (passcode, phrase, check), restore and unlock (Onboarding.tsx) ---- */
+.ob {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 24px 16px;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--wallet-font);
+}
+.obCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(420px, 100%);
+  box-sizing: border-box;
+  padding: 32px 24px 28px;
+  border-radius: 28px;
+  background: var(--card);
+  box-shadow: 0 10px 40px rgb(40 10 40 / 8%);
+}
+@media (max-width: 520px) {
+  .ob {
+    place-items: stretch;
+    padding: 0;
+  }
+  .obCard {
+    min-height: 100dvh;
+    padding: calc(28px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+.obBrand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 6px;
+}
+.obBrand img {
+  display: block;
+}
+.obBrand .brand {
+  padding: 0;
+  font-size: 34px;
+}
+.obCard h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.obBrand ~ h1,
+.obBrand ~ .obLead {
+  text-align: center;
+}
+.obLead {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.obPrimary,
+.obSecondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 52px;
+  border: 0;
+  border-radius: 16px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obPrimary {
+  background: var(--primary);
+  color: white;
+}
+.obPrimary:hover {
+  background: var(--primary-hover);
+}
+.obSecondary {
+  background: var(--soft);
+  color: var(--ink);
+}
+.obSecondary:hover {
+  background: var(--soft-hover);
+}
+.obPrimary:disabled,
+.obSecondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.obPrimary svg,
+.obSecondary svg {
+  margin: 0;
+}
+.obBack {
+  position: absolute;
+  top: 18px;
+  left: 16px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+.obBack svg {
+  margin: 0;
+}
+.obBack + h1 {
+  margin-top: 44px;
+}
+@media (max-width: 520px) {
+  .obBack {
+    top: calc(14px + env(safe-area-inset-top));
+  }
+}
+.obForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.obForm label,
+.obPhrase {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+.ob input:not([type="checkbox"]),
+.ob textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.ob textarea {
+  resize: none;
+  line-height: 1.5;
+}
+.ob input.bad {
+  border-color: var(--down);
+}
+.ob input.good {
+  border-color: var(--up);
+}
+.obPhrase small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.obHint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.obHint.bad {
+  color: var(--down);
+}
+.obWords {
+  position: relative;
+}
+.obWords ol,
+.secWords {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--soft);
+  list-style: none;
+}
+.obWords li,
+.secWords li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 15px;
+  font-weight: 600;
+}
+.obWords li span,
+.secWords li span {
+  min-width: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.obWords.hidden ol {
+  filter: blur(7px);
+  user-select: none;
+}
+.obReveal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 35%, transparent);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.obReveal svg {
+  margin: 0;
+}
+.obCheck,
+.secCheck {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.obCheck input,
+.secCheck input {
+  flex-shrink: 0;
+  margin: 0;
+}
+.obFoot {
+  margin: 4px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+  text-align: center;
+}
+.obLink {
+  align-self: center;
+  padding: 8px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obWarn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: 14px;
+  background: var(--warn-soft);
+}
+.obWarn p {
+  margin: 0;
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.obError {
+  margin: 0;
+  color: var(--down);
+  font-size: 14px;
+}
+/* Profile > Security */
+dialog .secWords {
+  margin-top: 12px;
+}
+dialog .secCheck {
+  margin-top: 14px;
+}
+.secDanger {
+  background: var(--down);
+  color: white;
+}
+.dkSettings > .secDangerRow {
+  color: var(--down);
+}
+.obCard .obLead,
+.obCard .obHint,
+.obCard .obError,
+.obWarn p {
+  text-align: left;
+}
+.obCard .obBrand ~ .obLead,
+.obCard .obBrand ~ .obError {
+  text-align: center;
+}
+@media (max-width: 520px) {
+  .obCard:has(.obBrand) {
+    justify-content: center;
+  }
+}
+
+/* ---- Phone pass: fixes from a review of every screen at 360 and 390 wide ---- */
+/* Apps: one gutter (the app's own), the bar pinned while the app scrolls, edge-to-edge divider. */
+.dk.narrow .dkCard.dkApps {
+  padding: 0;
+  overflow: clip;
+}
+.dk.narrow .wsAppBody {
+  padding: 12px 0 28px;
+}
+.dk.narrow .wsAppBar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--card);
+}
+.dk.narrow .wsBack {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+}
+.dk.narrow .wsBack span {
+  display: none;
+}
+.dk.narrow .dkColumns {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Home positions on a phone: icon, market, then value and gain or loss; the live chart stays in the app. */
+.dk.narrow .dkPosition:not(.lqHead) {
+  grid-template: "icon main worth" / 40px minmax(0, 1fr) auto;
+  gap: 12px;
+}
+.dk.narrow .dkPositions .lqHead,
+.dk.narrow .dkPositions .lqSpark,
+.dk.narrow .dkPositions .lqPrice,
+.dk.narrow .dkPositions .lqBadge {
+  display: none;
+}
+.dk.narrow .dkPositions .dkPosValue {
+  display: block;
+  text-align: right;
+}
+.dk.narrow .dkPositions .dkPosValue strong {
+  font-size: 15px;
+}
+.dk.narrow .dkPosMain small {
+  white-space: nowrap;
+}
+.dk.narrow .pieArea {
+  width: min(100%, 250px);
+}
+/* Bottom tab bar: the current tab in the accent colour. */
+.dkTabs button {
+  font-size: 12px;
+}
+.dkTabs button[aria-current="page"] {
+  color: var(--accent);
+}
+/* Top bar: room for the notch and thumb-sized controls. */
+.dk.narrow .dkTop {
+  padding-top: calc(10px + env(safe-area-inset-top));
+}
+.dk.narrow .dkTop .addrChip {
+  min-height: 40px;
+}
+.dk.narrow .dkTop .themeToggle {
+  width: 40px;
+  height: 40px;
+}
+/* Touch: no grey flash on tap; inputs at 16px so iOS doesn't zoom; menu rows tall enough to hit. */
+button,
+a,
+[role="button"],
+[role="option"] {
+  -webkit-tap-highlight-color: transparent;
+}
+.dk.narrow input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.dk.narrow select,
+.dk.narrow textarea {
+  font-size: max(16px, 1em);
+}
+@media (max-width: 699px) {
+  dialog input:not([type="checkbox"]):not([type="radio"]),
+  dialog select,
+  dialog textarea {
+    font-size: 16px;
+  }
+  .dropdownMenu [role="option"] {
+    min-height: 44px;
+  }
+  /* Dialogs become bottom sheets on a phone, with the title and close button pinned. */
+  dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92dvh;
+    margin: auto 0 0;
+    border-radius: 24px 24px 0 0;
+    animation: sheetUp 0.22s ease-out;
+  }
+  dialog article {
+    padding-bottom: calc(22px + env(safe-area-inset-bottom));
+  }
+  .dialogTitle {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: -22px -22px 14px;
+    padding: 18px 22px 10px;
+    background: var(--card);
+  }
+}
+@keyframes sheetUp {
+  from {
+    opacity: 0.6;
+    transform: translateY(32px);
+  }
+}
+/* Send: the recipient picker reads as a field; the accent is kept for the Send button. */
+.dk.narrow .sndTo {
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--ink);
+}
+.dk.narrow .sndTo:hover {
+  background: var(--soft-hover);
+}
+@media (max-width: 699px) {
+  dialog p {
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  dialog h3 {
+    font-size: 17px;
+  }
+}
+/* Account settings: a revealed private key */
+.asKey {
+  display: block;
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-all;
+  user-select: all;
+}
+dialog .asWarn,
+.asWarn {
+  margin: 8px 0 0;
+  color: var(--down);
+  font-size: 13px;
+}
+.asKeyActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+@media (max-width: 699px) {
+  dialog:has(.asHead) {
+    width: 100%;
+  }
+}
+
+/* ---- Your assets and Asset allocation: the same fixed height side by side; the donut fits what's left ---- */
+.dk:not(.narrow) .dkColumns > .dkAllocation {
+  height: 470px;
+}
+.dk:not(.narrow) .dkAllocation .portfolio {
+  min-height: 0;
+  container-type: size;
+}
+.dk:not(.narrow) .dkAllocation .pieArea {
+  width: min(100cqw, 100cqh - 64px, 410px);
+}
+.dk:not(.narrow) .dkAllocation .portfolio:has(.starKey) .pieArea {
+  width: min(100cqw, 100cqh - 64px - 50px, 410px);
+}
+/* More room between the address pill and the light/dark button. */
+.dkAddrRow {
+  gap: 14px;
+}
+.dkTop .dkAddrRow {
+  gap: 12px;
+}
+
+/* ---- Phones: the assets list and the allocation chart share one card, switched with a List / Chart toggle ---- */
+.dkViewToggle {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.dkViewToggle button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.dkViewToggle button svg {
+  margin: 0;
+}
+.dkViewToggle button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+.dk.narrow .dkAllocation {
+  position: relative;
+  height: 440px;
+}
+/* The other top-right controls move left of the toggle. */
+.dk.narrow .dkAssets:has(.dkViewToggle) .assetHead {
+  top: 16px;
+  right: 108px;
+}
+.dk.narrow .dkAllocation:has(.dkViewToggle) .fundTotal {
+  padding-right: 96px;
+}
+.dk.narrow .dkAllocation .portfolio {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  container-type: size;
+}
+.dk.narrow .dkAllocation .pieArea {
+  width: min(100cqw, 100cqh - 64px, 300px);
+  margin: auto;
+}
+.dk.narrow .dkAllocation .portfolio:has(.starKey) .pieArea {
+  width: min(100cqw, 100cqh - 64px - 50px, 300px);
+}
+/* Chart view on a phone: the title stays on one line beside the toggle; the category menu goes under it. */
+.dk.narrow .dkAllocation:has(.dkViewToggle) .fundTotal {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-right: 0;
+}
+.dk.narrow .dkAllocation:has(.dkViewToggle) .allocationScope {
+  padding-right: 96px;
+}
+.dk.narrow .dkAllocation .allocationScope h2 {
+  white-space: nowrap;
+}
+.dk.narrow .dkAllocation .pieArea {
+  width: min(100cqw, 100cqh - 112px, 300px);
+}
+.dk.narrow .dkAllocation .portfolio:has(.starKey) .pieArea {
+  width: min(100cqw, 100cqh - 112px - 50px, 300px);
+}
+/* Phones: no sort/filter options button on the assets card. */
+.dk.narrow .dkAssets .assetHead {
+  display: none;
+}
+
+/* ---- Phones: the tab bar floats as a pill of frosted glass; the page scrolls underneath it ---- */
+.dk.narrow {
+  position: relative;
+}
+.dk.narrow .dkTabs {
+  position: absolute;
+  right: 16px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  left: 16px;
+  z-index: 20;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 58%, transparent);
+  box-shadow:
+    0 12px 32px rgb(60 20 50 / 18%),
+    0 2px 6px rgb(60 20 50 / 8%),
+    inset 0 1px 0 rgb(255 255 255 / 60%),
+    inset 0 -1px 0 rgb(255 255 255 / 10%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+}
+[data-theme="dark"] .dk.narrow .dkTabs {
+  border-color: rgb(255 255 255 / 12%);
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 45%),
+    inset 0 1px 0 rgb(255 255 255 / 14%),
+    inset 0 -1px 0 rgb(255 255 255 / 4%);
+}
+.dk.narrow .dkTabs button {
+  padding: 7px 0 6px;
+  border-radius: 999px;
+  background: none;
+}
+/* Room at the bottom of every page so its last row can scroll clear of the pill. */
+.dk.narrow .dkStage,
+.dk.narrow .dkStage:has(> .dkApps) {
+  padding-bottom: calc(92px + env(safe-area-inset-bottom));
+}
+.dk.narrow.full .dkStage {
+  padding-bottom: 0;
+}
+
+/* ---- Extension side panel: a docked tab bar along the bottom, like a desktop wallet extension ---- */
+[data-surface="extension"] .dk.narrow .dkTabs {
+  position: static;
+  gap: 0;
+  padding: 4px 0 6px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--card);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-surface="extension"] .dk.narrow .dkStage {
+  padding-bottom: 18px;
+}
+[data-surface="extension"] .dk.narrow .dkStage:has(> .dkApps) {
+  padding-bottom: 0;
+}
+
+/* ---- Extension: Home sections stand alone, each with a chevron that collapses it ---- */
+.dkFold {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dkFold svg {
+  margin: 0;
+  transition: transform 0.18s ease;
+}
+.dkFold[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+.dkAllocation,
+.dkPositionsCard {
+  position: relative;
+}
+/* Room for the chevron beside each section's own top-right controls. */
+.dkAllocation:has(> .dkFold) .fundTotal {
+  padding-right: 48px;
+}
+.dkPositionsCard:has(> .dkFold) .dkCardHead,
+.dkAssets:has(> .dkFold) .dkCardHead {
+  padding-right: 44px;
+}
+/* A collapsed section is just its title and total. */
+.dk.narrow .dkCard.folded {
+  height: auto;
+}
+.dk.narrow .dkCard.folded .dkCardHead strong {
+  font-size: 20px;
+}
+
+/* Dropdowns in dialogs: our own chevron, inset and centred, instead of the browser's edge-hugging arrow. */
+dialog select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23695361' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 12px center;
+  background-repeat: no-repeat;
+  background-size: 16px;
+  cursor: pointer;
+}
+[data-theme="dark"] dialog select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23bba4b6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+dialog select,
+dialog .asGrant select,
+dialog .asPair select {
+  padding-right: 38px;
+}
+/* Profile > Security: auto-lock */
+.dkSettings > .secAutoLock {
+  gap: 12px;
+}
+.secAutoLock > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.secAutoLock small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.secAutoLock select {
+  flex-shrink: 0;
+  padding: 9px 38px 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background-color: var(--soft);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23695361' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 12px center;
+  background-repeat: no-repeat;
+  background-size: 16px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+[data-theme="dark"] .secAutoLock select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23bba4b6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+/* Relay transfer waiting for a crowd: the way out, and what it costs. */
+.prCrowd {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-soft);
+}
+.prCrowd p {
+  margin: 0 0 6px;
+  color: var(--warn);
+  font-size: 13px;
+  text-align: left;
+}
+
+/* ---- Profile > Network privacy (NetworkPanel.tsx): the Nym tunnel, fast mode, self-test, latency and route log ---- */
+.dkSettings > .nymRow {
+  gap: 12px;
+}
+.nymText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.nymText small,
+.nymChecks small,
+.nymHost small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.nymValue {
+  flex-shrink: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.nymState {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+.nymState i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.nymState.up {
+  color: var(--up);
+}
+.nymState.up i {
+  background: var(--up);
+}
+.nymState.down {
+  color: var(--down);
+}
+.nymState.down i {
+  background: var(--down);
+}
+.nymState.busy i {
+  background: var(--primary);
+  animation: nymPulse 1.2s ease-in-out infinite;
+}
+@keyframes nymPulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+button.nymAction {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+button.nymAction:hover {
+  background: var(--soft-hover);
+}
+button.nymAction:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.nymVerdict {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.nymVerdict.pass {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.nymVerdict.fail {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.dkCard .nymNote,
+.dkCard .nymEmpty {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dkCard .nymNote {
+  color: var(--warn);
+}
+.dkSettings > .nymBlock {
+  display: block;
+}
+.nymBlock h4 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.nymBlock .nymEmpty {
+  margin: 0;
+}
+.nymBlock .nymEmpty + .nymEmpty {
+  margin-top: 6px;
+}
+.nymChecks,
+.nymLog {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nymChecks li,
+.nymLog li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+}
+.nymChecks li + li,
+.nymLog li + li {
+  border-top: 1px solid var(--border);
+}
+.nymChecks li > span:first-child,
+.nymHost {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+.nymHost {
+  overflow-wrap: anywhere;
+}
+.nymVia {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.nymVia.mixnet {
+  color: var(--up);
+}
+.nymVia.direct {
+  color: var(--warn);
+}
+.nymVia.blocked {
+  color: var(--down);
+}
+.nymMs {
+  flex-shrink: 0;
+  min-width: 58px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.nymErr {
+  color: var(--down);
+}
+.nymTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.nymTable th {
+  padding: 0 8px 6px 0;
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+}
+.nymTable td {
+  padding: 7px 8px 7px 0;
+  border-top: 1px solid var(--border);
+}
+.nymTable th:last-child,
+.nymTable td:last-child {
+  padding-right: 0;
+}
+.dk.narrow .nymTable th:nth-child(5),
+.dk.narrow .nymTable td:nth-child(5) {
+  display: none;
+}
+/* Buy on testnet: the faucet's steps */
+.ttList {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.ttList li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+}
+.ttList i {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  color: var(--muted);
+}
+.ttList li[data-state="done"] i {
+  border-color: var(--up);
+  background: var(--up);
+  color: white;
+}
+.ttList li[data-state="failed"] i {
+  border-color: var(--down);
+  background: var(--down);
+  color: white;
+}
+.ttList i svg {
+  margin: 0;
+}
+.ttSpin {
+  animation: ttSpin 0.9s linear infinite;
+}
+@keyframes ttSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+dialog .ttDone {
+  margin-top: 16px;
+  color: var(--up);
+  font-weight: 600;
+}
+/* Alerts on Home, and liquidation protection in account settings (Alerts.tsx, protection.ts) */
+.alCard {
+  padding: 18px 24px;
+}
+.alHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.alNotify {
+  padding: 5px 10px;
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.alList {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.alItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.alItem:first-child {
+  border-top: 0;
+}
+.alDot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.alItem.warning .alDot {
+  background: var(--warn);
+}
+.alItem.danger .alDot {
+  background: var(--down);
+}
+.alText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.alText small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.alDismiss {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+dialog .prNote {
+  margin-top: 10px;
+}
+.prList {
+  margin-top: 10px;
+}
+.prList .asItem {
+  padding: 8px 0;
+}
+.prList .asStatus.failed {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.prList .asStatus.covered {
+  background: var(--up-soft);
+  color: var(--up);
 }

@@ -1,0 +1,241 @@
+"use client";
+// Pay a payment request, as a full page: opened from a link (snapwallet.xyz/#snap:pay?r=…) or one pasted into
+// Send. Shows what the request asks for, who gets it and what is public, then pays it from the main account's
+// private balance with the same spending limits as a private send.
+import { useEffect, useState } from "react";
+import { ArrowLeft, Check, EyeOff, Globe, Wallet } from "lucide-react";
+import { formatAmount, type PaymentRequest } from "@snap/utils/mock";
+
+import { tokens } from "./data";
+import { TokenIcon } from "./Icons";
+import { checkOutgoing, recordSpend } from "./limits";
+import { mask, useHideBalances } from "./privacy";
+import { cachedBalances, coreMode, getSnap } from "./snap";
+
+const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+const stepText = (p: { step: string; detail?: string }) => p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
+
+function Head({ back, disabled }: { back: () => void; disabled?: boolean }) {
+  return (
+    <header className="sndHead">
+      <button type="button" className="sndBack" aria-label="Back" onClick={back} disabled={disabled}>
+        <ArrowLeft size={22} />
+      </button>
+      <div>
+        <h1>Pay request</h1>
+      </div>
+    </header>
+  );
+}
+
+export default function PayPage({ link, back, paid }: { link: string; back: () => void; paid: () => void }) {
+  const { hidden } = useHideBalances();
+  const demo = coreMode() === "demo";
+  const [request, setRequest] = useState<PaymentRequest | null>(null);
+  const [invalid, setInvalid] = useState("");
+  const [main, setMain] = useState("");
+  /** The payer's private balance of the requested token; null while it decrypts. */
+  const [balance, setBalance] = useState<bigint | null>(null);
+  const [balanceError, setBalanceError] = useState("");
+  const [own, setOwn] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<{ amount: string; to: string } | null>(null);
+
+  // Read the link, then the balance: the cached one at once, the fresh one when it has decrypted.
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      let snap, req: PaymentRequest;
+      try {
+        snap = await getSnap();
+        req = await snap.payments.parseRequestLink(link);
+      } catch (e) {
+        if (live) setInvalid(plain(e));
+        return;
+      }
+      if (!live) return;
+      if (req.amount <= 0n) {
+        setInvalid("It asks for no money.");
+        return;
+      }
+      setRequest(req);
+      let address = "";
+      try {
+        address = snap.keys.address();
+        setMain(address);
+      } catch {}
+      const cached = cachedBalances(address ? { kind: "main", address: address as `0x${string}` } : undefined);
+      const held = cached?.find((b) => b.asset === req.asset);
+      if (held) setBalance(held.amount);
+      void snap.payments.requests().then(
+        (mine) => live && setOwn(mine.some((r) => r.id.toLowerCase() === req.id.toLowerCase())),
+        () => {},
+      );
+      try {
+        const fresh = await snap.balances.private();
+        if (live) setBalance(fresh.find((b) => b.asset === req.asset)?.amount ?? 0n);
+      } catch (e) {
+        if (live && !held) setBalanceError(plain(e));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [link]);
+
+  const short = !!request && balance !== null && request.amount > balance;
+  // A confidential transfer larger than the balance would move nothing, so wait for the balance before paying.
+  const ready = !!request && balance !== null && !short && request.amount > 0n && !progress;
+
+  async function pay() {
+    if (!ready || !request) return;
+    setError("");
+    setProgress("Paying…");
+    try {
+      const snap = await getSnap();
+      const payer = snap.keys.address();
+      // The same spending limits as a private send (snap.ts sendPrivately).
+      const dollars = (Number(request.amount) / 1e6) * ((await snap.balances.prices())[request.asset] ?? 0);
+      checkOutgoing(payer, dollars);
+      await snap.payments.payRequest(request.id, request.amount, { onProgress: (p) => setProgress(stepText(p)) });
+      recordSpend(payer, dollars);
+      setDone({ amount: `${formatAmount(request.amount)} ${request.asset}`, to: request.payee });
+      paid();
+    } catch (e) {
+      setError(plain(e));
+    }
+    setProgress("");
+  }
+
+  if (done)
+    return (
+      <section className="dkCard snd">
+        <div className="sndBody sndDone" role="status">
+          <span className="sndTick">
+            <Check size={34} />
+          </span>
+          <h1>Paid {done.amount}</h1>
+          <p className="sndAddress">{done.to}</p>
+          <p className="sndNote">
+            The amount stays hidden on-chain; your address shows as the sender.
+            {demo && " This is the demo wallet, so no real funds moved."}
+          </p>
+          <footer className="sndFoot">
+            <button type="button" className="primary" onClick={back}>
+              Done
+            </button>
+          </footer>
+        </div>
+      </section>
+    );
+
+  if (invalid)
+    return (
+      <section className="dkCard snd">
+        <div className="sndBody">
+          <Head back={back} />
+          <div className="reqBad" role="alert">
+            <strong>This payment link doesn't work</strong>
+            <p>{invalid}</p>
+            {demo && <p>The demo wallet only opens requests made in this browser since it was last loaded.</p>}
+          </div>
+          <footer className="sndFoot">
+            <button type="button" className="primary" onClick={back}>
+              Back
+            </button>
+          </footer>
+        </div>
+      </section>
+    );
+
+  const color = request ? tokens.find((t) => t.symbol === request.asset)?.color : undefined;
+  return (
+    <section className="dkCard snd">
+      <form
+        className="sndBody"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void pay();
+        }}
+      >
+        <Head back={back} disabled={!!progress} />
+        {!request ? (
+          <p className="sndNote reqWait" aria-live="polite">
+            Opening the request…
+          </p>
+        ) : (
+          <>
+            <div className="reqPayAmount">
+              <TokenIcon symbol={request.asset} size={44} color={color} />
+              <strong>
+                {formatAmount(request.amount)} {request.asset}
+              </strong>
+              {request.memo && <p className="reqPayMemo">“{request.memo}”</p>}
+            </div>
+
+            <div className="sndList reqFacts">
+              <div className="sndRow">
+                <span className="reqFactIcon">{request.privateReceive ? <EyeOff size={18} /> : <Globe size={18} />}</span>
+                <span>
+                  <strong>To {shortAddress(request.payee)}</strong>
+                  <small>
+                    {request.privateReceive
+                      ? "Pays a one-time address, so the requester's main address isn't revealed. The amount stays hidden on-chain; your address shows as the sender."
+                      : "The requester's address is public. The amount stays hidden on-chain; your address shows as the sender."}
+                  </small>
+                </span>
+              </div>
+              <div className="sndRow">
+                <span className="reqFactIcon">
+                  <Wallet size={18} />
+                </span>
+                <span>
+                  <strong>From your main account{main ? ` · ${shortAddress(main)}` : ""}</strong>
+                  <small>
+                    Private balance:{" "}
+                    {balance !== null
+                      ? `${mask(hidden, formatAmount(balance))} ${request.asset}`
+                      : balanceError
+                        ? "couldn't read it"
+                        : "checking…"}
+                  </small>
+                </span>
+              </div>
+            </div>
+
+            {own && <p className="sndNote">This request was made by this wallet.</p>}
+            {short && (
+              <p className="sndError" role="alert">
+                Not enough {request.asset} in your private balance. Use Get test tokens on Home, or Swap, to get some.
+              </p>
+            )}
+            {balanceError && balance === null && (
+              <p className="sndError" role="alert">
+                Couldn't read your balance: {balanceError}
+              </p>
+            )}
+            {error && (
+              <p className="sndError" role="alert">
+                {error}
+              </p>
+            )}
+            {demo && <p className="sndNote">Demo wallet: no real funds move.</p>}
+          </>
+        )}
+
+        <footer className="sndFoot">
+          <button className="primary" disabled={!ready} aria-live="polite">
+            {progress ||
+              (!request
+                ? "Pay"
+                : balance === null && !balanceError
+                  ? "Checking your balance…"
+                  : `Pay ${formatAmount(request.amount)} ${request.asset}`)}
+          </button>
+        </footer>
+      </form>
+    </section>
+  );
+}

@@ -13,6 +13,9 @@ import {
   History,
   House,
   LayoutGrid,
+  List,
+  ChartPie,
+  ChevronDown,
   Plus,
   Settings,
   UserRound,
@@ -20,21 +23,34 @@ import {
 import type { Position } from "@snap/utils/mock";
 
 import AccountSettingsDialog from "./AccountSettings";
+import Alerts from "./Alerts";
 import ActivityList from "./Activity";
 import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
 import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
+import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
-import { LiveTag, QuoteCells, useQuoteSort } from "./LiveQuote";
+import NetworkPanel from "./NetworkPanel";
+import SecurityCard from "./Security";
+import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
-import { getSnap, sourceOf } from "./snap";
+import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
 import SendPage from "./SendPage";
+import { takeLinkFromLocation } from "./payLinks";
+import PublicBalance from "./PublicBalance";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
 const Portfolio = lazy(() => import("./Portfolio"));
 const Workspace = lazy(() => import("./Workspace"));
+const ReceivePage = lazy(() => import("./ReceivePage"));
+const ShieldPage = lazy(() => import("./ShieldPage"));
+const PayPage = lazy(() => import("./PayPage"));
+
+/** Pages that take the whole screen on a phone, opened from Home rather than from the tabs. */
+type FullPage = "Send" | "Receive" | "Shield" | "Pay";
+const fullPages: readonly string[] = ["Send", "Receive", "Shield", "Pay"] satisfies FullPage[];
 
 export type DesktopPage = "Home" | "Apps" | "Activity" | "Profile";
 const pages: { name: DesktopPage; icon: typeof House }[] = [
@@ -92,6 +108,75 @@ function usePositions(refresh: number) {
   return { positions, sample };
 }
 
+const VIEW_KEY = "snap-assets-view";
+/** Which half of the assets card a phone shows, remembered on this device. */
+function useAssetsView(): ["list" | "chart", (v: "list" | "chart") => void] {
+  const [view, setView] = useState<"list" | "chart">("list");
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(VIEW_KEY) === "chart") setView("chart");
+    } catch {}
+  }, []);
+  return [
+    view,
+    (v) => {
+      setView(v);
+      try {
+        localStorage.setItem(VIEW_KEY, v);
+      } catch {}
+    },
+  ];
+}
+
+/** The browser extension marks its page (apps/ext entrypoints) so it can lay out Home its own way. */
+const isExtension = () => typeof document !== "undefined" && document.documentElement.dataset.surface === "extension";
+
+type Fold = "assets" | "allocation" | "positions";
+const FOLD_KEY = "snap-folded";
+/** Which Home sections are collapsed in the extension, remembered on this device. */
+function useFolded(): [ReadonlySet<Fold>, (f: Fold) => void] {
+  const [folded, setFolded] = useState<ReadonlySet<Fold>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]") as Fold[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (f: Fold) =>
+    setFolded((old) => {
+      const next = new Set(old);
+      if (next.has(f)) next.delete(f);
+      else next.add(f);
+      try {
+        localStorage.setItem(FOLD_KEY, JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  return [folded, toggle];
+}
+
+/** The chevron that collapses a section: down while open, right while collapsed. */
+function FoldButton({ open, label, toggle }: { open: boolean; label: string; toggle: () => void }) {
+  return (
+    <button className="dkFold" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} title={open ? "Collapse" : "Expand"} onClick={toggle}>
+      <ChevronDown size={18} />
+    </button>
+  );
+}
+
+function ViewToggle({ view, set }: { view: "list" | "chart"; set: (v: "list" | "chart") => void }) {
+  return (
+    <div className="dkViewToggle" role="group" aria-label="Show assets as">
+      <button aria-pressed={view === "list"} aria-label="List" title="List" onClick={() => set("list")}>
+        <List size={17} />
+      </button>
+      <button aria-pressed={view === "chart"} aria-label="Chart" title="Chart" onClick={() => set("chart")}>
+        <ChartPie size={17} />
+      </button>
+    </div>
+  );
+}
+
 function Home({
   accounts,
   account,
@@ -100,6 +185,8 @@ function Home({
   open,
   launch,
   refresh,
+  compact,
+  collapsible,
 }: {
   accounts: Account[];
   account: Account;
@@ -108,11 +195,22 @@ function Home({
   open: (modal: string) => void;
   launch: (appId: string) => void;
   refresh: number;
+  /** Phone: the assets list and the allocation chart share one card, with a toggle. */
+  compact: boolean;
+  /** Extension: each section stands alone and can be collapsed. */
+  collapsible: boolean;
 }) {
+  const [folded, fold] = useFolded();
+  const isOpen = (f: Fold) => !collapsible || !folded.has(f);
+  const foldButton = (f: Fold, label: string) => collapsible && <FoldButton open={isOpen(f)} label={label} toggle={() => fold(f)} />;
   const { hidden, toggle } = useHideBalances();
+  const [view, setView] = useAssetsView();
+  const showList = !compact || view === "list";
+  const showChart = !compact || view === "chart";
+  const viewToggle = compact && <ViewToggle view={view} set={setView} />;
   const { balance, change, percent } = performance(holdings(...accounts));
   const { positions, sample } = usePositions(refresh);
-  const { quotes, live } = useQuotes();
+  const { quotes } = useQuotes();
   const { sorted, headers } = useQuoteSort(quotes);
   const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
   const positionsPnl = positions.reduce((t, p) => t + p.pnlUsd, 0);
@@ -150,27 +248,47 @@ function Home({
             Swap
           </button>
         </div>
+        <PublicBalance shield={() => open("Shield")} refresh={refresh} />
       </section>
 
+      <Alerts />
+
       <div className="dkColumns">
-        <section className="dkCard dkAssets">
-          <div className="dkCardHead">
-            <div>
-              <span className="dkLabel">Your assets · {account.name}</span>
-              <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+        {showList && (
+          <section className={`dkCard dkAssets ${isOpen("assets") ? "" : "folded"}`}>
+            {viewToggle}
+            {foldButton("assets", "your assets")}
+            <div className="dkCardHead">
+              <div>
+                <span className="dkLabel">Your assets · {account.name}</span>
+                <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+              </div>
             </div>
-          </div>
-          <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />
-        </section>
-        <section className="dkCard dkAllocation">
-          <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
-            <Portfolio accounts={accounts} starred={starred} eye={false} />
-          </Suspense>
-        </section>
+            {isOpen("assets") && <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} />}
+          </section>
+        )}
+        {showChart && (
+          <section className={`dkCard dkAllocation ${isOpen("allocation") ? "" : "folded"}`}>
+            {viewToggle}
+            {foldButton("allocation", "asset allocation")}
+            {isOpen("allocation") ? (
+              <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
+                <Portfolio accounts={accounts} starred={starred} eye={false} />
+              </Suspense>
+            ) : (
+              <div className="dkCardHead">
+                <div>
+                  <span className="dkLabel">Asset allocation</span>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       {positions.length > 0 && (
-        <section className="dkCard">
+        <section className={`dkCard dkPositionsCard ${isOpen("positions") ? "" : "folded"}`}>
+          {foldButton("positions", "your positions")}
           <div className="dkCardHead">
             <div>
               <span className="dkLabel">Your positions</span>
@@ -179,8 +297,9 @@ function Home({
                 {hidden ? MASK : pnlLine(positionsPnl, positionsUsd - positionsPnl)}
               </small>
             </div>
-            <LiveTag live={live} loading={!quotes} />
           </div>
+          {isOpen("positions") && (
+          <>
           {sample && <p className="lqNote">Sample trades: their value and gain or loss are not real. Price and % Chg are live.</p>}
           <div className="dkPositions">
             <div className="dkPosition lqHead">
@@ -225,6 +344,8 @@ function Home({
               );
             })}
           </div>
+          </>
+          )}
         </section>
       )}
     </div>
@@ -356,32 +477,25 @@ function Profile({
           Hide balances
           <span className={`dkSwitch ${hidden ? "on" : ""}`} aria-hidden />
         </button>
-        <div>
+        <button onClick={() => nymAvailable() && coreMode() === "live" && setNymEnabled(!nymEnabled())} disabled={!nymAvailable() || coreMode() !== "live"}>
           Network privacy
-          <span className="dkMuted">Nym mixnet</span>
-        </div>
+          <span className="dkMuted">
+            {!nymAvailable() ? "Direct" : coreMode() !== "live" ? "Demo mode makes no network requests" : nymEnabled() ? "Nym mixnet · on" : "Direct · turn on the Nym mixnet"}
+          </span>
+        </button>
       </section>
-      <section className="dkCard dkSettings">
-        <span className="dkLabel">Security</span>
-        <div>
-          Passcode lock
-          <span className="dkMuted">On</span>
-        </div>
-        <div>
-          Recovery phrase
-          <span className="dkMuted">12 words · restores every sub-wallet</span>
-        </div>
-      </section>
+      {nymEnabled() && <NetworkPanel />}
+      <SecurityCard />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Advanced</span>
         <div>
           Network
           <span className="dkMuted">BNB Smart Chain testnet</span>
         </div>
-        <div>
+        <button onClick={() => setCoreMode(coreMode() === "live" ? "demo" : "live")}>
           Wallet core
-          <span className="dkMuted">Demo wallet (mock mode)</span>
-        </div>
+          <span className="dkMuted">{coreMode() === "live" ? "Live on BNB testnet · switch to demo" : "Demo with sample data · switch to live"}</span>
+        </button>
       </section>
       {editing && <AccountSettingsDialog key={editing.address} account={editing} close={() => setSettingsFor(null)} changed={changed} />}
     </div>
@@ -408,7 +522,25 @@ export default function Desktop({
   /** wide: a sidebar beside the page (desktop). narrow: a top bar and a bottom tab bar (phone, extension). */
   layout?: "wide" | "narrow";
 }) {
-  const [page, setPage] = useState<DesktopPage | "Send">("Home");
+  const [page, setPage] = useState<DesktopPage | FullPage>("Home");
+  // A payment link opened as a web address (snapwallet.xyz/#snap:pay?r=…) goes straight to paying it.
+  const [payLink, setPayLink] = useState("");
+  useEffect(() => {
+    const take = () => {
+      const link = takeLinkFromLocation();
+      if (!link) return;
+      clearBack();
+      setPayLink(link);
+      setPage("Pay");
+    };
+    take();
+    window.addEventListener("hashchange", take);
+    return () => window.removeEventListener("hashchange", take);
+  }, []);
+  const openFull = (name: FullPage) => {
+    setPage(name);
+    pushBack(() => setPage("Home"));
+  };
   const [launchApp, setLaunchApp] = useState<string | undefined>();
   const [refresh, setRefresh] = useState(0);
   const account = accounts[active]!;
@@ -416,13 +548,17 @@ export default function Desktop({
     changed();
     setRefresh((n) => n + 1);
   };
+  // A second tap on a tab returns it to its top (e.g. Apps back to the gallery).
+  const [tab, setTab] = useState(0);
   const go = (name: DesktopPage) => {
+    clearBack();
     setPage(name);
     setLaunchApp(undefined);
+    setTab((n) => n + 1);
   };
   const narrow = layout === "narrow";
   return (
-    <div className={`dk ${narrow ? "narrow" : ""} ${page === "Send" ? "full" : ""}`}>
+    <div className={`dk ${narrow ? "narrow" : ""} ${fullPages.includes(page) ? "full" : ""}`}>
       {narrow ? (
         <header className="dkTop">
           <div className="dkBrand">
@@ -467,21 +603,43 @@ export default function Desktop({
             account={account}
             starred={starred}
             toggleStar={toggleStar}
-            open={(name) => (name === "Send" ? setPage("Send") : open(name))}
+            open={(name) => (fullPages.includes(name) ? openFull(name as FullPage) : open(name))}
             refresh={refresh}
+            compact={narrow && !isExtension()}
+            collapsible={narrow && isExtension()}
             launch={(id) => {
               setLaunchApp(id);
               setPage("Apps");
+              pushBack(() => {
+                setLaunchApp(undefined);
+                setPage("Home");
+              });
             }}
           />
         )}
         {page === "Send" && (
-          <SendPage key={account.address} accounts={accounts} active={active} select={select} sent={reload} back={() => go("Home")} />
+          <SendPage
+            key={account.address}
+            accounts={accounts}
+            active={active}
+            select={select}
+            sent={reload}
+            back={() => goBack() || go("Home")}
+            payLink={(link) => {
+              setPayLink(link);
+              setPage("Pay");
+            }}
+          />
         )}
+        <Suspense fallback={null}>
+          {page === "Receive" && <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} />}
+          {page === "Shield" && <ShieldPage back={() => goBack() || go("Home")} changed={reload} />}
+          {page === "Pay" && payLink && <PayPage key={payLink} link={payLink} back={() => goBack() || go("Home")} paid={reload} />}
+        </Suspense>
         {page === "Apps" && (
           <section className="dkCard dkApps">
             <Suspense fallback={null}>
-              <Workspace key={launchApp ?? "gallery"} launch={launchApp} changed={reload} />
+              <Workspace key={`${launchApp ?? "gallery"}-${tab}`} launch={launchApp} changed={reload} />
             </Suspense>
           </section>
         )}

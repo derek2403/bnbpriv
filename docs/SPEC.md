@@ -2,7 +2,7 @@
 
 **One wallet for everything you do on BNB Chain, and nobody can see what you own, what you hold, or where you get liquidated.**
 
-Status: draft for review, 21 December 2026. How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). Nothing in this spec is built in this repository yet; [section 10](#10-status) lists what has been prototyped.
+Status: draft for review, 21 December 2026; status updated 22 December 2026. How it is built: [ARCHITECTURE.md](ARCHITECTURE.md). Most of this spec is built and live on BNB testnet at [snapwallet.xyz](https://snapwallet.xyz); [section 10](#10-status) lists what is built and what is not.
 
 ## 1. The problem
 
@@ -37,7 +37,7 @@ With SNAP! she uses the same protocols from one app, her balances and positions 
 - **Private balance** in dollars (Zama's official confidential USDC), BNB and other assets. Only Linh can read it.
 - **Shield and unshield:** turn public tokens into private ones and back. The amount crossing that boundary is public.
 - **Send** to any address or contact. The amount is encrypted.
-- **Receive** with an address, a QR code, or a **payment request** ("$45 for dinner"). Only the payee can see whether it was paid in full. The amount is encrypted; the payer sees Linh's address.
+- **Receive** with an address, a QR code, or a **payment request** ("$45 for dinner"). Only the payee can see whether it was paid in full. The amount is encrypted on-chain; the payer sees Linh's address. A request is shared as a link (a web address) or its QR code; the link carries the amount and note in the URL fragment, which the browser never sends to the server, so anyone with the link can read them. Opening the link, or pasting it into Send, opens a page to pay it.
 - **Private receive:** a fresh one-time address (a sub-wallet) for each payer or payment request, so the payer never learns Linh's main address and the payment can't be linked to her (section 4.5).
 - **Activity history,** readable only by Linh.
 - **Public view:** the wallet as everyone else sees it, with every amount blacked out.
@@ -69,12 +69,12 @@ Gas for a sub-wallet travels through the relay with its funds, so no BNB is sent
 
 ### 4.5 Private receive
 A private transfer hides the amount, but everyone still sees who paid whom. Private receive hides the recipient too:
-1. **One-time address.** Linh taps "Private receive" or creates a payment request. The app derives a fresh sub-wallet and shows its address or QR code, one per payer or per payment, never reused.
+1. **One-time address.** Linh creates a new one-time address (with an optional label) on the Receive page, or creates a payment request with "Private receive" on. The app derives a fresh sub-wallet and shows its address or QR code, one per payer or per payment, never reused.
 2. **The payer pays it.** They see an address with no history, never her main address.
-3. **Into her private balance.** The sub-wallet deposits the money into the relay, encrypted. Her main account withdraws it after a random delay. Nothing on-chain links the two.
-4. **Incoming in the portfolio** until it arrives.
+3. **Into her private balance.** When she taps "Move to private balance", the one-time address deposits the money into the relay, encrypted and locked to her main account. Her main account withdraws it after a random delay, once the bucket has filled. On-chain, her main account is seen withdrawing an amount-hidden payout from the same bucket, alongside other people's deposits, but not which deposit was hers. If the bucket holds fewer people than the minimum crowd, she can choose "Move anyway", with a warning.
+4. **Status** of each one-time address (waiting, paid, moving, arrived) and what it received, until the money arrives.
 
-Gas: the one-time address has no BNB, and funding it from the main account would link them. SNAP!'s backend submits the relay deposit for it and takes a small fee from the received amount (needs EIP-7702; to be tested on BNB testnet). A payment received in BNB can pay its own gas.
+Gas: the one-time address has no BNB, and funding it from the main account would link them. SNAP!'s backend submits the relay deposit for it (EIP-7702, tested on BNB testnet) and takes a fee of 0.3 USDC per move from the received amount. Only USDC can be moved for now, because it is the only asset with a relay; an address that received both public and private USDC is moved in two sweeps, 0.3 USDC each. The wallet itself sends the relay withdrawal, so a moving payment only advances while a wallet is open.
 
 If the payer sends confidential tokens, the amount stays hidden as well. With ordinary tokens, the amount paid to the one-time address is public, but not that it was paid to Linh.
 
@@ -121,7 +121,7 @@ Zama's protocol on BNB Chain is testnet-only until its mainnet launch, planned f
 |---|---|---|---|
 | Main account address | Yes | Yes | |
 | Balances in the private balance | No | Yes | |
-| Send and payment amounts | No | Yes; the recipient sees what they received | |
+| Send and payment amounts | No | Yes; the recipient sees what they received | A payment link's amount and note are readable by anyone who has the link |
 | Who pays whom | Yes | Yes | Only amounts are hidden, unless paid to a private receive address |
 | That a one-time receive address is Linh's | No | Yes | Derived from her recovery phrase; money reaches her through the relay |
 | Native module positions | No | Yes | Except what a module must reveal, such as "close now" |
@@ -168,10 +168,23 @@ To confirm with the organisers: whether one project can win in both.
 
 ## 10. Status
 
+As of 22 December 2026. The README's status table and [ARCHITECTURE.md](ARCHITECTURE.md) sections 7 to 9 give the details.
+
 | Part | State |
 |---|---|
-| Private swaps through PancakeSwap (batcher with noise) | Prototyped and tested earlier, deployed on BNB testnet; to be moved into `contracts/` |
-| Payment requests | Prototyped and tested earlier; to be moved |
-| Native perps engine | Prototyped earlier (the Blindspot exchange); to be adapted |
-| Nym routing alongside Zama in the browser | Proven in a spike |
-| Relay, sub-wallets, portfolio, apps | Designed; not built |
+| Contracts: relay, private swaps through PancakeSwap (batcher with noise), payment requests, perps, prediction markets, rules, sub-wallet account (EIP-7702) | Built, 96 tests, independently reviewed with fixes, live on BNB testnet |
+| Wallet core (`utils`) | Live on testnet: keys, balances, shield, unshield, send, payment requests, private receive, swaps, sub-wallets and relay, activity, perps, prediction markets, sub-wallet rules, portfolio. Demo mode (sample data, no network requests) covers everything |
+| Backend | Live at `https://api.snapwallet.xyz`: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, rule checks, prediction market settlement, sponsored private-receive sweeps, the test-token faucet and the pool keeper |
+| Wallet basics (section 4.1) | Onboarding and keys, Home, Send, Activity, Portfolio. Receive: the address with a QR code; private receive with one-time addresses; payment requests shared as a link or QR code, with a Pay page for links opened in the browser or pasted into Send. Shield and unshield, with a Home prompt when public tokens sit at the main address |
+| Security (section 4.2) | Passcode lock with auto-lock, one recovery phrase, spending limits per account (checked in the app, not on-chain), separate sub-wallets |
+| Native modules, sub-wallets, portfolio, rules (sections 4.3 to 4.7) | Private swaps, SNAP! perps with hidden stop-loss and take-profit, SNAP! markets, private stocks (test tokens), sub-wallets funded and returned through the relay with rules, the portfolio with alerts, and liquidation protection on SNAP! perps |
+| Nym routing (section 4.8) | Live in the web app, the mobile app and the extension: no clearnet fallback, a Content Security Policy that blocks direct connections, Network panel, self-test, fast mode and routing report ([ROUTING-REPORT.md](ROUTING-REPORT.md)) |
+| Apps (section 4.9) | Web app live at [snapwallet.xyz](https://snapwallet.xyz). Mobile app (installable PWA) live at [m.snapwallet.xyz](https://m.snapwallet.xyz). Both serve Zama's public key from their own origin (mirrored at build time). Chrome extension side panel, built from the repository; it downloads Zama's key through the mixnet |
+| Not built | A separate confirmation sheet for every transaction, the address book, and the extension's injected website provider (connecting to websites through a sub-wallet) |
+| Not live (hidden in live mode) | Accountant read access, the sub-wallet approvals list and revoke, manual swap claim (the backend claims for users), public view |
+| Protocols (section 5) | PancakeSwap on testnet; the others are mainnet-only |
+
+Known limits of what is built:
+- Private receive takes USDC only, the only asset with a relay so far, and keeps 0.3 USDC per move (two moves if both public and private USDC arrived at one address).
+- A payment moving through the relay advances only while a wallet is open, because the wallet sends the withdrawal itself.
+- In demo mode, payment requests live in memory only.

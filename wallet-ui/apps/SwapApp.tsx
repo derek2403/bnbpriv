@@ -21,7 +21,7 @@ import Dropdown from "../Dropdown";
 import { tokens, usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
-import { getSnap } from "../snap";
+import { coreMode, getSnap } from "../snap";
 import { categoryOf, type AppViewProps } from "./catalog";
 
 const STOCKS: AssetSymbol[] = ["NVDA", "TSLA"];
@@ -368,7 +368,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             <div className="swBoxTop">
               <span className="swLabel">You pay</span>
               <span className="swBal">
-                Private balance <b>{balanceText(from)}</b>
+                <span className="swBalLabel">Private balance</span> <b>{balanceText(from)}</b>
                 <button
                   type="button"
                   className="swMax"
@@ -437,7 +437,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             <div className="swBoxTop">
               <span className="swLabel">You receive</span>
               <span className="swBal">
-                Private balance <b>{balanceText(to)}</b>
+                <span className="swBalLabel">Private balance</span> <b>{balanceText(to)}</b>
               </span>
             </div>
             <div className="swBoxMain">
@@ -628,6 +628,8 @@ function TicketRow({
 }) {
   const s = status.state;
   const cancelled = s === "cancelled";
+  // Live, the backend claims settled batches for everyone; only the demo needs a Claim button.
+  const auto = coreMode() === "live";
   // Three stages: queued, traded, received. The index of the stage in progress (3 when all are done).
   const reached = s === "pending" ? 1 : s === "dispatched" ? 2 : s === "settled" ? 2 : s === "claimed" ? 3 : 1;
   const stages = cancelled ? ["Queued", "Cancelled", "Refunded"] : ["Queued", "Traded", "Received"];
@@ -648,8 +650,8 @@ function TicketRow({
           </small>
         </div>
         <span className={`swState ${s}`}>
-          {!FINISHED.includes(s) && s !== "settled" && <LoaderCircle size={12} className="swSpin" />}
-          {STATE_TEXT[s]}
+          {!FINISHED.includes(s) && (s !== "settled" || auto) && <LoaderCircle size={12} className="swSpin" />}
+          {auto && s === "settled" ? "Arriving" : STATE_TEXT[s]}
         </span>
       </div>
 
@@ -675,7 +677,7 @@ function TicketRow({
         ) : s === "dispatched" ? (
           <span>The batch is trading on PancakeSwap. Your share arrives next.</span>
         ) : s === "settled" ? (
-          <span>Traded. Claim to move your share into your private balance.</span>
+          <span>{auto ? "Traded. Your share is on its way into your private balance." : "Traded. Claim to move your share into your private balance."}</span>
         ) : (
           <span>The price went stale, so the batch didn&apos;t trade. Your {ticket.from} comes back.</span>
         )}
@@ -684,7 +686,7 @@ function TicketRow({
             Public batch total {mask(hidden, `${fmt(status.batchTotal, 2)} ${ticket.from}`)}
           </span>
         )}
-        {(s === "settled" || s === "cancelled") && (
+        {!auto && (s === "settled" || s === "cancelled") && (
           <button type="button" className="swClaim" disabled={claiming} onClick={claim}>
             {claiming && <LoaderCircle size={14} className="swSpin" />}
             {s === "settled" ? "Claim" : "Claim refund"}
