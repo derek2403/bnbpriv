@@ -69,6 +69,8 @@ test("markets: stake 25 USDC on Yes, privately", async ({ page }) => {
 
 test("sub-wallet for a public protocol: create one, then fund it through the relay", async ({ page }) => {
   await openApp(page, "Aster");
+  // Aster runs inside SNAP!: its own tab comes first, the sub-wallets and the relay in the next one.
+  await page.getByRole("tablist", { name: "Aster in SNAP!" }).getByRole("tab", { name: "Sub-wallets" }).click();
   const list = page.getByRole("listbox", { name: "Sub-wallets for Aster" });
   // The demo already has one sub-wallet for Aster ("Aster perps").
   await expect(list.getByRole("option").first()).toBeVisible();
