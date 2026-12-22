@@ -4,7 +4,7 @@
 // repay, withdraw, supply or repay for another address. Health factor, liquidation prices and the 1.1 floor stay in
 // view. E-mode, rewards, VAI, vaults, Prime, governance and interest history live in VenusMore.tsx.
 // Reads and sends go through snap.protocols.get("venus"): Nym and the confirmation sheet in live mode, the demo otherwise.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Droplets, LoaderCircle, ShieldAlert } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
 import { formatUnits, isAddress } from "viem";
@@ -15,6 +15,7 @@ import {
   Cancelled,
   Card,
   ErrorText,
+  Freshness,
   Loading,
   Notes,
   Notice,
@@ -33,6 +34,7 @@ import {
 import { BoostCard, Chips, EModeCard, HistoryCard, HubCard, RewardsCard, TextField, VaiCard, VaultsCard, healthText } from "./VenusMore";
 import { usd } from "../../data";
 import { mask } from "../../privacy";
+import { useStaleWhileRevalidate } from "../fastOpen";
 
 export type Venus = ProtocolAdapters["venus"];
 export type Account = Awaited<ReturnType<Venus["actions"]["account"]>>;
@@ -107,40 +109,23 @@ function alertsOf(a: Account): string[] {
 export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
   const [meta, setMeta] = useState<Venus["meta"] | null>(null);
   const [pool, setPool] = useState<PoolId>("core");
-  const [account, setAccount] = useState<Account | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [loading, setLoading] = useState(false);
   const [asset, setAsset] = useState("USDC");
   const [tick, setTick] = useState(0);
-  const seq = useRef(0);
-
-  const load = useCallback(async () => {
-    const id = ++seq.current;
-    setLoading(true);
-    try {
-      const v = await adapterOf("venus");
-      setMeta(v.meta);
-      const a = await v.actions.account(subWallet, pool);
-      if (id !== seq.current) return;
-      setAccount(a);
-      setLoadError("");
-    } catch (e) {
-      if (id === seq.current) setLoadError(plain(e));
-    } finally {
-      if (id === seq.current) setLoading(false);
-    }
-  }, [subWallet, pool]);
-
   useEffect(() => {
-    setAccount(null);
-    setLoadError("");
-    void load();
-    // Health is watched while the panel is open (nobody watches it while the app is closed).
-    const t = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void load();
-    }, 30_000);
-    return () => clearInterval(t);
-  }, [load]);
+    let live = true;
+    void adapterOf("venus").then((v) => live && setMeta(v.meta), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // The pool's account, stale-while-revalidate (fastOpen.ts): live, the last read for this sub-wallet and pool paints
+  // at once with an "Updating…" marker while the fresh one goes through the mixnet. Health is watched every 30 s
+  // while the panel is open (nobody watches it while the app is closed).
+  const read = useCallback(async () => (await adapterOf("venus")).actions.account(subWallet, pool), [subWallet, pool]);
+  const r = useStaleWhileRevalidate<Account>("panel", `venus:${subWallet}:${pool}`, read, 30_000);
+  const { value: account, error: loadError, loading, stale, savedAt, reload } = r;
+  const load = useCallback(() => reload(), [reload]);
 
   const after = useCallback(async () => {
     changed();
@@ -169,7 +154,7 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
       {account && account.pool === pool && (
         <div className="ppCols">
           <div>
-            <Health account={account} hidden={hidden} loading={loading} reload={() => void load()} />
+            <Health account={account} hidden={hidden} loading={loading} reload={() => void load()} stale={stale} savedAt={savedAt} />
             <Act account={account} subWallet={subWallet} action={action} hidden={hidden} asset={asset} setAsset={setAsset} />
             {pool === "core" && <EModeCard account={account} subWallet={subWallet} after={after} hidden={hidden} />}
             {pool === "core" && <BoostCard account={account} subWallet={subWallet} after={after} hidden={hidden} />}
@@ -190,7 +175,7 @@ export default function VenusPanel({ subWallet, changed, hidden }: PanelProps) {
 }
 
 /** Supplied, borrowed, borrow limit, health factor, liquidation point and prices, with the positions. */
-function Health({ account: a, hidden, loading, reload }: { account: Account; hidden: boolean; loading: boolean; reload: () => void }) {
+function Health({ account: a, hidden, loading, reload, stale, savedAt }: { account: Account; hidden: boolean; loading: boolean; reload: () => void; stale: boolean; savedAt: number | null }) {
   const [adapter, setAdapter] = useState<Venus | null>(null);
   useEffect(() => {
     void adapterOf("venus").then(setAdapter);
@@ -201,7 +186,15 @@ function Health({ account: a, hidden, loading, reload }: { account: Account; hid
   const prices = adapter ? adapter.actions.liquidationPrices(a) : [];
   const group = a.eModeGroups.find((g) => g.id === a.eMode);
   return (
-    <Card title="Your Venus position" extra={<Reload onClick={reload} loading={loading} />}>
+    <Card
+      title="Your Venus position"
+      extra={
+        <>
+          <Freshness stale={stale} loading={loading} savedAt={savedAt} />
+          <Reload onClick={reload} loading={loading} />
+        </>
+      }
+    >
       <Alerts alerts={alertsOf(a)} />
       <Rows
         rows={[

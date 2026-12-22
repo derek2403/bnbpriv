@@ -15,6 +15,7 @@ import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS } from "./stocks";
 import { errorText } from "./errors";
+import { mainFeePayer } from "./gas";
 
 type Mode = "shield" | "unshield";
 /** Every asset the core knows (stocks included), from its asset list. */
@@ -49,7 +50,7 @@ type Side = Balance[] | null | "error";
 function shieldIntent(mode: Mode, symbol: AssetSymbol, amount: string): SignIntent {
   const what = `${amount} ${symbol}`;
   // The same words as every other sheet (the fee line above it reads "About … BNB").
-  const fee = "Paid by your main account, in BNB";
+  const fee = mainFeePayer();
   if (mode === "shield")
     return {
       title: `Shield ${what}`,

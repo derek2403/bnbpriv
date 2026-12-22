@@ -7,7 +7,6 @@ import { ArrowLeft, Check, Copy, Share2, ShieldCheck } from "lucide-react";
 import PrivateReceive from "./PrivateReceive";
 import Qr from "./Qr";
 import RequestPanel from "./RequestPanel";
-import WhatOthersSee from "./WhatOthersSee";
 import { coreMode, getSnap } from "./snap";
 
 export type ReceiveTab = "address" | "private" | "request";
@@ -16,6 +15,21 @@ const tabs: { id: ReceiveTab; label: string }[] = [
   { id: "private", label: "Private" },
   { id: "request", label: "Request" },
 ];
+
+/**
+ * An address in two halves that each stay whole, so a narrow screen breaks it in the middle (0x1234…|…abcd) instead
+ * of leaving two characters alone on the second line. Copying it still gives the whole address.
+ */
+export function AddressText({ address, className = "rcvAddress" }: { address: string; className?: string }) {
+  const half = Math.ceil(address.length / 2);
+  return (
+    <p className={className}>
+      <span>{address.slice(0, half)}</span>
+      <wbr />
+      <span>{address.slice(half)}</span>
+    </p>
+  );
+}
 
 /** Copies text, and says so for two seconds. */
 export function useCopy() {
@@ -41,7 +55,7 @@ export function ShareButton({ text, title, label = "Share" }: { text: string; ti
   );
 }
 
-function AddressTab({ shield, publicView }: { shield: () => void; publicView?: () => void }) {
+function AddressTab({ shield }: { shield: () => void }) {
   const [address, setAddress] = useState("");
   const { copied, copy } = useCopy();
   useEffect(() => {
@@ -51,7 +65,7 @@ function AddressTab({ shield, publicView }: { shield: () => void; publicView?: (
   return (
     <div className="rcvPanel">
       <div className="rcvQr">{address ? <Qr text={address} label="QR code of your address" /> : <span className="rcvQrWait" />}</div>
-      <p className="rcvAddress">{address || "Loading…"}</p>
+      {address ? <AddressText address={address} /> : <p className="rcvAddress">Loading…</p>}
       <div className="rcvButtons">
         <button type="button" className="rcvButton" disabled={!address} onClick={() => void copy(address)}>
           {copied ? <Check size={17} /> : <Copy size={17} />}
@@ -61,14 +75,13 @@ function AddressTab({ shield, publicView }: { shield: () => void; publicView?: (
       </div>
       <p className="sndNote">
         {live
-          ? "Your main address on BNB Smart Chain testnet. Anyone who pays it can see it's you. Private tokens sent here arrive in your private balance; public tokens need shielding first."
+          ? "Your everyday address on BNB testnet. Anyone can see who pays it; private tokens keep the amount hidden. Public tokens sent here stay public until you make them private."
           : "Demo identifier only. This wallet can't receive funds in demo mode."}
       </p>
       <button type="button" className="rcvLink" onClick={shield}>
         <ShieldCheck size={17} />
-        Shield or unshield tokens
+        Make public tokens private
       </button>
-      <WhatOthersSee address={live && address ? address : undefined} onPublicView={publicView} />
     </div>
   );
 }
@@ -77,7 +90,6 @@ export default function ReceivePage({
   back,
   shield,
   changed,
-  publicView,
   initial = "address",
 }: {
   back: () => void;
@@ -85,8 +97,6 @@ export default function ReceivePage({
   shield: () => void;
   /** Called after anything that moves balances. */
   changed: () => void;
-  /** Opens what anyone can see of the main account (its settings' public view). */
-  publicView?: () => void;
   initial?: ReceiveTab;
 }) {
   const [tab, setTab] = useState<ReceiveTab>(initial);
@@ -101,6 +111,7 @@ export default function ReceivePage({
             <h1>Receive</h1>
           </div>
         </header>
+        <p className="rcvSummary">Share your address, a private one-time address, or a link that asks for an amount.</p>
         <div className="rcvTabs" role="tablist" aria-label="How to receive">
           {tabs.map((t) => (
             <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
@@ -108,7 +119,7 @@ export default function ReceivePage({
             </button>
           ))}
         </div>
-        {tab === "address" && <AddressTab shield={shield} publicView={publicView} />}
+        {tab === "address" && <AddressTab shield={shield} />}
         {tab === "private" && <PrivateReceive changed={changed} />}
         {tab === "request" && <RequestPanel />}
       </div>

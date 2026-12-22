@@ -30,6 +30,7 @@ import {
   plain,
   useAction,
   useProtocolState,
+  Freshness,
   useTopUp,
   type PanelProps,
 } from "./shared";
@@ -91,7 +92,7 @@ function Progress({ value, label }: { value: number; label: string }) {
 }
 
 export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
-  const { state, error: stateError, loading: stateLoading, reload } = useProtocolState("flap", subWallet, 30_000);
+  const { state, error: stateError, loading: stateLoading, reload, stale, savedAt } = useProtocolState("flap", subWallet, 30_000);
   const [view, setView] = useState<View>("trade");
   const [meta, setMeta] = useState<Flap["meta"] | null>(null);
   const [tokens, setTokens] = useState<FlapToken[] | null>(null);
@@ -841,7 +842,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, mode = "
             </Card>
           )}
 
-          <Card title="Your meme coins" extra={<Reload onClick={() => void reload()} loading={stateLoading} />}>
+          <Card title="Your meme coins" extra={<><Freshness stale={stale} loading={stateLoading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={stateLoading} /></>}>
             <ErrorText text={stateError} />
             {!state && !stateError && <Loading />}
             {state && (

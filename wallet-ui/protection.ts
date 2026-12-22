@@ -18,6 +18,7 @@ import type { Alert, Position, SignIntent, Snap } from "@snap/utils/mock";
 
 import { settingsOf } from "./limits";
 import { coreMode, getSnap } from "./snap";
+import { mainFeePayer } from "./gas";
 
 // ------------------------------------------------------------------ health maths
 
@@ -230,7 +231,7 @@ function stopIntent(p: Position, stop: number, protectAt: number): SignIntent {
     ],
     public: [`That your main account changed the hidden triggers of its ${p.market} position, and when`],
     private: ["The stop-loss price", "The position's size, side and margin"],
-    feePayer: "Paid by your main account, in BNB",
+    feePayer: mainFeePayer(),
     preConfirmed: true,
     steps: [{ label: "Set the hidden stop-loss", functionName: "updateTriggers" }],
   };
@@ -247,7 +248,7 @@ function closeIntent(p: Position, health: number, protectAt: number): SignIntent
     // SnapPerps posts the close price in PositionClosed; the payout is a confidential transfer.
     public: [`That your main account closed its ${p.market} position, and when`, "The close price"],
     private: ["The position's size, side and margin", "Your profit or loss, and what you get back"],
-    feePayer: "Paid by your main account, in BNB",
+    feePayer: mainFeePayer(),
     preConfirmed: true,
     // One of these, by the position's state: open, an order not filled yet, or already closing.
     steps: [

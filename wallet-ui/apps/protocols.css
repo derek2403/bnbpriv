@@ -519,3 +519,111 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---- Apps gallery: mainnet-only apps, and the badge on a phone ---- */
+.wsBadge.mainnet {
+  background: var(--soft);
+  color: var(--muted);
+}
+/* The badge and network inside a card's text: shown only where the card's right-hand foot is hidden (phone, side panel). */
+.wsTags {
+  display: none;
+}
+.dk.narrow .wsCard .wsTags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.dk.narrow .wsCard .wsTags .wsBadge {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.dk.narrow .wsCard .wsTags .wsNet {
+  font-size: 11px;
+}
+/* Can't be used here yet: quieter marks. */
+.wsMainnet .wsCard .wsMark,
+.wsMainnet .wsCard .roundIcon {
+  opacity: 0.6;
+  filter: saturate(0.5);
+}
+
+/* A mainnet-only app's page */
+.wsMainnetPage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 560px;
+}
+.wsMainnetPage h2 {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.wsMainnetPage p {
+  font-size: 14px;
+}
+.wsMainnetPage small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.wsMainnetIcon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.pr .wsMainnetLink {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.wsMainnetEarlier {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--subtle);
+  font-size: 13px;
+}
+.pr .wsMainnetEarlier .prGhost {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink);
+}
+
+/* A card head with the "Updating…" marker beside its refresh button: both sit at the right. */
+.pr .prCardHead > h3 {
+  margin-right: auto;
+}
+
+/* Aster: free test margin first (no funding needed), and the wait while claimed margin arrives */
+.pr .asterStart,
+.pr .asterArriving {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--up-soft);
+  color: var(--up-strong);
+  font-size: 13px;
+}
+.pr .asterArriving {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  background: var(--accent-soft);
+  color: var(--ink);
+}

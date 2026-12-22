@@ -280,6 +280,21 @@
 .snd p.sndError {
   color: var(--down);
 }
+/* "Private send: …" under the form, so the privacy is clear before the confirmation sheet. */
+.snd p.sndPrivate {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.sndPrivate svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
 
 /* The button: under the form on a wide screen, at the bottom of a phone's */
 .sndFoot {

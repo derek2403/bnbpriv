@@ -12,6 +12,7 @@ import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { categoryOf, type AppViewProps } from "./catalog";
 import { errorText } from "../errors";
+import { mainFeePayer } from "../gas";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -64,7 +65,6 @@ interface Done {
 }
 
 const CANCELLED = "Cancelled. Nothing was sent.";
-const FEE_PAYER = "Paid by your main account, in BNB";
 
 /**
  * What a stake does, for the confirmation sheet. The first stake also lets the markets contract take private USDC
@@ -90,7 +90,7 @@ function stakeIntent(m: PredictionMarket, side: string, amount: bigint): SignInt
       "Each outcome's total, once the market settles (all stakes added up, not yours alone)",
       "First stake only: that your main address lets SNAP! markets take private USDC for stakes, for a year",
     ],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     steps: [
       { label: "Allow stakes", functionName: "setOperator", optional: true },
       { label: "Stake", functionName: "stake" },
@@ -113,7 +113,7 @@ function claimIntent(m: PredictionMarket): SignIntent {
       "Whether you won: the SNAP! server claims for every staker, so a claim says nothing about how you did",
     ],
     public: ["That your main address claimed from this market, and when"],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     steps: [{ label: "Claim", functionName: "claim" }],
   };
 }

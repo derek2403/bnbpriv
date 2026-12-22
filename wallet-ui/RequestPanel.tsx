@@ -17,6 +17,7 @@ import { coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS, displayName } from "./stocks";
 import { errorText } from "./errors";
+import { mainFeePayer } from "./gas";
 
 /** A normal request is a transaction from the main account (PaymentRequests.create): what it does, for the confirmation sheet. */
 function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIntent {
@@ -30,7 +31,7 @@ function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIn
       `The amount${memo ? " and the note" : ""}, to anyone with the link (they travel in it, not on-chain)`,
     ],
     private: ["The amount, on-chain", "Whether it was paid in full: only you can check"],
-    feePayer: "Paid by your main account, in BNB",
+    feePayer: mainFeePayer(),
     steps: [{ label: "Create request", functionName: "create" }],
   };
 }
@@ -350,7 +351,7 @@ export default function RequestPanel() {
               <strong>Private receive</strong>
               <small>
                 {!canPrivate
-                  ? `${asset} has no relay, so it can't be received privately yet.`
+                  ? `${asset} can't be received privately yet.`
                   : isPrivate
                     ? "Pays a one-time address, so the payer never learns your main address."
                     : "The payer sees your address. The amount stays hidden on-chain, and only you can see whether it was paid in full."}

@@ -2,12 +2,13 @@
 // The right side of the desktop layout: a gallery of apps, and the launched app in place of it. The wallet
 // stays on the left the whole time, so balances update as you trade.
 import { goBack, pushBack } from "./backStack";
-import { lazy, Suspense, useState, type ComponentType } from "react";
-import { AppWindow, ArrowLeft, ExternalLink, Lock, Search, Shield } from "lucide-react";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { AppWindow, ArrowLeft, ExternalLink, Globe, Lock, Search, Shield } from "lucide-react";
 
-import { apps, categoryOf, type AppEntry, type AppViewProps } from "./apps/catalog";
-import { prefetchApp } from "./apps/fastOpen";
+import { apps, categoryOf, mainnetOnly, type AppEntry, type AppViewProps } from "./apps/catalog";
+import { prefetchApp, quickList } from "./apps/fastOpen";
 import { AppImage, hasAppImage } from "./Icons";
+import { getSnap } from "./snap";
 
 const SwapApp = lazy(() => import("./apps/SwapApp"));
 const PerpsApp = lazy(() => import("./apps/PerpsApp"));
@@ -40,7 +41,11 @@ function Mark({ app, size = 48 }: { app: AppEntry; size?: number }) {
 }
 
 function Badge({ app }: { app: AppEntry }) {
-  return app.kind === "native" ? (
+  return mainnetOnly(app) ? (
+    <span className="wsBadge mainnet" title="Works only on BNB Chain mainnet; SNAP! runs on BNB testnet for now">
+      <Globe size={12} /> Mainnet only
+    </span>
+  ) : app.kind === "native" ? (
     <span className="wsBadge native">
       <Lock size={12} /> Private
     </span>
@@ -52,6 +57,75 @@ function Badge({ app }: { app: AppEntry }) {
     <span className="wsBadge shielded">
       <Shield size={12} /> Sub-wallet
     </span>
+  );
+}
+
+/** The badge and network, inside the card's text: on a phone the card's right-hand foot is hidden. */
+function Tags({ app }: { app: AppEntry }) {
+  return (
+    <span className="wsTags">
+      <Badge app={app} />
+      {!mainnetOnly(app) && <span className="wsNet">{app.network}</span>}
+    </span>
+  );
+}
+
+/**
+ * The page of an app that only works on mainnet: what it is and why it can't be used here yet, instead of a
+ * testnet sub-wallet that could never reach it. Sub-wallets made for it earlier stay reachable, to send back
+ * what's in them.
+ */
+function MainnetOnlyApp({ app, changed }: AppViewProps) {
+  const [earlier, setEarlier] = useState(0);
+  const [manage, setManage] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const name = app.name.toLowerCase();
+    void (async () => {
+      const quick = await quickList();
+      const list = quick ? await quick.subWalletsFor({ name: app.name }) : (await (await getSnap()).subWallets.list()).filter((w) => w.label.toLowerCase().includes(name));
+      if (live) setEarlier(list.length);
+    })().catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [app.name]);
+
+  if (manage) return <ProtocolApp app={app} changed={changed} />;
+  const host = app.url ? new URL(app.url).hostname.replace(/^www\./, "") : "";
+  return (
+    <div className="pr">
+    <section className="wsMainnetPage" aria-label={`${app.name} works only on mainnet`}>
+      <span className="wsMainnetIcon" aria-hidden>
+        <Globe size={22} />
+      </span>
+      <h2>{app.name} works only on BNB Chain mainnet</h2>
+      <p>{app.description}</p>
+      <p>
+        SNAP! runs on BNB testnet for now, so you can&apos;t use {app.name} from here yet. Once SNAP! is on mainnet,
+        you&apos;ll use it from a fresh sub-wallet nobody can tie to you, like PancakeSwap today.
+      </p>
+      {app.url && (
+        <>
+          <a className="prGhost wsMainnetLink" href={app.url} target="_blank" rel="noopener noreferrer">
+            Look around {host} <ExternalLink size={14} />
+          </a>
+          <small>Opens their site. Anything you connect there is public.</small>
+        </>
+      )}
+      {earlier > 0 && (
+        <div className="wsMainnetEarlier">
+          <span>
+            You made {earlier === 1 ? "a sub-wallet" : `${earlier} sub-wallets`} for {app.name} earlier. Open {earlier === 1 ? "it" : "them"} to
+            send what&apos;s inside back to your private balance.
+          </span>
+          <button type="button" className="prGhost" onClick={() => setManage(true)}>
+            Open {earlier === 1 ? "sub-wallet" : "sub-wallets"}
+          </button>
+        </div>
+      )}
+    </section>
+    </div>
   );
 }
 
@@ -70,7 +144,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
   const [query, setQuery] = useState("");
 
   if (active) {
-    const Screen = screens[active.view];
+    const Screen = mainnetOnly(active) ? MainnetOnlyApp : screens[active.view];
     return (
       <div className="wsApp">
         <div className="wsAppBar">
@@ -107,7 +181,8 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
       (!q || [a.name, a.category, a.description].join(" ").toLowerCase().includes(q)),
   );
   const native = shown.filter((a) => a.kind === "native");
-  const shielded = shown.filter((a) => a.kind === "shielded");
+  const shielded = shown.filter((a) => a.kind === "shielded" && !mainnetOnly(a));
+  const mainnet = shown.filter(mainnetOnly);
 
   return (
     <div className="wsGallery">
@@ -142,6 +217,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
                 <span className="wsCardText">
                   <strong>{a.name}</strong>
                   <small>{a.description}</small>
+                  <Tags app={a} />
                 </span>
                 <span className="wsCardFoot">
                   <Badge app={a} />
@@ -166,10 +242,36 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
                 <span className="wsCardText">
                   <strong>{a.name}</strong>
                   <small>{a.description}</small>
+                  <Tags app={a} />
                 </span>
                 <span className="wsCardFoot">
                   {a.integrated ? <Badge app={a} /> : <span className="wsCat">{a.category}</span>}
                   <span className="wsNet">{a.network}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {mainnet.length > 0 && (
+        <section className="wsSection wsMainnet">
+          <div className="wsSectionHead">
+            <h2>Mainnet only</h2>
+            <span>These work only on BNB Chain mainnet. SNAP! runs on BNB testnet for now, so you can&apos;t use them here yet.</span>
+          </div>
+          <div className="wsGrid">
+            {mainnet.map((a) => (
+              <button key={a.id} className="wsCard" onClick={() => open(a)}>
+                <Mark app={a} size={44} />
+                <span className="wsCardText">
+                  <strong>{a.name}</strong>
+                  <small>{a.description}</small>
+                  <Tags app={a} />
+                </span>
+                <span className="wsCardFoot">
+                  <Badge app={a} />
+                  <span className="wsCat">{a.category}</span>
                 </span>
               </button>
             ))}

@@ -13,6 +13,7 @@ import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
+import { mainFeePayer } from "./gas";
 
 const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -44,7 +45,7 @@ function payIntent(r: PaymentRequest): SignIntent {
     public: r.privateReceive
       ? ["Your main address, as the sender", "The one-time address it pays, which isn't linked to the requester", "That a transfer happened, and when"]
       : ["Your main address, as the sender", "The requester's address", "Which request you paid, and when"],
-    feePayer: "Paid by your main account, in BNB",
+    feePayer: mainFeePayer(),
     // A private request is paid with a plain private transfer to its one-time address; a normal one through PaymentRequests.
     steps: [{ label: "Pay", functionName: r.privateReceive ? "confidentialTransfer" : "confidentialTransferAndCall" }],
   };

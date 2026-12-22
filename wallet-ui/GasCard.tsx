@@ -10,7 +10,7 @@ import { isCancel } from "./ConfirmSheet";
 import Dialog from "./Dialog";
 import { usd } from "./data";
 import { errorText } from "./errors";
-import { autoGasEnabled, setAutoGas } from "./gas";
+import { autoGasEnabled, LOW_GAS_WEI, noteMainGas, setAutoGas } from "./gas";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, getSnap } from "./snap";
 
@@ -58,6 +58,63 @@ function useGasAccount(refresh = 0) {
   /** The station says it is switched off (or can't read its book): no top-ups or fees until it is back. */
   const available = info?.enabled !== false;
   return { account, info, error, available, load };
+}
+
+const BNB = ASSETS.BNB;
+/** Public balances come in the asset's units (6 decimals for BNB); the gas helpers count wei. */
+const toWei = (amount: bigint) => amount * 10n ** BigInt(BNB.underlyingDecimals - BNB.decimals);
+const bnbText = (amount: bigint) => `${formatAmount(amount, BNB.decimals, 4)} BNB`;
+
+/** The last read of the main account's public BNB, so the row shows it at once on the next render. */
+let lastGas: bigint | undefined;
+
+/**
+ * The main account's public BNB (native tBNB, plus any WBNB), which pays its own network fees: undefined until read.
+ * Never throws; a failed read keeps the last value.
+ */
+function useMainGas(refresh = 0): bigint | undefined {
+  const [amount, setAmount] = useState<bigint | undefined>(lastGas);
+  useEffect(() => {
+    let live = true;
+    void getSnap()
+      .then((s) => s.balances.public())
+      .then((list) => {
+        const bnb = list.find((b) => b.asset === "BNB")?.amount ?? 0n;
+        lastGas = bnb;
+        noteMainGas(toWei(bnb));
+        if (live) setAmount(bnb);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [refresh]);
+  return amount;
+}
+
+/** The two things that pay network fees, side by side: what each is and how much there is. */
+function GasSources({ bnb, credit, available }: { bnb: bigint | undefined; credit: string; available: boolean }) {
+  const { hidden } = useHideBalances();
+  const low = bnb !== undefined && toWei(bnb) < LOW_GAS_WEI;
+  return (
+    // A column (Profile's card lays its rows out side by side), in the hint's own style.
+    <div className="gasSources" style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+      <p className="gasHint">
+        <Info size={13} aria-hidden />
+        <span>
+          <b>BNB at your address{bnb !== undefined ? `: ${mask(hidden, bnbText(bnb))}` : ""}.</b> Public tBNB in your main account (the free test tokens
+          include some). Your main account pays its own fees with it first{low ? ", but it is running low" : ""}.
+        </span>
+      </p>
+      <p className="gasHint">
+        <Info size={13} aria-hidden />
+        <span>
+          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. When any of your accounts (main, sub-wallets,
+          one-time addresses) has too little BNB for a fee, the SNAP! gas station sends it the BNB and takes the cost from this credit.
+        </span>
+      </p>
+    </div>
+  );
 }
 
 /** "About 40 transactions" from the balance and the station's BNB price and fee. */
@@ -191,6 +248,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
 export default function GasCard({ refresh = 0, changed }: { refresh?: number; changed?: () => void }) {
   const { hidden } = useHideBalances();
   const { account, info, error, available, load } = useGasAccount(refresh);
+  const bnb = useMainGas(refresh);
   const [topping, setTopping] = useState(false);
   const [auto, setAuto] = useState(true);
   const [labels, setLabels] = useState<Record<string, string>>({});
@@ -227,7 +285,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
           <strong className="gasBalance">{available ? (account ? mask(hidden, usd(balance)) : "…") : "Not available"}</strong>
           <small>
             {available
-              ? `${cover ? `${cover} · ` : ""}Pays network fees on any of your accounts`
+              ? `Credit${cover ? ` · ${cover}` : ""}`
               : "The SNAP! gas station is off right now: each account pays its own network fees in BNB"}
           </small>
         </span>
@@ -235,6 +293,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
           <Plus size={14} aria-hidden /> Top up
         </button>
       </div>
+      <GasSources bnb={bnb} credit={account ? mask(hidden, usd(balance)) : "…"} available={available} />
       {error && <p className="asError" role="alert">{error}</p>}
       {account && account.pending > 0 && (
         <p className="gasHint" role="status">
@@ -295,37 +354,56 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
   );
 }
 
-/** Home: one row in the balance card, the gas account's balance with a Top up that opens the form. */
+/**
+ * Home: one row in the balance card with both things that pay network fees, the BNB at the main address and the gas
+ * account's credit, and a button that explains them and opens the top-up. On a phone the row keeps only the numbers
+ * ("Gas · 0.01 BNB · $0.00 credit"); the words in <small> show on wider screens.
+ */
 export function GasRow({ refresh = 0, changed }: { refresh?: number; changed?: () => void }) {
   const { hidden } = useHideBalances();
   const { account, info, available, error, load } = useGasAccount(refresh);
+  const bnb = useMainGas(refresh);
   const [open, setOpen] = useState(false);
-  if (!available) return null;
-  // Not read yet (or the station can't be reached right now): no balance, just the way to top up.
-  const balance = account ? mask(hidden, usd(account.balanceUsd)) : error ? null : "…";
+  if (!available && bnb === undefined) return null;
+  // Not read yet (or the station can't be reached right now): no credit shown, just the way to top up.
+  const credit = account ? mask(hidden, usd(account.balanceUsd)) : error ? null : "…";
   return (
     <div className="gasRow">
       <Fuel size={16} aria-hidden />
       <span>
-        Gas account{balance !== null && ` · ${balance}`}
-        <small>{account && account.balanceUsd > 0 ? " pays network fees on all your accounts" : " top up once, pay fees on all your accounts"}</small>
+        Gas
+        {bnb !== undefined && (
+          <>
+            {" · "}
+            {mask(hidden, bnbText(bnb))}
+            <small> at your address</small>
+          </>
+        )}
+        {available && account && (
+          <>
+            {" · "}
+            {credit}
+            <small> gas account</small> credit
+          </>
+        )}
+        {/* Neither read yet. */}
+        {bnb === undefined && !account && !error && " · …"}
       </span>
       <button type="button" onClick={() => setOpen(true)}>
-        Top up
+        {available ? "Top up" : "Details"}
       </button>
       {open && (
-        <Dialog title="Top up gas account" close={() => setOpen(false)}>
-          <p className="asNote">
-            Balance {account ? mask(hidden, usd(account.balanceUsd)) : "…"}. The SNAP! gas station pays network fees in BNB for your main account, every
-            sub-wallet and one-time address from this balance.
-          </p>
-          <TopUpForm
-            info={info}
-            done={() => {
-              void load();
-              changed?.();
-            }}
-          />
+        <Dialog title="Gas for network fees" close={() => setOpen(false)}>
+          <GasSources bnb={bnb} credit={credit ?? "…"} available={available} />
+          {available && (
+            <TopUpForm
+              info={info}
+              done={() => {
+                void load();
+                changed?.();
+              }}
+            />
+          )}
         </Dialog>
       )}
     </div>

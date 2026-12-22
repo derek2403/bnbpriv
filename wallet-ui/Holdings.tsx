@@ -3,7 +3,7 @@ import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, SlidersHorizontal,
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
 import { TokenIcon } from "./Icons";
 import LoadingNote from "./LoadingNote";
-import { coreMode } from "./snap";
+import { coreMode, sourceOf } from "./snap";
 import { mask, useHideBalances } from "./privacy";
 
 // The same categories as the allocation chart, so "Tokens" means the same thing in both.
@@ -61,6 +61,8 @@ export default function Holdings({
   }, [filter, asc, hideSmall, account.address]);
 
   const all = holdings(account);
+  // Live on BNB testnet, the main account can claim test tokens (Buy opens the faucet); a sub-wallet is funded from it.
+  const faucet = coreMode() === "live" && sourceOf(account)?.kind === "main";
   const present = groups.filter((g) => all.some((t) => category(t.group) === g));
   const list = all
     .filter((t) => (filter === "All" || category(t.group) === filter) && (!hideSmall || t.value >= 1))
@@ -156,8 +158,18 @@ export default function Holdings({
       {!list.length &&
         (!all.length && loading ? (
           <LoadingNote step="balance" compact />
+        ) : all.length ? (
+          <p className="assetEmpty">Nothing matches this filter</p>
+        ) : faucet ? (
+          // Testnet: the next step for a new wallet, right where it sees it has nothing.
+          <div className="assetEmpty">
+            <p style={{ margin: "0 0 10px" }}>No assets yet. Get free test tokens to try private sends, swaps and apps. They take about 30 s.</p>
+            <button type="button" className="asSmallButton dark" onClick={() => open("Buy")}>
+              Get free test tokens
+            </button>
+          </div>
         ) : (
-          <p className="assetEmpty">{all.length ? "Nothing matches this filter" : "No assets in this account yet"}</p>
+          <p className="assetEmpty">No assets in this account yet</p>
         ))}
       </div>
       </div>

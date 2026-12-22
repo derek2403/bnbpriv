@@ -22,7 +22,7 @@ import {
 
 import Qr from "./Qr";
 import SmallCrowdStep, { ON_TESTNET } from "./SmallCrowd";
-import { ShareButton, useCopy } from "./ReceivePage";
+import { AddressText, ShareButton, useCopy } from "./ReceivePage";
 import { mask, useHideBalances } from "./privacy";
 import { arrivalHandled, onRelayArrival, pollRelay } from "./relayWatcher";
 import { coreMode, getSnap } from "./snap";
@@ -50,7 +50,7 @@ const DEMO_POLL_MS = 5_000;
 
 const PILL: Record<Status, string> = { waiting: "Waiting", paid: "Paid", moving: "Moving", arrived: "Arrived" };
 const STEP: Record<Progress["step"], string> = {
-  encrypting: "Hiding the amount…",
+  encrypting: "Hiding the amount (about 20 s)…",
   signing: "Signing…",
   sending: "Sending…",
   confirming: "Waiting for confirmation…",
@@ -59,6 +59,9 @@ const STEP: Record<Progress["step"], string> = {
   "waiting-relay": "In the relay…",
   unwrapping: "Finishing up…",
 };
+/** The core's own detail for these steps uses its inner words ("voucher", "bucket"): the plain label instead. */
+const PLAIN_ONLY = new Set<Progress["step"]>(["encrypting", "waiting-batch", "waiting-relay"]);
+const stepText = (p: Progress) => (PLAIN_ONLY.has(p.step) ? STEP[p.step] : (p.detail ?? STEP[p.step] ?? "Working…"));
 
 const final = (s: RelayStatus | undefined) => s?.state === "done" || s?.state === "failed";
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -155,8 +158,8 @@ function RelayProgress({
           ? `In the relay: ${crowd.have} of ${crowd.need} people so far`
           : `Waiting for more people to use the relay: ${crowd.have} of ${crowd.need}`
         : fill
-          ? `Waiting for other deposits to mix with: ${fill.have} of ${fill.need}`
-          : "Waiting for other deposits to mix with";
+          ? `Waiting for the batch to fill: ${fill.have} of ${fill.need} deposits`
+          : "Waiting for the batch to fill with other people’s deposits";
       break;
     case "waiting-delay": {
       const left = (status.readyAt ?? 0) - Date.now();
@@ -202,7 +205,7 @@ function Show({ address, live }: { address: ReceiveAddress; live: boolean }) {
       <div className="rcvQr">
         <Qr text={address.address} size={180} label="QR code of the one-time address" />
       </div>
-      <p className="rcvAddress">{address.address}</p>
+      <AddressText address={address.address} />
       <div className="rcvButtons">
         <button type="button" className="rcvButton" onClick={() => void copy(address.address)}>
           {copied ? <Check size={17} /> : <Copy size={17} />}
@@ -455,7 +458,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
       const moving = movableOf(a.received ?? []);
       await snap.payments.sweepReceive(a.index, {
         onProgress: (p) => {
-          job.text = p.detail ?? STEP[p.step] ?? "Working…";
+          job.text = stepText(p);
           job.listener?.({ index: a.index, text: job.text });
         },
         intent: sweepIntent(a, moving),
@@ -573,7 +576,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
             )}
             {live && (
               <p className="prvSmall">
-                The relay waits for other deposits and a random delay, so the timing doesn’t point to you. If you close the wallet, it
+                The relay waits for a full batch and a random delay, so the timing doesn’t point to you. If you close the wallet, it
                 carries on when you’re back.
               </p>
             )}
@@ -609,14 +612,18 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
         {live ? (
           <div>
             <p>Give a payer a one-time address instead of your main one. Nothing on the chain links it to you.</p>
-            <p>
-              Once paid, <b>Move to private balance</b> brings the money in through the relay, mixed with other people’s deposits.
-              SNAP! takes a small fee per move for the gas it pays: 0.3 USDC, or about $0.30 worth of another token.
-            </p>
-            <p className="prvSmall">
-              Public: what lands at the one-time address, that it went into the relay, and that your main account later took a hidden
-              amount out of the same batch. Other people’s deposits are in that batch too, so it doesn’t show which one was yours.
-            </p>
+            <details className="rcvHow">
+              <summary>How it works</summary>
+              <p>
+                Once paid, <b>Move to private balance</b> brings the money to you through the relay: a shared pool where your payment
+                waits in a batch with other people’s, so no one can tell which one was yours. It usually takes a few minutes, longer when few people are using it.
+              </p>
+              <p>SNAP! pays the network fee and keeps 0.3 USDC per move (about $0.30 worth of another token).</p>
+              <p>
+                Still public: what was paid to the one-time address, that it went into the relay, and that your main account later
+                took a hidden amount out of the same batch.
+              </p>
+            </details>
           </div>
         ) : (
           <div>

@@ -4,18 +4,20 @@
 // testnet, history, settings and the trading key. Setup is two signatures on one sheet (approve a trading key, claim
 // the faucet's free test margin); after that the trading key signs each order, and each user action still asks on
 // one confirmation sheet first. Every request goes through snap.protocols (Nym in live mode).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Eye, LoaderCircle } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
 
 import { usd } from "../../data";
 import { mask } from "../../privacy";
+import { useStaleWhileRevalidate } from "../fastOpen";
 import {
   AmountInput,
   Alerts,
   Cancelled,
   Card,
   ErrorText,
+  Freshness,
   Loading,
   Notes,
   Notice,
@@ -53,6 +55,16 @@ type ActionHook = ReturnType<typeof useAction>;
 
 const LEVERAGES = ["1", "2", "5", "10", "20"];
 const POLL_MS = 15_000;
+/** While claimed test margin is on its way: read the account this often, and stop waiting after this long. */
+const CLAIM_POLL_MS = 5_000;
+const CLAIM_WAIT_MS = 120_000;
+
+/**
+ * A faucet claim whose margin hasn't shown up yet, per sub-wallet: Aster answers the claim at once but credits the
+ * account 20 to 40 s later. Module-level, so leaving the app and coming back keeps saying so.
+ */
+const claims = new Map<number, { at: number; before: number }>();
+type Claim = { at: number; before: number } | null;
 const TIFS: { value: Tif; label: string }[] = [
   { value: "GTC", label: "Until cancelled" },
   { value: "IOC", label: "Now or cancel" },
@@ -79,42 +91,59 @@ const plainUnits = (amount: bigint, decimals: number) => {
 };
 const typeWords = (t: string) => t.toLowerCase().replace(/_/g, " ");
 
-export default function AsterPanel({ subWallet, changed, hidden }: PanelProps) {
+export default function AsterPanel({ subWallet, changed, hidden, app, mode }: PanelProps) {
   const [aster, setAster] = useState<Aster | null>(null);
-  const [account, setAccount] = useState<Account | null>(null);
-  const [markets, setMarkets] = useState<Market[]>([]);
-  const [loadError, setLoadError] = useState("");
-  const [loading, setLoading] = useState(false);
   const [view, setView] = useState<View>("perps");
-  const seq = useRef(0);
-
-  const load = useCallback(async () => {
-    const id = ++seq.current;
-    setLoading(true);
-    try {
-      const a = await adapterOf("aster");
-      const [acct, m] = await Promise.all([a.actions.account(subWallet), a.actions.markets()]);
-      if (id !== seq.current) return;
-      setAster(a);
-      setAccount(acct);
-      setMarkets(m);
-      setLoadError("");
-    } catch (e) {
-      if (id === seq.current) setLoadError(plain(e));
-    } finally {
-      if (id === seq.current) setLoading(false);
-    }
-  }, [subWallet]);
-
   useEffect(() => {
-    setAccount(null);
-    setLoadError("");
-    void load();
+    let live = true;
+    void adapterOf("aster").then((a) => live && setAster(a), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // The account and markets, stale-while-revalidate (fastOpen.ts): live, the last read for this sub-wallet paints at
+  // once with an "Updating…" marker while the fresh one goes through the mixnet.
+  const read = useCallback(async () => {
+    const a = await adapterOf("aster");
+    const [account, markets] = await Promise.all([a.actions.account(subWallet), a.actions.markets()]);
+    return { account, markets };
+  }, [subWallet]);
+  const r = useStaleWhileRevalidate("panel", `aster:${subWallet}`, read, POLL_MS);
+  const account = r.value?.account ?? null;
+  const markets = r.value?.markets ?? [];
+  const { reload, loading, stale, savedAt } = r;
+  const load = useCallback(() => reload(), [reload]);
+
+  // Test margin claimed but not credited yet: say so (instead of $0 and "Not enough free margin") and read faster.
+  const [claim, setClaim] = useState<Claim>(() => claims.get(subWallet) ?? null);
+  useEffect(() => setClaim(claims.get(subWallet) ?? null), [subWallet]);
+  const endClaim = useCallback(() => {
+    claims.delete(subWallet);
+    setClaim(null);
+  }, [subWallet]);
+  useEffect(() => {
+    if (!claim) return;
     const t = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void load();
-    }, POLL_MS);
+      if (Date.now() - claim.at > CLAIM_WAIT_MS) endClaim();
+      else void reload();
+    }, CLAIM_POLL_MS);
     return () => clearInterval(t);
-  }, [load]);
+  }, [claim, reload, endClaim]);
+  useEffect(() => {
+    // Credited once a fresh read shows more free margin than before the claim.
+    if (claim && account && !stale && account.at > claim.at && account.availableUsd > claim.before + 1) endClaim();
+  }, [claim, account, stale, endClaim]);
+  const claimed = useCallback(
+    (detail: string | undefined) => {
+      // claimMargin says "Got 1,000 test USDT…" when the faucet paid (not when it only approved the key).
+      if (!detail?.startsWith("Got ")) return;
+      const c = { at: Date.now(), before: account?.availableUsd ?? 0 };
+      claims.set(subWallet, c);
+      setClaim(c);
+    },
+    [account, subWallet],
+  );
 
   const action = useAction(async () => {
     await load();
@@ -125,11 +154,24 @@ export default function AsterPanel({ subWallet, changed, hidden }: PanelProps) {
 
   return (
     <>
-      <Card title="Aster account" extra={<Reload onClick={() => void load()} loading={loading} />}>
+      <Card
+        title="Aster account"
+        extra={
+          <>
+            <Freshness stale={stale} loading={loading} savedAt={savedAt} />
+            <Reload onClick={() => void load()} loading={loading} />
+          </>
+        }
+      >
         <p className="prHint">{aster?.meta.summary ?? "Trade perpetual futures and spot on Aster's testnet from this sub-wallet"}</p>
-        <ErrorText text={loadError} />
-        {!account && !loadError && <Loading text="Reading this sub-wallet's Aster account…" />}
-        {account && (account.agentApproved ? <Margin account={account} action={action} hidden={hidden} subWallet={subWallet} /> : <Setup account={account} action={action} subWallet={subWallet} />)}
+        <ErrorText text={r.error} />
+        {!account && !r.error && <Loading text="Reading this sub-wallet's Aster account…" />}
+        {account &&
+          (account.agentApproved ? (
+            <Margin account={account} action={action} hidden={hidden} subWallet={subWallet} claim={claim} claimed={claimed} />
+          ) : (
+            <Setup account={account} action={action} subWallet={subWallet} claimed={claimed} ownFunds={mode !== "main" ? app.ownTestFunds : undefined} />
+          ))}
         <Notes notes={aster?.meta.notes} />
       </Card>
 
@@ -148,7 +190,7 @@ export default function AsterPanel({ subWallet, changed, hidden }: PanelProps) {
         />
       )}
 
-      {ready && view === "perps" && markets.length > 0 && <Ticket aster={aster!} markets={markets} account={account!} action={action} subWallet={subWallet} hidden={hidden} />}
+      {ready && view === "perps" && markets.length > 0 && <Ticket aster={aster!} markets={markets} account={account!} action={action} subWallet={subWallet} hidden={hidden} claim={claim} stale={stale} />}
       {ready && view === "perps" && <Book aster={aster!} account={account!} markets={markets} action={action} subWallet={subWallet} hidden={hidden} />}
       {ready && view === "spot" && <Spot aster={aster!} subWallet={subWallet} hidden={hidden} after={load} changed={changed} />}
       {ready && view === "funds" && <Funds aster={aster!} account={account!} subWallet={subWallet} hidden={hidden} after={load} changed={changed} />}
@@ -161,20 +203,17 @@ export default function AsterPanel({ subWallet, changed, hidden }: PanelProps) {
 }
 
 /** No trading key yet: one sheet approves it and claims the faucet (or only approves, when the faucet is on cooldown). */
-function Setup({ account, action, subWallet }: { account: Account; action: ActionHook; subWallet: number }) {
+function Setup({ account, action, subWallet, claimed, ownFunds }: { account: Account; action: ActionHook; subWallet: number; claimed: (detail?: string) => void; ownFunds?: string }) {
   const cooldown = account.faucet && !account.faucet.usdt && !account.faucet.aster;
   const busy = action.busy !== null;
-  const start = () => action.run("setup", async (opts) => (await adapterOf("aster")).actions.claimMargin(subWallet, opts), (r) => r.detail);
+  const start = () =>
+    action.run("setup", async (opts) => (await adapterOf("aster")).actions.claimMargin(subWallet, opts), (r) => {
+      claimed(r.detail);
+      return r.detail;
+    });
   return (
     <div className="prForm">
-      <Rows
-        rows={[
-          { label: "Step 1", value: "Approve a trading key for this sub-wallet (perps and spot, no withdrawals)" },
-          { label: "Step 2", value: "Turn on Aster Chain account privacy (balances and positions off its public explorer)" },
-          { label: "Step 3", value: "Claim 1,000 free test USDT and 1,000 test ASTER from Aster's faucet" },
-          { label: "Cost", value: "No gas: all are signatures, on one confirmation sheet" },
-        ]}
-      />
+      {ownFunds && !cooldown && <p className="prHint asterStart">{ownFunds} Funding it from SNAP! is optional.</p>}
       {account.accountOpen && <p className="prHint">This sub-wallet already has an Aster account. Approving this device's trading key reconnects it.</p>}
       {cooldown && account.faucet?.nextAt && <p className="prHint">The faucet opens again at {clock(account.faucet.nextAt)}. You can approve the key now.</p>}
       <button type="button" className="prPrimary" onClick={() => void start()} disabled={busy}>
@@ -185,17 +224,30 @@ function Setup({ account, action, subWallet }: { account: Account; action: Actio
       <ErrorText text={action.error} />
       <Notice text={action.notice} />
       <Cancelled show={action.cancelled} />
+      <Rows
+        rows={[
+          { label: "First", value: "Approve a trading key for this sub-wallet (perps and spot, no withdrawals)" },
+          { label: "Then", value: "Turn on Aster Chain account privacy (balances and positions off its public explorer)" },
+          { label: "Last", value: "Claim 1,000 free test USDT and 1,000 test ASTER from Aster's faucet" },
+          { label: "Cost", value: "No gas: all are signatures, on one confirmation sheet" },
+        ]}
+      />
     </div>
   );
 }
 
 /** The account summary: equity, free margin, margin ratio, balances, modes, faucet. */
-function Margin({ account, action, hidden, subWallet }: { account: Account; action: ActionHook; hidden: boolean; subWallet: number }) {
+function Margin({ account, action, hidden, subWallet, claim: arriving, claimed }: { account: Account; action: ActionHook; hidden: boolean; subWallet: number; claim: Claim; claimed: (detail?: string) => void }) {
   const f = account.faucet;
-  const claimable = !!f && f.enabled && (f.usdt > 0 || f.aster > 0);
+  // Aster still offers the faucet until the claim is credited: no second claim meanwhile.
+  const claimable = !arriving && !!f && f.enabled && (f.usdt > 0 || f.aster > 0);
   const pnl = account.positions.reduce((s, p) => s + p.pnl, 0);
   const s = account.summary;
-  const claim = () => action.run("claim", async (opts) => (await adapterOf("aster")).actions.claimMargin(subWallet, opts), (r) => r.detail);
+  const claim = () =>
+    action.run("claim", async (opts) => (await adapterOf("aster")).actions.claimMargin(subWallet, opts), (r) => {
+      claimed(r.detail);
+      return r.detail;
+    });
   const alerts = [
     ...account.positions.filter((p) => p.liquidationPrice && Math.abs(p.markPrice - p.liquidationPrice) / p.markPrice < 0.05).map((p) => `${p.symbol} ${p.side} is within 5% of liquidation`),
     ...(s && s.marginRatio >= 0.8 ? [`Margin ratio ${pct(s.marginRatio, 1)}: at 100% Aster liquidates. Add margin or reduce positions`] : []),
@@ -207,17 +259,22 @@ function Margin({ account, action, hidden, subWallet }: { account: Account; acti
         rows={[
           ...(s
             ? [
-                { label: "Equity", value: mask(hidden, usd(s.equity)) },
+                { label: "Equity", value: arriving && s.equity < 1 ? "Arriving…" : mask(hidden, usd(s.equity)) },
                 { label: "Margin ratio", value: mask(hidden, `${pct(s.marginRatio)} (liquidation at 100%)`) },
               ]
             : []),
-          { label: "Free for new orders", value: mask(hidden, usd(account.availableUsd)) },
+          { label: "Free for new orders", value: arriving ? "Arriving…" : mask(hidden, usd(account.availableUsd)) },
           ...(account.positions.length ? [{ label: "Open profit and loss", value: mask(hidden, `${pnl >= 0 ? "+" : "−"}${usd(Math.abs(pnl))}`) }] : []),
           ...account.balances.map((b) => ({ label: `${b.asset} at Aster (test)`, value: mask(hidden, amountText(b.balance)) })),
           { label: "Mode", value: `${account.hedgeMode ? "Hedge" : "One-way"} · ${account.multiAssets === false ? "single-asset" : "multi-assets"} margin` },
           { label: "Trading key", value: short(account.agent) },
         ]}
       />
+      {arriving && (
+        <p className="prHint asterArriving" role="status">
+          <LoaderCircle size={13} className="prSpin" aria-hidden /> Claiming test margin, arrives in about 30 s.
+        </p>
+      )}
       <div className="prForm">
         {claimable ? (
           <button type="button" className="prGhost" onClick={() => void claim()} disabled={action.busy !== null}>
@@ -225,7 +282,7 @@ function Margin({ account, action, hidden, subWallet }: { account: Account; acti
             Claim {f!.usdt.toLocaleString("en-US")} test USDT
           </button>
         ) : (
-          f?.nextAt && <p className="prHint">Next faucet claim at {clock(f.nextAt)}.</p>
+          !arriving && f?.nextAt && <p className="prHint">Next faucet claim at {clock(f.nextAt)}.</p>
         )}
         {action.busy === "claim" && <ProgressSteps progress={action.progress} />}
       </div>
@@ -234,7 +291,7 @@ function Margin({ account, action, hidden, subWallet }: { account: Account; acti
 }
 
 /** The order ticket: every order type, time in force, reduce-only, close-all, attached take-profit and stop-loss. */
-function Ticket({ aster, markets, account, action, subWallet, hidden }: { aster: Aster; markets: Market[]; account: Account; action: ActionHook; subWallet: number; hidden: boolean }) {
+function Ticket({ aster, markets, account, action, subWallet, hidden, claim, stale }: { aster: Aster; markets: Market[]; account: Account; action: ActionHook; subWallet: number; hidden: boolean; claim: Claim; stale: boolean }) {
   const [symbol, setSymbol] = useState(() => markets.find((m) => m.symbol === "ETHUSDT")?.symbol ?? markets[0]!.symbol);
   const [side, setSide] = useState<Side>("long");
   const [kind, setKind] = useState<Kind>("market");
@@ -314,12 +371,17 @@ function Ticket({ aster, markets, account, action, subWallet, hidden }: { aster:
       const lev = Number(leverage) || 1;
       if (fees && lev > fees.maxLeverage) return { error: `${m.base} allows at most ${fees.maxLeverage}x` };
       const margin = plan.notional / lev;
-      if (!closing && margin > account.availableUsd) return { error: "Not enough free margin. Claim more test USDT or lower the size." };
+      if (!closing && margin > account.availableUsd) {
+        if (claim) return { error: "Your test margin is on its way (about 30 s). The order can go once it arrives." };
+        return { error: "Not enough free margin. Claim more test USDT or lower the size." };
+      }
+      // Prices and margin shown from the saved copy: wait for the fresh read before sending.
+      if (stale) return { error: "Waiting for fresh prices and margin…" };
       return { plan, margin };
     } catch (e) {
       return { error: plain(e) };
     }
-  }, [aster, m, input, account.hedgeMode, account.availableUsd, leverage, fees, closing]);
+  }, [aster, m, input, account.hedgeMode, account.availableUsd, leverage, fees, closing, claim, stale]);
 
   const busy = action.busy !== null;
   const submit = () => {

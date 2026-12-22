@@ -3,8 +3,8 @@
 // token opens a list in place of the form. Balances and the transfer come from the wallet core.
 import { goBack, pushBack } from "./backStack";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, ReceiptText, Search, UserRound, Wallet } from "lucide-react";
-import { formatAmount, parseAmount, type AssetSymbol } from "@snap/utils/mock";
+import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, ReceiptText, Search, ShieldCheck, UserRound, Wallet } from "lucide-react";
+import { formatAmount, parseAmount, type AssetSymbol, type Progress } from "@snap/utils/mock";
 
 import { signedPct, tokens, usd, type Account } from "./data";
 import Dropdown from "./Dropdown";
@@ -12,7 +12,7 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { linkFrom } from "./payLinks";
-import { cachedBalances, getSnap, sendIntent, sendPrivately, sourceOf } from "./snap";
+import { cachedBalances, coreMode, getSnap, sendIntent, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 import { SaveContact } from "./AddressBook.tsx";
 import { addressProblem, checkAddress, searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
@@ -32,6 +32,47 @@ const isAddress = (text: string) => checkAddress(text) !== null;
 const FULL = /^0x[0-9a-fA-F]{40}$/;
 const units = (amount: bigint) => Number(amount) / 1e6;
 const worth = (h: Held) => units(h.amount) * (h.price ?? 0);
+
+/** The token last sent, so the next send starts with it. */
+const LAST_TOKEN_KEY = "snap-send-token";
+function lastToken(): string {
+  try {
+    return localStorage.getItem(LAST_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+function rememberToken(symbol: AssetSymbol) {
+  try {
+    localStorage.setItem(LAST_TOKEN_KEY, symbol);
+  } catch {}
+}
+/** The token a new send starts with: the last one sent, else USDC, else whatever there is most of (by value). */
+function defaultToken(held: Held[]): Held | undefined {
+  for (const symbol of [lastToken(), "USDC"]) {
+    const h = held.find((x) => x.symbol === symbol && x.amount > 0n);
+    if (h) return h;
+  }
+  return held.find((x) => x.amount > 0n) ?? held[0];
+}
+
+/** What the button says while a send runs. The slow step (hiding the amount) counts its seconds. */
+function stepText(p: Progress, seconds: number) {
+  if (p.step === "encrypting") return `Hiding the amount… ${seconds} s`;
+  return p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
+}
+
+/** Seconds since `from`, ticking once a second while `from` is set. */
+function useSeconds(from: number | null) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (from === null) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [from]);
+  return from === null ? 0 : Math.max(0, Math.round((now - from) / 1000));
+}
 
 /** What the account holds, most valuable first. `null` while loading. */
 function useHeld(account: Account, quotes: Quotes | null): Held[] | null {
@@ -300,6 +341,9 @@ export default function SendPage({
   const [text, setText] = useState("");
   const [inDollars, setInDollars] = useState(false);
   const [progress, setProgress] = useState("");
+  /** The core's step while a send runs, and when it started (for the seconds on the slow one). */
+  const [step, setStep] = useState<{ progress: Progress; at: number } | null>(null);
+  const seconds = useSeconds(step?.at ?? null);
   const [error, setError] = useState("");
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
@@ -307,7 +351,7 @@ export default function SendPage({
   const book = useAddressBook();
   const contact = to ? book.find(to) : undefined;
 
-  const token = held?.find((h) => h.symbol === chosen) ?? held?.[0];
+  const token = (chosen && held?.find((h) => h.symbol === chosen)) || (held ? defaultToken(held) : undefined);
   const price = token?.price;
   // The amount in tokens, whichever way it was typed. Dollars round down, so they never exceed what was typed.
   const typed = Number(text) || 0;
@@ -316,6 +360,7 @@ export default function SendPage({
   const short = !!token && amount > token.amount;
   // The core sends privately from the main account only.
   const canSend = sourceOf(account)?.kind === "main";
+  const live = coreMode() === "live";
   const ready = canSend && !!token && isAddress(to) && amount > 0n && !short && !progress;
 
   async function submit() {
@@ -329,9 +374,13 @@ export default function SendPage({
         token.symbol,
         to,
         text,
-        (p) => setProgress(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
+        (p) => {
+          setStep((s) => (s?.progress.step === p.step ? { progress: p, at: s.at } : { progress: p, at: Date.now() }));
+          setProgress(p.detail ?? p.step);
+        },
         sendIntent(token.symbol, to, text, contact?.name),
       );
+      rememberToken(token.symbol);
       const demo = (await getSnap()).config.mode === "mock";
       setDone({ amount: `${text} ${token.symbol}`, to, demo });
       sent();
@@ -340,6 +389,7 @@ export default function SendPage({
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
       else setError(errorText(e));
     }
+    setStep(null);
     setProgress("");
   }
 
@@ -525,10 +575,19 @@ export default function SendPage({
         {!canSend && sourceOf(account) && (
           <p className="sndNote">Sub-wallets can’t send yet. Switch to your main account above.</p>
         )}
+        {canSend && (
+          <p className="sndPrivate">
+            <ShieldCheck size={16} aria-hidden />
+            <span>
+              Private send: only you and the recipient can see the amount.
+              {live && " Hiding it takes about 20 s after you confirm."}
+            </span>
+          </p>
+        )}
 
         <footer className="sndFoot">
           <button className="primary" disabled={!ready} aria-live="polite">
-            {progress || "Send"}
+            {step ? stepText(step.progress, seconds) : progress || "Send"}
           </button>
         </footer>
       </form>

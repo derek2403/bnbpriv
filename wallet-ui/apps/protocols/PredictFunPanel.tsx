@@ -29,6 +29,7 @@ import {
   plain,
   useAction,
   useProtocolState,
+  Freshness,
   type PanelProps,
 } from "./shared";
 import { mask } from "../../privacy";
@@ -129,7 +130,7 @@ function BookView({ book, outcome }: { book: Book; outcome: string }) {
 }
 
 export default function PredictFunPanel({ subWallet, changed, hidden }: PanelProps) {
-  const { state, error: stateError, loading: stateLoading, reload } = useProtocolState("predictfun", subWallet, 45_000);
+  const { state, error: stateError, loading: stateLoading, reload, stale, savedAt } = useProtocolState("predictfun", subWallet, 45_000);
   const [meta, setMeta] = useState<Predict["meta"] | null>(null);
   const [markets, setMarkets] = useState<Market[] | null>(null);
   const [listError, setListError] = useState("");
@@ -721,7 +722,7 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
         </Card>
       )}
 
-      <Card title="Your bets" extra={<Reload onClick={() => void reload()} loading={stateLoading} />}>
+      <Card title="Your bets" extra={<><Freshness stale={stale} loading={stateLoading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={stateLoading} /></>}>
         <ErrorText text={stateError} />
         {!state && !stateError && <Loading />}
         {state && (

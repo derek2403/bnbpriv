@@ -677,3 +677,101 @@
     justify-content: flex-start;
   }
 }
+
+/* Funding: what the relay takes and what arrives, before the sheet */
+.prQuote {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--subtle);
+  font-size: 13px;
+}
+.prQuote > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.prQuote dt {
+  color: var(--muted);
+}
+.prQuote dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.pr .prHint.prWarn {
+  color: var(--warn);
+  font-size: 13px;
+}
+
+/* A transfer's elapsed time and usual length */
+.pr .prEta {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pr .prEta svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* A transfer to or from the selected sub-wallet, on the app's own tab */
+.prTransferLine {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--subtle);
+  font-size: 13px;
+}
+.prTransferLine > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.prTransferLine > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.prTransferLine b {
+  font-weight: 600;
+}
+.prTransferLine > div > span {
+  color: var(--muted);
+}
+.prTransferLine .prGhost {
+  flex-shrink: 0;
+}
+
+/* Restored sub-wallets offered to an app that has none */
+.ppSpare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+.pr .ppSpareOption {
+  width: 100%;
+}
+.pr .ppSpareOption > i {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.ppSpareOption b {
+  overflow-wrap: anywhere;
+}

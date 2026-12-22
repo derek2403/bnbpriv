@@ -1,7 +1,7 @@
 "use client";
 // The desktop wallet: a sidebar (Home, Apps, Activity, Profile) and one page at a time beside it, in the style of
 // a full-screen web wallet. Phones and the extension get the same pages with a top bar and bottom tabs.
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -26,7 +26,6 @@ import AccountSettingsDialog from "./AccountSettings";
 import FirstRunChecklist, { FIRST_RUN_KEY, useFirstRunDismissed } from "./FirstRunChecklist";
 import LoadingNote from "./LoadingNote";
 import ProtocolPositions, { type HomePositionError } from "./ProtocolPositions";
-import WhatOthersSee from "./WhatOthersSee";
 import type { AccountPosition } from "./Portfolio";
 import { reloadToReconnect } from "./nym/tunnel";
 import Alerts from "./Alerts";
@@ -43,7 +42,19 @@ import AddressBookCard from "./AddressBook.tsx";
 import { ConnectedSitesCard } from "./connect/ConnectRequests";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
-import { cachedBalances, coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
+import {
+  coreMode,
+  getFreshness,
+  getServerFreshness,
+  getSnap,
+  nymAvailable,
+  nymEnabled,
+  setCoreMode,
+  setNymEnabled,
+  sourceOf,
+  subscribeFreshness,
+} from "./snap";
+import { agoText } from "./apps/fastOpen";
 import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
 import PublicBalance from "./PublicBalance";
@@ -105,8 +116,11 @@ function AppIcon({ app }: { app: AppEntry }) {
  * test money (shown, never counted).
  */
 type AnyPosition = Position & { label?: string; valueUsd?: number | null; testOnly?: boolean; debt?: boolean };
-/** Native positions (SNAP! perps and markets) belong to the main account; platform ones sit in a sub-wallet. */
-const onPlatform = (p: AnyPosition) => p.holder !== "main";
+/**
+ * Native positions (SNAP! perps and markets) belong to the main account; platform ones sit in a sub-wallet, or in the
+ * main account when the platform was used from it (holder 'main' with mainAccount set): those go in the platform list.
+ */
+const onPlatform = (p: AnyPosition) => p.holder !== "main" || !!p.mainAccount;
 /** What a position is worth to you: what was put in plus profit or loss (negative for a debt). */
 const worth = (p: AnyPosition) => p.valueUsd ?? (p.marginUsd ?? p.sizeUsd) + p.pnlUsd;
 const sideWord = (p: AnyPosition) => (p.side ? ` ${p.side}` : "");
@@ -284,7 +298,6 @@ function Home({
   open,
   launch,
   openApps,
-  publicView,
   refresh,
   compact,
   collapsible,
@@ -298,8 +311,6 @@ function Home({
   launch: (appId: string) => void;
   /** Opens the Apps gallery. */
   openApps: () => void;
-  /** Opens what anyone can see of the main account (its settings' public view). */
-  publicView: () => void;
   refresh: number;
   /** Phone: the assets list and the allocation chart share one card, with a toggle. */
   compact: boolean;
@@ -323,9 +334,11 @@ function Home({
   const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!;
   const mainAddress = sourceOf(main)?.address ?? "";
   const live = coreMode() === "live";
-  // Live, the first read of the private balance (decrypted here, through the mixnet) takes a while: until it answers,
-  // say so rather than show $0.00.
-  const loading = live && !cachedBalances(sourceOf(main));
+  // Live, the first read of the private balance (decrypted here, through the mixnet) takes a while. Until it answers,
+  // Home shows the balances last read on this device, marked as updating, or says it is loading: never a bare $0.00.
+  const fresh = useSyncExternalStore(subscribeFreshness, getFreshness, getServerFreshness);
+  const loading = live && fresh.state === "none";
+  const stale = live && fresh.state === "last-known";
 
   // Native positions keep their card; the platforms' (one per sub-wallet position) get their own list.
   const positions = all.filter((p) => !onPlatform(p));
@@ -346,8 +359,8 @@ function Home({
       risk: p.risk,
       testOnly: p.testOnly,
       debt: p.debt,
-      account: owner?.address,
-      accountName: owner?.name,
+      account: index === -1 ? mainAddress : owner?.address,
+      accountName: index === -1 ? "Main account (public)" : owner?.name,
     };
   });
   // Test money (the platforms' own faucets) shows but stays out of the total, as the core's countedTotals does.
@@ -374,9 +387,18 @@ function Home({
             ) : (
               <>
                 <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd + platformUsd))}</strong>
-                <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
-                  {hidden ? `${signedPct(percent)} today` : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)}) today`}
-                </span>
+                {stale ? (
+                  <>
+                    <span className="dkChange" data-testid="balance-updating">
+                      Last known{fresh.savedAt ? ` · ${agoText(fresh.savedAt)}` : ""} · updating
+                    </span>
+                    <LoadingNote step="balance" compact onRetry={reloadToReconnect} />
+                  </>
+                ) : (
+                  <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
+                    {hidden ? `${signedPct(percent)} today` : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)}) today`}
+                  </span>
+                )}
               </>
             )}
           </div>
@@ -406,8 +428,6 @@ function Home({
         <GasRow refresh={refresh} changed={changed} />
       </section>
 
-      <WhatOthersSee address={live && mainAddress ? mainAddress : undefined} onPublicView={publicView} />
-
       {showFirstRun && (
         <FirstRunChecklist
           hasTokens={hasTokens}
@@ -430,7 +450,8 @@ function Home({
             <div className="dkCardHead">
               <div>
                 <span className="dkLabel">Your assets · {account.name}</span>
-                <strong>{mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+                {/* Not "$0.00" while the first read runs: Holdings says what it is waiting for. */}
+                <strong>{loading ? "…" : mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
               </div>
             </div>
             {isOpen("assets") && (
@@ -772,7 +793,6 @@ export default function Desktop({
   const narrow = layout === "narrow";
   // "See your public view" (Home and Receive): the main account's settings at its public view.
   const [publicFor, setPublicFor] = useState<Account | null>(null);
-  const showPublicView = () => setPublicFor(accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!);
   const launch = (id?: string) => {
     setLaunchApp(id);
     setPage("Apps");
@@ -834,7 +854,6 @@ export default function Desktop({
             changed={reload}
             launch={launch}
             openApps={() => launch()}
-            publicView={showPublicView}
           />
         )}
         {page === "Send" && (
@@ -856,7 +875,7 @@ export default function Desktop({
         )}
         <Suspense fallback={null}>
           {page === "Receive" && (
-            <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} publicView={showPublicView} />
+            <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} />
           )}
           {page === "Shield" && <ShieldPage back={() => goBack() || go("Home")} changed={reload} />}
           {page === "Pay" && payLink && <PayPage key={payLink} link={payLink} back={() => goBack() || go("Home")} paid={reload} />}

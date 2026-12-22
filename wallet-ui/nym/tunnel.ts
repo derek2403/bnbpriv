@@ -33,6 +33,10 @@ export interface TunnelState {
   error?: string;
   /** The underlying error, for the routing report. */
   detail?: string;
+  /** This page had a working tunnel at some point: a failure now is a dropped connection, not a failed first one. */
+  connected?: boolean;
+  /** The page is about to reload to reconnect: nothing to ask the user. */
+  reloading?: boolean;
 }
 
 /** Thrown by ensureTunnel (and so by every mixnet request) when there is no working tunnel. Never retried in the clear. */
@@ -77,13 +81,21 @@ const STALL_QUIET_MS = 45_000;
 /** How long each check request may take. */
 const CHECK_TIMEOUT_MS = 20_000;
 const ATTEMPT_KEY = "snap-nym-attempt";
+/** reloadToReconnect's count only carries over to the page load it started, which follows within this time. */
+const ATTEMPT_CARRY_MS = 2 * 60_000;
 
+/**
+ * Which page load this is since the last good tunnel. Counted only across the reloads reloadToReconnect makes: when
+ * the user reloads or comes back later, the count starts again at 1. (It used to carry over for the whole tab session,
+ * so after a few failed tries earlier, a later reload that failed once could no longer reconnect by itself and sat at
+ * "connection lost" until Reconnect was pressed: the UX audit's 180 s.)
+ */
 function readAttempt() {
   try {
-    return Math.max(1, Number(sessionStorage.getItem(ATTEMPT_KEY)) || 1);
-  } catch {
-    return 1;
-  }
+    const saved = JSON.parse(sessionStorage.getItem(ATTEMPT_KEY) ?? "null") as { n?: unknown; at?: unknown } | null;
+    if (saved && typeof saved.n === "number" && typeof saved.at === "number" && Date.now() - saved.at < ATTEMPT_CARRY_MS) return Math.max(1, saved.n);
+  } catch {}
+  return 1;
 }
 
 const IDLE: TunnelState = { phase: "idle", attempt: 1 };
@@ -166,7 +178,7 @@ async function connect(): Promise<MixFetch> {
   }
 
   // A working tunnel starts the count again, here as in sessionStorage, so a later drop gets its full retries.
-  patch({ phase: "ready", attempt: 1, probeMs: since(tProbe), totalMs: since(t0), exitIp });
+  patch({ phase: "ready", attempt: 1, probeMs: since(tProbe), totalMs: since(t0), exitIp, connected: true });
   try {
     sessionStorage.removeItem(ATTEMPT_KEY);
   } catch {}
@@ -286,8 +298,9 @@ function debugOn() {
 /** Reloads the page to set up a new tunnel (mix-fetch can't set one up twice on a page), counting the attempt. */
 export function reloadToReconnect() {
   try {
-    sessionStorage.setItem(ATTEMPT_KEY, String(store.get().attempt + 1));
+    sessionStorage.setItem(ATTEMPT_KEY, JSON.stringify({ n: store.get().attempt + 1, at: Date.now() }));
   } catch {}
+  patch({ reloading: true });
   location.reload();
 }
 
@@ -325,8 +338,37 @@ export function autoReconnect() {
  */
 export function reconnectIfFailed(maxAttempts = 3): boolean {
   const s = store.get();
-  if (s.phase !== "failed" || !canAutoReconnect(maxAttempts)) return false;
-  autoReconnect();
+  if (s.phase !== "failed") return false;
+  if (canAutoReconnect(maxAttempts)) {
+    autoReconnect();
+    return true;
+  }
+  if (quickRetry(s)) return true;
+  return false;
+}
+
+const QUICK_KEY = "snap-nym-quick-retry";
+/** A first connection that fails this fast never really tried a gateway (see quickRetry). */
+const QUICK_FAIL_MS = 8_000;
+/** At most one such extra reload in this time. */
+const QUICK_WINDOW_MS = 5 * 60_000;
+
+/**
+ * A first connection that fails within seconds of the page loading, before any gateway could answer, is usually the
+ * page reloading too soon after the last one (the gateway may still hold the old session of this client identity;
+ * the failure has already switched to a new one). That is worth one more reload even when the automatic reconnects
+ * are used up, at most once in QUICK_WINDOW_MS, so it can't loop.
+ */
+function quickRetry(s: TunnelState): boolean {
+  if (s.connected || s.totalMs === undefined || s.totalMs > QUICK_FAIL_MS) return false;
+  try {
+    const last = Number(sessionStorage.getItem(QUICK_KEY)) || 0;
+    if (Date.now() - last < QUICK_WINDOW_MS) return false;
+    sessionStorage.setItem(QUICK_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  reloadToReconnect();
   return true;
 }
 

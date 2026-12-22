@@ -30,6 +30,7 @@ import {
   plain,
   useAction,
   useProtocolState,
+  Freshness,
   useTopUp,
   type PanelProps,
 } from "./shared";
@@ -87,7 +88,7 @@ function useParsed(text: string, decimals: number | undefined): { value: bigint 
 }
 
 export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
-  const { state, error: stateError, loading, reload } = useProtocolState("pancakeswap", subWallet, 30_000);
+  const { state, error: stateError, loading, reload, stale, savedAt } = useProtocolState("pancakeswap", subWallet, 30_000);
   const [meta, setMeta] = useState<Pancake["meta"] | null>(null);
   const [view, setView] = useState<View>("swap");
   const [tokens, setTokens] = useState<Token[]>([]);
@@ -148,7 +149,7 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, m
         {view === "farms" && <FarmsCard {...common} overview={overview} overviewError={overviewError} />}
         {view === "approvals" && <ApprovalsCard {...common} />}
 
-        <Card title={mode === "main" ? "Main account (public)" : "This sub-wallet"} extra={<Reload onClick={() => void reload()} loading={loading} />}>
+        <Card title={mode === "main" ? "Main account (public)" : "This sub-wallet"} extra={<><Freshness stale={stale} loading={loading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={loading} /></>}>
           <ErrorText text={stateError} />
           {!state && !stateError && <Loading />}
           {state && (

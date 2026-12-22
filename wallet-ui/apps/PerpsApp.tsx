@@ -13,6 +13,7 @@ import { TokenIcon } from "../Icons";
 import { getSnap } from "../snap";
 import type { AppViewProps } from "./catalog";
 import { errorText } from "../errors";
+import { mainFeePayer } from "../gas";
 
 // ------------------------------------------------------------------ formatting
 
@@ -63,7 +64,6 @@ function checkRules(side: "long" | "short", ref: number, sl: number | undefined,
 // from a hidden check (stop-loss, take-profit or liquidation, never which one) or from the trader. Encrypted: size,
 // side, margin, limit price, both triggers and the payout.
 
-const FEE_PAYER = "Paid by your main account, in BNB";
 const sideWord = (side: "long" | "short") => (side === "long" ? "Long" : "Short");
 
 function openIntent(o: {
@@ -109,7 +109,7 @@ function openIntent(o: {
       "If a hidden check closes it, that it did (not whether it was the stop-loss, take-profit or liquidation)",
       "First order only: that the perps contract may move your private USDC",
     ],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     steps: [
       { label: "Allow perps to use your private USDC", functionName: "setOperator", optional: true },
       { label: "Place the order", functionName: "placeOrder" },
@@ -132,7 +132,7 @@ function closeIntent(p: Position): SignIntent {
       ],
       private: ["Side, size and margin", "How much comes back"],
       public: ["That your main address cancelled this order, and when", "The keeper fees returned in BNB"],
-      feePayer: FEE_PAYER,
+      feePayer: mainFeePayer(),
       steps: [{ label: "Cancel the order", functionName: "cancelOrder" }],
     };
   return {
@@ -147,7 +147,7 @@ function closeIntent(p: Position): SignIntent {
     ],
     private: ["Side, size and margin", "Your profit or loss, and what you get back"],
     public: ["That your main address asked to close this position, and when", "The close price"],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     // One signature: a close request, or settling a close that's already due (the core picks).
     steps: [{ label: "Close" }],
   };
@@ -167,7 +167,7 @@ function rulesIntent(p: Position, sl: number | undefined, tp: number | undefined
     ],
     private: ["The new stop-loss and take-profit, and whether either is removed", "Side, size and margin"],
     public: ["That your main address changed this position's hidden levels, and when"],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     steps: [{ label: "Update the hidden levels", functionName: "updateTriggers" }],
   };
 }

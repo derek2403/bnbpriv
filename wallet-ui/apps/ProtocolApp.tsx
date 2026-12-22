@@ -13,6 +13,7 @@ import {
   ArrowRight,
   Check,
   CircleAlert,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -50,11 +51,11 @@ import { mask, useHideBalances } from "../privacy";
 import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
 import LoadingNote from "../LoadingNote";
 import { reloadToReconnect } from "../nym/tunnel";
-import SmallCrowdStep from "../SmallCrowd";
+import SmallCrowdStep, { ON_TESTNET } from "../SmallCrowd";
 import { cachedBalances, coreMode, getSnap } from "../snap";
-import { fundIntent, returnIntent } from "../subWalletIntents";
-import type { AppViewProps } from "./catalog";
-import { prefetchApp, quickList, type QuickWallet } from "./fastOpen";
+import { fundIntent, receiveText, relayAmount, relayEta, relayQuote, returnIntent } from "../subWalletIntents";
+import { mainnetOnly, type AppViewProps } from "./catalog";
+import { agoText, prefetchApp, quickList, type QuickWallet } from "./fastOpen";
 import { Freshness, Loading, MAIN_ACCOUNT, type PanelProps } from "./protocols/shared";
 import { errorText } from "../errors";
 
@@ -152,7 +153,25 @@ async function mainAsWallet(): Promise<SubWallet> {
   };
 }
 
-type Action = { kind: "create" } | { kind: "fund"; progress?: Progress } | { kind: "return"; index: number; progress?: Progress };
+type Action =
+  | { kind: "create" }
+  | { kind: "adopt"; index: number }
+  | { kind: "fund"; progress?: Progress }
+  | { kind: "return"; index: number; progress?: Progress };
+
+/** A transfer that has finished, either way. */
+const final = (s: RelayStatus | undefined) => s?.state === "done" || s?.state === "failed";
+/** After this long, a testnet transfer is slower than usual and says so. */
+const LATE_MS = 12 * 60_000;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/**
+ * A sub-wallet restored from the recovery phrase (live/recover.ts): found on-chain, but its name and app weren't in
+ * the backup, so it comes back as "Sub-wallet N" with no app (SubWallet.recovered; restores from before that flag
+ * only have the name). Offered to an app that has none of its own.
+ */
+const untagged = (w: SubWallet) => (!w.protocol || w.protocol === "other") && (!!w.recovered || /^Sub-wallet \d+$/.test(w.label));
+/** Restored sub-wallets offered at once on the opening choice (each needs a balance read). */
+const MAX_SPARE = 3;
 
 /** Where a transfer stands, in plain words. */
 function describe(status: RelayStatus | undefined, ticket: RelayTicket, walletLabel: string) {
@@ -163,7 +182,11 @@ function describe(status: RelayStatus | undefined, ticket: RelayTicket, walletLa
     case "depositing":
       return "Depositing your hidden amount into the relay";
     case "waiting-bucket":
-      return "Waiting for the batch to fill with other people's deposits";
+      if (status.crowd && status.crowd.have < status.crowd.need) return "The batch is full, with few people in it";
+      // On testnet the SNAP! server fills a quiet batch with cover deposits about a minute after the last deposit.
+      return ON_TESTNET
+        ? "Waiting for the batch to fill. On testnet SNAP! adds cover deposits about a minute after it goes quiet"
+        : "Waiting for the batch to fill with other people's deposits";
     case "waiting-delay": {
       const left = status.readyAt ? Math.max(0, Math.round((status.readyAt - Date.now()) / 1000)) : undefined;
       return `Random delay before withdrawing${left !== undefined ? ` (about ${left} s left)` : ""}`;
@@ -177,6 +200,25 @@ function describe(status: RelayStatus | undefined, ticket: RelayTicket, walletLa
     case "failed":
       return status.detail ?? "This transfer failed. Your funds stay where they were.";
   }
+}
+
+/** How long a transfer has run and how long it usually takes, so a wait never looks endless. */
+function TransferTime({ ticket, status }: { ticket: RelayTicket; status: RelayStatus | undefined }) {
+  if (!status || final(status)) return null;
+  const late = Date.now() - ticket.createdAt > LATE_MS;
+  return (
+    <p className="prEta">
+      <Clock size={12} aria-hidden />
+      <span>
+        Started {agoText(ticket.createdAt) || "just now"}.{" "}
+        {ON_TESTNET
+          ? late
+            ? "Taking longer than usual. Keep SNAP! open: it finishes the transfer."
+            : `Usually takes ${relayEta()}. Keep SNAP! open until it arrives.`
+          : "Keep SNAP! open until it arrives."}
+      </span>
+    </p>
+  );
 }
 
 function ActionSteps({ progress }: { progress?: Progress }) {
@@ -215,6 +257,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     };
   }, [app.id]);
   const inApp = meta !== null;
+  // An app that works only on mainnet: reached only to empty sub-wallets made for it earlier, so nothing here creates
+  // or funds one (Workspace shows its own page first).
+  const retired = mainnetOnly(app);
 
   // Live: from the local records at once (no chain read), each with its last known balances; the selected one's
   // balances then refresh in one request (fastOpen.ts quickList). Demo mode: subWallets.list() as before.
@@ -250,6 +295,25 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   const [mainAddress, setMainAddress] = useState("");
   // A sub-wallet just made from the choice card: the use tab offers to fund it.
   const [fundPrompt, setFundPrompt] = useState<number | null>(null);
+  // Restored sub-wallets with no app yet ("Sub-wallet N"), offered when this app has none of its own.
+  const [spare, setSpare] = useState<QuickWallet[]>([]);
+  // How many times money has landed in each sub-wallet on this screen: the panel re-reads when it changes.
+  const [arrivals, setArrivals] = useState<Record<number, number>>({});
+  /** When the panel shown now was mounted: a transfer started after that may be the panel's own top-up. */
+  const panelBorn = useRef(Date.now());
+  /** Transfers started from this screen (fund, return): their arrival may re-read the panel. */
+  const ownTickets = useRef(new Set<string>());
+  /** The banner a transfer set ("Sent into the relay…") and what replaces it when that transfer is done. */
+  const noticeFor = useRef<{ id: string; done: string } | null>(null);
+  /** Held testnet transfers already told to continue with a small crowd. */
+  const accepted = useRef(new Set<string>());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const changedRef = useRef(changed);
   changedRef.current = changed;
@@ -310,7 +374,23 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       // Live: this app's sub-wallets from the local records (no chain read), so the panel mounts at once and its
       // state() read starts now; only the selected one's balances are read, in one request, behind it.
       const quick = await quickList();
-      const list: QuickWallet[] = quick ? await quick.subWalletsFor({ protocol, name: app.name }) : (await snap.subWallets.list()).filter(mine);
+      const every = quick ? null : await snap.subWallets.list();
+      const list: QuickWallet[] = quick ? await quick.subWalletsFor({ protocol, name: app.name }) : every!.filter(mine);
+      // None for this app: the restored ones with no app yet can be taken for it (records only, no chain read).
+      if (list.length === 0) {
+        // Live: the flagged ones (quick.recovered) and those only named so, from the records.
+        const flagged = (quick as { recovered?: () => Promise<QuickWallet[]> } | null)?.recovered;
+        const all: QuickWallet[] = quick
+          ? [...(flagged ? await flagged().catch(() => []) : []), ...(await quick.subWalletsFor({ name: "Sub-wallet" }))].filter(
+              (w, i, ws) => ws.findIndex((x) => x.index === w.index) === i,
+            )
+          : every!;
+        const found = all.filter(untagged).sort((a, b) => a.index - b.index).slice(0, MAX_SPARE);
+        setSpare((was) => found.map((w) => {
+          const k = was.find((x) => x.index === w.index);
+          return k && (k.balancesAt ?? 0) > (w.balancesAt ?? 0) ? { ...w, balances: k.balances, gas: k.gas, balancesAt: k.balancesAt } : w;
+        }));
+      } else setSpare([]);
       const indexes = new Set(list.map((w) => w.index));
       // Balances already read in this tab are newer than (or the same as) what the records list carries.
       const known = new Map((listCache.get(app.id) ?? []).map((w) => [w.index, w]));
@@ -391,8 +471,62 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     setError(null);
     setNotice("");
     setCancelled(null);
+    setSpare([]);
+    setArrivals({});
+    noticeFor.current = null;
     void load();
   }, [app.id, load]);
+
+  // A new panel instance (another app or sub-wallet, or a re-read after money landed) starts now.
+  useEffect(() => {
+    panelBorn.current = Date.now();
+  }, [app.id, selected, arrivals]);
+
+  const walletsRef = useRef(wallets);
+  walletsRef.current = wallets;
+  /** What sub-wallet `index` holds of `asset` as shown now (null: not in the list). */
+  const heldNow = (index: number, asset: AssetSymbol) => {
+    const w = walletsRef.current?.find((x) => x.index === index);
+    return w ? (w.balances.find((b) => b.asset === asset)?.amount ?? 0n) : null;
+  };
+
+  /**
+   * Money landed in (or left) a sub-wallet: read its balances again until the payout shows (an RPC node can lag
+   * the unwrap by a few seconds), so the bar at the top and the list agree, then let the panel read again. The
+   * panel is re-mounted only for a transfer it can't be waiting on itself (one from this screen or from before it
+   * opened), so a top-up the panel is running isn't cut off.
+   */
+  const settle = useCallback(
+    async (t: RelayTicket, before: bigint | null) => {
+      const index = t.subWallet;
+      if (index === undefined) return;
+      const quick = await quickList();
+      // Demo mode: load() has already read the list again, balances included.
+      if (quick && t.direction === "to-sub-wallet") {
+        for (const wait of [0, 3_000, 8_000, 15_000, 30_000]) {
+          if (wait) await sleep(wait);
+          if (!mounted.current) return;
+          await refreshBalances(index, true);
+          const now = heldNow(index, t.asset);
+          if (now === null || before === null || now > before) break;
+        }
+        // The gas allowance comes in its own transaction just after the payout: one more read if it isn't there yet.
+        const w = walletsRef.current?.find((x) => x.index === index);
+        if (w && w.gas === 0n)
+          void sleep(20_000).then(() => {
+            if (mounted.current) void refreshBalances(index, true);
+          });
+      } else if (quick) await refreshBalances(index, true);
+      if (!mounted.current) return;
+      if (ownTickets.current.has(t.id) || t.createdAt < panelBorn.current) setArrivals((a) => ({ ...a, [index]: (a[index] ?? 0) + 1 }));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [refreshBalances],
+  );
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   // Follow every unfinished relay transfer every 2 s. When one finishes, balances have moved: reload.
   const active = tickets.filter((t) => !["done", "failed"].includes(statuses[t.id]?.state ?? "")).map((t) => t.id);
@@ -411,26 +545,45 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       if (stopped) return;
       const prev = statusesRef.current;
       const next = { ...prev };
-      let finished = false;
-      const landed: number[] = [];
+      const landed: { t: RelayTicket; before: bigint | null }[] = [];
       pending.forEach((t, i) => {
         const r = results[i];
         if (!r) return;
-        if (r.state === "done" && prev[t.id]?.state !== "done") {
-          finished = true;
-          if (t.subWallet !== undefined) landed.push(t.subWallet);
+        // Seen on its way here and now done (one already done when first read changes nothing: the list was just read).
+        if (r.state === "done" && prev[t.id] && prev[t.id]!.state !== "done") {
+          // What the sub-wallet showed before the payout, to know when a read sees it.
+          landed.push({ t, before: t.subWallet === undefined ? null : heldNow(t.subWallet, t.asset) });
+          // The banner this transfer set ("Sent into the relay…") gives way to its outcome.
+          if (noticeFor.current?.id === t.id) {
+            setNotice(noticeFor.current.done);
+            noticeFor.current = null;
+          }
+        }
+        if (r.state === "failed" && noticeFor.current?.id === t.id) {
+          setNotice("");
+          noticeFor.current = null;
+        }
+        // Testnet: few people use the relay, so a full batch with a small crowd would wait forever. Continue at once
+        // (the live core is set to need one person there, so this is only a fallback), as SmallCrowdStep says.
+        if (ON_TESTNET && r.crowd && r.crowd.have < r.crowd.need && !accepted.current.has(t.id)) {
+          accepted.current.add(t.id);
+          void snap.subWallets.acceptSmallCrowd?.(t).catch(() => accepted.current.delete(t.id));
         }
         next[t.id] = r;
       });
       statusesRef.current = next;
       setStatuses(next);
-      if (finished) {
-        // Give the core a moment to credit the balance, then refresh this screen and the wallet.
-        await new Promise((r) => setTimeout(r, 400));
-        if (stopped) return;
-        await load();
-        for (const i of landed) void refreshBalances(i, true);
-        changedRef.current();
+      if (landed.length > 0) {
+        // Not tied to this effect: the statuses just set end it (the finished transfer leaves the active list), and
+        // the refresh must still run. Give the core a moment to credit the balance, then refresh this screen, the
+        // sub-wallet and the wallet.
+        void (async () => {
+          await sleep(400);
+          if (!mounted.current) return;
+          await loadRef.current();
+          changedRef.current();
+          for (const { t, before } of landed) void settleRef.current(t, before);
+        })();
       }
     };
     void poll();
@@ -439,7 +592,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       stopped = true;
       clearInterval(timer);
     };
-  }, [activeKey, load, refreshBalances]);
+    // Everything else it uses is read through refs, so a re-render doesn't restart the 2 s cycle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKey]);
 
   const current = wallets?.find((w) => w.index === selected);
   const usdcOf = (w: SubWallet) => w.balances.find((b) => b.asset === ASSET)?.amount ?? 0n;
@@ -499,9 +654,60 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     setTab("use");
     if (!wallets?.length) {
       const w = await create();
-      if (w) setFundPrompt(w.index);
+      // An app that hands out its own test funds (Aster) leads with that, not with funding through the relay.
+      if (w && !app.ownTestFunds) setFundPrompt(w.index);
     }
   }
+  /**
+   * "Use Sub-wallet N for <App>": a restored sub-wallet with no app becomes this app's (subWallets.setApp) and is
+   * renamed "<App> N", as one made here would be (link-out apps find theirs by name). Local only, then used privately.
+   */
+  async function adopt(w: QuickWallet) {
+    setAction({ kind: "adopt", index: w.index });
+    setError(null);
+    try {
+      const snap = await getSnap();
+      const label = `${app.name} ${(wallets?.length ?? 0) + 1}`;
+      await snap.subWallets.setApp(w.index, protocol === "other" ? null : protocol);
+      await snap.subWallets.rename(w.index, label);
+      if (mainAddress) saveMode(mainAddress, app.id, "private");
+      setMode("private");
+      setChoosing(null);
+      setTab("use");
+      // Its balances as read for the offer carry over, so the bar shows them at once.
+      listCache.set(app.id, [...(listCache.get(app.id) ?? []), { ...w, label, protocol: protocol === "other" ? undefined : protocol, recovered: undefined }]);
+      selectedRef.current = w.index;
+      setSelected(w.index);
+      await load();
+      setNotice(`${w.label} is now ${label}, ready for ${app.name}.`);
+      changedRef.current();
+    } catch (e) {
+      setError({ where: "list", text: plain(e) });
+    } finally {
+      setAction(null);
+    }
+  }
+
+  // Restored sub-wallets offered to this app: each one's balances, read once (one request each, naming only it).
+  const spareKey = spare.filter((w) => w.balancesAt === undefined).map((w) => w.index).join(",");
+  const noneHere = wallets !== null && wallets.length === 0;
+  useEffect(() => {
+    if (!spareKey || !noneHere) return;
+    let live = true;
+    void (async () => {
+      const quick = await quickList();
+      if (!quick) return;
+      for (const index of spareKey.split(",").map(Number)) {
+        const b = await quick.balancesOf(index).catch(() => null);
+        if (!live) return;
+        if (b) setSpare((ws) => ws.map((w) => (w.index === index ? { ...w, balances: b.balances, gas: b.gas, balancesAt: b.at } : w)));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [spareKey, noneHere]);
+
   /** "Use with my main account": the panels act from the main address, in public. */
   function chooseMain() {
     if (mainAddress) saveMode(mainAddress, app.id, "main");
@@ -536,16 +742,21 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       const held = current.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
       checkOutgoing(snap.keys.address(), dollars);
       checkIncoming(current.address, dollars, held);
+      // Its BNB only when read: an unread sub-wallet's 0 isn't known to be new.
+      const target = { ...current, gas: unknown(current) ? undefined : current.gas };
       const ticket = await snap.subWallets.fund(current.index, asset, value, {
         onProgress: (progress) => setAction({ kind: "fund", progress }),
-        intent: fundIntent(current, formatAmount(value, ASSETS[asset]?.decimals ?? 6), asset),
+        intent: fundIntent(target, formatAmount(value, ASSETS[asset]?.decimals ?? 6), asset),
       });
       recordSpend(snap.keys.address(), dollars);
       recordSpend(current.address, dollars);
+      ownTickets.current.add(ticket.id);
       setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
       setAmount("");
       setFundPrompt(null);
-      setNotice(`Sent into the relay. ${current.label} receives it once the batch clears.`);
+      const gets = `${relayAmount(relayQuote(asset, value).receive, asset)} ${asset}`;
+      setNotice(`Sent into the relay. ${current.label} receives ${gets}${ON_TESTNET ? `, usually in ${relayEta()}` : " once the batch clears"}.`);
+      noticeFor.current = { id: ticket.id, done: `Arrived: ${current.label} received ${gets}.` };
       changedRef.current();
       await load();
     } catch (e) {
@@ -569,8 +780,10 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         onProgress: (progress) => setAction({ kind: "return", index: w.index, progress }),
         intent: returnIntent(w, held > 0n ? formatAmount(held, ASSETS[asset]?.decimals ?? 6) : null, asset),
       });
+      ownTickets.current.add(ticket.id);
       setTickets((t) => [ticket, ...t.filter((x) => x.id !== ticket.id)]);
-      setNotice(`Returning ${w.label}'s ${asset} to your private balance through the relay.`);
+      setNotice(`Returning ${w.label}'s ${asset} to your private balance through the relay${ON_TESTNET ? `, usually in ${relayEta()}` : ""}.`);
+      noticeFor.current = { id: ticket.id, done: `${w.label}'s ${asset} is back in your private balance.` };
       changedRef.current();
       await load();
       void refreshBalances(w.index, true);
@@ -614,11 +827,88 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       />
     </div>
   );
-  // Who acts in this app: the main account (chosen), the app's sub-wallet (there is one), or not decided yet.
-  const acting: AppMode | null = mode === "main" ? "main" : wallets && wallets.length > 0 ? "private" : null;
-  const showChoice = modeLoaded && (choosing !== null || (wallets !== null && wallets.length === 0 && mode !== "main"));
+  // What the relay takes and what arrives, for the amount typed (item: the fee as a number, before the sheet).
+  let fundValue: bigint | null = null;
+  try {
+    const v = parseAmount(amount, ASSETS[fundAsset]?.decimals ?? 6);
+    fundValue = v > 0n ? v : null;
+  } catch {}
+  // A sub-wallet read with no BNB hasn't had its gas payout: its first payout must reach the relay's minimum.
+  const newTarget = !!current && !unknown(current) && current.gas === 0n;
+  const quote = relayQuote(fundAsset, fundValue ?? 0n, newTarget);
+  const tooSmall =
+    fundValue === null || fundValue >= quote.least
+      ? null
+      : fundValue <= quote.fee
+        ? `The relay fee is ${relayAmount(quote.fee, fundAsset)} ${fundAsset}: send more than that.`
+        : `Send at least ${relayAmount(quote.least, fundAsset)} ${fundAsset}: a new sub-wallet's first payout must be at least ${relayAmount(quote.least - quote.fee, fundAsset)} ${fundAsset} to bring it BNB for gas.`;
+  const quoteBlock = (
+    <>
+      <dl className="prQuote" aria-label="What the relay takes and what arrives">
+        <div>
+          <dt>Relay fee</dt>
+          <dd>{quote.fee > 0n ? `${relayAmount(quote.fee, fundAsset)} ${fundAsset}` : coreMode() === "demo" ? "None in the demo" : "None"}</dd>
+        </div>
+        <div>
+          <dt>You&apos;ll receive</dt>
+          <dd>{fundValue === null ? "–" : receiveText(quote, fundAsset)}</dd>
+        </div>
+        <div>
+          <dt>Arrives</dt>
+          <dd>{ON_TESTNET ? `Usually in ${relayEta()}` : "Once the batch fills"}</dd>
+        </div>
+      </dl>
+      {tooSmall && (
+        <p className="prHint prWarn" role="status">
+          <CircleAlert size={13} /> {tooSmall}
+        </p>
+      )}
+    </>
+  );
+  /** What the relay does on testnet, said before anything is sent. */
+  const testnetNote = (
+    <>
+      Few people use the relay on testnet: SNAP!&apos;s cover deposits fill the batch and you continue right away. That makes the sub-wallet
+      easier to link to you than on a busy relay.
+    </>
+  );
 
-  const modeBar = modeLoaded && acting && !showChoice && (
+  /** A restored sub-wallet's balances in a line: "9 USDC · 0.001 BNB", or "empty". */
+  const spareText = (w: QuickWallet) => {
+    if (fromRecords && w.balancesAt === undefined) return "checking its balance…";
+    const parts = w.balances.filter((b) => b.amount > 0n).map((b) => money(b.amount, b.asset));
+    if (w.gas > 0n) parts.push(mask(hidden, `${formatAmount(w.gas, 18, 4)} BNB`));
+    return parts.length ? parts.join(" · ") : "empty";
+  };
+  const nextName = `${app.name} ${(wallets?.length ?? 0) + 1}`;
+  // Restored sub-wallets with no app, offered before making a new one.
+  const spareOffer = spare.length > 0 && (
+    <div className="ppSpare" role="group" aria-label={`Restored sub-wallets you can use for ${app.name}`}>
+      {spare.map((w) => (
+        <button key={w.index} type="button" className="ppOption ppSpareOption" onClick={() => void adopt(w)} disabled={busy}>
+          <i aria-hidden>{action?.kind === "adopt" && action.index === w.index ? <LoaderCircle size={20} className="prSpin" /> : <Wallet size={20} />}</i>
+          <span>
+            <b>
+              Use {w.label} · {spareText(w)} for {app.name}
+            </b>
+            <small>Restored from your recovery phrase without a name. It becomes {nextName}.</small>
+          </span>
+        </button>
+      ))}
+      <p className="prHint">
+        <Info size={13} /> If you used it with another app before, both apps see the same address.
+      </p>
+    </div>
+  );
+
+  /** Transfers to or from the selected sub-wallet still on their way: shown on the app's own tab too. */
+  const runningHere = current ? tickets.filter((t) => t.subWallet === current.index && statuses[t.id] && !final(statuses[t.id])) : [];
+
+  // Who acts in this app: the main account (chosen), the app's sub-wallet (there is one), or not decided yet.
+  const acting: AppMode | null = retired ? "private" : mode === "main" ? "main" : wallets && wallets.length > 0 ? "private" : null;
+  const showChoice = !retired && modeLoaded && (choosing !== null || (wallets !== null && wallets.length === 0 && mode !== "main"));
+
+  const modeBar = !retired && modeLoaded && acting && !showChoice && (
     <div className={`ppMode ${acting === "main" ? "public" : ""}`} role="group" aria-label={`How you use ${app.name}`}>
       {acting === "main" ? <Eye size={16} aria-hidden /> : <ShieldCheck size={16} aria-hidden />}
       <span>
@@ -654,15 +944,17 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           <CircleAlert size={15} /> {error.text}
         </div>
       )}
+      {!wallets?.length && spareOffer}
       <div className="ppOptions">
         <button type="button" className="ppOption recommended" onClick={() => void choosePrivate()} disabled={busy}>
           <i aria-hidden>{action?.kind === "create" ? <LoaderCircle size={20} className="prSpin" /> : <ShieldCheck size={20} />}</i>
           <span>
-            <b>Use privately (recommended)</b>
+            <b>{!wallets?.length && spare.length > 0 ? "Create a new one (recommended)" : "Use privately (recommended)"}</b>
             <small>
               {wallets?.length
-                ? `Through ${current?.label ?? "its sub-wallet"}, which nothing on-chain links to you.`
-                : `A new sub-wallet just for ${app.name}. You fund it through the relay, so nothing on-chain links it to you.`}
+                ? `Through ${current?.label ?? "its sub-wallet"}, a separate address that isn't your main account.`
+                : `A new sub-wallet just for ${app.name}, funded through the relay so it isn't openly tied to your main account.`}
+              {ON_TESTNET && " On testnet few people use the relay, so it's easier to link to you."}
             </small>
           </span>
         </button>
@@ -766,10 +1058,11 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             </div>
           )}
           {wallets === null ? (
-            error?.where === "list" ? null : <Loading text="Loading sub-wallets…" />
+            error?.where === "list" ? null : <Loading text={`Finding your ${app.name} sub-wallets…`} />
           ) : !current ? (
             <div className="prEmpty column">
               <span>No sub-wallet for {app.name} yet. Create one, then fund it through the relay.</span>
+              {spareOffer}
               <button type="button" className="prPrimary" onClick={() => void create().then(() => setTab("funds"))} disabled={busy}>
                 {action?.kind === "create" ? <LoaderCircle size={16} className="prSpin" /> : <Plus size={16} />}
                 Create a sub-wallet for {app.name}
@@ -797,9 +1090,18 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                     <h3>Fund {current.label} to start</h3>
                   </div>
                   <p className="prHint">
-                    <Shuffle size={13} /> From your private balance, through the relay: nothing on-chain links it to you. Or skip this: when an
-                    action needs more than {current.label} holds, SNAP! offers to top it up privately then.
+                    <Shuffle size={13} />
+                    <span>
+                      From your private balance, through the relay. Or skip this: when an action needs more than {current.label} holds,
+                      SNAP! offers to top it up privately then.
+                    </span>
                   </p>
+                  {ON_TESTNET && (
+                    <p className="prHint">
+                      <Info size={13} />
+                      <span>{testnetNote}</span>
+                    </p>
+                  )}
                   <form
                     className="prForm"
                     onSubmit={(e) => {
@@ -818,6 +1120,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                         <span className="prAsset">{fundAsset}</span>
                       </div>
                     </div>
+                    {quoteBlock}
                     {error?.where === "fund" && (
                       <div className="prError" role="alert">
                         <CircleAlert size={15} /> {error.text}
@@ -840,12 +1143,29 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                   </form>
                 </section>
               )}
-              {notice && fundPrompt === null && tab === "use" && (
+              {runningHere.map((t) => (
+                <div key={t.id} className="prTransferLine" role="status">
+                  <LoaderCircle size={15} className="prSpin" aria-hidden />
+                  <div>
+                    <b>
+                      {t.direction === "to-sub-wallet"
+                        ? `Funding ${current.label} with ${money(t.amount, t.asset)}`
+                        : `Returning ${money(t.amount, t.asset)} to your private balance`}
+                    </b>
+                    <span>{describe(statuses[t.id], t, current.label)}</span>
+                    <TransferTime ticket={t} status={statuses[t.id]} />
+                  </div>
+                  <button type="button" className="prGhost" onClick={() => setTab("funds")}>
+                    Details
+                  </button>
+                </div>
+              ))}
+              {notice && fundPrompt === null && tab === "use" && runningHere.length === 0 && (
                 <div className="prNotice" role="status">
                   <Check size={15} /> {notice}
                 </div>
               )}
-              <PanelBoundary key={`${app.id}:${current.index}`} name={app.name}>
+              <PanelBoundary key={`${app.id}:${current.index}:${arrivals[current.index] ?? 0}`} name={app.name}>
                 <Suspense fallback={<Loading text={`Loading ${app.name}…`} />}>
                   {(() => {
                     const Panel = PANELS[meta.id];
@@ -874,7 +1194,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       {(!inApp || tab === "funds") && (
       <div className="ppFunds" role={inApp ? "tabpanel" : undefined} id={inApp ? "pp-funds" : undefined} aria-labelledby={inApp ? "pp-tab-funds" : undefined}>
       <div className="prIntro">
-        <h3>How it works</h3>
+        <h3>{retired ? `Your ${app.name} sub-wallets` : "How it works"}</h3>
         {inApp ? (
           <span className="prBadge inApp">
             <AppWindow size={13} /> {app.name} runs inside SNAP! on BNB testnet
@@ -886,6 +1206,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         )}
       </div>
 
+      {!retired && (
       <ol className="prFlow" aria-label="How it works">
         <li>
           <i>
@@ -902,7 +1223,10 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           </i>
           <div>
             <b>2. Fund it through the relay</b>
-            <span>Hidden on the way in, batched out with others. No on-chain link to you.</span>
+            <span>
+              Hidden on the way in, batched out with others, so there&apos;s no direct on-chain link to you.
+              {ON_TESTNET && " On testnet few people use the relay, so a watcher could still link it."}
+            </span>
           </div>
         </li>
         <li>
@@ -920,6 +1244,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           )}
         </li>
       </ol>
+      )}
 
       {notice && (
         <div className="prNotice" role="status">
@@ -931,10 +1256,12 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         <section className="prCard prWallets">
           <div className="prCardHead">
             <h3>Sub-wallets for {app.name}</h3>
-            <button type="button" className="prGhost" onClick={create} disabled={busy}>
-              {action?.kind === "create" ? <LoaderCircle size={15} className="prSpin" /> : <Plus size={15} />}
-              New
-            </button>
+            {!retired && (
+              <button type="button" className="prGhost" onClick={create} disabled={busy}>
+                {action?.kind === "create" ? <LoaderCircle size={15} className="prSpin" /> : <Plus size={15} />}
+                New
+              </button>
+            )}
           </div>
 
           {error?.where === "list" && (
@@ -949,10 +1276,15 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           )}
 
           {wallets === null ? (
-            error?.where === "list" ? null : <Loading text="Loading sub-wallets…" />
+            error?.where === "list" ? null : <Loading text={`Finding your ${app.name} sub-wallets…`} />
+          ) : wallets.length === 0 && retired ? (
+            <div className="prEmpty column">
+              <span>No sub-wallet for {app.name}. It works only on BNB Chain mainnet.</span>
+            </div>
           ) : wallets.length === 0 ? (
             <div className="prEmpty column">
               <span>No sub-wallet for {app.name} yet.</span>
+              {spareOffer}
               <button type="button" className="prPrimary" onClick={create} disabled={busy}>
                 {action?.kind === "create" ? <LoaderCircle size={16} className="prSpin" /> : <Plus size={16} />}
                 Create a sub-wallet for {app.name}
@@ -1044,6 +1376,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                       ))}
                     </ol>
                     <p className="prTransferNote">{describe(status, t, label)}</p>
+                    <TransferTime ticket={t} status={status} />
                     {status?.state === "waiting-bucket" && status.bucketFill && (
                       <div className="prBucket">
                         <div className="prBar" aria-hidden>
@@ -1074,13 +1407,30 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
         </section>
 
         <div className="prSide">
+          {retired ? (
+          <section className="prCard">
+            <div className="prCardHead">
+              <h3>Mainnet only</h3>
+            </div>
+            <div className="prMainnet">
+              <Globe size={14} />
+              <span>
+                {app.name} works only on BNB Chain mainnet, so SNAP! no longer funds sub-wallets for it here. Send what&apos;s in them back to
+                your private balance with Return.
+              </span>
+            </div>
+          </section>
+          ) : (
           <section className="prCard">
             <div className="prCardHead">
               <h3>Fund a sub-wallet</h3>
             </div>
             <p className="prHint">
-              <Shuffle size={13} /> The amount is hidden on the way in. The relay pays out in batches, so the
-              sub-wallet can&apos;t be traced to you.
+              <Shuffle size={13} />
+              <span>
+                The amount is hidden on the way in.{" "}
+                {ON_TESTNET ? testnetNote : "The relay pays out in batches, so the sub-wallet is hard to trace to you."}
+              </span>
             </p>
             <form
               className="prForm"
@@ -1131,6 +1481,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
                   <span className="prAsset">{fundAsset}</span>
                 </div>
               </div>
+              {quoteBlock}
               {error?.where === "fund" && (
                 <div className="prError" role="alert">
                   <CircleAlert size={15} /> {error.text}
@@ -1155,8 +1506,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
               </button>
             </form>
           </section>
+          )}
 
-          {!inApp && (
+          {!inApp && !retired && (
           <section className="prCard prOpen">
             <div className="prCardHead">
               <h3>Open {app.name}</h3>

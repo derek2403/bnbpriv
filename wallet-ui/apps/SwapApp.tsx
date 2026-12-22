@@ -30,6 +30,7 @@ import { displayName, STOCK_SYMBOLS } from "../stocks";
 import { useQuotes } from "../useQuotes";
 import { categoryOf, type AppViewProps } from "./catalog";
 import { errorText } from "../errors";
+import { mainFeePayer } from "../gas";
 
 /** The SNAP! stocks, from the core's asset list; each trades against USDC. */
 const STOCKS: readonly AssetSymbol[] = STOCK_SYMBOLS;
@@ -63,7 +64,6 @@ const plainPrice = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: n >= 100 ? 2 : n >= 1 ? 4 : 6 });
 
 const CANCELLED = "Cancelled. Nothing was sent.";
-const FEE_PAYER = "Paid by your main account, in BNB";
 /** A calm, neutral message (a cancelled confirmation): swap.css has only the green and red kinds. */
 const NOTE_STYLE = { background: "var(--soft)", color: "var(--muted)" } as const;
 
@@ -99,7 +99,7 @@ function swapIntent(o: {
       `That your main address joined a ${o.from} to ${o.to} swap batch, and when`,
       "The batch total with noise added, and its trade on PancakeSwap",
     ],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     steps: [
       {
         label: "Join the batch",
@@ -128,7 +128,7 @@ function claimIntent(ticket: SwapTicket, refund: boolean, batcher?: Address): Si
     ],
     private: [refund ? `How much ${ticket.from} comes back` : `How much ${ticket.to} you get`],
     public: [`That your main address claimed from batch ${batch}, and when`],
-    feePayer: FEE_PAYER,
+    feePayer: mainFeePayer(),
     steps: [{ label: "Claim", functionName: "claim", ...(batcher ? { contract: batcher } : {}) }],
   };
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ChevronRight,
   History,
@@ -24,7 +24,7 @@ import {
   total,
   usd,
 } from "./data";
-import { coreMode, emptyMainAccount, loadAccounts } from "./snap";
+import { coreMode, emptyMainAccount, getFreshness, lastKnownAccounts, loadAccounts, resetFreshness } from "./snap";
 
 import Desktop from "./Desktop";
 import WalletGate from "./Onboarding";
@@ -100,15 +100,56 @@ function WalletApp() {
   const [accounts, setAccounts] = useState(() =>
     coreMode() === "demo" ? samples : [{ name: "Main account", address: "", values: samples[0]!.values.map(() => 0) }],
   );
-  // Live, a first load can fail while the mixnet tunnel is still coming up: try again shortly instead of giving up.
-  const reload = (): Promise<void> => loadAccounts().then(setAccounts, () => void setTimeout(() => void reload(), 15_000));
+  // One read at a time: through the mixnet the first one can take a minute, and the 45 s refresh (or a "changed"
+  // after a send) must not start a second decryption beside it; a call meanwhile reads once more after it.
+  const alive = useRef(true);
+  const flight = useRef<{ p: Promise<void>; again: boolean } | null>(null);
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  function reload(): Promise<void> {
+    if (flight.current) {
+      flight.current.again = true;
+      return flight.current.p;
+    }
+    const f = { p: Promise.resolve(), again: false };
+    flight.current = f;
+    f.p = loadAccounts()
+      .then(
+        (a) => void (alive.current && setAccounts(a)),
+        // Live, a first load can fail while the mixnet tunnel is still coming up: try again shortly instead of giving up.
+        () => {
+          if (!alive.current) return;
+          clearTimeout(retry.current);
+          retry.current = setTimeout(() => void reload(), 15_000);
+        },
+      )
+      .finally(() => {
+        flight.current = null;
+        if (f.again && alive.current) void reload();
+      });
+    return f.p;
+  }
   useEffect(() => {
-    if (coreMode() === "live") void emptyMainAccount().then(setAccounts, () => {});
+    alive.current = true;
+    if (coreMode() === "live") {
+      // A newly opened wallet: its real address at once, then the balances last read on this device (marked as
+      // updating on Home), then the live read. Each only replaces what came before it, never a newer read.
+      resetFreshness();
+      void emptyMainAccount().then((a) => void (alive.current && getFreshness().state === "none" && setAccounts(a)), () => {});
+      void lastKnownAccounts().then((a) => void (a && alive.current && getFreshness().state === "last-known" && setAccounts(a)), () => {});
+    }
     void reload();
-    if (coreMode() !== "live") return;
+    if (coreMode() !== "live")
+      return () => {
+        alive.current = false;
+      };
     // Live balances change on their own (incoming payments, settled swaps): refresh while the wallet is in view.
     const t = setInterval(() => document.visibilityState === "visible" && void reload(), 45_000);
-    return () => clearInterval(t);
+    return () => {
+      alive.current = false;
+      clearInterval(t);
+      clearTimeout(retry.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [active, setActive] = useState(0);
   const [info] = useState(0);
@@ -123,7 +164,9 @@ function WalletApp() {
       return [];
     }
   });
-  const account = accounts[active]!;
+  // A list read later can be shorter than the one shown before it (the last known one): fall back to the main account.
+  const shown = active < accounts.length ? active : 0;
+  const account = accounts[shown]!;
   const detailAccount = accounts[info]!;
   const category = categories.find((c) => c.name === modal);
   const asset = holdings(account).find((a) => a.name === modal);
@@ -211,7 +254,7 @@ function WalletApp() {
             </>
           )}
           {modal === "Buy" && coreMode() === "live" ? (
-            <TestTokens done={() => void reload()} />
+            <TestTokens done={() => void reload()} close={() => open("")} />
           ) : (
             Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>
           )}
@@ -293,7 +336,7 @@ function WalletApp() {
       <Desktop
         layout={wide ? "wide" : "narrow"}
         accounts={accounts}
-        active={active}
+        active={shown}
         select={setActive}
         starred={starred}
         toggleStar={toggleStar}

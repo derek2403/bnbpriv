@@ -7,7 +7,7 @@ import { isAddress } from "viem";
 
 import { confirmRequest } from "./ConfirmSheet";
 import { tokens, type Account } from "./data";
-import { autoGasEnabled } from "./gas";
+import { autoGasEnabled, mainFeePayer } from "./gas";
 import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { isAsset } from "./stocks";
 
@@ -26,7 +26,7 @@ const browserStore: KeyValueStore = {
 
 /** BNB testnet, and the SNAP! backend (activity index, relay withdrawals, sponsored sweeps, test tokens). */
 export const BACKEND_URL = "https://api.snapwallet.xyz";
-const RPC_URL = "https://bsc-testnet-rpc.publicnode.com";
+export const RPC_URL = "https://bsc-testnet-rpc.publicnode.com";
 
 export type CoreMode = "live" | "demo";
 const MODE_KEY = "snap-core-mode";
@@ -118,7 +118,20 @@ export function getSnap(): Promise<Snap> {
       : (async () => {
           const fetch = await networkFetch();
           const { createSnap } = await import("@snap/utils");
-          const core = createSnap({ mode: "live", storage: browserStore, rpcUrl: RPC_URL, backendUrl: BACKEND_URL, fetch, confirm: confirmRequest, autoGas });
+          const core = createSnap({
+            mode: "live",
+            storage: browserStore,
+            rpcUrl: RPC_URL,
+            backendUrl: BACKEND_URL,
+            fetch,
+            confirm: confirmRequest,
+            autoGas,
+            // BNB testnet has very few users, so a relay batch almost never holds 3 different people and a transfer
+            // to a sub-wallet waited without end (the UX audit saw 11 minutes and counting). With 1, the relay still
+            // pools each transfer with the backend's cover deposits and waits its random delay, but no longer waits
+            // for strangers. The screens say the crowd is small (SmallCrowd.tsx). Mainnet must keep the default, 3.
+            relayMinCrowd: 1,
+          });
           // Fast mode sends only the main account's encryption proofs direct, never a sub-wallet's (nym/routedFetch.ts).
           if (fetch) (await import("./nym")).setFastModeAccount(() => (core.keys.isUnlocked() ? core.keys.address() : undefined));
           return core;
@@ -262,14 +275,91 @@ export function cachedBalances(source: AccountSource | undefined): Balance[] | u
   return source.kind === "main" ? lastBalances.main : source.subWallet !== undefined ? lastBalances.subs.get(source.subWallet) : undefined;
 }
 
-export async function loadAccounts(): Promise<Account[]> {
-  const snap = await getSnap();
-  const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), snap.subWallets.list(), snap.balances.prices()]);
+// ---- Where Home's balances come from ------------------------------------------------------------------------------
+// Live, the first read after a reload decrypts the private balance through the mixnet: a minute or more. Meanwhile
+// Home shows the balances last read on this device (kept by the core, sealed in the wallet's local records) marked
+// as updating, rather than "$0.00 · No assets", which reads as lost money.
+
+/** none: nothing to show yet. last-known: the balances last read on this device, being read again. live: read now. */
+export interface BalancesFreshness {
+  state: "none" | "last-known" | "live";
+  /** When the balances shown were read (ms since epoch). */
+  savedAt?: number;
+}
+const NO_BALANCES: BalancesFreshness = { state: "none" };
+let freshness: BalancesFreshness = NO_BALANCES;
+const freshnessListeners = new Set<() => void>();
+function setFreshness(next: BalancesFreshness) {
+  freshness = next;
+  for (const l of [...freshnessListeners]) l();
+}
+/** For useSyncExternalStore(subscribeFreshness, getFreshness, getServerFreshness). */
+export const getFreshness = () => freshness;
+export const getServerFreshness = () => NO_BALANCES;
+export function subscribeFreshness(listener: () => void) {
+  freshnessListeners.add(listener);
+  return () => void freshnessListeners.delete(listener);
+}
+/** A newly opened wallet starts with nothing read (another wallet may have been open before the lock). */
+export function resetFreshness() {
+  setFreshness(NO_BALANCES);
+}
+
+/** The part of the live core's sealed cache (utils/src/live/stateCache.ts) this file uses; absent in demo mode. */
+interface SealedCache {
+  get<T>(kind: "panel", key: string): Promise<{ value: T; savedAt: number } | undefined>;
+  set(kind: "panel", key: string, value: unknown, owner?: string): Promise<void>;
+  owner?(): string | undefined;
+}
+const sealedCache = (snap: Snap) => (snap as unknown as { cache?: SealedCache }).cache;
+
+/** Home's sub-wallets and prices as last read, kept beside the core's lastKnown() of the main account's balances. */
+interface HomeSnapshot {
+  subs: { index: number; label: string; address: `0x${string}`; protocol?: string; balances: Balance[] }[];
+  prices: Partial<Record<AssetSymbol, number>>;
+}
+const HOME_KEY = "home-accounts";
+let savedHome = "";
+
+function applyPrices(prices: Partial<Record<AssetSymbol, number>>) {
   // The UI turns dollar values back into amounts with each token's price: use the chain's prices, not the samples.
   for (const t of tokens) {
     const price = prices[t.symbol as AssetSymbol];
     if (price) t.price = price;
   }
+}
+
+/**
+ * Live: the accounts as last read on this device, at once and without the network, or undefined when there is no
+ * such read (a new device, demo mode) or the live read already answered. Marks the balances "last-known".
+ */
+export async function lastKnownAccounts(): Promise<Account[] | undefined> {
+  if (coreMode() !== "live") return undefined;
+  const snap = await getSnap();
+  const balances = snap.balances as typeof snap.balances & { lastKnown?: () => Promise<{ balances: Balance[]; savedAt: number } | null> };
+  const known = await balances.lastKnown?.().catch(() => null);
+  if (!known?.balances) return undefined;
+  const home = await sealedCache(snap)
+    ?.get<HomeSnapshot>("panel", HOME_KEY)
+    .catch(() => undefined);
+  if (freshness.state === "live") return undefined;
+  if (home?.value.prices) applyPrices(home.value.prices);
+  const main = snap.keys.address();
+  const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(known.balances) }];
+  sources.set(short(main), { kind: "main", address: main });
+  for (const w of home?.value.subs ?? []) {
+    accounts.push({ name: w.label, address: short(w.address), values: toValues(w.balances) });
+    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
+  }
+  setFreshness({ state: "last-known", savedAt: known.savedAt });
+  return accounts;
+}
+
+export async function loadAccounts(): Promise<Account[]> {
+  const snap = await getSnap();
+  const owner = sealedCache(snap)?.owner?.();
+  const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), snap.subWallets.list(), snap.balances.prices()]);
+  applyPrices(prices);
   const main = snap.keys.address();
   lastBalances.main = balances;
   for (const w of subWallets) lastBalances.subs.set(w.index, w.balances);
@@ -278,6 +368,19 @@ export async function loadAccounts(): Promise<Account[]> {
   for (const w of subWallets) {
     accounts.push({ name: w.label, address: short(w.address), values: toValues(w.balances) });
     sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
+  }
+  setFreshness({ state: "live", savedAt: Date.now() });
+  // Kept sealed for the next reload (the core keeps the main account's balances itself), only when it changed.
+  const home: HomeSnapshot = {
+    subs: subWallets.map((w) => ({ index: w.index, label: w.label, address: w.address, protocol: w.protocol, balances: w.balances })),
+    prices,
+  };
+  const text = JSON.stringify(home, (_, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
+  if (text !== savedHome) {
+    savedHome = text;
+    void sealedCache(snap)
+      ?.set("panel", HOME_KEY, home, owner)
+      .catch(() => undefined);
   }
   return accounts;
 }
@@ -296,7 +399,8 @@ export function sendIntent(symbol: AssetSymbol, to: string, amount: string, toNa
     ],
     private: ["The amount: only you and the recipient can read it"],
     public: ["Your main address, as the sender", "The recipient's address", "That a transfer happened, and when"],
-    feePayer: "Paid by your main account, in BNB",
+    // When the core knows in time that the gas account pays, the sheet says so itself (ConfirmSheet's feeText).
+    feePayer: mainFeePayer(),
     steps: [{ label: "Send", functionName: "confidentialTransfer" }],
   };
 }

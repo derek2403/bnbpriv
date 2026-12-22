@@ -1,12 +1,17 @@
 "use client";
 // Activity: what this wallet did, newest first, from the wallet core. Amounts are yours to see (they're
 // encrypted on-chain); they're masked here too while balances are hidden.
-import { useEffect, useState } from "react";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, FileText, Lock, Shuffle, TrendingUp, Unlock, Vote } from "lucide-react";
+//
+// Live, the list comes from the SNAP! backend's activity index through the mixnet, so the first answer can take a
+// while. Until the index has answered once, this says it is loading (or that it can't reach the index yet and keeps
+// trying): "Nothing yet" only ever means the index answered with nothing.
+import { useEffect, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, FileText, Gift, Lock, Shuffle, TrendingUp, Unlock, Vote } from "lucide-react";
 import { formatAmount, type ActivityItem } from "@snap/utils/mock";
 
+import LoadingNote from "./LoadingNote";
 import { mask, useHideBalances } from "./privacy";
-import { getSnap } from "./snap";
+import { coreMode, getSnap, RPC_URL } from "./snap";
 
 const icons: Record<ActivityItem["kind"], typeof ArrowUpRight> = {
   send: ArrowUpRight,
@@ -28,21 +33,96 @@ function when(at: number) {
   return new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+const ZERO = /^0x0{40}$/i;
+
+// ---- Test tokens ---------------------------------------------------------------------------------------------------
+// The index lists any credit minted into the private balance as "shield", whoever made it. The test-token faucet wraps
+// tokens straight into the wallet's private balance from its own address, so a "shield" whose transaction this wallet
+// didn't send is test tokens received. Who sent a transaction is public; it is asked once per hash, through the same
+// fetch as everything else (the mixnet, live), and kept in memory only.
+
+const senders = new Map<string, Promise<string | null>>();
+function senderOf(hash: string): Promise<string | null> {
+  let p = senders.get(hash);
+  if (!p) {
+    p = fetch(RPC_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionByHash", params: [hash] }),
+    })
+      .then((r) => r.json() as Promise<{ result?: { from?: string } | null }>)
+      .then((j) => j.result?.from ?? null);
+    // A failed lookup is asked again next time.
+    p.catch(() => senders.delete(hash));
+    senders.set(hash, p);
+  }
+  return p;
+}
+
+/** The hashes of shields this wallet didn't send itself (live only): test tokens from the faucet. */
+async function receivedShields(items: ActivityItem[], main: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  const hashes = [...new Set(items.filter((a) => a.kind === "shield" && a.hash).map((a) => a.hash!))];
+  await Promise.all(
+    hashes.map(async (h) => {
+      const from = await senderOf(h).catch(() => null);
+      if (from && from.toLowerCase() !== main.toLowerCase()) out.add(h);
+    }),
+  );
+  return out;
+}
+
+const POLL_MS = 5000;
+
 export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
   const [items, setItems] = useState<ActivityItem[] | null>(null);
+  // Failed reads since the last answer: until the first answer, the screen keeps loading and says it is retrying.
+  const [failures, setFailures] = useState(0);
+  const [gifts, setGifts] = useState<ReadonlySet<string>>(new Set());
   const { hidden } = useHideBalances();
+  const busy = useRef(false);
   useEffect(() => {
     let live = true;
-    const load = () => getSnap().then((s) => s.activity.list({ limit: 50 })).then((a) => live && setItems(a), () => live && setItems([]));
+    const load = async () => {
+      // One read at a time: through the mixnet one can take longer than the poll.
+      if (busy.current) return;
+      busy.current = true;
+      try {
+        const s = await getSnap();
+        const list = await s.activity.list({ limit: 50 });
+        if (!live) return;
+        setItems(list);
+        setFailures(0);
+        if (coreMode() === "live" && list.some((a) => a.kind === "shield")) {
+          const got = await receivedShields(list, s.keys.address());
+          if (live) setGifts((old) => (got.size === old.size && [...got].every((h) => old.has(h)) ? old : got));
+        }
+      } catch {
+        // Keep what was shown (or the loading state): a failed read is not "nothing".
+        if (live) setFailures((n) => n + 1);
+      } finally {
+        busy.current = false;
+      }
+    };
     void load();
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(() => void load(), POLL_MS);
     return () => {
       live = false;
       clearInterval(timer);
     };
   }, [refresh]);
 
-  if (!items) return <p className="actEmpty">Loading activity…</p>;
+  if (!items)
+    return failures > 0 ? (
+      <LoadingNote
+        step="custom"
+        title="Can't reach your activity yet. Trying again…"
+        hint="The activity list comes through the mixnet from the SNAP! server. Nothing is lost: it shows here once the server answers."
+        live={coreMode() === "live"}
+      />
+    ) : (
+      <LoadingNote step="activity" live={coreMode() === "live"} />
+    );
   if (!items.length) return <p className="actEmpty">Nothing yet. Sends, swaps and trades show up here.</p>;
   const months: { label: string; items: ActivityItem[] }[] = [];
   for (const a of items) {
@@ -56,33 +136,36 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
       {months.map((m) => (
         <section key={m.label}>
           <h3 className="actMonth">{m.label}</h3>
-    <ul className="actList">
-      {m.items.map((a) => {
-        const Icon = icons[a.kind] ?? ArrowLeftRight;
-        // Money in shows "+", money out "−"; moves within the wallet (swaps, relay, shield) show no sign.
-        const sign = a.kind === "receive" ? "in" : a.kind === "send" || a.kind === "request" ? "out" : "move";
-        return (
-          <li key={a.id} className="actRow">
-            <span className={`actIcon ${a.kind}`}>
-              <Icon size={17} />
-            </span>
-            <span className="actText">
-              <strong>{a.description}</strong>
-              <small>
-                {when(a.at)}
-                {a.counterparty && ` · ${a.counterparty.slice(0, 6)}…${a.counterparty.slice(-4)}`}
-              </small>
-            </span>
-            {a.amount !== null && a.asset && (
-              <span className={`actAmount ${sign}`}>
-                {sign === "in" ? "+" : sign === "out" ? "−" : ""}
-                {mask(hidden, formatAmount(a.amount))} {a.asset}
-              </span>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+          <ul className="actList">
+            {m.items.map((a) => {
+              const gift = a.kind === "shield" && !!a.hash && gifts.has(a.hash);
+              const Icon = gift ? Gift : (icons[a.kind] ?? ArrowLeftRight);
+              // Money in shows "+", money out "−"; moves within the wallet (swaps, relay, shield) show no sign.
+              const sign = a.kind === "receive" || gift ? "in" : a.kind === "send" || a.kind === "request" ? "out" : "move";
+              // A shield is minted from no one: the zero address means nothing to the reader.
+              const counterparty = a.counterparty && !ZERO.test(a.counterparty) ? a.counterparty : undefined;
+              return (
+                <li key={a.id} className="actRow">
+                  <span className={`actIcon ${gift ? "receive" : a.kind}`}>
+                    <Icon size={17} />
+                  </span>
+                  <span className="actText">
+                    <strong>{gift ? "Test tokens received" : a.description}</strong>
+                    <small>
+                      {when(a.at)}
+                      {gift ? " · into your private balance" : counterparty && ` · ${counterparty.slice(0, 6)}…${counterparty.slice(-4)}`}
+                    </small>
+                  </span>
+                  {a.amount !== null && a.asset && (
+                    <span className={`actAmount ${sign}`}>
+                      {sign === "in" ? "+" : sign === "out" ? "−" : ""}
+                      {mask(hidden, formatAmount(a.amount))} {a.asset}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ))}
     </div>

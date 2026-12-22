@@ -4,10 +4,11 @@
 // screen is reading (the private balance, an app's sub-wallet...). The connection part follows the tunnel's real
 // state (nym/hooks.ts); the step after it comes from the caller. It counts the seconds and says so when the wait runs
 // past the usual, rather than promising a time it can't keep.
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { LoaderCircle, ShieldCheck, TriangleAlert } from "lucide-react";
 
 import { useTunnel } from "./nym/hooks";
+import { nymEnabled } from "./snap";
 import type { TunnelState } from "./nym/tunnel";
 
 /** What the screen is waiting for once the mixnet connection is up. */
@@ -35,6 +36,9 @@ const STEPS: Record<Exclude<LoadingStep, "custom" | "app">, { title: string; hin
   },
 };
 
+/** nymEnabled() changes only with a page reload. */
+const noChange = () => () => {};
+
 function useSecondsSince(start: number | undefined, running: boolean) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -51,7 +55,7 @@ export default function LoadingNote({
   appName,
   title,
   hint,
-  live = true,
+  live: liveProp = true,
   onRetry,
   compact = false,
   tunnel: override,
@@ -74,8 +78,13 @@ export default function LoadingNote({
 }) {
   const real = useTunnel();
   const tunnel = override ?? real;
-  const connecting = live && (tunnel.phase === "idle" || tunnel.phase === "connecting" || tunnel.phase === "probing");
-  const failed = live && tunnel.phase === "failed";
+  // With network privacy off (Profile), nothing goes through the mixnet: no connection to wait for.
+  const mixnet = useSyncExternalStore(noChange, nymEnabled, () => true);
+  const live = liveProp && (mixnet || !!override);
+  // Reloading to reconnect (nym/tunnel.ts reloadToReconnect) is still connecting, as far as the user is concerned.
+  const reloading = live && tunnel.phase === "failed" && !!tunnel.reloading;
+  const connecting = live && (tunnel.phase === "idle" || tunnel.phase === "connecting" || tunnel.phase === "probing" || reloading);
+  const failed = live && tunnel.phase === "failed" && !reloading;
   const seconds = useSecondsSince(tunnel.startedAt, connecting && tunnel.phase !== "idle");
 
   let line: string;
@@ -83,6 +92,9 @@ export default function LoadingNote({
   if (failed) {
     line = "The private connection failed";
     sub = tunnel.error ?? "Nothing was sent in the clear. Try again to pick a new route through the mixnet.";
+  } else if (reloading) {
+    line = "Reconnecting through a new route…";
+    sub = "The page reloads to pick another way through the mixnet. Nothing is sent in the clear meanwhile.";
   } else if (connecting) {
     line =
       tunnel.phase === "probing"
@@ -102,7 +114,8 @@ export default function LoadingNote({
     sub = hint;
   } else {
     line = title ?? STEPS[step].title;
-    sub = hint ?? STEPS[step].hint;
+    // The activity and positions hints are about the mixnet: left out when it is off.
+    sub = hint ?? (mixnet || step === "balance" || step === "send" ? STEPS[step].hint : undefined);
   }
 
   const showClock = connecting && tunnel.phase !== "idle" && seconds > 0;

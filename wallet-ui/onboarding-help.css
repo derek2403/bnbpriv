@@ -1,4 +1,4 @@
-/* UX help on Home and loading screens: LoadingNote.tsx (ln), WhatOthersSee.tsx (wos), FirstRunChecklist.tsx (fr),
+/* UX help on Home and loading screens: LoadingNote.tsx (ln), FirstRunChecklist.tsx (fr),
    ProtocolPositions.tsx (pp). Only the theme variables from wallet.css, so light and dark both follow. */
 
 /* ---------------------------------------------------------------- LoadingNote */
@@ -119,122 +119,6 @@
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
-}
-
-/* ---------------------------------------------------------------- WhatOthersSee */
-.wosCard {
-  padding: 18px 24px;
-}
-.wosHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-}
-button.wosHead {
-  margin: -6px -8px;
-  padding: 6px 8px;
-  width: calc(100% + 16px);
-}
-.wosChevron {
-  color: var(--muted);
-  transition: transform 0.15s;
-}
-.wosHead[aria-expanded="true"] .wosChevron {
-  transform: rotate(180deg);
-}
-.wosList {
-  display: flex;
-  flex-direction: column;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.wosList li {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 10px 0;
-  border-top: 1px solid var(--border);
-}
-.wosList li:first-child {
-  border-top: 0;
-}
-.wosMark {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--soft);
-  color: var(--muted);
-}
-.wosList li.wosHidden .wosMark {
-  background: var(--up-soft);
-  color: var(--up);
-}
-.wosText {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 2px;
-}
-.wosText strong {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.wosText em {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--muted);
-  font-size: 11px;
-  font-style: normal;
-  font-weight: 650;
-}
-.wosList li.wosHidden .wosText em {
-  background: var(--up-soft);
-  color: var(--up);
-}
-.wosText small {
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.45;
-}
-.wosLinks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-.wosLink {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 14px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--accent);
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-}
-.wosLink:hover {
-  background: var(--soft-hover);
-}
-.dkCard p.wosFoot {
-  margin-top: 8px;
-  color: var(--faint);
-  font-size: 12px;
 }
 
 /* ---------------------------------------------------------------- FirstRunChecklist */
@@ -556,11 +440,6 @@ button.wosHead {
   border: 0;
   background: none;
   box-shadow: none;
-}
-/* Receive: the explainer under the address, at the panel's width. */
-.rcvPanel .wosCard {
-  width: 100%;
-  margin-top: 8px;
 }
 
 /* ---------------------------------------------------------------- The relay's small-crowd step (SmallCrowd.tsx) */

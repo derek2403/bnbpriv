@@ -221,7 +221,7 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
         {step === "phrase" && (
           <>
             <h1>Your recovery phrase</h1>
-            <p className="obLead">These 12 words restore your wallet and every sub-wallet. Anyone who has them owns your money, and no one can recover them for you.</p>
+            <p className="obLead">These 12 words restore your wallet and everything in it. Anyone who has them owns your money, and no one can recover them for you.</p>
             <Phrase words={words} done={() => go("verify")} />
           </>
         )}

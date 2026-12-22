@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Eye, EyeOff, Info, TriangleAlert } from "lucide-react";
 import type { SignRequest, SigningAccount } from "@snap/utils/mock";
+import { mainFeePayer } from "./gas";
 
 // ------------------------------------------------------------------ the queue the core's hook feeds
 
@@ -141,7 +142,7 @@ function feeText(r: SignRequest): { value: string; payer?: string } {
   // Automatic gas (SnapConfig.autoGas): the gas station tops the signer up first, paid from the gas account.
   const gas = r.gasAccount;
   if (gas) return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer: "Paid from your gas account: the SNAP! gas station sends the BNB first" };
-  const payer = isPublicMain(r) ? "Paid by your main account, in BNB" : r.intent?.feePayer;
+  const payer = isPublicMain(r) ? mainFeePayer() : r.intent?.feePayer;
   if (r.fee !== undefined) return { value: `About ${bnb(r.fee)} BNB`, payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
   if (r.kind === "transaction") return { value: "A small amount of BNB, set when it's sent", payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
   return { value: payer ?? "None from you: signing alone costs nothing" };

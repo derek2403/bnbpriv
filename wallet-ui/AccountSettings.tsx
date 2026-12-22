@@ -34,6 +34,7 @@ import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProte
 import { getSnap, sourceOf } from "./snap";
 import { returnIntent } from "./subWalletIntents";
 import { errorText } from "./errors";
+import { mainFeePayer } from "./gas";
 
 const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -73,7 +74,7 @@ function grantIntent(viewer: string, days: number): SignIntent {
     ],
     public: ["Your main address and theirs, and that you gave them access", "The end date"],
     private: ["What they can read: your balances and amounts stay hidden from everyone else"],
-    feePayer: "Paid by your main account, in BNB",
+    feePayer: mainFeePayer(),
     steps: [{ label: "Give access", functionName: "multicall" }],
   };
 }
@@ -89,7 +90,7 @@ function revokeAccessIntent(g: AccessGrant): SignIntent {
     ],
     public: ["Your main address and theirs, and that you ended their access, and when"],
     private: ["Your balances and amounts, as before"],
-    feePayer: "Paid by your main account, in BNB",
+    feePayer: mainFeePayer(),
     steps: [{ label: "End access", functionName: "multicall" }],
   };
 }

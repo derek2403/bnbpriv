@@ -5,6 +5,10 @@
 // unless the user is typing, a transaction or upload is still waiting for its answer, or the user says not now
 // (which also hides the bar: on a phone it covers the top bar; Profile's network panel keeps a Reconnect button).
 // It stops reconnecting on its own after a few tries (canAutoReconnect).
+//
+// It only shows once a connection attempt has ended in failure, never while the first one is still under way (Home's
+// loading line covers that), and never when the page is already reloading to reconnect. A first connection that
+// failed reads "Couldn't connect privately", not "lost": nothing was ever connected on this page.
 import { useEffect, useRef, useState } from "react";
 import { WifiOff } from "lucide-react";
 
@@ -30,7 +34,8 @@ type Wait = "typing" | "busy" | undefined;
 
 export default function NetworkBanner() {
   const tunnel = useTunnel();
-  const down = tunnel.phase === "failed" && coreMode() === "live" && nymEnabled();
+  const down = tunnel.phase === "failed" && !tunnel.reloading && coreMode() === "live" && nymEnabled();
+  const lost = !!tunnel.connected;
   const auto = down && canAutoReconnect();
   const [left, setLeft] = useState(COUNTDOWN_S);
   const [held, setHeld] = useState(false);
@@ -71,7 +76,15 @@ export default function NetworkBanner() {
       <WifiOff size={18} aria-hidden />
       <span>
         <span role="alert">
-          <strong>Private network connection lost.</strong> Nothing goes out until it reconnects.
+          {lost ? (
+            <>
+              <strong>Private network connection lost.</strong> Nothing goes out until it reconnects.
+            </>
+          ) : (
+            <>
+              <strong>Couldn&apos;t connect privately.</strong> Nothing was sent. It needs a new route through the mixnet.
+            </>
+          )}
         </span>
         {/* Not a live region: it changes every second. */}
         {auto && (
@@ -86,7 +99,7 @@ export default function NetworkBanner() {
           Not now
         </button>
         <button type="button" className="netPrimary" onClick={reloadToReconnect}>
-          Reconnect
+          {lost ? "Reconnect" : "Try again"}
         </button>
       </span>
     </div>
