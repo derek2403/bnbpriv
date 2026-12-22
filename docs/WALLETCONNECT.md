@@ -1,0 +1,93 @@
+# SNAP! Wallet on WalletConnect
+
+**Implementation plan · 23 December 2026 · baseline `7325c82`**
+
+Start with a private chain-97 pilot using a copied WalletConnect link. Prove pairing, approval, signing and disconnect on two devices before investing in directory placement. Confirm testnet eligibility with WalletGuide in parallel. A copy-and-paste pilot alone does not meet the public discovery goal.
+
+## What users should see
+
+Someone opens a compatible dapp, chooses Connect Wallet, and searches for **SNAP! Wallet**. With the extension installed they can use [browser discovery](RAINBOWKIT.md). Over WalletConnect they can copy a pairing link or scan a QR code, open SNAP!, review the requesting app and permissions, and approve one dedicated sub-wallet. The dapp receives that account on BNB Smart Chain Testnet. Signing and sending each require another confirmation.
+
+The MetaMask screenshot shows a [WalletGuide profile](https://docs.walletconnect.com/wallets/walletguide/wallet-list). Three independent pieces are involved.
+
+| Outcome | How SNAP! gets there | Acceptance |
+| --- | --- | --- |
+| Installed browser wallet | Keep the EIP-6963 provider and existing [RainbowKit integration](https://rainbowkit.com/docs/installation) | Correct name and squid beside other installed providers |
+| Works with a WalletConnect connector | Integrate the [wallet-side SDK](https://docs.walletconnect.com/wallets) and approve a session | A real dapp displays the approved address, requests a signature and disconnects |
+| Discoverable before install | Submit a WalletGuide profile and pass review | Check the published Wallet ID, device links, network filters and search in a compatible dapp |
+
+Apps control their wallet picker and network filters. A listing does not guarantee every modal shows a named row, a particular rank, RainbowKit Popular placement or a Gold badge. A generic WalletConnect QR can work before listing. [Gold membership](https://docs.walletconnect.com/wallets/walletguide/membership) is a separate program.
+
+## Prerequisites and decisions
+
+- [ ] Create a **Wallet** project in the [WalletConnect Dashboard](https://dashboard.walletconnect.com/). Use its project ID for SDK initialization and restrict allowed origins as supported. The public Wallet ID used by directories is different. Keep dashboard credentials out of the client.
+- [ ] Confirm the official website, brand, logo URL and real distribution URLs. Reuse `wallet-ui/connect/identity.ts` for the name and reverse DNS `xyz.snapwallet`. Confirm domain control and ownership of release accounts.
+- [ ] Confirm with WalletGuide that a chain-97-only web wallet or extension is eligible and that its QA environment offers that network. This is an open question. Never select BNB mainnet (56) to pass a filter. A mainnet-only dapp cannot use this version.
+- [ ] Choose the privacy policy for external relay traffic before production. The recommended first version runs only after opt-in, in the unlocked foreground, without durable session keys. Preserve existing Nym settings. If the SDK cannot operate under the selected privacy mode, explain the limitation and fail closed.
+
+## Repository design
+
+| Area | Current state | Proposed change |
+| --- | --- | --- |
+| Root `package.json` and lockfile | No wallet-side SDK dependency | Pin compatible versions of `@reown/walletkit`, `@walletconnect/core` and `@walletconnect/utils`. Check bundle size on all three builds |
+| `wallet-ui/Wallet.tsx` | Mounts the extension request UI and shared confirmation sheet when unlocked | Mount one session controller and request dialog with cleanup on lock, wallet reset and account change |
+| `wallet-ui/Desktop.tsx` | Shared Profile includes an extension-only connected-sites card | Add a separate WalletConnect card for pairing, pending requests, session details and revocation |
+| New `wallet-ui/walletconnect/` | No remote pairing runtime | Separate SDK adapter, policy checks, session controller and screens. Inject a fake adapter for offline tests |
+| `wallet-ui/snap.ts` and `wallet-ui/ConfirmSheet.tsx` | Existing privacy and confirmation boundaries | Preserve routing restrictions and present the requesting peer, actual sub-wallet and payload at approval |
+| `utils/src/api.ts`, `utils/src/live/dapp.ts`, `utils/src/mock-dapp.ts` | Existing sub-wallet signer and browser origin records | Reuse the signer without writing remote permissions into browser origin records. Add a separate encrypted session store only in the persistence phase |
+| `apps/web`, `apps/mobile`, `apps/ext` | Web app, PWA and Chrome extension | Configure the public SDK project ID per build. Test web and PWA first, then extension side-panel lifetime and permissions. Keep injection available independently |
+| `e2e/` and `utils/test/` | Existing RainbowKit tests exercise injection | Add a WalletConnect-only dapp fixture and policy tests. Disable injected discovery in this fixture so extension detection cannot produce a false pass |
+
+```text
+Dapp with a WalletConnect connector
+   ↕ WalletConnect relay
+WalletKit client in the unlocked wallet
+   → proposal, permissions, Verify and session policy
+   → user review → dedicated sub-wallet
+   → validated request → existing SNAP! approval and signer
+   → JSON-RPC result or error on the same topic and ID
+
+Browser extension injection → existing origin-checked bridge (independent)
+```
+
+### 1. Foreground MVP
+
+- [ ] Add [WalletKit, Core and utils](https://docs.walletconnect.com/wallets/web/installation) to the shared UI dependency tree. Lazy-load only after a deliberate action. One active runtime per unlocked instance. Use the [build guide](https://walletconnect.com/blog/how-to-build-a-wallet-with-walletconnect-complete-guide) for the session flow and [current Web SDK reference](https://docs.walletconnect.com/wallets/web/usage) for API details.
+- [ ] Add `wallet-ui/walletconnect/` for SDK lifecycle, policy and UI. Mount in the unlocked wallet with a Profile entry. Keep listening while navigating. First support manual paste of a v2 pairing URI copied from a dapp. Validate before pairing and clear immediately. Never log the URI, session key or full topic. Provide connected apps, account, network, expiry and disconnect controls.
+- [ ] Handle proposal, rejection, approval, request, expiration, deletion, relay failure, wallet lock and account changes. Correlate by topic and request ID. Guard against duplicate actions, stale approval, unbounded queues and cross-session replies. On lock, release listeners and local authority, disconnect peers where possible and prevent unattended reconnect.
+- [ ] Use [Verify](https://docs.walletconnect.com/wallets/web/verify) on proposals and requests. Show the origin, actual verification state, requested methods and chain. Block scam flags and domain mismatches. Mark unknown peers clearly and require explicit review. Do not load arbitrary peer assets or follow peer redirects automatically.
+- [ ] For the MVP, allocate a fresh sub-wallet per approved session through `snap.subWallets.create`. Keep its index and address bound to that session. Remote metadata is not a browser-authenticated origin. Never give it an existing injected site's permissions through `dapps.connect(metadata.url)`. Disconnect removes authority, leaving funds in the sub-wallet. Explain how to identify and fund it.
+- [ ] Support only `eip155:97` and account `eip155:97:<address>`. Reject unsatisfied required namespaces and limit optional permissions to supported methods and events. Start with `personal_sign`, `eth_signTypedData_v4` and `eth_sendTransaction`. Check the session, method, address, request chain, transaction chain and typed-data domain before signing. Reject unsupported methods. Never silently switch networks.
+- [ ] Reuse `snap.dapps.signer(index)`, the confirmation gate, limits and wallet routing. No raw keys in WalletKit, page scripts or the backend. No automatic signatures. Keep `apps/ext/entrypoints/background.ts` and `wallet-ui/connect/bridge.ts` independent. No contract deployments are needed.
+
+### 2. Production readiness
+
+- [ ] Audit actual SDK network traffic including relay WebSockets, Verify, telemetry and metadata. `wallet-ui/snap.ts` limits HTTP while allowing WebSockets under Nym. A working socket does not prove anonymity. Direct connections may reveal IP and timing. Never widen the global policy silently. Document the routing before rollout.
+- [ ] Add QR scanning with explicit camera permission and paste fallback. `wallet-ui/Qr.tsx` renders QR images. Decoding is separate. For a public web wallet, implement the SDK's `/wc` pairing and request handoff, scrub sensitive parameters from logs and browser history, and test deep links on target browsers. A PWA does not confer native App Store or Google Play availability.
+- [ ] Design encrypted session storage scoped by wallet and environment before enabling persistence. Restore only authorized unexpired sessions after unlock, reconcile pending requests, coordinate multiple tabs and clear on reset. Do not assume the SDK's default storage inherits SNAP!'s wallet encryption.
+- [ ] Test app backgrounding and disconnected relays. Decide on background delivery separately. Keep signing in the unlocked wallet. Test multiple concurrent requests, interrupted approvals, expiry, retry and a remote disconnect during review.
+
+## Verification and submission
+
+**Test boundaries.** Keep automated adapter tests offline with synthetic proposals and no relay. For a real relay test, use a disposable wallet and explicit network consent. At this baseline demo mode can sign real messages, while transaction hashes are simulated and website RPC reads are unavailable. Never pair a personal wallet for QA. Do not share a pairing URI in support tickets, recordings or test logs.
+
+1. Run deterministic tests for parsing, unsupported requirements, verification states, chain/account mismatches, request replay and session cleanup. Check web, PWA and extension builds and existing RainbowKit tests. Use an isolated disposable wallet for integration testing.
+2. Pair from a test dapp configured for chain 97 and [AppKit Lab](https://appkit-lab.reown.com/) where available. Test decline, retry, approval, correct account, valid message and typed-data signatures, transaction preview and rejection, and disconnect from either side. Test two peers with the same claimed URL. Confirm that permissions and addresses stay separate.
+3. Test real reads and an explicitly authorized testnet send with disposable test funds before claiming live transaction support. Verify private routing independently. A demo hash is insufficient. Follow the [official QA checklist](https://docs.walletconnect.com/wallets/walletguide/submit-wallet) for Verify warnings, device handoff, switching where applicable and EVM requests.
+4. In Dashboard open the wallet project, then WalletGuide and Start listing. Enter name, official website, short description, logo, working device links, reverse DNS for the extension and supported chains. Mark custom networks unsupported today. List only tested surfaces. Mobile requires a universal link plus at least one supported app-store link. Supply review instructions and submit after release approval.
+5. The submission guide estimates 7–10 business days for initial review and about 24 hours for publication after approval. Confirm the Wallet ID in WalletGuide and the [Explorer API](https://docs.walletconnect.com/wallets/walletguide/explorer-api). Supply that ID to partners who want to feature SNAP!. Recheck real dapp modal behavior and search.
+
+**Release gate:** code completion, a successful real pairing and a published listing are distinct milestones. Record evidence separately. No public listing or membership is assumed.
+
+## What to prepare for the screenshot-style profile
+
+| Field | Proposed submission |
+| --- | --- |
+| Name and icon | SNAP! Wallet and the official squid asset from `apps/shared/public/snap-logo.png` |
+| Description | SNAP! Wallet gives each WalletConnect session a separate account on BNB Smart Chain Testnet. Review requests and approve signatures from your wallet. |
+| Networks | BNB Smart Chain Testnet only, subject to directory support |
+| Device and download buttons | Verified web entry point and published extension link when ready. Add native store buttons only after native distribution exists |
+| Wallet ID | Record the directory-assigned identifier after approval. Never substitute the SDK project ID |
+| Gold Member | Show only the status granted by WalletConnect |
+
+**Open decisions for the team** — Who owns the dashboard project and release URLs? Will the first public release be web-only or include the extension? Can WalletConnect operate within the current Nym privacy promise? If testnet-only listings are unavailable, keep the pilot private and evaluate mainnet support as a separate project.
