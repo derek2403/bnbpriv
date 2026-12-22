@@ -3,8 +3,8 @@ import { erc20Abi, getAddress } from 'viem';
 import type { Address, Hex } from '../api.ts';
 import { ASSETS, RELAY_LIST } from '../chain.ts';
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
+import { LOGS_MAX_ADDRESSES, LOGS_MAX_BLOCKS } from '../rpc.ts';
 import type { LiveModuleDeps } from './deps.ts';
-import { LOG_CHUNK } from './relay.ts';
 
 /**
  * After a restore (live mode): finds the wallet's used sub-wallets and receive addresses again, and moves the
@@ -26,8 +26,11 @@ const SWEEPS_PER_ADDRESS = 4;
 const RELAY_FROM_BLOCK = 149_750_000n;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 
-/** Relay log ranges read at once during the scan. */
-const SCAN_PARALLEL = 8;
+/**
+ * Relay log reads in flight at once: two JSON-RPC batches of 40 (live/index.ts). The scan's 5,000-block ranges since
+ * the relay went live (about 270,000 blocks on 2026-12-23) then take two or three round trips, not one per range.
+ */
+const SCAN_PARALLEL = 80;
 
 export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
   let running: Promise<void> | null = null;
@@ -37,17 +40,23 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
     const depositors = new Map<Address, number>();
     const recipients = new Set<Address>();
     let pruned = false;
-    // Every relay, one per asset, retired ones too: a voucher may be in any of them.
-    const relays = RELAY_LIST.map((r) => getAddress(r.address));
+    // Every relay, one per asset, retired ones too: a voucher may be in any of them. In groups the log nodes accept
+    // (rpc.ts: at most 5,000 blocks and 10 addresses a read; bsc-prebsc-dataseed serves them, publicnode is the fallback).
+    const all = RELAY_LIST.map((r) => getAddress(r.address));
+    const groups: Address[][] = [];
+    for (let i = 0; i < all.length; i += LOGS_MAX_ADDRESSES) groups.push(all.slice(i, i + LOGS_MAX_ADDRESSES));
     const head = await d.publicClient.getBlockNumber();
-    const ranges: [bigint, bigint][] = [];
-    for (let a = RELAY_FROM_BLOCK; a <= head; a += LOG_CHUNK) ranges.push([a, a + LOG_CHUNK - 1n < head ? a + LOG_CHUNK - 1n : head]);
-    // Several ranges at a time: these reads name only the relay, so they may share a request (the batched client
+    const reads: [Address[], bigint, bigint][] = [];
+    for (let a = RELAY_FROM_BLOCK; a <= head; a += LOGS_MAX_BLOCKS) {
+      const b = a + LOGS_MAX_BLOCKS - 1n < head ? a + LOGS_MAX_BLOCKS - 1n : head;
+      for (const g of groups) reads.push([g, a, b]);
+    }
+    // Many ranges at a time: these reads name only the relays, so they may share a request (the batched client
     // sends ranges asked together as one JSON-RPC batch), and through the mixnet one at a time takes minutes.
     let next = 0;
     const worker = async () => {
-      while (next < ranges.length) {
-        const [a, b] = ranges[next++]!;
+      while (next < reads.length) {
+        const [relays, a, b] = reads[next++]!;
         let logs;
         try {
           logs = await d.publicClient.getContractEvents({ address: relays, abi: snapRelayAbi, fromBlock: a, toBlock: b });
@@ -77,33 +86,42 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
   async function used(address: Address, activity: Awaited<ReturnType<typeof relayActivity>>): Promise<boolean> {
     if (activity.depositors.has(address) || activity.recipients.has(address)) return true;
     // Unbatched (deps.ts soloClient): each candidate address is read on its own, never in a request with another.
-    const [nonce, code, native] = await Promise.all([
+    // All four reads at once: through the mixnet a round trip costs seconds.
+    const [nonce, code, native, results] = await Promise.all([
       d.soloClient.getTransactionCount({ address }),
       d.soloClient.getCode({ address }),
       d.soloClient.getBalance({ address }),
+      d.soloClient.multicall({
+        allowFailure: true,
+        batchSize: 32_768, // one eth_call however many assets
+        contracts: Object.values(ASSETS).flatMap((a) => [
+          { address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] } as const,
+          { address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [address] } as const,
+        ]),
+      }),
     ]);
     if (nonce > 0 || (code !== undefined && code !== '0x') || native > 0n) return true;
-    const results = await d.soloClient.multicall({
-      allowFailure: true,
-      batchSize: 32_768, // one eth_call however many assets
-      contracts: Object.values(ASSETS).flatMap((a) => [
-        { address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] } as const,
-        { address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [address] } as const,
-      ]),
-    });
     // A confidential balance handle that isn't zero means the address has held the token (amounts stay hidden).
     return results.some((r) => r.status === 'success' && (typeof r.result === 'bigint' ? r.result > 0n : r.result !== ZERO_HANDLE));
   }
 
+  /**
+   * Every used index up to GAP unused ones in a row after the last used one. The candidates that rule needs next are
+   * checked together (each still on its own requests, never sharing one), so the scan takes a few rounds, not one
+   * per address.
+   */
   async function scan(derive: (index: number) => Address, activity: Awaited<ReturnType<typeof relayActivity>>) {
     const found: number[] = [];
-    for (let i = 0, gap = 0; gap < GAP; i++) {
-      if (await used(derive(i), activity)) {
+    let last = -1;
+    for (let next = 0; next <= last + GAP; ) {
+      const indices = Array.from({ length: last + GAP + 1 - next }, (_, k) => next + k);
+      const usedNow = await Promise.all(indices.map((i) => used(derive(i), activity)));
+      indices.forEach((i, k) => {
+        if (!usedNow[k]) return;
         found.push(i);
-        gap = 0;
-      } else {
-        gap++;
-      }
+        last = Math.max(last, i);
+      });
+      next = indices[indices.length - 1]! + 1;
     }
     return found;
   }
@@ -111,6 +129,8 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
   async function run() {
     const s = d.session();
     const activity = await relayActivity();
+    // One branch after the other: a round of one branch is up to 20 separate requests through the mixnet, and the
+    // user's own reads (Home's balances) share the tunnel with it.
     const subs = await scan((i) => s.subWallet(i).address, activity);
     const receives = await scan((i) => s.receive(i).address, activity);
     const now = Date.now();

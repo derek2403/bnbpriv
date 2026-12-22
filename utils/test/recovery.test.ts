@@ -97,6 +97,36 @@ describe('recovered sub-wallets', () => {
     assert.equal(reads.length, 0, 'no chain read');
   });
 
+  it('the scan reads relay logs in ranges and address groups every log node accepts, many at once, and finds gaps', async () => {
+    const { records, base, session } = await setup([0, 5, 11]);
+    const head = 149_750_000n + 26_000n;
+    const logReads: { addresses: number; from: bigint; to: bigint }[] = [];
+    let inFlight = 0;
+    let most = 0;
+    const publicClient = {
+      getBlockNumber: async () => head,
+      getContractEvents: async ({ address, fromBlock, toBlock }: { address: string[]; fromBlock: bigint; toBlock: bigint }) => {
+        logReads.push({ addresses: address.length, from: fromBlock, to: toBlock });
+        most = Math.max(most, ++inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight--;
+        return [];
+      },
+    };
+    const recovery = createRecovery({ ...base, publicClient } as unknown as Omit<LiveModuleDeps, 'ready'>);
+    await recovery.afterRestore();
+    await recovery.ensure();
+    assert.ok(logReads.every((r) => r.addresses <= 10 && r.to - r.from + 1n <= 5_000n), 'at most 10 addresses and 5,000 blocks a read');
+    const covered = new Set(logReads.map((r) => `${r.from}-${r.to}`));
+    assert.equal(covered.size, 6, '26,001 blocks in 5,000-block ranges');
+    assert.equal(Math.max(...logReads.map((r) => Number(r.to))), Number(head));
+    assert.equal(most, logReads.length, 'every range asked at once (the batched client folds them into one request)');
+    // Sub-wallet 5 follows 4 unused ones, so it is found; 11 follows 5 unused ones after it, so the scan stopped before.
+    const list = await records.load<{ index: number }[]>('subwallets', []);
+    assert.deepEqual(list.map((r) => r.index), [0, 5]);
+    assert.ok(session().main.address);
+  });
+
   it('demo mode: setApp gives a sub-wallet to an app', async () => {
     const { createMockSnap } = await import('../src/mock-entry.ts');
     const snap = createMockSnap({ mockSpeed: 0 });

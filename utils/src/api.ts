@@ -36,8 +36,18 @@ export interface SnapConfig {
   fetch?: typeof fetch;
   /** Where the encrypted keys and the wallet's local records are kept (IndexedDB, chrome.storage.local…). */
   storage?: KeyValueStore;
-  /** BNB testnet RPC URL. */
-  rpcUrl?: string;
+  /**
+   * Live mode: the user's own BNB testnet RPC (an Alchemy or NodeReal endpoint, say), tried first for every call but
+   * event logs, with the public BNB testnet nodes after it (rpc.ts). A function is read on every request, so a change
+   * applies at once. Unset: the public nodes only, the default, since a provider that knows your API key can link
+   * all your addresses together.
+   */
+  rpcUrl?: string | (() => string | undefined);
+  /**
+   * Live mode: resolves once requests can leave (the apps: the Nym tunnel is up). RPC timeouts count from then, so a
+   * slow connect doesn't use up every provider's timeout. A rejection fails the request with that error.
+   */
+  networkReady?: () => Promise<unknown>;
   /** SNAP! backend URL (event index, relay submissions). */
   backendUrl?: string;
   /** Mock mode only: multiply every simulated delay (0 for instant, e.g. in tests). Default 1. */
@@ -973,3 +983,6 @@ export const DAPP_READ_METHODS: readonly string[] = [
   'eth_getTransactionReceipt',
   'eth_maxPriorityFeePerGas',
 ];
+
+/** The RPC routing and the checks for the user's own RPC URL (SnapConfig.rpcUrl); no network, safe for any UI. */
+export { LOGS_MAX_ADDRESSES, LOGS_MAX_BLOCKS, LOGS_RPC_URLS, PREBSC_RPC_URL, PUBLIC_RPC_URLS, maskRpcUrl, normalizeRpcUrl, rpcOrder, rpcUrlProblem, scrubRpcUrl } from './rpc.ts';

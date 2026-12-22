@@ -28,7 +28,11 @@ export interface LiveModuleDeps {
    * address (or one of their transactions) must use soloClient instead, or the RPC provider could link them.
    */
   publicClient: PublicClient;
-  /** The viem transport (routed through config.fetch, i.e. Nym in the apps). Batched, like publicClient. */
+  /**
+   * The viem transport (routed through config.fetch, i.e. Nym in the apps). Batched, like publicClient. Each call goes
+   * to the RPCs for its method in turn (live/transport.ts): event logs to a node that serves them (at most
+   * LOGS_MAX_BLOCKS blocks and LOGS_MAX_ADDRESSES addresses a read, rpc.ts), everything else to the user's own RPC first.
+   */
   transport: Transport;
   /** No batching and no multicall: one HTTP request per read. For sub-wallets and one-time receive addresses. */
   soloClient: PublicClient;
