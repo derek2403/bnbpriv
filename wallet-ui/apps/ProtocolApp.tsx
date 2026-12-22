@@ -197,7 +197,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       const indexes = new Set(list.map((w) => w.index));
       setWallets(list);
       setPrivateUsdc(balances.find((b) => b.asset === ASSET)?.amount ?? 0n);
-      setPrice(prices[ASSET]);
+      setPrice(prices[ASSET] ?? 1);
       setTickets(transfers.filter((t) => t.subWallet !== undefined && indexes.has(t.subWallet)));
       setSelected((s) => (s !== null && indexes.has(s) ? s : (list[0]?.index ?? null)));
     } catch (e) {

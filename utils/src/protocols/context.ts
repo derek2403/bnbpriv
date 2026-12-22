@@ -51,7 +51,10 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey): Prot
       body = text ? JSON.parse(text) : undefined;
     } catch {}
     if (!res.ok) {
-      const msg = (body && typeof body === 'object' && ('msg' in body || 'message' in body) ? String((body as { msg?: unknown; message?: unknown }).msg ?? (body as { message?: unknown }).message) : '') || `HTTP ${res.status}`;
+      // Some APIs (Aster's management calls) answer {"error": "..."} with no msg or message.
+      const b = body && typeof body === 'object' ? (body as { msg?: unknown; message?: unknown; error?: unknown }) : undefined;
+      const text = b?.msg ?? b?.message ?? (typeof b?.error === 'string' ? b.error : undefined);
+      const msg = (text != null ? String(text) : '') || `HTTP ${res.status}`;
       throw new ProtocolHttpError(res.status, body, msg);
     }
     return body as T;

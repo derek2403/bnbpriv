@@ -167,6 +167,10 @@
 .prHint svg {
   margin-top: 2px;
 }
+/* A hint without a leading icon is plain text: inline <b>, <code> and <br> flow as in a paragraph. */
+.prHint:not(:has(> svg:first-child)) {
+  display: block;
+}
 .prMuted {
   color: var(--muted);
   font-size: 13px;
@@ -282,6 +286,8 @@
   list-style: none;
 }
 .prList > li {
+  /* In a scrolling list (max-height) the rows keep their height instead of shrinking and clipping their text. */
+  flex: none;
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
