@@ -4,6 +4,7 @@ import {
   erc20Abi,
   formatEther,
   getAddress,
+  fallback,
   http,
   parseAbi,
   type HDAccount,
@@ -73,22 +74,31 @@ const AHEAD_GAS_UNITS = 1_000_000n;
 /** How long that sheet waits for the balance read before showing without the gas-account note. */
 const AHEAD_GAS_READ_MS = 4_000;
 
+/** BNB Chain's own testnet nodes, after the configured provider. */
+const FALLBACK_RPCS = ['https://bsc-prebsc-dataseed.bnbchain.org', 'https://bsc-testnet-dataseed.bnbchain.org', 'https://bsc-testnet.bnbchain.org'];
+
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
   // Through the Nym mixnet the first requests also wait for the tunnel (20 to 45 s), so reads get a long timeout and
   // one retry rather than viem's 10 s default. Not longer: once connected a read answers in a few seconds, and a
   // tunnel that stops answering is noticed by wallet-ui/nym, not by waiting.
   const rpcUrl = config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com';
   const httpOptions = { ...(config.fetch ? { fetchFn: config.fetch } : {}), timeout: config.fetch ? 60_000 : 20_000, retryCount: 1 };
+  // Several providers, tried in turn: public providers sometimes refuse a Nym exit's address (HTTP 403) or stall, and
+  // one provider down must not leave the wallet unable to read anything. The first that answers serves the request.
+  // bsc-prebsc-dataseed also serves event logs over the ranges the core asks for; the others cap them (then the next
+  // provider is tried).
+  const rpcUrls = [rpcUrl, ...FALLBACK_RPCS.filter((u) => u !== rpcUrl)];
+  const rpc = (options: Parameters<typeof http>[1]) => fallback(rpcUrls.map((u) => http(u, options)), { retryCount: 0 });
   // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
-  const transport = http(rpcUrl, { ...httpOptions, batch: { batchSize: 40, wait: 25 } });
+  const transport = rpc({ ...httpOptions, batch: { batchSize: 40, wait: 25 } });
   // Plain contract reads (no sender, no gas) made together are folded into one Multicall3 call as well.
   const publicClient = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { wait: 25 } } }) as PublicClient;
   // Websites' reads and sends get their own client with no JSON-RPC batching and no multicall: a site's eth_call
   // must never travel in the same HTTP request as the main account's reads, or the RPC provider could link them.
-  const siteClient = createPublicClient({ chain: bscTestnet, transport: http(rpcUrl, httpOptions) }) as PublicClient;
+  const siteClient = createPublicClient({ chain: bscTestnet, transport: rpc(httpOptions) }) as PublicClient;
   // The same for the wallet's own sub-wallets and one-time receive addresses: batched, their reads would share an HTTP
   // request (one eth_call, with multicall) with each other's and the main account's, linking them for the RPC provider.
-  const soloTransport = http(rpcUrl, httpOptions);
+  const soloTransport = rpc(httpOptions);
   const soloClient = createPublicClient({ chain: bscTestnet, transport: soloTransport }) as PublicClient;
   const isMain = (address: Address) => {
     try {
