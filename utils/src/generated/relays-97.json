@@ -1,0 +1,131 @@
+{
+  "chainId": 97,
+  "relay": {
+    "USDC": {
+      "address": "0x249949ae20734F570Fa28824D69bCD7C964AeeF3",
+      "token": "0xbD875FBC6048461f703691793049Da082CeF9e78",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "1000000",
+      "minDeposit": "5000000",
+      "gasPayout": "1000000000000000"
+    },
+    "BNB": {
+      "address": "0x98EA1f0111bAfa06914860B765063bf7007b83DB",
+      "token": "0x773d2292Ef3E49084102ca5c2530f4d2B8f503a3",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "2300",
+      "minDeposit": "11000",
+      "gasPayout": "1000000000000000"
+    },
+    "NVDA": {
+      "address": "0xd4d103918109Fb6c1d718952cE83F327B0713a76",
+      "token": "0x17a9704f035BC3C66E08694f3a382ede6FabF1f5",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "7400",
+      "minDeposit": "37000",
+      "gasPayout": "1000000000000000"
+    },
+    "TSLA": {
+      "address": "0x26AfB241B17866BAed9c6DD9886DFE6F9E319d5f",
+      "token": "0x3936dbc1aD6Fd00c5E2fb56792BE3195AE254c95",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "2600",
+      "minDeposit": "13000",
+      "gasPayout": "1000000000000000"
+    },
+    "AAPL": {
+      "address": "0xFA92e598b27bc699aF6AB912713CD4e84E426663",
+      "token": "0x28789f5143FAd9F3ab7D2eC47BfBD3f562fde33A",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "2900",
+      "minDeposit": "15000",
+      "gasPayout": "1000000000000000"
+    },
+    "MSFT": {
+      "address": "0xb830705A71D65B41D8eD3AF6058e826aE5070d8e",
+      "token": "0x497c83b3a354db04b0C9F3F2131f60b031560379",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "2200",
+      "minDeposit": "11000",
+      "gasPayout": "1000000000000000"
+    },
+    "GOOGL": {
+      "address": "0x1Ea9725605375EE151DEf3e083A2a9d624905A05",
+      "token": "0x7dc54F1A3C1F84672F752191d15Ea4D5F6Fd032c",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "3500",
+      "minDeposit": "17000",
+      "gasPayout": "1000000000000000"
+    },
+    "AMZN": {
+      "address": "0x7d1Dc91D2b6edEDd74B869BfFcBd5099f757B2FF",
+      "token": "0x616F3C5BD45017239a2C4334EdABE8A865e23B45",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "3700",
+      "minDeposit": "18000",
+      "gasPayout": "1000000000000000"
+    },
+    "META": {
+      "address": "0x74CB74ecce5a4B8fb806c3c1589591c7DB67A4Fc",
+      "token": "0x81f36264B7890ffb5224001c49164CBf1201BC70",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "1400",
+      "minDeposit": "6800",
+      "gasPayout": "1000000000000000"
+    },
+    "NFLX": {
+      "address": "0xd6bDA74D77D8aa0598d081fc57C133A5fdA4F7F9",
+      "token": "0xBC225839D8855478bD1b944F35b2007aC4B15167",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "16000",
+      "minDeposit": "79000",
+      "gasPayout": "1000000000000000"
+    },
+    "AMD": {
+      "address": "0x09E1b5489D8D37D3Eed1E3a225679E0b07082CD7",
+      "token": "0x1a8e875BF67C2BBeB2C59Ba6B01e4ffF385E4e7D",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "2100",
+      "minDeposit": "11000",
+      "gasPayout": "1000000000000000"
+    },
+    "PLTR": {
+      "address": "0xfa6B58A7F9A881aD4658272d866948602b43c25F",
+      "token": "0x8d282242e30F4dE74B3A8E95FBE2dc33Fc70cF00",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "4900",
+      "minDeposit": "25000",
+      "gasPayout": "1000000000000000"
+    },
+    "COIN": {
+      "address": "0x6df3B1e796E8C4Ee6f6218B3693C172b41e6cf46",
+      "token": "0x32d334fee4a3D6e6aa75c053788fCAaCf2BCe9CB",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "11000",
+      "minDeposit": "54000",
+      "gasPayout": "1000000000000000"
+    },
+    "MSTR": {
+      "address": "0xC8837d482644a427EDB3f2231D3d7FE4C81F7e92",
+      "token": "0x31FA680831F2A59336372A638f353c94A84162AD",
+      "bucketSize": 8,
+      "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
+      "fee": "17000",
+      "minDeposit": "87000",
+      "gasPayout": "1000000000000000"
+    }
+  }
+}
