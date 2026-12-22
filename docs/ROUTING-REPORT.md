@@ -32,7 +32,7 @@ Every outbound flow the wallet makes, and its route.
 | Price quotes, extension | Mixnet | The extension asks `https://snapwallet.xyz/api/quotes` through the mixnet |
 | App pages, scripts, token logos | Same origin | Our own server, which serves the app; it learns nothing it doesn't already know. Logos are self-hosted PNGs, with no third-party image hosts |
 | Nym directory (`validator.nymtech.net`) and entry gateway (`wss:`) | Clearnet | Needed to join the mixnet; they see that you use Nym, not what for |
-| Cloudflare analytics beacon (`static.cloudflareinsights.com`) | Clearnet | Not ours: injected by Cloudflare in front of the site. Seen in the capture; being turned off in Cloudflare (section 7) |
+| Cloudflare analytics beacon (`static.cloudflareinsights.com`) | Clearnet | Not ours: injected by Cloudflare in front of the site. Seen in the capture. Turned off on 22 December 2026 (a Cloudflare configuration rule, "Disable Real User Monitoring", for all requests); a later check saw only the app's origin and Nym hosts (section 7) |
 
 How the routing is enforced:
 
@@ -128,7 +128,7 @@ For comparison, from the earlier spike (21 December, mixnet vs direct): a blockc
 
 - **Loading the app.** Pages and scripts come from snapwallet.xyz (or m.snapwallet.xyz for the mobile app) over the clearnet, so our server (and Cloudflare in front of it) sees the user's IP when the app loads. The same-origin requests after that (price quotes, Zama's public key) are the same for every user and carry no address. Everything that names an address or a transaction goes through the mixnet, including requests to our own backend, so those requests don't carry the IP. The same operator runs the site and the backend, so it could still try to match page-load times with backend requests; the mixnet's delays make that harder, not impossible.
 - **Joining the mixnet.** The Nym directory (`validator.nymtech.net`) and the entry gateway see the user's IP and that they use Nym. They don't see the destinations or contents.
-- **Cloudflare's analytics beacon.** Cloudflare injected a beacon (`static.cloudflareinsights.com`) into the page, and it was seen in the capture. The CSP's `connect-src` doesn't govern script loads. The site owner is turning it off in Cloudflare; the report will be re-captured after that.
+- **Cloudflare's analytics beacon.** Cloudflare injected a beacon (`static.cloudflareinsights.com`) into the page, and it was seen in the capture. The CSP's `connect-src` doesn't govern script loads. Fixed on 22 December 2026, after the capture: a Cloudflare configuration rule disables Real User Monitoring for every request, the page no longer carries the script, and a fresh wallet session afterwards contacted only the app's own origin, `validator.nymtech.net` and a Nym gateway.
 - **The extension downloads Zama's key through the mixnet.** The ~4.6 MB key and CRS are mirrored on the web app and (since 22 December 2026) the mobile app, not in the extension, so the first encryption in the extension waits for that download. It is slow, not a leak.
 - **The backend sees which address's activity is asked for.** The activity index, faucet, relay withdrawals and sweeps are served by our backend. Requests reach it through the mixnet, so it doesn't learn the IP, but it does learn which address is being asked about or acted for.
 - **Fast mode** shows the user's IP to Zama's relayer for proof uploads, by the user's choice.

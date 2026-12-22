@@ -255,7 +255,7 @@ Live in the web app, the mobile app and the extension (as of 22 December 2026), 
 | App pages, assets, token logos | Same origin | Our own server; logos are self-hosted rendered PNGs, with no third-party image hosts |
 | Nym directory (`validator.nymtech.net`) and entry gateway (`wss:`) | Clearnet | Needed to join the mixnet; they see that you use Nym, not what for |
 | Zama relayer proof upload, in fast mode | Clearnet | Only when the user turns fast mode on |
-| Cloudflare's injected analytics beacon (`static.cloudflareinsights.com`) | Clearnet | Not ours: Cloudflare adds it in front of the site. Seen in the measurement below; being turned off in Cloudflare |
+| Cloudflare's injected analytics beacon (`static.cloudflareinsights.com`) | Clearnet | Not ours: Cloudflare added it in front of the site. Seen in the measurement below. Turned off on 22 December 2026 (a Cloudflare configuration rule, "Disable Real User Monitoring", for all requests); a later check saw only the app's origin and Nym hosts |
 
 ### 9.2 How it works
 

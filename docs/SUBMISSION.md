@@ -144,7 +144,7 @@ Code: [repository link]
 ## D. Submission checklist
 
 ### Before recording
-- [ ] Cloudflare analytics beacon turned off for snapwallet.xyz; check the page loads no `static.cloudflareinsights.com` script.
+- [x] Cloudflare analytics beacon turned off for snapwallet.xyz; check the page loads no `static.cloudflareinsights.com` script.
 - [ ] Re-capture the routing report after that (and after batching), and update [ROUTING-REPORT.md](ROUTING-REPORT.md).
 - [ ] `https://api.snapwallet.xyz/health` is up; the keeper holds well over 0.35 tBNB (the faucet stops below 0.31, the pool keeper's floor is 0.35).
 - [ ] Faucet, private send, private swap and perps work end to end on the live site with a fresh wallet.

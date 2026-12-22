@@ -34,7 +34,7 @@ In practice, Person 2 has since also built the Nym routing, onboarding, live mod
 
 In rough order:
 
-1. Turn off Cloudflare's injected analytics beacon (`static.cloudflareinsights.com`) for snapwallet.xyz, then re-capture the routing report so its latency table shows the numbers after batching and the hosts list is clean.
+1. Re-capture the routing report so its latency table shows the numbers after batching (Cloudflare's analytics beacon is off since 22 December 2026, so the hosts list will be clean).
 2. Record the 3-minute video and post the X thread (script and draft in [SUBMISSION.md](SUBMISSION.md)); fill in the submission form for both tracks.
 3. The confirmation sheet and the address book. (The payment request, private receive and shield screens are built.)
 4. Playwright journeys for the main flows, including the Nym self-test.
@@ -77,7 +77,8 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 - [x] Warm-up of the hosts the wallet uses, and Zama key prewarm at unlock.
 - [x] Self-hosted token logos (no third-party image hosts).
 - [x] **Routing report** for the Nym track: [ROUTING-REPORT.md](ROUTING-REPORT.md).
-- [ ] Re-capture the report after the Cloudflare beacon is off.
+- [x] Cloudflare's analytics beacon turned off (22 December 2026).
+- [ ] Re-capture the report now that the beacon is off.
 
 ### Web app (`apps/web`, A§8)
 - [x] Design system: colours, type, components; one look shared with mobile and the extension (`wallet-ui/`). (Person 1)
