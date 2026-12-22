@@ -1,5 +1,5 @@
-// Home's help for newcomers and the platform positions: the first-run checklist, the "What others can see" explainer
-// (on Home and Receive, with its link to the account's public view) and positions held on the in-app platforms.
+// Home's help for newcomers and the platform positions: the first-run checklist and positions held on the in-app
+// platforms.
 import { confirmSheet, expect, MAIN_ADDRESS, nav, openApp, openWallet, test, walletLoaded } from "../support/fixtures";
 
 test.beforeEach(async ({ page }) => {
@@ -10,7 +10,7 @@ const FIRST_RUN = `snap-first-run-dismissed-${MAIN_ADDRESS.toLowerCase()}`;
 
 test("first-run checklist: not shown to a wallet that has done it all, ticks its steps, and Hide is remembered", async ({ page }) => {
   // The demo wallet already holds tokens, has sent and has app sub-wallets: it isn't new, so no checklist.
-  await expect(page.getByRole("region", { name: "What others can see" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Receive", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Get started" })).toHaveCount(0);
 
   // A wallet that saw the checklist with a step open finishes it: the card says so and offers Hide.
@@ -28,37 +28,16 @@ test("first-run checklist: not shown to a wallet that has done it all, ticks its
   // Remembered on this device.
   await page.reload();
   await walletLoaded(page);
-  await expect(page.getByRole("region", { name: "What others can see" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Receive", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Get started" })).toHaveCount(0);
 });
 
-test("What others can see: the explainer opens, and its public-view link opens the account's public view", async ({ page }) => {
-  const card = page.getByRole("region", { name: "What others can see" });
-  const fold = card.getByRole("button", { name: "What others can see" });
-  await expect(fold).toHaveAttribute("aria-expanded", "false");
-  await fold.click();
-  await expect(fold).toHaveAttribute("aria-expanded", "true");
-  for (const fact of ["Plain BNB", "Your private balance", "That a private transfer happened", "Your app sub-wallets"])
-    await expect(card.locator("strong").filter({ hasText: fact })).toBeVisible();
-  // Demo mode has no on-chain address to look up on BscScan.
-  await expect(card.getByRole("link", { name: "Open on BscScan" })).toHaveCount(0);
-
-  await card.getByRole("button", { name: "See your public view" }).click();
-  const dialog = page.getByRole("dialog", { name: "Account settings" });
-  await expect(dialog.getByRole("heading", { name: "What anyone can see" })).toBeVisible();
-  // The lookup started on its own.
-  await expect(dialog.getByRole("button", { name: "Check again" })).toBeVisible();
-  await expect(dialog.getByText("Private balances", { exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "Close" }).click();
-  await expect(dialog).toHaveCount(0);
-
-  // The same explainer on Receive, next to the address.
+test("Home and Receive don't show the \"What others can see\" card", async ({ page }) => {
+  await expect(page.getByRole("button", { name: "Receive", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "What others can see" })).toHaveCount(0);
   await page.getByRole("button", { name: "Receive", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Receive" })).toBeVisible();
-  const onReceive = page.getByRole("region", { name: "What others can see" });
-  await onReceive.getByRole("button", { name: "What others can see" }).click();
-  await onReceive.getByRole("button", { name: "See your public view" }).click();
-  await expect(page.getByRole("dialog", { name: "Account settings" }).getByRole("heading", { name: "What anyone can see" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "What others can see" })).toHaveCount(0);
 });
 
 test("platform positions on Home: a Venus supply shows under On platforms and opens Venus", async ({ page }) => {

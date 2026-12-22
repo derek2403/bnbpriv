@@ -1,6 +1,6 @@
 // The gas account, on-demand funding and how an app is used (demo mode):
-//  - an app without a sub-wallet asks first: privately (a new sub-wallet) or with the main account (public);
-//    the choice is remembered, and switchable from the bar at the top of the app;
+//  - an app asks how to use it: privately (a sub-wallet) or with the main account (public); the choice is
+//    remembered, and switchable from the bar at the top of the app; a mainnet-only app only explains;
 //  - an in-app platform in main-account mode acts from the main address, and the sheet says so;
 //  - the gas account is topped up from Home through one sheet, and Profile shows it with its history;
 //  - an action needing more USDC than the sub-wallet holds tops it up privately through the relay, then runs.
@@ -15,29 +15,33 @@ test.beforeEach(async ({ page }) => {
 const modeBar = (page: Page, app: string) => page.getByRole("group", { name: `How you use ${app}` });
 const choice = (page: Page, app: string) => page.getByRole("region", { name: `How to use ${app}` });
 
-test("Opening an app without a sub-wallet: choose main (remembered), then switch to private", async ({ page }) => {
-  // Four.meme has no demo sub-wallet: the app asks first.
+test("A mainnet-only app explains instead of offering a testnet sub-wallet; the main-or-private choice is remembered", async ({ page }) => {
+  // Four.meme works only on BNB Chain mainnet: its page says so, links out, and offers nothing to create or fund.
   await openApp(page, "Four.meme");
-  const ask = choice(page, "Four.meme");
-  await expect(ask.getByRole("button", { name: /^Use privately \(recommended\)/ })).toBeVisible();
+  const page4 = page.getByRole("region", { name: "Four.meme works only on mainnet" });
+  await expect(page4.getByRole("heading", { name: "Four.meme works only on BNB Chain mainnet" })).toBeVisible();
+  await expect(page4.getByRole("link", { name: /Look around four\.meme/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Use privately|Create a sub-wallet|^Fund/ })).toHaveCount(0);
+  await expect(choice(page, "Four.meme")).toHaveCount(0);
+
+  // An app used with the main account stays that way: back to the gallery and in again, no question.
+  await openApp(page, "Predict Fun");
+  await modeBar(page, "Predict Fun").getByRole("button", { name: "Use main account" }).click();
+  const ask = choice(page, "Predict Fun");
   const pub = ask.getByRole("button", { name: /^Use with my main account \(public\)/ });
   // The honest warning is on the option itself.
   await expect(pub).toContainText("anyone reading the chain see your main address");
   await pub.click();
-  await expect(modeBar(page, "Four.meme")).toContainText("Main account (public)");
-  await expect(page.getByText("Connect as your main account")).toBeVisible();
-
-  // Remembered: back to the gallery and in again, no question.
+  await expect(modeBar(page, "Predict Fun")).toContainText("Main account (public)");
   await nav(page, "Apps").click();
-  await openApp(page, "Four.meme");
-  await expect(modeBar(page, "Four.meme")).toContainText("Main account (public)");
-  await expect(choice(page, "Four.meme")).toHaveCount(0);
+  await openApp(page, "Predict Fun");
+  await expect(modeBar(page, "Predict Fun")).toContainText("Main account (public)");
+  await expect(choice(page, "Predict Fun")).toHaveCount(0);
 
-  // Switch to private from the bar: a new sub-wallet just for the app.
-  await modeBar(page, "Four.meme").getByRole("button", { name: "Use privately" }).click();
-  await expect(modeBar(page, "Four.meme")).toContainText(/Private.*Four\.meme 1/);
-  await expect(page.getByRole("listbox", { name: "Sub-wallets for Four.meme" }).getByRole("option", { name: /Four\.meme 1/ })).toBeVisible();
-  // Nothing was signed: a sub-wallet is derived, not sent.
+  // Switch back to private from the bar: its existing sub-wallet.
+  await modeBar(page, "Predict Fun").getByRole("button", { name: "Use privately" }).click();
+  await expect(modeBar(page, "Predict Fun")).toContainText(/Private.*Predict\.fun bets/);
+  // Nothing was signed.
   expect(await sheetsShown(page)).toEqual([]);
 });
 
@@ -69,11 +73,12 @@ test("In-app platform in main-account mode: acts from the main address, and the 
 
 test("Gas account: top up 5 USDC from Home through one sheet; Profile shows it in the history", async ({ page }) => {
   const row = page.locator(".gasRow");
-  await expect(row).toContainText(/Gas account · \$[\d.]+/);
+  // Both things that pay fees: the BNB at the main address, then the gas account's credit (the only "$" in the row).
+  await expect(row).toContainText(/Gas · [\d.]+ BNB.*\$[\d.]+/);
   const before = Number((await row.innerText()).match(/\$([\d,.]+)/)![1]!.replace(/,/g, ""));
   await row.getByRole("button", { name: "Top up" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Top up gas account" });
+  const dialog = page.getByRole("dialog", { name: "Gas for network fees" });
   await dialog.getByRole("textbox", { name: "Amount of USDC for the gas account" }).fill("5");
   await dialog.getByRole("button", { name: "Top up", exact: true }).click();
   await confirmSheet(page, "Top up your gas account with 5 USDC");

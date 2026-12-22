@@ -5,7 +5,7 @@ import { amountIn, cancelSheet, confirmSheet, expect, openWallet, sheetsShown, s
 
 async function openShield(page: Page) {
   await page.getByRole("button", { name: "Receive", exact: true }).click();
-  await page.getByRole("button", { name: "Shield or unshield tokens" }).click();
+  await page.getByRole("button", { name: "Make public tokens private" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Shield" })).toBeVisible();
 }
 

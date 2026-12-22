@@ -85,7 +85,8 @@ test("sub-wallet for a public protocol: create one, then fund it through the rel
   await page.getByRole("textbox", { name: "Amount of USDC" }).fill("20");
   await page.getByRole("button", { name: `Fund ${name}` }).click();
   await confirmSheet(page);
-  await expect(page.getByRole("main").getByRole("status").filter({ hasText: `Sent into the relay. ${name} receives it once the batch clears.` })).toBeVisible();
+  // The notice says what arrives (the demo relay takes no fee) and when.
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: new RegExp(`Sent into the relay\\. ${name} receives 20(\\.00)? USDC, usually in`) })).toBeVisible();
   // The transfer is tracked under Relay transfers, stage by stage.
   const transfer = page.locator(".prTransfer").filter({ hasText: `To ${name}` });
   await expect(transfer).toHaveCount(1);
@@ -107,7 +108,7 @@ test("any token with a relay: fund a sub-wallet with BNB through its relay", asy
   await page.getByRole("textbox", { name: "Amount of BNB" }).fill("0.5");
   await page.getByRole("button", { name: `Fund ${name}` }).click();
   await confirmSheet(page, "Fund Aster perps with 0.5 BNB");
-  await expect(page.getByRole("main").getByRole("status").filter({ hasText: `Sent into the relay. ${name} receives it once the batch clears.` })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: `Sent into the relay. ${name} receives 0.5 BNB, usually in` })).toBeVisible();
   const transfer = page.locator(".prTransfer").filter({ hasText: `To ${name}` });
   await expect(transfer).toHaveCount(1);
   await expect(transfer).toContainText("0.5 BNB");

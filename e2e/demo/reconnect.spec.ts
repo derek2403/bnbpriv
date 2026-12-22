@@ -1,7 +1,7 @@
 // The reconnect bar. There is no test hook for the tunnel's state, so this runs the real live core with the Nym
 // mixnet made unreachable: every request to another host is aborted and every WebSocket (the Nym gateway) closed.
-// The tunnel fails, the app reloads itself to retry (3 page loads in all, counted in sessionStorage), and then the
-// bar says the private connection is lost. Nothing reaches the network.
+// The tunnel fails, the app reloads itself to retry (counted in sessionStorage), and then the bar says it couldn't
+// connect privately. Nothing reaches the network.
 import { expect, nav, PASSCODE, test } from "../support/fixtures";
 
 test.use({ coreMode: "keep", guardHosts: false });
@@ -19,18 +19,30 @@ test("the reconnect bar shows when the mixnet can't be reached", async ({ page, 
   await page.addInitScript(() => localStorage.setItem("snap-core-mode", "live"));
 
   await page.goto("/");
-  // The app retries by reloading; on the third page load it stops and waits for the user.
+  // The app retries by reloading: twice on its own, then once more because the first connection failed within
+  // seconds (nym/tunnel.ts quickRetry). The page loaded after that last reload stops and waits for the user.
   await expect
-    .poll(() => page.evaluate(() => sessionStorage.getItem("snap-nym-attempt")).catch(() => null), { timeout: 150_000, intervals: [1000] })
-    .toBe("3");
+    .poll(
+      () =>
+        page
+          .evaluate(() => {
+            const quick = Number(sessionStorage.getItem("snap-nym-quick-retry")) || 0;
+            const attempt = (JSON.parse(sessionStorage.getItem("snap-nym-attempt") ?? "null") as { n?: number } | null)?.n ?? 1;
+            return quick > 0 && performance.timeOrigin > quick && attempt >= 3;
+          })
+          .catch(() => false),
+      { timeout: 150_000, intervals: [1000] },
+    )
+    .toBe(true);
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   await page.getByLabel("Passcode").fill(PASSCODE);
   await page.getByRole("button", { name: "Unlock" }).click();
   await expect(page.getByText("Total balance")).toBeVisible();
 
   const bar = page.locator(".netBanner");
-  await expect(bar.getByRole("alert")).toHaveText("Private network connection lost. Nothing goes out until it reconnects.", { timeout: 90_000 });
-  await expect(bar.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  // Never connected on this page: it couldn't connect, rather than "lost".
+  await expect(bar.getByRole("alert")).toHaveText("Couldn't connect privately. Nothing was sent. It needs a new route through the mixnet.", { timeout: 90_000 });
+  await expect(bar.getByRole("button", { name: "Try again" })).toBeVisible();
   // Out of automatic retries, so no countdown.
   await expect(bar).not.toContainText("Reconnecting in");
   // Profile's network panel says the same, with its own Reconnect.
