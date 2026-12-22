@@ -12,11 +12,15 @@ import {
   createPredictFun,
   exchangeOf,
   jwtExpiry,
+  LEGACY_SETS,
+  MAX_PRICE_IMPACT,
   orderSteps,
   orderTypedData,
   PREDICT_EXCHANGE,
+  PREDICT_GATEWAY,
   PREDICT_USDT,
   priceWei,
+  resolutionOf,
   retainSignificant,
   sharesWei,
   type PredictMarket,
@@ -126,18 +130,21 @@ function liveCtx() {
   const sent: SubWalletCall[] = [];
   const sheets: string[] = [];
   const store: Record<string, unknown> = {};
-  const chain = { usdt: 20n * E, allowance: 0n, approvedForAll: false };
+  const chain = { usdt: 20n * E, allowance: 0n, approvedForAll: false, nonce: 0n };
   const apiMarket = {
     id: 443, title: 'Ron Paul', question: 'Will Trump nominate Ron Paul as the next Fed chair?', categorySlug: 'fed-chair', tradingStatus: 'OPEN', status: 'REGISTERED',
     isNegRisk: true, isYieldBearing: false, feeRateBps: 200, decimalPrecision: 2, conditionId: `0x${'ab'.repeat(32)}`,
     outcomes: market().outcomes.map((o) => ({ name: o.name, indexSet: o.indexSet, onChainId: o.tokenId, bestBid: { price: o.bestBid, size: 10 }, bestAsk: { price: o.bestAsk, size: 10 } })),
   };
   const token = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 86_400 })).toString('base64url')}.s`;
+  const routes: { lagging: number; extra: Record<string, (r: JsonRequest) => unknown> } = { lagging: 0, extra: {} };
   const client = {
     async readContract({ functionName }: { functionName: string }) {
       if (functionName === 'balanceOf') return chain.usdt;
       if (functionName === 'allowance') return chain.allowance;
       if (functionName === 'isApprovedForAll') return chain.approvedForAll;
+      if (functionName === 'nonces') return chain.nonce;
+      if (functionName === 'getFeeBips') return 0n;
       throw new Error(`unexpected read ${functionName}`);
     },
     getBalance: async () => parseEther('0.001'),
@@ -149,7 +156,7 @@ function liveCtx() {
     address: () => ME,
     async send(_i, call, opts) {
       sent.push(call);
-      if (opts?.intent) sheets.push(`tx:${opts.intent.title}`);
+      if (opts?.intent && !opts.intent.preConfirmed) sheets.push(`tx:${opts.intent.title}`);
       if (call.functionName === 'approve') chain.allowance = (call.args as [string, bigint])[1];
       return { hash: `0x${String(sent.length).padStart(64, '0')}` as Hex };
     },
@@ -171,6 +178,8 @@ function liveCtx() {
       requests.push({ url, r });
       const path = url.replace('https://api-testnet.predict.fun', '');
       const ok = (data: unknown) => ({ success: true, data }) as T;
+      const extra = routes.extra[path.split('?')[0]!];
+      if (extra) return extra(r) as T;
       if (path === '/v1/markets/443') return ok(apiMarket);
       if (path.startsWith('/v1/categories/')) return ok({ protocol: 'LEGACY' });
       if (path === '/v1/auth/message') return ok({ message: 'Please sign this message to log in. By signing, you accept the Predict Terms of Service. Timestamp: 1' });
@@ -179,7 +188,14 @@ function liveCtx() {
         if (r.headers?.authorization !== `Bearer ${token}`) throw new ProtocolHttpError(401, {}, 'unauthorized');
         return ok([]);
       }
-      if (path === '/v1/orders') return { success: true, data: { code: 'OK', orderId: '952012', orderHash: '0xdead' } } as T;
+      if (path === '/v1/orders') {
+        if (routes.lagging > 0) {
+          routes.lagging--;
+          throw new ProtocolHttpError(400, { error: 'create_order_insufficient_collateral_allowance', message: 'allowance' }, 'allowance');
+        }
+        return { success: true, data: { code: 'OK', orderId: '952012', orderHash: '0xdead' } } as T;
+      }
+
       if (path === '/v1/orders/remove') return { success: true, removed: ['952012'], noop: [], rejected: [] } as T;
       throw new Error(`unexpected request ${path}`);
     },
@@ -188,7 +204,7 @@ function liveCtx() {
       update: async <T>(name: string, fallback: T, change: (v: T) => T) => (store[name] = change((store[name] as T | undefined) ?? fallback)) as T,
     },
   };
-  return { ctx, requests, sent, sheets, chain };
+  return { ctx, requests, sent, sheets, chain, routes, apiMarket };
 }
 
 test('live: a first buy logs in, approves exactly, signs and posts the order under one intent', async () => {
@@ -244,6 +260,134 @@ test('live: refuses to sign an unexpected login message', async () => {
   const json = ctx.json.bind(ctx);
   ctx.json = (async (url: string, r?: JsonRequest) => (url.endsWith('/v1/auth/message') ? { data: { message: 'Transfer all your funds' } } : json(url, r))) as typeof ctx.json;
   await assert.rejects(createPredictFun(ctx).actions.login(0), /unexpected login message/);
+});
+
+test('a market order that would move the price too far is refused', () => {
+  const m = market();
+  // A thin book: 1 share at 0.63, then a wall at 0.90.
+  const book = bookFor({ asks: [[0.63, 1], [0.9, 1000]], bids: [[0.55, 1], [0.2, 1000]] }, 0);
+  assert.throws(() => computeQuote(m, { marketId: 443, outcome: 0, side: 'buy', type: 'market', spend: 20 }, book, exchangeOf(m)), /move the price/);
+  assert.throws(() => computeQuote(m, { marketId: 443, outcome: 0, side: 'sell', type: 'market', shares: 10 }, book, exchangeOf(m)), /move the price/);
+  const ok = computeQuote(m, { marketId: 443, outcome: 0, side: 'buy', type: 'market', spend: 1.2, slippageBps: 100 }, bookFor({ asks: [[0.63, 100]], bids: [] }, 0), exchangeOf(m));
+  assert.ok(ok.priceImpact < MAX_PRICE_IMPACT);
+});
+
+test('resolution status reads as plain words', () => {
+  const open = market();
+  assert.match(resolutionOf(open, [{ status: 'REGISTERED', timestamp: '2026-01-01T00:00:00Z' }]).summary, /^Open/);
+  const proposed = market({ status: 'PRICE_PROPOSED' });
+  const r = resolutionOf(proposed, [{ status: 'REGISTERED', timestamp: 'a' }, { status: 'PRICE_PROPOSED', timestamp: 'b', proposedOutcomeLabel: 'Yes' }]);
+  assert.equal(r.steps[1]!.label, 'Result proposed: Yes');
+  assert.match(r.summary, /Result proposed \(Yes\)/);
+  const won = market({ status: 'RESOLVED', winner: 2, payouts: { 1: 0, 2: 1 } });
+  assert.equal(resolutionOf(won, []).summary, 'Resolved: No won');
+  assert.equal(resolutionOf(won, []).redeemable, true);
+  const fifty = market({ status: 'RESOLVED', payouts: { 1: 0.5, 2: 0.5 } });
+  assert.match(resolutionOf(fifty, []).summary, /50-50/);
+});
+
+test('live: Predict lags a fresh approval: the same signed order is sent again', async () => {
+  const { ctx, requests, routes } = liveCtx();
+  routes.lagging = 1;
+  const r = await createPredictFun(ctx).actions.placeOrder(0, { marketId: 443, outcome: 0, side: 'buy', type: 'limit', price: 0.3, shares: 4, postOnly: true });
+  assert.equal(r.orderId, '952012');
+  const posts = requests.filter((x) => x.url.endsWith('/v1/orders'));
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[0]!.r.body, posts[1]!.r.body);
+});
+
+test('live: a legacy order signs the nonce the exchange holds for the sub-wallet', async () => {
+  const { ctx, requests, chain } = liveCtx();
+  chain.nonce = 1n;
+  await createPredictFun(ctx).actions.placeOrder(0, { marketId: 443, outcome: 0, side: 'buy', type: 'limit', price: 0.3, shares: 4, postOnly: true });
+  const body = requests.find((x) => x.url.endsWith('/v1/orders'))!.r.body as { data: { order: { nonce: string } } };
+  assert.equal(body.data.order.nonce, '1');
+});
+
+test('live: split and merge on a neg-risk legacy market go through its adapter, one sheet each', async () => {
+  const { ctx, sent, sheets } = liveCtx();
+  const pf = createPredictFun(ctx);
+  const split = await pf.actions.split(0, { marketId: 443, amount: 2n * E });
+  assert.match(split.detail!, /Split 2 test USDT into 2 Yes and 2 No/);
+  // Exactly the amount, to the adapter (it takes the test USDT), then splitPosition(conditionId, amount).
+  assert.deepEqual(sent.map((c) => c.functionName), ['approve', 'splitPosition']);
+  assert.deepEqual(sent[0]!.args, [LEGACY_SETS.negRisk.adapter, 2n * E]);
+  assert.equal(sent[1]!.address, LEGACY_SETS.negRisk.adapter);
+  assert.deepEqual(sent[1]!.args, [`0x${'ab'.repeat(32)}`, 2n * E]);
+  sent.length = 0;
+  await pf.actions.merge(0, { marketId: 443, amount: E });
+  assert.deepEqual(sent.map((c) => c.functionName), ['setApprovalForAll', 'mergePositions']);
+  assert.deepEqual(sent[0]!.args, [LEGACY_SETS.negRisk.adapter, true]);
+  assert.deepEqual(sheets, ['tx:Split 2 test USDT into Yes and No', 'tx:Split 2 test USDT into Yes and No', 'tx:Merge 1 Yes + No into test USDT', 'tx:Merge 1 Yes + No into test USDT']);
+  await assert.rejects(pf.actions.merge(0, { marketId: 443, amount: 50n * E }), /merge at most 20/);
+});
+
+test('live: a legacy convert picks the questions by their index, in one transaction', async () => {
+  const { ctx, sent, routes, apiMarket, chain } = liveCtx();
+  const m = (id: number, q: number, title: string) => ({ ...apiMarket, id, title, question: title, questionIndex: q, outcomes: apiMarket.outcomes.map((o, i) => ({ ...o, onChainId: String(id * 10 + i) })) });
+  routes.extra['/v1/categories/fed'] = () => ({ success: true, data: { id: 7, slug: 'fed', title: 'Fed chair', protocol: 'LEGACY', isNegRisk: true, isYieldBearing: false, negRiskOnChainId: `0x${'cd'.repeat(32)}`, status: 'OPEN', markets: [m(1, 0, 'A'), m(2, 2, 'B'), m(3, 1, 'C')] } });
+  chain.approvedForAll = true;
+  const r = await createPredictFun(ctx).actions.convert(0, { categorySlug: 'fed', marketIds: [1, 2], amount: E });
+  assert.match(r.detail!, /Converted 1 No of "A", "B"/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.functionName, 'convertPositions');
+  // Questions 0 and 2: 0b101.
+  assert.deepEqual(sent[0]!.args, [`0x${'cd'.repeat(32)}`, 5n, E]);
+  await assert.rejects(createPredictFun(ctx).actions.convert(0, { categorySlug: 'fed', marketIds: [9], amount: E }), /Pick markets/);
+});
+
+test('live: a new-protocol merge asks first, then authorizes and sends at once through the Gateway', async () => {
+  const { ctx, sent, sheets, requests, routes, apiMarket } = liveCtx();
+  const predict = { ...apiMarket, id: 555, categorySlug: 'p', isNegRisk: false, conditionId: '0x00000102674a4b5c7d0d89916fa6dbbf55f2338b86a414f4030000000000ab', outcomes: apiMarket.outcomes.map((o, i) => ({ ...o, positionId: String(1000 + i) })) };
+  routes.extra['/v1/markets/555'] = () => ({ success: true, data: predict });
+  routes.extra['/v1/categories/p'] = () => ({ success: true, data: { protocol: 'PREDICT' } });
+  routes.extra['/v1/gateway/authorize'] = () => ({ validFrom: '100', refBlock: '200', nonce: '3', signature: '0x1234' });
+  const pf = createPredictFun(ctx);
+  await pf.actions.login(0);
+  sheets.length = 0;
+  await pf.actions.merge(0, { marketId: 555, amount: E });
+  assert.deepEqual(sheets, ['confirm:merge:Merge 1 Yes + No into test USDT']);
+  const auth = requests.find((x) => x.url.endsWith('/v1/gateway/authorize'))!;
+  assert.deepEqual(auth.r.body, { operation: 'MERGE', id: BigInt(predict.conditionId).toString(), amount: E.toString() });
+  assert.equal(sent[0]!.address, PREDICT_GATEWAY);
+  assert.deepEqual(sent[0]!.args, [BigInt(predict.conditionId), E, { validFrom: 100n, refBlock: 200n, nonce: 3n, signature: '0x1234' }]);
+});
+
+test('live: an on-chain cancel sends the stored signed order to its own exchange', async () => {
+  const { ctx, sent } = liveCtx();
+  const pf = createPredictFun(ctx);
+  await pf.actions.placeOrder(0, { marketId: 443, outcome: 0, side: 'buy', type: 'limit', price: 0.3, shares: 4, postOnly: true });
+  assert.deepEqual(await pf.actions.signedOrders(0), ['0xdead']);
+  sent.length = 0;
+  await pf.actions.cancelOnChain(0, ['0xdead']);
+  assert.equal(sent[0]!.functionName, 'cancelOrders');
+  assert.equal(sent[0]!.address, '0xd690b2bd441bE36431F6F6639D7Ad351e7B29680');
+  const [orders] = sent[0]!.args as [{ maker: string; makerAmount: bigint; signature: string }[]];
+  assert.equal(orders[0]!.maker, ME);
+  assert.equal(orders[0]!.makerAmount, 1200000000000000000n);
+  assert.ok(orders[0]!.signature.length > 100);
+  await assert.rejects(pf.actions.cancelOnChain(0, ['0xbeef']), /didn't keep the signature/);
+});
+
+test('live: search falls back to filtering the most traded markets when Predict\'s search is down', async () => {
+  const { ctx, requests, routes, apiMarket } = liveCtx();
+  routes.extra['/v1/search'] = () => {
+    throw new ProtocolHttpError(500, { error: 'internal_server_error', message: 'Search service unavailable' }, 'Search service unavailable');
+  };
+  routes.extra['/v1/markets'] = () => ({ success: true, data: [apiMarket, { ...apiMarket, id: 1, question: 'Will BNB flip ETH?', title: 'BNB' }], cursor: null });
+  const r = await createPredictFun(ctx).actions.markets({ search: 'ron paul' });
+  assert.equal(r.searchFallback, true);
+  assert.deepEqual(r.markets.map((m) => m.id), [443]);
+  assert.ok(requests.some((x) => x.url.includes('/v1/search?query=ron+paul')));
+});
+
+test('live: trades keep only the sub-wallet\'s own side of each fill', async () => {
+  const { ctx, routes } = liveCtx();
+  const side = (signer: string, quoteType: 'Bid' | 'Ask', fee: 'SHARES' | 'COLLATERAL') => ({ quoteType, amount: '2000000000000000000', price: '550000000000000000', signer, outcome: { name: 'Yes', indexSet: 1 }, fee: { amount: '10000000000000000', type: fee } });
+  routes.extra['/v1/orders/matches'] = () => ({ success: true, data: [{ market: { id: 443, question: 'Q' }, taker: side(ME, 'Ask', 'COLLATERAL'), makers: [side('0x0000000000000000000000000000000000000001', 'Bid', 'SHARES')], amountFilled: '2000000000000000000', priceExecuted: '550000000000000000', executedAt: '2026-12-22T13:44:17.000Z', transactionHash: '0xabc' }] });
+  routes.extra['/v2/orders/matches'] = () => ({ success: true, data: [] });
+  const t = await createPredictFun(ctx).actions.trades(0);
+  assert.deepEqual(t.map((x) => [x.side, x.role, x.shares, x.price, x.fee.in]), [['sell', 'taker', 2, 0.55, 'USDT']]);
 });
 
 // ------------------------------------------------------------------ the demo adapter
@@ -303,4 +447,32 @@ test('demo: mint, buy at market, rest a limit order, cancel it, sell', async () 
   const st = await pf.state(0);
   assert.equal(st.balances[0]!.symbol, 'USDT');
   assert.ok(titles.some((t) => /test USDT/.test(t)));
+});
+
+test('demo: split, merge, convert in the neg-risk category, then redeem and the self-exclusion switch', async () => {
+  const { ctx, titles } = mockCtx();
+  const pf = createPredictFunMock(ctx);
+  await pf.actions.getTestUsdt(0, parseUnits('20', 18));
+  await pf.actions.split(0, { marketId: 902, amount: 2n * E });
+  await pf.actions.split(0, { marketId: 906, amount: 2n * E });
+  await pf.actions.merge(0, { marketId: 902, amount: E });
+  const cats = await pf.actions.categories();
+  const fed = cats.categories.find((c) => c.isNegRisk)!;
+  assert.equal(fed.markets.length, 3);
+  const r = await pf.actions.convert(0, { categorySlug: fed.slug, marketIds: [902, 906], amount: E });
+  assert.match(r.detail!, /Converted 1 No/);
+  const held = await pf.actions.positions(0);
+  // Yes of "someone else" came from the conversion; 1 test USDT came back too.
+  assert.ok(held.some((p) => p.marketId === 907 && p.outcome === 'Yes' && p.amount === E));
+  assert.equal((await pf.state(0)).balances[0]!.amount, 20n * E - 4n * E + E + E);
+  assert.ok((await pf.actions.activity(0)).some((a) => a.kind === 'CONVERT'));
+  await pf.actions.selfExclude(0);
+  assert.equal((await pf.actions.selfExclusion(0)).active, true);
+  await pf.actions.cancelSelfExclusion(0);
+  assert.equal((await pf.actions.selfExclusion(0)).active, false);
+  await assert.rejects(pf.actions.redeemAll(0), /Nothing to redeem/);
+  assert.ok(titles.some((t) => /^Convert/.test(t)));
+  const info = await pf.actions.marketInfo(902);
+  assert.match(info.resolution.summary, /^Open/);
+  assert.equal((await pf.actions.history(902, '30d')).points.length, 30);
 });

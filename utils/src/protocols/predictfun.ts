@@ -3,7 +3,7 @@ import { erc20Abi, getAddress, hashTypedData, parseAbi, parseUnits, zeroAddress,
 import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '../api.ts';
 import { describeTypedData, type Draft } from '../confirm.ts';
 import { testTokenAbi } from './abis.ts';
-import { claimTestToken, fmt, NATIVE_BNB, readTokens, testTokenIntent, type TestTokenFaucet, type TokenInfo } from './shared.ts';
+import { approveStep, claimTestToken, ensureAllowance, fmt, NATIVE_BNB, readTokens, testTokenIntent, type TestTokenFaucet, type TokenInfo } from './shared.ts';
 import { ProtocolHttpError, type ActionResult, type KnownContract, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState } from './types.ts';
 
 /**
@@ -53,31 +53,63 @@ export const ctfAbi = parseAbi([
   'function setApprovalForAll(address operator, bool approved)',
   'function payoutDenominator(bytes32 conditionId) view returns (uint256)',
   'function redeemPositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] indexSets)',
+  'function splitPosition(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] partition, uint256 amount)',
+  'function mergePositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] partition, uint256 amount)',
 ]);
-export const negRiskAdapterAbi = parseAbi(['function redeemPositions(bytes32 _conditionId, uint256[] _amounts)']);
+export const negRiskAdapterAbi = parseAbi([
+  'function redeemPositions(bytes32 _conditionId, uint256[] _amounts)',
+  'function splitPosition(bytes32 _conditionId, uint256 _amount)',
+  'function mergePositions(bytes32 _conditionId, uint256 _amount)',
+  'function convertPositions(bytes32 _marketId, uint256 _indexSet, uint256 _amount)',
+  'function getFeeBips(bytes32 _marketId) view returns (uint256)',
+  'function getDetermined(bytes32 _marketId) view returns (bool)',
+]);
 export const predictGatewayAbi = parseAbi([
   'function nonces(address user) view returns (uint256)',
   'function redeem(uint256[][] positionIds, uint256[][] amounts, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function split(uint248 conditionId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function merge(uint248 conditionId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function convertNo(uint256 positionId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function splitIntoYesSet(uint240 categoryId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function mergeYesSet(uint240 categoryId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function splitIntoNoSet(uint240 categoryId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
+  'function mergeNoSet(uint240 categoryId, uint256 amount, (uint256 validFrom, uint256 refBlock, uint256 nonce, bytes signature) auth)',
 ]);
 export const predictPositionAbi = parseAbi(['function balanceOf(address account, uint256 id) view returns (uint256)']);
-/** Only for naming the exchanges on the sheet (their orders are signed, not called). */
-const exchangeAbi = parseAbi(['function hashOrder((uint256 salt, address maker, address signer, address taker, uint256 tokenId, uint256 makerAmount, uint256 takerAmount, uint256 expiration, uint256 nonce, uint256 feeRateBps, uint8 side, uint8 signatureType, bytes signature) order) view returns (bytes32)']);
+/** The Predict-protocol Exchange: on-chain cancels and the self-exclusion switch (its orders are signed, not called). */
+export const predictExchangeAbi = parseAbi([
+  'function cancelOrders((uint256 salt, address maker, uint256 positionId, uint256 makerAmount, uint256 takerAmount, uint8 side, uint256 expiration, bytes32 builder, bytes signature)[] orders)',
+  'function selfExclude()',
+  'function cancelSelfExclusion()',
+  'function getSelfExclusion(address user) view returns (uint256)',
+  'function getSelfExclusionBlockDelay() view returns (uint16)',
+]);
+/** The four legacy exchanges: on-chain cancels and the nonce that cancels every order at once. */
+export const legacyExchangeAbi = parseAbi([
+  'function hashOrder((uint256 salt, address maker, address signer, address taker, uint256 tokenId, uint256 makerAmount, uint256 takerAmount, uint256 expiration, uint256 nonce, uint256 feeRateBps, uint8 side, uint8 signatureType, bytes signature) order) view returns (bytes32)',
+  'function cancelOrders((uint256 salt, address maker, address signer, address taker, uint256 tokenId, uint256 makerAmount, uint256 takerAmount, uint256 expiration, uint256 nonce, uint256 feeRateBps, uint8 side, uint8 signatureType, bytes signature)[] orders)',
+  'function incrementNonce()',
+  'function nonces(address user) view returns (uint256)',
+]);
 
 export const PREDICT_CONTRACTS: KnownContract[] = [
   { address: PREDICT_USDT.address, name: 'Predict.fun test USDT (TUSD)', abi: testTokenAbi },
-  { address: LEGACY.standard.exchange, name: 'Predict.fun CTF Exchange', abi: exchangeAbi },
-  { address: LEGACY.negRisk.exchange, name: 'Predict.fun NegRisk CTF Exchange', abi: exchangeAbi },
-  { address: LEGACY.ybStandard.exchange, name: 'Predict.fun yield-bearing CTF Exchange', abi: exchangeAbi },
-  { address: LEGACY.ybNegRisk.exchange, name: 'Predict.fun yield-bearing NegRisk CTF Exchange', abi: exchangeAbi },
+  { address: LEGACY.standard.exchange, name: 'Predict.fun CTF Exchange', abi: legacyExchangeAbi },
+  { address: LEGACY.negRisk.exchange, name: 'Predict.fun NegRisk CTF Exchange', abi: legacyExchangeAbi },
+  { address: LEGACY.ybStandard.exchange, name: 'Predict.fun yield-bearing CTF Exchange', abi: legacyExchangeAbi },
+  { address: LEGACY.ybNegRisk.exchange, name: 'Predict.fun yield-bearing NegRisk CTF Exchange', abi: legacyExchangeAbi },
   { address: LEGACY.standard.ctf, name: 'Predict.fun ConditionalTokens', abi: ctfAbi },
   { address: LEGACY.ybStandard.ctf, name: 'Predict.fun yield-bearing ConditionalTokens', abi: ctfAbi },
   { address: LEGACY.ybNegRisk.ctf, name: 'Predict.fun NegRisk ConditionalTokens (yield-bearing)', abi: ctfAbi },
   { address: LEGACY.negRisk.adapter, name: 'Predict.fun NegRiskAdapter', abi: negRiskAdapterAbi },
   { address: LEGACY.ybNegRisk.adapter, name: 'Predict.fun yield-bearing NegRiskAdapter', abi: negRiskAdapterAbi },
-  { address: PREDICT_EXCHANGE, name: 'Predict.fun Exchange' },
+  { address: PREDICT_EXCHANGE, name: 'Predict.fun Exchange', abi: predictExchangeAbi },
   { address: PREDICT_POSITION, name: 'Predict.fun Position', abi: predictPositionAbi },
   { address: PREDICT_GATEWAY, name: 'Predict.fun Gateway', abi: predictGatewayAbi },
 ];
+
+/** The legacy contracts of a market type: its exchange, the ConditionalTokens holding its shares, and its adapter. */
+export const LEGACY_SETS = LEGACY;
 
 export const PREDICT_META: ProtocolMeta = {
   id: 'predictfun',
@@ -91,6 +123,8 @@ export const PREDICT_META: ProtocolMeta = {
     'Predict.fun sees this sub-wallet as one trader: its login, orders, fills and positions. It does not see your main account.',
     'Most testnet markets are test data. Prices and depth are thin and odd.',
     'A buy must be worth at least 1 USDT. Orders expire after at most 30 days on the new protocol.',
+    "Predict.fun's search is down on testnet: a search filters its most traded markets here instead.",
+    "On the new protocol, splitting needs Predict.fun's allowlist, and every split, merge, convert or redeem needs its authorization, valid about 10 seconds.",
   ],
   contracts: PREDICT_CONTRACTS,
 };
@@ -134,7 +168,116 @@ export interface PredictMarket {
   imageUrl?: string;
   /** The winning outcome's indexSet once resolved. */
   winner?: number;
+  /** Its place in a negative-risk category (bit `questionIndex` of a legacy convert). */
+  questionIndex?: number | null;
+  /** What one share of each outcome pays once resolved (1, 0, or 0.5 on a 50-50), by indexSet. */
+  payouts?: Record<number, number>;
+  resolvedAt?: string | null;
 }
+
+/** A category: one question (a binary market) or several linked ones (a negative-risk category). */
+export interface PredictCategory {
+  id: number;
+  slug: string;
+  title: string;
+  protocol: PredictProtocol;
+  isNegRisk: boolean;
+  isYieldBearing: boolean;
+  /** A negative-risk category's id on-chain (legacy convert, Predict set operations). */
+  negRiskOnChainId: Hex | null;
+  /** OPEN or RESOLVED. */
+  status: string;
+  tags: PredictTag[];
+  markets: PredictMarket[];
+  endsAt: string | null;
+}
+
+export interface PredictTag {
+  id: string;
+  name: string;
+  parentId: string | null;
+}
+
+export type PredictSort = 'VOLUME_24H_DESC' | 'VOLUME_TOTAL_DESC' | 'CHANCE_24H_CHANGE_DESC' | 'VOLUME_24H_CHANGE_DESC';
+
+/** One step of a market's resolution, oldest first. */
+export interface PredictResolutionStep {
+  /** REGISTERED, PRICE_PROPOSED, PRICE_DISPUTED, PAUSED, UNPAUSED, RESOLVED, REMOVED. */
+  status: string;
+  /** Plain words, e.g. "Result proposed: Yes". */
+  label: string;
+  at: string;
+  tx?: Hex;
+}
+
+/** Where a market stands, in plain words. */
+export interface PredictResolution {
+  status: string;
+  /** e.g. "Open: trading until it resolves", "Resolved: Yes won". */
+  summary: string;
+  steps: PredictResolutionStep[];
+  /** The winning outcome's name once resolved (undefined on a 50-50 or while open). */
+  winner?: string;
+  redeemable: boolean;
+}
+
+export interface PredictMarketInfo {
+  market: PredictMarket;
+  stats: { volume24hUsd: number | null; volumeTotalUsd: number | null; liquidityUsd: number | null } | null;
+  lastSale: { outcome: string; price: number; side: 'buy' | 'sell' } | null;
+  resolution: PredictResolution;
+  /** The market's bulletin board (clarifications posted by Predict.fun), newest first. */
+  updates: { content: string; at: string }[];
+}
+
+/** The first outcome's chance (0..1) over time. */
+export interface PredictHistory {
+  points: { t: number; chance: number }[];
+  period: '1d' | '7d' | '30d' | 'all';
+}
+
+/** One fill the sub-wallet took part in. */
+export interface PredictTrade {
+  marketId: number;
+  question?: string;
+  outcome?: string;
+  side: 'buy' | 'sell';
+  role: 'taker' | 'maker';
+  /** Shares, plain number. */
+  shares: number;
+  /** 0..1 */
+  price: number;
+  fee: { amount: number; in: 'USDT' | 'shares' };
+  at: number;
+  tx?: Hex;
+  protocol: PredictProtocol;
+}
+
+/** One entry of the sub-wallet's history: orders, fills, splits, merges, conversions, redemptions. */
+export interface PredictActivity {
+  /** CREATE, MATCH_SUCCESS, CANCEL, CANCEL_ONCHAIN, SPLIT, MERGE, CONVERT, REDEEM, YES_SET_SPLIT… */
+  kind: string;
+  /** Plain words, e.g. "Split 5 test USDT into Yes and No". */
+  label: string;
+  marketId?: number;
+  question?: string;
+  outcome?: string;
+  shares?: number;
+  price?: number;
+  at: number;
+  tx?: Hex;
+  protocol: PredictProtocol;
+}
+
+/** Predict.fun's public profile of the sub-wallet (made at its first login). */
+export interface PredictProfile {
+  name: string | null;
+  points: number | null;
+  rank: number | null;
+}
+
+/** A negative-risk category's set operations (Predict protocol). */
+export type PredictSetOp = 'SPLIT_YES_SET' | 'MERGE_YES_SET' | 'SPLIT_NO_SET' | 'MERGE_NO_SET';
 
 /** Price levels, [price 0..1, shares], for one outcome. Asks ascending, bids descending. */
 export interface PredictBook {
@@ -185,7 +328,12 @@ export interface PredictOrderQuote {
   isMinAmountOut: boolean;
   expiration: bigint;
   exchange: Address;
+  /** A market order: how far its average price is from the best price, 0..1 (0 for a limit order). */
+  priceImpact: number;
 }
+
+/** The most a market order may move from the best price (thin testnet books): bigger ones are refused. */
+export const MAX_PRICE_IMPACT = 0.1;
 
 export interface PredictOrder {
   id: string;
@@ -224,16 +372,68 @@ export interface PredictPosition {
   /** The market resolved; `won` says whether this outcome won (null when it isn't known). */
   resolved: boolean;
   won: boolean | null;
+  /** What one share pays once resolved (1, 0, or 0.5 on a 50-50); null while open or unknown. */
+  payout: number | null;
+  /** The market's category (for converts and set operations). */
+  categorySlug?: string;
+}
+
+export interface PredictSplitInput {
+  marketId: number;
+  /** Test USDT to split (a split) or shares of each outcome to merge (a merge), in wei. */
+  amount: bigint;
+}
+
+export interface PredictConvertInput {
+  categorySlug: string;
+  /** The markets whose No shares to convert (legacy: one or more; new protocol: exactly one). */
+  marketIds: number[];
+  /** No shares of each, in wei. */
+  amount: bigint;
+}
+
+export interface PredictMarketsOptions {
+  cursor?: string;
+  /** Free text. Predict's search endpoint answers 500 on testnet: then the most traded pages are filtered here. */
+  search?: string;
+  /** Include markets with an empty book (default: only markets with a price). */
+  all?: boolean;
+  /** Only markets whose category has this tag (from tags()). */
+  tagId?: string;
+  sort?: PredictSort;
+  /** e.g. CRYPTO_UP_DOWN for the recurring up/down rounds. */
+  variant?: string;
+  /** RESOLVED lists resolved markets instead of open ones. */
+  status?: 'OPEN' | 'RESOLVED';
+  signal?: AbortSignal;
 }
 
 export interface PredictFunActions {
   /** Open markets with something in their book, most traded first. Address-free (shared routed fetch). */
-  markets(opts?: { cursor?: string; search?: string; all?: boolean; signal?: AbortSignal }): Promise<{ markets: PredictMarket[]; cursor?: string }>;
+  markets(opts?: PredictMarketsOptions): Promise<{ markets: PredictMarket[]; cursor?: string; searchFallback?: boolean }>;
   market(id: number, signal?: AbortSignal): Promise<PredictMarket>;
+  /** Categories (events), with their markets and protocol. */
+  categories(opts?: { cursor?: string; tagId?: string; status?: 'OPEN' | 'RESOLVED'; signal?: AbortSignal }): Promise<{ categories: PredictCategory[]; cursor?: string }>;
+  /** One category with every market (hidden ones too: "No market resolved yes"). */
+  category(slug: string, signal?: AbortSignal): Promise<PredictCategory>;
+  /** Predict's tags (Crypto, Politics, Sports…), to filter markets and categories. */
+  tags(signal?: AbortSignal): Promise<PredictTag[]>;
+  /** Stats, last sale, resolution status and bulletin board of one market. */
+  marketInfo(id: number, signal?: AbortSignal): Promise<PredictMarketInfo>;
+  /** The first outcome's chance over a period. */
+  history(id: number, period?: PredictHistory['period'], signal?: AbortSignal): Promise<PredictHistory>;
   /** One outcome's book (outcome 1 is the second outcome: Predict stores the first one's prices). */
   orderbook(marketId: number, outcome: number, signal?: AbortSignal): Promise<PredictBook>;
   /** What an order would sign. */
   quote(input: PredictOrderInput, signal?: AbortSignal): Promise<PredictOrderQuote>;
+  /** Predict.fun's public profile of the sub-wallet (null before its first login). */
+  profile(subWallet: number, signal?: AbortSignal): Promise<PredictProfile | null>;
+  /** The sub-wallet's fills on both protocols, newest first. */
+  trades(subWallet: number, signal?: AbortSignal): Promise<PredictTrade[]>;
+  /** The sub-wallet's history (orders and fills while logged in; splits, merges, converts and redeems always). */
+  activity(subWallet: number, signal?: AbortSignal): Promise<PredictActivity[]>;
+  /** Cumulative profit and loss, as Predict.fun computes it (test USDT). */
+  pnl(subWallet: number, period?: '1d' | '7d' | '30d' | 'all', signal?: AbortSignal): Promise<{ t: number; pnl: number }[]>;
   /** Whether the sub-wallet has a JWT that hasn't expired. */
   isLoggedIn(subWallet: number): Promise<boolean>;
   /** Signs Predict's login message (accepting its terms) and keeps the JWT, 24 hours. */
@@ -246,12 +446,38 @@ export interface PredictFunActions {
   placeOrder(subWallet: number, input: PredictOrderInput, opts?: ActionOptions): Promise<ActionResult & { orderId: string; orderHash: Hex }>;
   /** The sub-wallet's open orders (empty while logged out). */
   orders(subWallet: number, opts?: { all?: boolean; signal?: AbortSignal }): Promise<PredictOrder[]>;
+  /** One order's status, by hash (logged in). */
+  orderStatus(subWallet: number, order: { hash: Hex; protocol: PredictProtocol }, signal?: AbortSignal): Promise<PredictOrder | null>;
   /** Takes an order off Predict's book (free, through the API; nothing is signed). */
   cancelOrder(subWallet: number, order: { id: string; protocol: PredictProtocol }, opts?: ActionOptions): Promise<ActionResult>;
+  /** Takes several orders off the book in one action (one request per protocol). */
+  cancelOrders(subWallet: number, orders: { id: string; protocol: PredictProtocol }[], opts?: ActionOptions): Promise<ActionResult>;
+  /** Cancels orders on-chain from their stored signatures, so they can never fill (a transaction per exchange). */
+  cancelOnChain(subWallet: number, hashes: Hex[], opts?: ActionOptions): Promise<ActionResult>;
+  /** Hashes of the orders whose signature this device kept (only those can be cancelled on-chain). */
+  signedOrders(subWallet: number): Promise<Hex[]>;
+  /** Raises the sub-wallet's nonce on legacy exchanges: every legacy order it signed there stops being valid. */
+  cancelAllLegacyOnChain(subWallet: number, opts?: ActionOptions): Promise<ActionResult>;
   /** The sub-wallet's positions, resolved ones included. */
   positions(subWallet: number, signal?: AbortSignal): Promise<PredictPosition[]>;
   /** Redeems a resolved position for its payout in test USDT. */
   redeem(subWallet: number, position: PredictPosition, opts?: ActionOptions): Promise<ActionResult>;
+  /** Redeems every resolved position that pays something, in one action. */
+  redeemAll(subWallet: number, opts?: ActionOptions): Promise<ActionResult>;
+  /** Whether the sub-wallet may split on the new protocol (Predict's allowlist; legacy markets need none). */
+  canSplit(subWallet: number, signal?: AbortSignal): Promise<boolean>;
+  /** Turns test USDT into the same number of shares of each outcome (1 USDT → 1 Yes + 1 No). */
+  split(subWallet: number, input: PredictSplitInput, opts?: ActionOptions): Promise<ActionResult>;
+  /** Turns equal Yes and No shares back into test USDT (1 Yes + 1 No → 1 USDT), before or after resolution. */
+  merge(subWallet: number, input: PredictSplitInput, opts?: ActionOptions): Promise<ActionResult>;
+  /** Negative-risk categories: No shares into Yes shares of every other market (and, on legacy, test USDT). */
+  convert(subWallet: number, input: PredictConvertInput, opts?: ActionOptions): Promise<ActionResult>;
+  /** Negative-risk categories on the new protocol: split or merge a Yes set or a No set across every market. */
+  setOperation(subWallet: number, input: { categorySlug: string; op: PredictSetOp; amount: bigint }, opts?: ActionOptions): Promise<ActionResult>;
+  /** The new protocol's self-exclusion: when set, none of the sub-wallet's orders can fill on its Exchange. */
+  selfExclusion(subWallet: number): Promise<{ active: boolean; pending: boolean; fromBlock: bigint }>;
+  selfExclude(subWallet: number, opts?: ActionOptions): Promise<ActionResult>;
+  cancelSelfExclusion(subWallet: number, opts?: ActionOptions): Promise<ActionResult>;
 }
 
 // ------------------------------------------------------------------ pure helpers (shared with the mock and tests)
@@ -337,6 +563,12 @@ function sharesForSpend(asks: [number, number][], spend: bigint): bigint {
   return retainSignificant(shares, 5);
 }
 
+/** How far `avg` (wei) is from the best price `best` (0..1), as a fraction of the best price. */
+function impactOf(best: number, avg: bigint): number {
+  if (best <= 0) return 0;
+  return Math.abs(num(avg) - best) / best;
+}
+
 /** The most fee an order can pay, in USDT wei. */
 export function maxFeeOf(m: PredictMarket, side: 'buy' | 'sell', usdt: bigint, price: bigint): bigint {
   const rate = BigInt(m.feeRateBps);
@@ -362,8 +594,8 @@ export function computeQuote(m: PredictMarket, input: PredictOrderInput, book: P
     if (shares < 10n ** 16n) throw new Error('At least 0.01 share');
     const usdt = (price * shares) / WEI;
     q = input.side === 'buy'
-      ? { pricePerShare: price, lastPrice: price, makerAmount: usdt, takerAmount: shares, shares, usdt, slippageBps: 0, isMinAmountOut: false }
-      : { pricePerShare: price, lastPrice: price, makerAmount: shares, takerAmount: usdt, shares, usdt, slippageBps: 0, isMinAmountOut: false };
+      ? { pricePerShare: price, lastPrice: price, makerAmount: usdt, takerAmount: shares, shares, usdt, slippageBps: 0, isMinAmountOut: false, priceImpact: 0 }
+      : { pricePerShare: price, lastPrice: price, makerAmount: shares, takerAmount: usdt, shares, usdt, slippageBps: 0, isMinAmountOut: false, priceImpact: 0 };
   } else {
     if (!book) throw new Error('No order book');
     const bps = BigInt(slippage);
@@ -378,7 +610,7 @@ export function computeQuote(m: PredictMarket, input: PredictOrderInput, book: P
       const makerAmount = cost / WEI;
       const signedShares = (cost / last) as bigint;
       const takerAmount = (signedShares * (10_000n - bps)) / 10_000n;
-      q = { pricePerShare: cost / got, lastPrice: last, makerAmount, takerAmount, shares: got, usdt: makerAmount, slippageBps: slippage, isMinAmountOut: true };
+      q = { pricePerShare: cost / got, lastPrice: last, makerAmount, takerAmount, shares: got, usdt: makerAmount, slippageBps: slippage, isMinAmountOut: true, priceImpact: impactOf(book.asks[0]![0], cost / got) };
     } else {
       const qty = sharesWei(input.shares ?? NaN);
       if (book.bids.length === 0) throw new Error('Nobody is buying this outcome right now');
@@ -386,10 +618,13 @@ export function computeQuote(m: PredictMarket, input: PredictOrderInput, book: P
       if (got < qty) throw new Error(`The book only takes ${fmt(got, 18, 2)} shares right now`);
       const base = (last * got) / WEI;
       const takerAmount = (base * (10_000n - bps)) / 10_000n;
-      q = { pricePerShare: cost / got, lastPrice: last, makerAmount: got, takerAmount, shares: got, usdt: takerAmount, slippageBps: slippage, isMinAmountOut: false };
+      q = { pricePerShare: cost / got, lastPrice: last, makerAmount: got, takerAmount, shares: got, usdt: takerAmount, slippageBps: slippage, isMinAmountOut: false, priceImpact: impactOf(book.bids[0]![0], cost / got) };
+    }
+    if (q.priceImpact > MAX_PRICE_IMPACT) {
+      throw new Error(`This order would move the price ${(q.priceImpact * 100).toFixed(0)}% past the best ${input.side === 'buy' ? 'ask' : 'bid'} (most allowed: ${MAX_PRICE_IMPACT * 100}%). Make it smaller or use a limit order.`);
     }
   }
-  if (input.side === 'buy' && q.usdt < WEI) throw new Error('A buy must be worth at least 1 USDT');
+  if (input.side === 'buy' && q.usdt < WEI) throw new Error(input.type === 'market' && (input.spend ?? 0) >= 1 ? 'A buy must be worth at least 1 USDT: shares round down, so spend a little more (1.05 USDT)' : 'A buy must be worth at least 1 USDT');
   if (input.side === 'sell' && input.type === 'limit' && q.shares < WEI) throw new Error('A limit sell must be at least 1 share');
   const lifetime = input.type === 'market' ? 300 : Math.max(180, Math.min(30 * 86_400 - 60, Math.round(input.expiresIn ?? 7 * 86_400)));
   return { ...q, market: m, outcome, side: input.side, type: input.type, maxFee: maxFeeOf(m, input.side, q.usdt, q.pricePerShare || q.lastPrice), expiration: nowS + BigInt(lifetime), exchange };
@@ -442,7 +677,7 @@ export function randomSalt(): bigint {
 }
 
 /** The EIP-712 order for a quote. */
-export function orderTypedData(q: PredictOrderQuote, maker: Address, salt = randomSalt()): TypedDataDefinition {
+export function orderTypedData(q: PredictOrderQuote, maker: Address, salt = randomSalt(), nonce = 0n): TypedDataDefinition {
   const side = q.side === 'buy' ? 0 : 1;
   if (q.market.protocol === 'PREDICT') {
     return {
@@ -465,7 +700,7 @@ export function orderTypedData(q: PredictOrderQuote, maker: Address, salt = rand
       makerAmount: q.makerAmount,
       takerAmount: q.takerAmount,
       expiration: q.expiration,
-      nonce: 0n,
+      nonce,
       feeRateBps: BigInt(q.market.feeRateBps),
       side,
       signatureType: 0,
@@ -555,6 +790,7 @@ interface ApiOutcome {
   onChainId?: string;
   positionId?: string;
   status?: string | null;
+  payoutPerShare?: number | null;
   bestBid?: { price: number; size: number } | null;
   bestAsk?: { price: number; size: number } | null;
 }
@@ -576,6 +812,75 @@ interface ApiMarket {
   resolution?: { indexSet?: number; name?: string } | null;
   outcomes: ApiOutcome[];
   stats?: { volume24hUsd?: number; totalLiquidityUsd?: number } | null;
+  questionIndex?: number | null;
+  resolvedAt?: string | null;
+}
+interface ApiCategory {
+  id: number;
+  slug: string;
+  title: string;
+  protocol?: string;
+  isNegRisk: boolean;
+  isYieldBearing: boolean;
+  negRiskOnChainId?: Hex | null;
+  status: string;
+  endsAt?: string | null;
+  tags?: { id: string; name: string; parentId?: string | null }[];
+  markets: ApiMarket[];
+}
+/** A legacy fill (/v1/orders/matches): each side with its outcome. */
+interface ApiMatchSideV1 {
+  quoteType: 'Bid' | 'Ask';
+  amount: string;
+  price: string;
+  outcome?: ApiOutcome;
+  signer: Address;
+  fee?: { amount: string; type: 'COLLATERAL' | 'SHARES' };
+}
+interface ApiMatchV1 {
+  market?: { id: number; question?: string };
+  taker: ApiMatchSideV1;
+  makers: ApiMatchSideV1[];
+  amountFilled: string;
+  priceExecuted: string;
+  transactionHash?: Hex;
+  executedAt: string;
+}
+/** A Predict-protocol fill (/v2/orders/matches). */
+interface ApiMatchSideV2 {
+  amount: string;
+  fee: string;
+  positionId: string;
+  price: string;
+  side: 'BID' | 'ASK';
+  signer: Address;
+}
+interface ApiMatchV2 {
+  marketId: number;
+  taker: ApiMatchSideV2;
+  makers: ApiMatchSideV2[];
+  transactionHash?: Hex;
+  executedAt: string;
+}
+interface ApiActivityV1 {
+  name: string;
+  createdAt: string;
+  market?: ApiMarket;
+  outcome?: ApiOutcome | null;
+  order?: { quoteType?: 'Bid' | 'Ask'; amount?: string; price?: string } | null;
+  amountFilled?: string | null;
+  priceExecuted?: string | null;
+  transactionHash?: Hex | null;
+}
+interface ApiActivityV2 {
+  name: string;
+  createdAt: string;
+  marketId?: number;
+  positionId?: string;
+  amount?: string;
+  price?: string;
+  collateralAmount?: string;
+  transactionHash?: Hex;
 }
 interface ApiOrderData {
   id: string;
@@ -605,6 +910,9 @@ interface ApiPosition {
   pnlUsd?: number | string | null;
 }
 
+/** Wei (decimal string) to a plain number, to 6 decimals. */
+const weiNum = (v: string | null | undefined) => (v ? Number(BigInt(v) / 10n ** 12n) / 1e6 : 0);
+
 const n = (v: unknown): number | null => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
 export function toMarket(a: ApiMarket, protocol: PredictProtocol): PredictMarket {
@@ -629,11 +937,80 @@ export function toMarket(a: ApiMarket, protocol: PredictProtocol): PredictMarket
     liquidityUsd: n(a.stats?.totalLiquidityUsd),
     imageUrl: a.imageUrl,
     winner: winner ?? undefined,
+    questionIndex: a.questionIndex ?? null,
+    payouts: Object.fromEntries(a.outcomes.filter((o) => typeof o.payoutPerShare === 'number').map((o) => [o.indexSet, o.payoutPerShare as number])),
+    resolvedAt: a.resolvedAt ?? null,
   };
+}
+
+export function toCategory(c: ApiCategory): PredictCategory {
+  const protocol: PredictProtocol = c.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY';
+  return {
+    id: c.id,
+    slug: c.slug,
+    title: c.title,
+    protocol,
+    isNegRisk: !!c.isNegRisk,
+    isYieldBearing: !!c.isYieldBearing,
+    negRiskOnChainId: c.negRiskOnChainId ?? null,
+    status: c.status,
+    tags: (c.tags ?? []).map((t) => ({ id: String(t.id), name: t.name, parentId: t.parentId ?? null })),
+    markets: (c.markets ?? []).map((m) => toMarket({ ...m, categorySlug: m.categorySlug ?? c.slug }, protocol)),
+    endsAt: c.endsAt ?? null,
+  };
+}
+
+const STATUS_WORDS: Record<string, string> = {
+  REGISTERED: 'Opened for trading',
+  PRICE_PROPOSED: 'Result proposed',
+  PRICE_DISPUTED: 'Result disputed',
+  PAUSED: 'Paused',
+  UNPAUSED: 'Unpaused',
+  RESOLVED: 'Resolved',
+  REMOVED: 'Removed',
+};
+
+/** A market's resolution in plain words, from its status and status log. */
+export function resolutionOf(m: PredictMarket, logs: { status: string; timestamp: string; transactionHash?: Hex | null; proposedOutcomeLabel?: string | null }[]): PredictResolution {
+  const steps = logs.map((l) => ({
+    status: l.status,
+    label: `${STATUS_WORDS[l.status] ?? l.status}${l.proposedOutcomeLabel ? `: ${l.proposedOutcomeLabel}` : ''}`,
+    at: l.timestamp,
+    tx: l.transactionHash ?? undefined,
+  }));
+  const winner = m.winner !== undefined ? m.outcomes.find((o) => o.indexSet === m.winner)?.name : undefined;
+  const payouts = Object.values(m.payouts ?? {});
+  const fifty = m.status === 'RESOLVED' && payouts.length > 1 && payouts.every((p) => p > 0 && p < 1);
+  const summary =
+    m.status === 'RESOLVED'
+      ? fifty ? 'Resolved 50-50: every share pays half' : `Resolved: ${winner ?? 'one outcome'} won`
+      : m.status === 'PRICE_PROPOSED'
+        ? `Result proposed${steps.at(-1)?.label.includes(':') ? ` (${steps.at(-1)!.label.split(': ')[1]})` : ''}: final once the dispute window passes`
+        : m.status === 'PRICE_DISPUTED'
+          ? 'Result disputed: waiting for the oracle to settle it'
+          : m.status === 'PAUSED'
+            ? 'Paused by Predict.fun'
+            : m.tradingStatus === 'MATCHING_NOT_ENABLED'
+              ? 'Open, matching off: only post-only limit orders rest on the book'
+              : m.tradingStatus === 'CANCEL_ONLY'
+                ? 'Cancel only: orders can be removed, not placed'
+                : m.tradingStatus === 'CLOSED'
+                  ? 'Closed: waiting for the result'
+                  : 'Open: trading until it resolves';
+  return { status: m.status, summary, steps, winner: fifty ? undefined : winner, redeemable: m.status === 'RESOLVED' };
 }
 
 /** One page of markets worth showing: tradable, with at least one price in the book. */
 const tradable = (m: PredictMarket) => (m.tradingStatus === 'OPEN' || m.tradingStatus === 'MATCHING_NOT_ENABLED') && m.outcomes.some((o) => o.bestAsk !== null || o.bestBid !== null);
+
+/** Order errors that a few seconds fix: Predict's API reads balances and approvals slightly behind the chain. */
+const LAGGING = new Set([
+  'create_order_insufficient_collateral_allowance',
+  'create_order_insufficient_collateral_balance',
+  'create_order_insufficient_shares_balance',
+  'create_order_exchange_not_approved',
+  'create_order_neg_risk_adapter_not_approved',
+]);
 
 /** Readable error for Predict's API answers (their `error` code with `message`). */
 function apiError(e: unknown): Error {
@@ -650,7 +1027,7 @@ function apiError(e: unknown): Error {
       create_order_market_orders_disabled: 'Matching is off on this market: market orders are not accepted.',
     };
     const text = map[code] ?? (b?.message ? `${b.message}${code ? ` (${code})` : ''}` : e.message);
-    return new Error(`Predict.fun: ${text}`);
+    return Object.assign(new Error(`Predict.fun: ${text}`), { code, status: e.status });
   }
   return e instanceof Error ? e : new Error(String(e));
 }
@@ -658,6 +1035,65 @@ function apiError(e: unknown): Error {
 // ------------------------------------------------------------------ the live adapter
 
 type Jwts = Record<string, { token: string; until: number }>;
+
+/** A signed order kept on this device (the API does not return signatures; an on-chain cancel needs them). */
+interface StoredOrder {
+  subWallet: number;
+  /** The sub-wallet that signed it (records are per wallet; the index alone could be reused). */
+  maker?: Address;
+  marketId: number;
+  protocol: PredictProtocol;
+  exchange: Address;
+  message: Record<string, string | number>;
+  signature: Hex;
+  at: number;
+}
+
+/** A Gateway authorization from Predict's API (valid about 10 s). */
+interface GatewayAuth {
+  validFrom: string;
+  refBlock: string;
+  nonce: string;
+  signature: Hex;
+}
+
+const SET_FN: Record<PredictSetOp, 'splitIntoYesSet' | 'mergeYesSet' | 'splitIntoNoSet' | 'mergeNoSet'> = {
+  SPLIT_YES_SET: 'splitIntoYesSet',
+  MERGE_YES_SET: 'mergeYesSet',
+  SPLIT_NO_SET: 'splitIntoNoSet',
+  MERGE_NO_SET: 'mergeNoSet',
+};
+
+/** "Split a Yes set" … for the sheet. */
+export const SET_WORDS: Record<PredictSetOp, string> = {
+  SPLIT_YES_SET: 'Split test USDT into a Yes share of every market',
+  MERGE_YES_SET: 'Merge a Yes share of every market back into test USDT',
+  SPLIT_NO_SET: 'Split test USDT into a No share of every market',
+  MERGE_NO_SET: 'Merge a No share of every market back into test USDT',
+};
+
+/** The markets a set operation spans: every market but "No market resolved yes" (k in Predict's docs). */
+export const setMarkets = (c: PredictCategory) => c.markets.filter((m) => !/^no market resolved yes$/i.test(m.question.trim()) && !/^no market resolved yes$/i.test(m.title.trim()));
+
+const ACTIVITY_WORDS: Record<string, string> = {
+  CREATE: 'Order placed',
+  MATCH_SUCCESS: 'Filled',
+  CANCEL: 'Order removed',
+  CANCEL_ONCHAIN: 'Order cancelled on-chain',
+  INVALIDATE: 'Order invalidated',
+  NO_MARKET_MATCH: 'Market order found no match',
+  EXPIRED: 'Order expired',
+  REJECTED_POST_ONLY: 'Post-only order would have taken: rejected',
+  SPLIT: 'Split test USDT into Yes and No',
+  MERGE: 'Merged Yes and No into test USDT',
+  CONVERT: 'Converted No shares',
+  REDEEM: 'Redeemed',
+  REFUND: 'Refunded',
+  YES_SET_SPLIT: 'Split into a Yes set',
+  YES_SET_MERGE: 'Merged a Yes set',
+  NO_SET_SPLIT: 'Split into a No set',
+  NO_SET_MERGE: 'Merged a No set',
+};
 
 export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictFunActions> {
   const url = (path: string) => `${PREDICT_API}${path}`;
@@ -698,6 +1134,13 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('No such market');
     const r = await get<ApiMarket>(`/v1/markets/${id}`, signal);
     return withProtocol(r.data, signal);
+  }
+
+  async function category(slug: string, signal?: AbortSignal): Promise<PredictCategory> {
+    const r = await get<ApiCategory>(`/v1/categories/${encodeURIComponent(slug)}?includeHidden=true`, signal);
+    const c = toCategory(r.data);
+    protocols.set(c.slug, Promise.resolve(c.protocol));
+    return c;
   }
 
   async function orderbook(marketId: number, outcome: number, signal?: AbortSignal) {
@@ -755,6 +1198,9 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     await ctx.store.update<Jwts>('jwt', {}, (all) => ({ ...all, [key]: { token: jwt, until } }));
     return { hashes: [], detail: 'Logged in to Predict.fun' };
   }
+  const ensureLogin = async (sub: number, o: ActionOptions) => {
+    if (!(await token(sub))) await login(sub, o);
+  };
 
   /** A request with the sub-wallet's JWT; logs in first (inside the same action) when it has none or it expired. */
   async function authed<T>(sub: number, path: string, body: unknown, opts?: ActionOptions, method?: 'GET' | 'POST'): Promise<T> {
@@ -777,48 +1223,66 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     }
   }
 
+  /** A read with the JWT if the sub-wallet has one; undefined when logged out (never logs in by itself). */
+  async function readAuthed<T>(sub: number, path: string, signal?: AbortSignal): Promise<T | undefined> {
+    const jwt = await token(sub);
+    if (!jwt) return undefined;
+    try {
+      return await ctx.json<T>(url(path), { headers: { authorization: `Bearer ${jwt}` }, signal });
+    } catch (e) {
+      if (e instanceof ProtocolHttpError && e.status === 401) {
+        await forget(sub);
+        return undefined;
+      }
+      if (e instanceof ProtocolHttpError && (e.status === 404 || e.status === 410)) return undefined;
+      throw apiError(e);
+    }
+  }
+
   // ---------------------------------------------------------------- orders
 
   async function orders(sub: number, o?: { all?: boolean; signal?: AbortSignal }): Promise<PredictOrder[]> {
-    const jwt = await token(sub);
-    if (!jwt) return [];
-    const read = async (path: string, protocol: PredictProtocol, status: 'OPEN' | 'FILLED') => {
-      try {
-        const r = await ctx.json<{ data: ApiOrderData[] }>(url(`${path}?first=100&status=${status}`), { headers: { authorization: `Bearer ${jwt}` }, signal: o?.signal });
-        return (r.data ?? []).map((d) => toOrder(d, protocol));
-      } catch (e) {
-        if (e instanceof ProtocolHttpError && e.status === 401) {
-          await forget(sub);
-          return [];
-        }
-        if (e instanceof ProtocolHttpError && (e.status === 404 || e.status === 410)) return [];
-        throw apiError(e);
-      }
-    };
+    if (!(await token(sub))) return [];
     // One request at a time, never two sub-wallets in one.
     const out: PredictOrder[] = [];
     for (const status of o?.all ? (['OPEN', 'FILLED'] as const) : (['OPEN'] as const)) {
       for (const [path, protocol] of [['/v1/orders', 'LEGACY'], ['/v2/orders', 'PREDICT']] as const) {
-        for (const x of await read(path, protocol, status)) if (!out.some((y) => y.hash === x.hash)) out.push(x);
+        const r = await readAuthed<{ data: ApiOrderData[] }>(sub, `${path}?first=100&status=${status}`, o?.signal);
+        for (const x of (r?.data ?? []).map((d) => toOrder(d, protocol))) if (!out.some((y) => y.hash === x.hash)) out.push(x);
       }
     }
-    // Names from the (address-free) market reads, cached.
-    for (const x of out) {
-      const m = await marketName(x.marketId, o?.signal).catch(() => undefined);
-      if (m) {
-        x.question = m.question;
-        x.outcome = m.outcomes.find((oc) => oc.tokenId === x.tokenId)?.name;
-      }
-    }
+    await nameOrders(out, o?.signal);
     return out;
   }
 
-  async function cancelOrder(sub: number, order: { id: string; protocol: PredictProtocol }, opts?: ActionOptions): Promise<ActionResult> {
+  /** Names from the (address-free) market reads, cached. */
+  async function nameOrders(list: { marketId: number; question?: string; outcome?: string; tokenId?: string }[], signal?: AbortSignal) {
+    for (const x of list) {
+      const m = await marketName(x.marketId, signal).catch(() => undefined);
+      if (m) {
+        x.question = m.question;
+        x.outcome = x.outcome ?? m.outcomes.find((oc) => oc.tokenId === x.tokenId)?.name;
+      }
+    }
+  }
+
+  async function orderStatus(sub: number, order: { hash: Hex; protocol: PredictProtocol }, signal?: AbortSignal): Promise<PredictOrder | null> {
+    const r = await readAuthed<{ data: ApiOrderData }>(sub, `${order.protocol === 'PREDICT' ? '/v2' : '/v1'}/orders/${order.hash}`, signal);
+    if (!r?.data) return null;
+    const x = toOrder(r.data, order.protocol);
+    await nameOrders([x], signal);
+    return x;
+  }
+
+  async function cancelOrders(sub: number, list: { id: string; protocol: PredictProtocol }[], opts?: ActionOptions): Promise<ActionResult> {
     const me = ctx.address(sub);
+    if (list.length === 0) throw new Error('No order to cancel');
+    if (list.length > 100) throw new Error('At most 100 orders at once');
+    const one = list.length === 1;
     const intent: SignIntent = opts?.intent ?? {
-      title: 'Cancel a Predict.fun order',
+      title: one ? 'Cancel a Predict.fun order' : `Cancel ${list.length} Predict.fun orders`,
       rows: [
-        { label: 'Order', value: order.id },
+        { label: one ? 'Order' : 'Orders', value: list.map((x) => x.id).join(', ') },
         { label: 'From', value: me },
       ],
       private: ['Your main account'],
@@ -830,21 +1294,118 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const draft: Draft = {
       kind: 'message',
       functionName: 'Remove order',
-      message: `Remove order ${order.id} from Predict.fun's book`,
+      message: one ? `Remove order ${list[0]!.id} from Predict.fun's book` : `Remove orders ${list.map((x) => x.id).join(', ')} from Predict.fun's book`,
       notes: ['Nothing is signed: SNAP! asks Predict.fun\'s API, logged in as this sub-wallet, to remove the order.'],
     };
     await ctx.confirm(sub, draft, o);
-    const path = order.protocol === 'PREDICT' ? '/v2/orders/remove' : '/v1/orders/remove';
-    const body = order.protocol === 'PREDICT' ? { ids: [order.id] } : { data: { ids: [order.id] } };
-    const r = await authed<{ removed?: string[]; noop?: string[]; rejected?: string[] }>(sub, path, body, o);
-    if (r.rejected?.includes(order.id)) throw new Error('Predict.fun won\'t remove this order yet (a speed bump locks it for a moment). Try again shortly.');
-    return { hashes: [], ids: [order.id], detail: r.noop?.includes(order.id) ? 'The order was already filled or cancelled' : 'Order cancelled' };
+    const removed: string[] = [];
+    const noop: string[] = [];
+    const rejected: string[] = [];
+    const pending: string[] = [];
+    for (const protocol of ['LEGACY', 'PREDICT'] as const) {
+      const ids = list.filter((x) => x.protocol === protocol).map((x) => x.id);
+      if (ids.length === 0) continue;
+      const path = protocol === 'PREDICT' ? '/v2/orders/remove' : '/v1/orders/remove';
+      const body = protocol === 'PREDICT' ? { ids } : { data: { ids } };
+      const r = await authed<{ removed?: string[]; noop?: string[]; rejected?: string[]; pending?: string[] }>(sub, path, body, o);
+      removed.push(...(r.removed ?? []));
+      noop.push(...(r.noop ?? []));
+      rejected.push(...(r.rejected ?? []));
+      pending.push(...(r.pending ?? []));
+    }
+    if (rejected.length === list.length) throw new Error('Predict.fun won\'t remove this order yet (a speed bump locks it for a moment). Try again shortly.');
+    const detail = one
+      ? noop.length ? 'The order was already filled or cancelled' : pending.length ? 'Order cancelled (Predict.fun is confirming it)' : 'Order cancelled'
+      : `Cancelled ${removed.length + pending.length} of ${list.length} orders${noop.length ? `; ${noop.length} were already filled or cancelled` : ''}${rejected.length ? `; ${rejected.length} are locked for a moment` : ''}`;
+    return { hashes: [], ids: list.map((x) => x.id), detail };
+  }
+
+  const loadSigned = async (sub: number) => {
+    const me = getAddress(ctx.address(sub));
+    const all = await ctx.store.load<Record<string, StoredOrder>>('signedOrders', {});
+    return Object.fromEntries(Object.entries(all).filter(([, v]) => (v.maker ? getAddress(v.maker) === me : v.subWallet === sub)));
+  };
+
+  async function cancelOnChain(sub: number, hashes: Hex[], opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(sub);
+    const stored = await loadSigned(sub);
+    const picked = hashes.map((h) => [h, stored[h] ?? Object.entries(stored).find(([k]) => k.toLowerCase() === h.toLowerCase())?.[1]] as const);
+    const missing = picked.filter(([, v]) => !v).map(([h]) => h);
+    if (missing.length) throw new Error(`This device didn't keep the signature of ${missing.length === 1 ? 'that order' : `${missing.length} of those orders`}: remove it through Predict.fun instead (free), or wait for it to expire.`);
+    const groups = new Map<Address, StoredOrder[]>();
+    for (const [, v] of picked) groups.set(v!.exchange, [...(groups.get(v!.exchange) ?? []), v!]);
+    const o: ActionOptions = {
+      ...opts,
+      intent: opts?.intent ?? {
+        title: hashes.length === 1 ? 'Cancel a Predict.fun order on-chain' : `Cancel ${hashes.length} Predict.fun orders on-chain`,
+        rows: [
+          { label: 'Orders', value: hashes.map((h) => `${h.slice(0, 10)}…`).join(', ') },
+          { label: 'Exchanges', value: [...groups.keys()].map(contractNameOf).join(', ') },
+          { label: 'From', value: me },
+        ],
+        private: ['Your main account'],
+        public: ['The cancellation, at this sub-wallet\'s address: its signatures can never fill after this'],
+        feePayer: 'Paid by the sub-wallet, in BNB',
+        steps: [{ label: 'Cancel on-chain', functionName: 'cancelOrders', repeat: groups.size }],
+      },
+    };
+    const out: Hex[] = [];
+    for (const [exchange, list] of groups) {
+      const predict = exchange === PREDICT_EXCHANGE;
+      const orders = list.map((v) => {
+        const m = v.message;
+        const b = (k: string) => BigInt(String(m[k]));
+        return predict
+          ? { salt: b('salt'), maker: me, positionId: b('positionId'), makerAmount: b('makerAmount'), takerAmount: b('takerAmount'), side: Number(m.side), expiration: b('expiration'), builder: ZERO32, signature: v.signature }
+          : { salt: b('salt'), maker: me, signer: me, taker: zeroAddress, tokenId: b('tokenId'), makerAmount: b('makerAmount'), takerAmount: b('takerAmount'), expiration: b('expiration'), nonce: b('nonce'), feeRateBps: b('feeRateBps'), side: Number(m.side), signatureType: 0, signature: v.signature };
+      });
+      const { hash } = await ctx.send(sub, { address: exchange, abi: predict ? predictExchangeAbi : legacyExchangeAbi, functionName: 'cancelOrders', args: [orders] }, o);
+      out.push(hash);
+    }
+    return { hashes: out, detail: `Cancelled ${hashes.length === 1 ? 'the order' : `${hashes.length} orders`} on-chain${groups.has(PREDICT_EXCHANGE) ? ' (it takes effect 2 blocks later)' : ''}` };
+  }
+
+  async function cancelAllLegacyOnChain(sub: number, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(sub);
+    // The exchanges where the sub-wallet has open orders or kept signatures.
+    const open = await orders(sub).catch(() => [] as PredictOrder[]);
+    const exchanges = new Set<Address>();
+    for (const x of open.filter((y) => y.protocol === 'LEGACY')) {
+      const m = await marketName(x.marketId).catch(() => undefined);
+      if (m) exchanges.add(exchangeOf(m));
+    }
+    for (const v of Object.values(await loadSigned(sub))) if (v.protocol === 'LEGACY' && Number(v.message.expiration) * 1000 > Date.now()) exchanges.add(v.exchange);
+    if (exchanges.size === 0) throw new Error('This sub-wallet has no legacy order to cancel');
+    const o: ActionOptions = {
+      ...opts,
+      intent: opts?.intent ?? {
+        title: 'Cancel every legacy order on-chain',
+        rows: [
+          { label: 'Exchanges', value: [...exchanges].map(contractNameOf).join(', ') },
+          { label: 'How', value: 'Raises this sub-wallet\'s nonce: every order it signed there before can never fill' },
+          { label: 'From', value: me },
+        ],
+        private: ['Your main account'],
+        public: ['That this sub-wallet raised its nonce on these exchanges'],
+        feePayer: 'Paid by the sub-wallet, in BNB',
+        steps: [{ label: 'Raise the nonce', functionName: 'incrementNonce', repeat: exchanges.size }],
+      },
+    };
+    const hashes: Hex[] = [];
+    for (const exchange of exchanges) hashes.push((await ctx.send(sub, { address: exchange, abi: legacyExchangeAbi, functionName: 'incrementNonce', args: [] }, o)).hash);
+    // Predict's book drops them when it sees the nonce; remove them through the API too, so the list is clean at once.
+    const ids = open.filter((y) => y.protocol === 'LEGACY').map((y) => ({ id: y.id, protocol: y.protocol }));
+    if (ids.length) {
+      const body = { data: { ids: ids.map((x) => x.id) } };
+      await authed(sub, '/v1/orders/remove', body, o).catch(() => undefined);
+    }
+    return { hashes, detail: `Every legacy order of this sub-wallet is cancelled on-chain (${exchanges.size} exchange${exchanges.size > 1 ? 's' : ''})` };
   }
 
   /** Approves the exchange for exactly what this order and the open buys on it need, if it isn't already. */
-  async function collateralApproval(sub: number, q: PredictOrderQuote, open: PredictOrder[], opts: ActionOptions): Promise<Hex | undefined> {
+  async function collateralApproval(sub: number, q: PredictOrderQuote, open: PredictOrder[], opts: ActionOptions, required?: bigint): Promise<Hex | undefined> {
     const me = ctx.address(sub);
-    const need = q.usdt + (q.market.protocol === 'PREDICT' ? q.maxFee : 0n);
+    const need = required ?? q.usdt + (q.market.protocol === 'PREDICT' ? q.maxFee : 0n);
     const reserved = open
       .filter((x) => x.side === 'buy' && x.protocol === q.market.protocol)
       .reduce((s, x) => s + toWei(Math.max(0, x.shares - x.filled) * x.price), 0n);
@@ -857,19 +1418,24 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     return hash;
   }
 
+  /** Legacy: the operators that must move the sub-wallet's shares (approved once, as Predict's SDK does). */
+  async function shareOperators(sub: number, ctf: Address, operators: Address[], opts: ActionOptions): Promise<Hex[]> {
+    const me = ctx.address(sub);
+    const hashes: Hex[] = [];
+    for (const operator of operators) {
+      const ok = await ctx.client.readContract({ address: ctf, abi: ctfAbi, functionName: 'isApprovedForAll', args: [me, operator] });
+      if (!ok) hashes.push((await ctx.send(sub, { address: ctf, abi: ctfAbi, functionName: 'setApprovalForAll', args: [operator, true] }, opts)).hash);
+    }
+    return hashes;
+  }
+
   /** Legacy sells: the exchange (and a neg-risk market's adapter) may move the sub-wallet's shares. */
   async function shareApprovals(sub: number, q: PredictOrderQuote, opts: ActionOptions): Promise<Hex[]> {
-    const me = ctx.address(sub);
     const held = await sharesOf(sub, q.market, q.outcome.tokenId);
     if (held < q.makerAmount) throw new Error(`This sub-wallet holds ${fmt(held, 18, 2)} ${q.outcome.name} shares`);
     if (q.market.protocol === 'PREDICT') return [];
     const set = legacySet(q.market);
-    const hashes: Hex[] = [];
-    for (const operator of [set.exchange, set.adapter].filter((x): x is Address => !!x)) {
-      const ok = await ctx.client.readContract({ address: set.ctf, abi: ctfAbi, functionName: 'isApprovedForAll', args: [me, operator] });
-      if (!ok) hashes.push((await ctx.send(sub, { address: set.ctf, abi: ctfAbi, functionName: 'setApprovalForAll', args: [operator, true] }, opts)).hash);
-    }
-    return hashes;
+    return shareOperators(sub, set.ctf, [set.exchange, set.adapter].filter((x): x is Address => !!x), opts);
   }
 
   async function sharesOf(sub: number, m: Pick<PredictMarket, 'protocol' | 'isNegRisk' | 'isYieldBearing'>, tokenId: string) {
@@ -877,6 +1443,10 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     return m.protocol === 'PREDICT'
       ? ctx.client.readContract({ address: PREDICT_POSITION, abi: predictPositionAbi, functionName: 'balanceOf', args: [me, BigInt(tokenId)] })
       : ctx.client.readContract({ address: legacySet(m).ctf, abi: ctfAbi, functionName: 'balanceOf', args: [me, BigInt(tokenId)] });
+  }
+
+  async function usdtOf(sub: number) {
+    return ctx.client.readContract({ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'balanceOf', args: [ctx.address(sub)] });
   }
 
   async function placeOrder(sub: number, input: PredictOrderInput, opts?: ActionOptions) {
@@ -892,16 +1462,32 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const hashes: Hex[] = [];
 
     // Log in first (the first signature carries the whole plan), then approvals, then the order.
-    if (!(await token(sub))) await login(sub, o);
+    await ensureLogin(sub, o);
     if (q.side === 'buy') {
       const open = await orders(sub, { signal: opts?.signal }).catch(() => []);
-      const h = await collateralApproval(sub, q, open, o);
+      // The new protocol charges its fee on top of a bid: ask Predict for the most it can be (requiredCollateral).
+      let required: bigint | undefined;
+      if (q.market.protocol === 'PREDICT') {
+        const params = new URLSearchParams({
+          positionId: q.outcome.tokenId,
+          side: 'BID',
+          price: String(q.type === 'limit' ? q.pricePerShare : q.lastPrice),
+          shares: String(q.isMinAmountOut ? q.takerAmount : q.shares),
+          timeInForce: q.type === 'limit' ? 'GTD' : 'FOK',
+          ...(q.type === 'limit' && input.postOnly ? { isPostOnly: 'true' } : {}),
+        });
+        const est = await authed<{ data?: { requiredCollateral?: string } }>(sub, `/v2/orders/fee-estimate?${params}`, undefined, o).catch(() => undefined);
+        if (est?.data?.requiredCollateral) required = BigInt(est.data.requiredCollateral) > q.usdt ? BigInt(est.data.requiredCollateral) : q.usdt + q.maxFee;
+      }
+      const h = await collateralApproval(sub, q, open, o, required);
       if (h) hashes.push(h);
     } else {
       hashes.push(...(await shareApprovals(sub, q, o)));
     }
 
-    const def = orderTypedData(q, me);
+    // A legacy order carries the sub-wallet's nonce on its exchange (raised by "cancel every legacy order").
+    const nonce = q.market.protocol === 'LEGACY' ? await ctx.client.readContract({ address: q.exchange, abi: legacyExchangeAbi, functionName: 'nonces', args: [me] }) : 0n;
+    const def = orderTypedData(q, me, randomSalt(), nonce);
     const raw = describeTypedData(def, me);
     const signature = await ctx.signTypedData(sub, def, o, {
       args: [...orderRows(q), ...(raw.args ?? []).map((a) => ({ name: `signed ${a.name}`, value: a.value }))],
@@ -910,17 +1496,16 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const hash = hashTypedData(def);
     const msg = def.message as Record<string, bigint | number | string>;
     const str = (k: string) => String(msg[k]);
-    let res: { data?: { orderId?: string; orderHash?: Hex; code?: string } };
-    if (q.market.protocol === 'PREDICT') {
-      res = await authed(sub, '/v2/orders', {
+    type Created = { data?: { orderId?: string; orderHash?: Hex; code?: string } };
+    const post = (): Promise<Created> => (q.market.protocol === 'PREDICT'
+      ? authed(sub, '/v2/orders', {
         order: { salt: str('salt'), maker: me, positionId: str('positionId'), makerAmount: str('makerAmount'), takerAmount: str('takerAmount'), side: Number(msg.side), expiration: Number(msg.expiration), builder: null, signature, hash },
         price: String(q.type === 'limit' ? q.pricePerShare : q.lastPrice),
         timeInForce: q.type === 'limit' ? 'GTD' : 'FOK',
         selfTradePrevention: 'CANCEL_MAKER',
         ...(q.type === 'limit' ? { isPostOnly: !!input.postOnly } : { slippageBps: q.slippageBps, isMinAmountOut: q.isMinAmountOut }),
-      }, o);
-    } else {
-      res = await authed(sub, '/v1/orders', {
+      }, o)
+      : authed(sub, '/v1/orders', {
         data: {
           order: {
             hash,
@@ -932,7 +1517,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
             makerAmount: str('makerAmount'),
             takerAmount: str('takerAmount'),
             expiration: str('expiration'),
-            nonce: '0',
+            nonce: str('nonce'),
             feeRateBps: str('feeRateBps'),
             side: Number(msg.side),
             signatureType: 0,
@@ -942,14 +1527,27 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
           strategy: q.type === 'limit' ? 'LIMIT' : 'MARKET',
           ...(q.type === 'limit' ? (input.postOnly ? { isPostOnly: true } : {}) : { slippageBps: String(q.slippageBps), isMinAmountOut: q.isMinAmountOut }),
         },
-      }, o);
+      }, o));
+    let res: Created;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await post();
+        break;
+      } catch (e) {
+        // Predict reads balances and allowances a few seconds behind the chain: a fresh approval or mint isn't seen yet.
+        if (attempt < 3 && LAGGING.has(String((e as { code?: string }).code))) {
+          await new Promise((r) => setTimeout(r, 3_000));
+          continue;
+        }
+        throw e;
+      }
     }
     const orderId = String(res.data?.orderId ?? '');
     const orderHash = (res.data?.orderHash ?? hash) as Hex;
     // Keep the signed order: the API does not return it, and an on-chain cancel needs it.
-    await ctx.store.update<Record<string, unknown>>('signedOrders', {}, (all) => ({
-      ...all,
-      [orderHash]: { subWallet: sub, marketId: q.market.id, protocol: q.market.protocol, exchange: q.exchange, message: Object.fromEntries(Object.entries(msg).map(([k, v]) => [k, typeof v === 'bigint' ? v.toString() : v])), signature, at: Date.now() },
+    await ctx.store.update<Record<string, StoredOrder>>('signedOrders', {}, (all) => ({
+      ...pruneSigned(all),
+      [orderHash]: { subWallet: sub, maker: me, marketId: q.market.id, protocol: q.market.protocol, exchange: q.exchange, message: Object.fromEntries(Object.entries(msg).map(([k, v]) => [k, typeof v === 'bigint' ? v.toString() : (v as string | number)])), signature, at: Date.now() },
     }));
     return { hashes, ids: [orderId], orderId, orderHash, detail: `${orderTitle(q)}: order placed` };
   }
@@ -959,7 +1557,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   async function positions(sub: number, signal?: AbortSignal): Promise<PredictPosition[]> {
     const me = ctx.address(sub);
     const read = async (query: string) => {
-      const r = await get<ApiPosition[]>(`/v1/positions/${me}?first=100${query}`, signal);
+      const r = await get<ApiPosition[]>(`/v1/positions/${me}?first=100&includeHidden=true${query}`, signal);
       return r.data ?? [];
     };
     const open = await read('');
@@ -972,7 +1570,8 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       if (seen.has(tokenId)) continue;
       seen.add(tokenId);
       const isResolved = m.status === 'RESOLVED' || m.winner !== undefined;
-      const won = p.outcome.status === 'WON' ? true : p.outcome.status === 'LOST' ? false : m.winner !== undefined ? m.winner === p.outcome.indexSet : null;
+      const payout = typeof p.outcome.payoutPerShare === 'number' ? p.outcome.payoutPerShare : isResolved && m.payouts?.[p.outcome.indexSet] !== undefined ? m.payouts[p.outcome.indexSet]! : null;
+      const won = payout !== null && isResolved ? payout > 0 : p.outcome.status === 'WON' ? true : p.outcome.status === 'LOST' ? false : m.winner !== undefined ? m.winner === p.outcome.indexSet : null;
       out.push({
         marketId: m.id,
         question: m.question,
@@ -989,76 +1588,443 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         pnlUsd: n(p.pnlUsd),
         resolved: isResolved,
         won,
+        payout: isResolved ? payout : null,
+        categorySlug: m.categorySlug,
       });
     }
     return out;
   }
 
-  async function redeem(sub: number, p: PredictPosition, opts?: ActionOptions): Promise<ActionResult> {
-    const me = ctx.address(sub);
-    if (!p.resolved) throw new Error('This market has not resolved yet');
-    const held = await sharesOf(sub, p, p.tokenId);
-    if (held === 0n) throw new Error('This sub-wallet holds none of these shares');
-    const amount = held;
-    const title = `Redeem ${fmt(amount, 18, 2)} ${p.outcome} shares`;
+  /** A Gateway call with Predict's authorization: the sheet first, then authorize and send at once (it lives ~10 s). */
+  async function gateway(sub: number, o: ActionOptions, title: string, functionName: string, draftArgs: { name: string; value: string }[], authorize: () => Promise<GatewayAuth>, args: (auth: { validFrom: bigint; refBlock: bigint; nonce: bigint; signature: Hex }) => readonly unknown[]): Promise<Hex> {
+    await ctx.confirm(sub, { kind: 'transaction', contract: { address: PREDICT_GATEWAY, name: 'Predict.fun Gateway' }, functionName, args: draftArgs }, o);
+    for (let attempt = 0; ; attempt++) {
+      const a = await authorize();
+      try {
+        const { hash } = await ctx.send(sub, {
+          address: PREDICT_GATEWAY,
+          abi: predictGatewayAbi,
+          functionName,
+          args: args({ validFrom: BigInt(a.validFrom), refBlock: BigInt(a.refBlock), nonce: BigInt(a.nonce), signature: a.signature }),
+        }, { ...o, intent: { title, preConfirmed: true, steps: [{ label: title, functionName, contract: PREDICT_GATEWAY, repeat: 3 }] } });
+        return hash;
+      } catch (e) {
+        // The authorization expired on the way (Nym is slow): ask again, at most twice.
+        if (attempt < 2 && /Authorizer|InvalidTimestamp|InvalidBlock|InvalidNonce|expired/i.test(String((e as Error).message))) continue;
+        throw e;
+      }
+    }
+  }
+
+  /** POST /v1/gateway/authorize for one operation; the answer may or may not be wrapped in `data`. */
+  const authorizeOp = (sub: number, o: ActionOptions, operation: string, id: bigint, amount: bigint) => async (): Promise<GatewayAuth> => {
+    const r = await authed<{ data?: GatewayAuth } & Partial<GatewayAuth>>(sub, '/v1/gateway/authorize', { operation, id: id.toString(), amount: amount.toString() }, o);
+    return (r.data ?? r) as GatewayAuth;
+  };
+
+  function redeemSteps(p: PredictPosition): PlannedSignature[] {
     const set = p.protocol === 'LEGACY' ? legacySet(p) : undefined;
-    const steps: PlannedSignature[] = p.protocol === 'PREDICT'
+    return p.protocol === 'PREDICT'
       ? [LOGIN_STEP, { label: 'Redeem', functionName: 'redeem', contract: PREDICT_GATEWAY }]
       : p.isNegRisk
         ? [{ label: 'Allow the adapter to burn your shares', functionName: 'setApprovalForAll', contract: set!.ctf, optional: true }, { label: 'Redeem', functionName: 'redeemPositions', contract: set!.adapter }]
         : [{ label: 'Redeem', functionName: 'redeemPositions', contract: set!.ctf }];
+  }
+
+  /** One legacy redemption (the caller's intent covers it). */
+  async function redeemLegacy(sub: number, p: PredictPosition, amount: bigint, o: ActionOptions): Promise<Hex[]> {
+    const set = legacySet(p);
+    const hashes: Hex[] = [];
+    if (p.isNegRisk) {
+      hashes.push(...(await shareOperators(sub, set.ctf, [set.adapter!], o)));
+      const amounts = p.indexSet === 1 ? [amount, 0n] : [0n, amount];
+      hashes.push((await ctx.send(sub, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'redeemPositions', args: [p.conditionId, amounts] }, o)).hash);
+    } else {
+      hashes.push((await ctx.send(sub, { address: set.ctf, abi: ctfAbi, functionName: 'redeemPositions', args: [PREDICT_USDT.address, ZERO32, p.conditionId, [BigInt(p.indexSet)]] }, o)).hash);
+    }
+    return hashes;
+  }
+
+  /** Predict-protocol positions in one Gateway.redeem, grouped by engine (bits 240-247 of the position id). */
+  async function redeemPredict(sub: number, list: { p: PredictPosition; amount: bigint }[], o: ActionOptions, title: string): Promise<Hex> {
+    const groups = new Map<bigint, { ids: bigint[]; amounts: bigint[] }>();
+    for (const { p, amount } of list) {
+      const engine = (BigInt(p.tokenId) >> 240n) & 0xffn;
+      const g = groups.get(engine) ?? { ids: [], amounts: [] };
+      g.ids.push(BigInt(p.tokenId));
+      g.amounts.push(amount);
+      groups.set(engine, g);
+    }
+    const positionIds = [...groups.values()].map((g) => g.ids);
+    const amounts = [...groups.values()].map((g) => g.amounts);
+    await ensureLogin(sub, o);
+    return gateway(
+      sub, o, title, 'redeem',
+      list.map(({ p, amount }) => ({ name: `${p.outcome} · ${p.question}`, value: `${fmt(amount, 18, 4)} shares` })),
+      async () => {
+        const r = await authed<{ data?: GatewayAuth } & Partial<GatewayAuth>>(sub, '/v1/gateway/authorize/redeem', { positionIds: positionIds.map((x) => x.map(String)), amounts: amounts.map((x) => x.map(String)) }, o);
+        return (r.data ?? r) as GatewayAuth;
+      },
+      (auth) => [positionIds, amounts, auth],
+    );
+  }
+
+  function redeemIntent(sub: number, list: { p: PredictPosition; amount: bigint }[], title: string): SignIntent {
+    const me = ctx.address(sub);
+    const pays = (p: PredictPosition, amount: bigint) => (p.payout === 0 || p.won === false ? 'nothing' : p.payout !== null ? `${fmt((amount * BigInt(Math.round(p.payout * 1e6))) / 1_000_000n, 18, 4)} test USDT` : 'its payout in test USDT');
+    return {
+      title,
+      rows: list.length === 1
+        ? [
+            { label: 'Market', value: list[0]!.p.question },
+            { label: 'Outcome', value: `${list[0]!.p.outcome}${list[0]!.p.won === true ? ' (won)' : list[0]!.p.won === false ? ' (lost: pays nothing)' : ''}` },
+            { label: 'Shares', value: fmt(list[0]!.amount, 18, 4) },
+            { label: 'Pays', value: `${pays(list[0]!.p, list[0]!.amount)}, to this sub-wallet` },
+            { label: 'From', value: me },
+          ]
+        : [...list.map(({ p, amount }) => ({ label: `${p.outcome}: ${p.question}`, value: `${fmt(amount, 18, 2)} shares, pays ${pays(p, amount)}` })), { label: 'From', value: me }],
+      private: ['That this sub-wallet is yours'],
+      public: ['The redemption and the payout, at this sub-wallet\'s address'],
+      feePayer: 'Paid by the sub-wallet, in BNB',
+      steps: list.some(({ p }) => p.protocol === 'PREDICT')
+        ? [LOGIN_STEP, ...list.filter(({ p }) => p.protocol === 'LEGACY').flatMap(({ p }) => redeemSteps(p)), { label: 'Redeem', functionName: 'redeem', contract: PREDICT_GATEWAY }]
+        : list.flatMap(({ p }) => redeemSteps(p)),
+    };
+  }
+
+  async function redeem(sub: number, p: PredictPosition, opts?: ActionOptions): Promise<ActionResult> {
+    if (!p.resolved) throw new Error('This market has not resolved yet');
+    const amount = await sharesOf(sub, p, p.tokenId);
+    if (amount === 0n) throw new Error('This sub-wallet holds none of these shares');
+    const title = `Redeem ${fmt(amount, 18, 2)} ${p.outcome} shares`;
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? redeemIntent(sub, [{ p, amount }], title) };
+    const hashes = p.protocol === 'PREDICT' ? [await redeemPredict(sub, [{ p, amount }], o, title)] : await redeemLegacy(sub, p, amount, o);
+    return { hashes, detail: `Redeemed ${fmt(amount, 18, 2)} ${p.outcome} shares` };
+  }
+
+  async function redeemAll(sub: number, opts?: ActionOptions): Promise<ActionResult> {
+    const list: { p: PredictPosition; amount: bigint }[] = [];
+    for (const p of await positions(sub, opts?.signal)) {
+      if (!p.resolved || p.won === false || p.payout === 0) continue;
+      const amount = await sharesOf(sub, p, p.tokenId);
+      if (amount > 0n) list.push({ p, amount });
+    }
+    if (list.length === 0) throw new Error('Nothing to redeem: no resolved position here pays anything');
+    if (list.length === 1) return redeem(sub, list[0]!.p, opts);
+    const title = `Redeem ${list.length} resolved positions`;
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? redeemIntent(sub, list, title) };
+    const hashes: Hex[] = [];
+    for (const x of list.filter(({ p }) => p.protocol === 'LEGACY')) hashes.push(...(await redeemLegacy(sub, x.p, x.amount, o)));
+    const predict = list.filter(({ p }) => p.protocol === 'PREDICT');
+    if (predict.length) hashes.push(await redeemPredict(sub, predict, o, title));
+    return { hashes, detail: `Redeemed ${list.length} positions` };
+  }
+
+  // ---------------------------------------------------------------- split, merge, convert
+
+  async function canSplit(sub: number, signal?: AbortSignal) {
+    const r = await readAuthed<{ data?: { isAllowlisted?: boolean } }>(sub, '/v1/gateway/split-allowlisted', signal);
+    return !!r?.data?.isAllowlisted;
+  }
+
+  const outcomesOf = (m: PredictMarket) => {
+    const yes = m.outcomes.find((x) => x.indexSet === 1) ?? m.outcomes[0]!;
+    const no = m.outcomes.find((x) => x.indexSet === 2) ?? m.outcomes[1]!;
+    return { yes, no };
+  };
+
+  function setIntent(sub: number, title: string, rows: { label: string; value: string }[], steps: PlannedSignature[], extraPublic?: string): SignIntent {
+    const me = ctx.address(sub);
+    return {
+      title,
+      rows: [...rows, { label: 'From', value: me }],
+      private: ['That this sub-wallet is yours: the relay funded it, and it minted its own test USDT'],
+      public: [extraPublic ?? 'The transaction, its amounts and the sub-wallet\'s new balances, at its address', 'Predict.fun lists it in the sub-wallet\'s activity'],
+      feePayer: 'Paid by the sub-wallet, in BNB',
+      steps,
+    };
+  }
+
+  async function split(sub: number, input: PredictSplitInput, opts?: ActionOptions): Promise<ActionResult> {
+    const m = await market(input.marketId, opts?.signal);
+    const amount = input.amount;
+    if (amount < 10n ** 16n) throw new Error('Split at least 0.01 test USDT');
+    if (m.status === 'RESOLVED') throw new Error('This market has resolved: redeem instead');
+    const { yes, no } = outcomesOf(m);
+    const balance = await usdtOf(sub);
+    if (balance < amount) throw new Error(`This sub-wallet has ${usd(balance)} of test USDT`);
+    const title = `Split ${fmt(amount, 18, 2)} test USDT into ${yes.name} and ${no.name}`;
+    const rows = [
+      { label: 'Market', value: m.question },
+      { label: 'Pays', value: usd(amount, 4) },
+      { label: 'Gets', value: `${fmt(amount, 18, 4)} ${yes.name} + ${fmt(amount, 18, 4)} ${no.name} shares` },
+    ];
+    const hashes: Hex[] = [];
+    if (m.protocol === 'PREDICT') {
+      const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [LOGIN_STEP, approveStep(PREDICT_USDT.address, 'Allow the Gateway to take the test USDT'), { label: 'Split', functionName: 'split', contract: PREDICT_GATEWAY }]) };
+      await ensureLogin(sub, o);
+      if (!(await canSplit(sub, opts?.signal))) throw new Error("Predict.fun lets only allowlisted wallets split on its new protocol, and this sub-wallet isn't one. Buy both outcomes instead.");
+      const h = await ensureAllowance(ctx, sub, PREDICT_USDT.address, PREDICT_GATEWAY, amount, o);
+      if (h) hashes.push(h);
+      const id = BigInt(m.conditionId);
+      hashes.push(await gateway(sub, o, title, 'split', rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, 'SPLIT', id, amount), (auth) => [id, amount, auth]));
+    } else {
+      const set = legacySet(m);
+      const spender = m.isNegRisk ? set.adapter! : set.ctf;
+      const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [approveStep(PREDICT_USDT.address, `Allow the ${m.isNegRisk ? 'adapter' : 'ConditionalTokens'} to take the test USDT`), { label: 'Split', functionName: 'splitPosition', contract: spender }]) };
+      const h = await ensureAllowance(ctx, sub, PREDICT_USDT.address, spender, amount, o);
+      if (h) hashes.push(h);
+      hashes.push(
+        (m.isNegRisk
+          ? await ctx.send(sub, { address: spender, abi: negRiskAdapterAbi, functionName: 'splitPosition', args: [m.conditionId, amount] }, o)
+          : await ctx.send(sub, { address: spender, abi: ctfAbi, functionName: 'splitPosition', args: [PREDICT_USDT.address, ZERO32, m.conditionId, [1n, 2n], amount] }, o)
+        ).hash,
+      );
+    }
+    return { hashes, detail: `Split ${fmt(amount, 18, 2)} test USDT into ${fmt(amount, 18, 2)} ${yes.name} and ${fmt(amount, 18, 2)} ${no.name}` };
+  }
+
+  async function merge(sub: number, input: PredictSplitInput, opts?: ActionOptions): Promise<ActionResult> {
+    const m = await market(input.marketId, opts?.signal);
+    const amount = input.amount;
+    if (amount <= 0n) throw new Error('Enter a number of shares');
+    const { yes, no } = outcomesOf(m);
+    const [y, nn] = [await sharesOf(sub, m, yes.tokenId), await sharesOf(sub, m, no.tokenId)];
+    const most = y < nn ? y : nn;
+    if (most < amount) throw new Error(`This sub-wallet can merge at most ${fmt(most, 18, 2)}: it holds ${fmt(y, 18, 2)} ${yes.name} and ${fmt(nn, 18, 2)} ${no.name}`);
+    const title = `Merge ${fmt(amount, 18, 2)} ${yes.name} + ${no.name} into test USDT`;
+    const rows = [
+      { label: 'Market', value: m.question },
+      { label: 'Gives', value: `${fmt(amount, 18, 4)} ${yes.name} + ${fmt(amount, 18, 4)} ${no.name} shares` },
+      { label: 'Gets', value: usd(amount, 4) },
+    ];
+    const hashes: Hex[] = [];
+    if (m.protocol === 'PREDICT') {
+      const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [LOGIN_STEP, { label: 'Merge', functionName: 'merge', contract: PREDICT_GATEWAY }]) };
+      await ensureLogin(sub, o);
+      const id = BigInt(m.conditionId);
+      hashes.push(await gateway(sub, o, title, 'merge', rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, 'MERGE', id, amount), (auth) => [id, amount, auth]));
+    } else {
+      const set = legacySet(m);
+      if (m.isNegRisk) {
+        const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [{ label: 'Allow the adapter to move your shares', functionName: 'setApprovalForAll', contract: set.ctf, optional: true }, { label: 'Merge', functionName: 'mergePositions', contract: set.adapter }]) };
+        hashes.push(...(await shareOperators(sub, set.ctf, [set.adapter!], o)));
+        hashes.push((await ctx.send(sub, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'mergePositions', args: [m.conditionId, amount] }, o)).hash);
+      } else {
+        const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [{ label: 'Merge', functionName: 'mergePositions', contract: set.ctf }]) };
+        hashes.push((await ctx.send(sub, { address: set.ctf, abi: ctfAbi, functionName: 'mergePositions', args: [PREDICT_USDT.address, ZERO32, m.conditionId, [1n, 2n], amount] }, o)).hash);
+      }
+    }
+    return { hashes, detail: `Merged ${fmt(amount, 18, 2)} ${yes.name} + ${no.name} into ${fmt(amount, 18, 2)} test USDT` };
+  }
+
+  async function convert(sub: number, input: PredictConvertInput, opts?: ActionOptions): Promise<ActionResult> {
+    const c = await category(input.categorySlug, opts?.signal);
+    const amount = input.amount;
+    if (!c.isNegRisk || !c.negRiskOnChainId) throw new Error('Only a negative-risk category (one winner among several markets) can convert');
+    if (c.markets.length < 2) throw new Error('A category needs more than one market to convert');
+    if (amount <= 0n) throw new Error('Enter a number of shares');
+    const picked = [...new Set(input.marketIds)].map((id) => c.markets.find((m) => m.id === id));
+    if (picked.length === 0 || picked.some((m) => !m)) throw new Error('Pick markets of this category');
+    const chosen = picked as PredictMarket[];
+    if (chosen.some((m) => m.status === 'RESOLVED')) throw new Error('A picked market has resolved: redeem instead');
+    for (const m of chosen) {
+      const held = await sharesOf(sub, m, outcomesOf(m).no.tokenId);
+      if (held < amount) throw new Error(`This sub-wallet holds ${fmt(held, 18, 2)} No shares of "${m.title}"`);
+    }
+    const others = c.markets.filter((m) => !chosen.includes(m));
+    const hashes: Hex[] = [];
+    if (c.protocol === 'PREDICT') {
+      if (chosen.length !== 1) throw new Error("On Predict.fun's new protocol, convert one market's No shares at a time");
+      const m = chosen[0]!;
+      const title = `Convert ${fmt(amount, 18, 2)} No of "${m.title}"`;
+      const rows = [
+        { label: 'Category', value: c.title },
+        { label: 'Gives', value: `${fmt(amount, 18, 4)} No shares of "${m.title}"` },
+        { label: 'Gets', value: `${fmt(amount, 18, 4)} Yes shares of each of the ${others.length} other markets` },
+        { label: 'Fee', value: 'None (no test USDT moves)' },
+      ];
+      const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [LOGIN_STEP, { label: 'Convert', functionName: 'convertNo', contract: PREDICT_GATEWAY }]) };
+      await ensureLogin(sub, o);
+      const id = BigInt(outcomesOf(m).no.tokenId);
+      hashes.push(await gateway(sub, o, title, 'convertNo', rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, 'CONVERT_NO', id, amount), (auth) => [id, amount, auth]));
+    } else {
+      if (chosen.some((m) => m.questionIndex === null || m.questionIndex === undefined)) throw new Error("Predict.fun didn't say where these markets sit in the category; can't convert");
+      const set = legacySet(c);
+      const indexSet = chosen.reduce((s, m) => s | (1n << BigInt(m.questionIndex!)), 0n);
+      const feeBips = await ctx.client.readContract({ address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'getFeeBips', args: [c.negRiskOnChainId] }).catch(() => 0n);
+      const usdtOut = (amount * BigInt(chosen.length - 1) * (10_000n - feeBips)) / 10_000n;
+      const title = `Convert ${fmt(amount, 18, 2)} No of ${chosen.length} market${chosen.length > 1 ? 's' : ''}`;
+      const rows = [
+        { label: 'Category', value: c.title },
+        { label: 'Gives', value: `${fmt(amount, 18, 4)} No shares of each of: ${chosen.map((m) => m.title).join(', ')}` },
+        { label: 'Gets', value: `${fmt((amount * (10_000n - feeBips)) / 10_000n, 18, 4)} Yes shares of each of the ${others.length} other markets${usdtOut > 0n ? `, and ${usd(usdtOut, 4)}` : ''}` },
+        { label: 'Fee', value: feeBips > 0n ? `${Number(feeBips) / 100}% of what you get` : 'None' },
+      ];
+      const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [{ label: 'Allow the adapter to move your shares', functionName: 'setApprovalForAll', contract: set.ctf, optional: true }, { label: 'Convert', functionName: 'convertPositions', contract: set.adapter }]) };
+      hashes.push(...(await shareOperators(sub, set.ctf, [set.adapter!], o)));
+      hashes.push((await ctx.send(sub, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'convertPositions', args: [c.negRiskOnChainId, indexSet, amount] }, o)).hash);
+    }
+    return { hashes, detail: `Converted ${fmt(amount, 18, 2)} No of ${chosen.map((m) => `"${m.title}"`).join(', ')}` };
+  }
+
+  async function setOperation(sub: number, input: { categorySlug: string; op: PredictSetOp; amount: bigint }, opts?: ActionOptions): Promise<ActionResult> {
+    const c = await category(input.categorySlug, opts?.signal);
+    if (c.protocol !== 'PREDICT') throw new Error('Set operations are on Predict.fun\'s new protocol only (legacy categories convert instead)');
+    if (!c.isNegRisk || !c.negRiskOnChainId) throw new Error('Only a negative-risk category has sets');
+    const amount = input.amount;
+    if (amount <= 0n) throw new Error('Enter a number of shares');
+    const fn = SET_FN[input.op];
+    if (!fn) throw new Error('No such set operation');
+    const k = BigInt(setMarkets(c).length);
+    const splitting = input.op === 'SPLIT_YES_SET' || input.op === 'SPLIT_NO_SET';
+    const yes = input.op === 'SPLIT_YES_SET' || input.op === 'MERGE_YES_SET';
+    const usdt = yes ? amount : amount * k;
+    // A set spans every market of the category, the extra one included (it costs k × amount for No).
+    const legs = c.markets;
+    if (!splitting) {
+      for (const m of legs) {
+        const t = yes ? outcomesOf(m).yes : outcomesOf(m).no;
+        const held = await sharesOf(sub, m, t.tokenId);
+        if (held < amount) throw new Error(`This sub-wallet holds ${fmt(held, 18, 2)} ${yes ? 'Yes' : 'No'} shares of "${m.title}"; the set needs ${fmt(amount, 18, 2)} of every market`);
+      }
+    } else {
+      const balance = await usdtOf(sub);
+      if (balance < usdt) throw new Error(`This sub-wallet has ${usd(balance)} of test USDT; the set costs ${usd(usdt)}`);
+    }
+    const title = `${SET_WORDS[input.op]}: ${fmt(amount, 18, 2)} each`;
+    const rows = [
+      { label: 'Category', value: `${c.title} (${c.markets.length} markets)` },
+      { label: splitting ? 'Pays' : 'Gives', value: splitting ? usd(usdt, 4) : `${fmt(amount, 18, 4)} ${yes ? 'Yes' : 'No'} shares of every market` },
+      { label: splitting ? 'Gets' : 'Gets back', value: splitting ? `${fmt(amount, 18, 4)} ${yes ? 'Yes' : 'No'} shares of every market` : usd(usdt, 4) },
+    ];
+    const steps: PlannedSignature[] = [LOGIN_STEP, ...(splitting ? [approveStep(PREDICT_USDT.address, 'Allow the Gateway to take the test USDT')] : []), { label: 'Set operation', functionName: fn, contract: PREDICT_GATEWAY }];
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, steps) };
+    await ensureLogin(sub, o);
+    if (splitting && !(await canSplit(sub, opts?.signal))) throw new Error("Predict.fun lets only allowlisted wallets split on its new protocol, and this sub-wallet isn't one.");
+    const hashes: Hex[] = [];
+    if (splitting) {
+      const h = await ensureAllowance(ctx, sub, PREDICT_USDT.address, PREDICT_GATEWAY, usdt, o);
+      if (h) hashes.push(h);
+    }
+    const id = BigInt(c.negRiskOnChainId);
+    hashes.push(await gateway(sub, o, title, fn, rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, input.op, id, amount), (auth) => [id, amount, auth]));
+    return { hashes, detail: title };
+  }
+
+  // ---------------------------------------------------------------- self-exclusion (new protocol)
+
+  async function selfExclusion(sub: number) {
+    const me = ctx.address(sub);
+    const fromBlock = await ctx.client.readContract({ address: PREDICT_EXCHANGE, abi: predictExchangeAbi, functionName: 'getSelfExclusion', args: [me] });
+    if (fromBlock === 0n) return { active: false, pending: false, fromBlock };
+    const now = await ctx.client.getBlockNumber();
+    return { active: now >= fromBlock, pending: now < fromBlock, fromBlock };
+  }
+
+  async function toggleExclusion(sub: number, on: boolean, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(sub);
+    const state = await selfExclusion(sub);
+    if (on && state.fromBlock > 0n) throw new Error('This sub-wallet is already self-excluded');
+    if (!on && state.fromBlock === 0n) throw new Error('This sub-wallet is not self-excluded');
+    const fn = on ? 'selfExclude' : 'cancelSelfExclusion';
+    const title = on ? 'Stop this sub-wallet trading on Predict.fun' : 'Let this sub-wallet trade on Predict.fun again';
     const o: ActionOptions = {
       ...opts,
       intent: opts?.intent ?? {
         title,
         rows: [
-          { label: 'Market', value: p.question },
-          { label: 'Outcome', value: `${p.outcome}${p.won === true ? ' (won)' : p.won === false ? ' (lost: pays nothing)' : ''}` },
-          { label: 'Shares', value: fmt(amount, 18, 4) },
-          { label: 'Pays', value: p.won === false ? 'nothing' : 'its payout in test USDT, to this sub-wallet' },
+          { label: 'What', value: on ? 'A self-exclusion on Predict.fun\'s Exchange: none of this sub-wallet\'s orders can fill there, a few blocks from now, until you lift it' : 'Lifts the self-exclusion on Predict.fun\'s Exchange' },
+          { label: 'Applies to', value: 'Markets on Predict.fun\'s new protocol (legacy exchanges have no such switch)' },
           { label: 'From', value: me },
         ],
-        private: ['That this sub-wallet is yours'],
-        public: ['The redemption and the payout, at this sub-wallet\'s address'],
+        private: ['Your main account'],
+        public: [on ? 'That this sub-wallet excluded itself from trading' : 'That this sub-wallet lifted its self-exclusion'],
         feePayer: 'Paid by the sub-wallet, in BNB',
-        steps,
+        steps: [{ label: on ? 'Self-exclude' : 'Lift the self-exclusion', functionName: fn, contract: PREDICT_EXCHANGE }],
       },
     };
-    const hashes: Hex[] = [];
-    if (p.protocol === 'PREDICT') {
-      // The Gateway needs Predict's authorization, valid about 10 s: the sheet first, then authorize and send at once.
-      await ctx.confirm(sub, { kind: 'transaction', contract: { address: PREDICT_GATEWAY, name: 'Predict.fun Gateway' }, functionName: 'redeem', args: [{ name: 'position', value: p.tokenId }, { name: 'amount', value: fmt(amount, 18, 4) }] }, o);
-      // One position is one engine group (the engine is bits 240-247 of its id).
-      const positionIds = [[p.tokenId]];
-      const amounts = [[amount.toString()]];
-      for (let attempt = 0; ; attempt++) {
-        const auth = await authed<{ data?: { validFrom: string; refBlock: string; nonce: string; signature: Hex } } & { validFrom?: string; refBlock?: string; nonce?: string; signature?: Hex }>(
-          sub, '/v1/gateway/authorize/redeem', { positionIds, amounts }, o);
-        const a = auth.data ?? (auth as { validFrom: string; refBlock: string; nonce: string; signature: Hex });
-        try {
-          const { hash } = await ctx.send(sub, {
-            address: PREDICT_GATEWAY,
-            abi: predictGatewayAbi,
-            functionName: 'redeem',
-            args: [[[BigInt(p.tokenId)]], [[amount]], { validFrom: BigInt(a.validFrom), refBlock: BigInt(a.refBlock), nonce: BigInt(a.nonce), signature: a.signature }],
-          }, { ...o, intent: { title, preConfirmed: true, steps: [{ label: 'Redeem', functionName: 'redeem', contract: PREDICT_GATEWAY, repeat: 3 }] } });
-          hashes.push(hash);
-          break;
-        } catch (e) {
-          // The authorization expired on the way (Nym is slow): ask again, at most twice.
-          if (attempt < 2 && /Authorizer|InvalidTimestamp|InvalidBlock|expired/i.test(String((e as Error).message))) continue;
-          throw e;
-        }
+    const { hash } = await ctx.send(sub, { address: PREDICT_EXCHANGE, abi: predictExchangeAbi, functionName: fn, args: [] }, o);
+    return { hashes: [hash], detail: on ? 'Self-excluded: this sub-wallet\'s orders on the new protocol can\'t fill' : 'Self-exclusion lifted' };
+  }
+
+  // ---------------------------------------------------------------- history
+
+  async function trades(sub: number, signal?: AbortSignal): Promise<PredictTrade[]> {
+    const me = getAddress(ctx.address(sub));
+    const mine = (a: string) => getAddress(a) === me;
+    const out: PredictTrade[] = [];
+    // One request per protocol, each naming only this sub-wallet.
+    const v1 = await get<ApiMatchV1[]>(`/v1/orders/matches?signerAddress=${me}&first=50`, signal).catch(() => undefined);
+    for (const x of v1?.data ?? []) {
+      const sides = [{ s: x.taker, role: 'taker' as const }, ...x.makers.map((s) => ({ s, role: 'maker' as const }))].filter(({ s }) => mine(s.signer));
+      for (const { s, role } of sides) {
+        out.push({
+          marketId: x.market?.id ?? 0,
+          question: x.market?.question,
+          outcome: s.outcome?.name,
+          side: s.quoteType === 'Bid' ? 'buy' : 'sell',
+          role,
+          shares: weiNum(s.amount),
+          price: weiNum(s.price),
+          fee: { amount: weiNum(s.fee?.amount ?? '0'), in: s.fee?.type === 'SHARES' ? 'shares' : 'USDT' },
+          at: Date.parse(x.executedAt),
+          tx: x.transactionHash,
+          protocol: 'LEGACY',
+        });
       }
-    } else if (p.isNegRisk) {
-      const ok = await ctx.client.readContract({ address: set!.ctf, abi: ctfAbi, functionName: 'isApprovedForAll', args: [me, set!.adapter!] });
-      if (!ok) hashes.push((await ctx.send(sub, { address: set!.ctf, abi: ctfAbi, functionName: 'setApprovalForAll', args: [set!.adapter!, true] }, o)).hash);
-      const amounts = p.indexSet === 1 ? [amount, 0n] : [0n, amount];
-      hashes.push((await ctx.send(sub, { address: set!.adapter!, abi: negRiskAdapterAbi, functionName: 'redeemPositions', args: [p.conditionId, amounts] }, o)).hash);
-    } else {
-      hashes.push((await ctx.send(sub, { address: set!.ctf, abi: ctfAbi, functionName: 'redeemPositions', args: [PREDICT_USDT.address, ZERO32, p.conditionId, [BigInt(p.indexSet)]] }, o)).hash);
     }
-    return { hashes, detail: `Redeemed ${fmt(amount, 18, 2)} ${p.outcome} shares` };
+    const v2 = await get<ApiMatchV2[]>(`/v2/orders/matches?signerAddress=${me}&first=50`, signal).catch(() => undefined);
+    const named: (PredictTrade & { tokenId?: string })[] = [];
+    for (const x of v2?.data ?? []) {
+      const sides = [{ s: x.taker, role: 'taker' as const }, ...x.makers.map((s) => ({ s, role: 'maker' as const }))].filter(({ s }) => mine(s.signer));
+      for (const { s, role } of sides) {
+        named.push({ marketId: x.marketId, side: s.side === 'BID' ? 'buy' : 'sell', role, shares: weiNum(s.amount), price: weiNum(s.price), fee: { amount: weiNum(s.fee), in: 'USDT' }, at: Date.parse(x.executedAt), tx: x.transactionHash, protocol: 'PREDICT', tokenId: s.positionId });
+      }
+    }
+    await nameOrders(named, signal);
+    for (const { tokenId: _t, ...t } of named) out.push(t);
+    return out.sort((a, b) => b.at - a.at);
+  }
+
+  async function activity(sub: number, signal?: AbortSignal): Promise<PredictActivity[]> {
+    const me = ctx.address(sub);
+    const out: PredictActivity[] = [];
+    const loggedIn = !!(await token(sub));
+    // Logged in: the full legacy feed (orders too) and the new protocol's; else the public legacy feed.
+    const v1 = loggedIn ? await readAuthed<{ data: ApiActivityV1[] }>(sub, '/v1/account/activity?first=50', signal) : (await get<ApiActivityV1[]>(`/v1/account/${me}/activity?first=50`, signal).catch(() => undefined));
+    for (const a of v1?.data ?? []) {
+      const shares = a.amountFilled ? weiNum(a.amountFilled) : a.order?.amount ? weiNum(a.order.amount) : undefined;
+      const price = a.priceExecuted ? weiNum(a.priceExecuted) : a.order?.price ? weiNum(a.order.price) : undefined;
+      const side = a.order?.quoteType === 'Bid' ? 'buy' : a.order?.quoteType === 'Ask' ? 'sell' : undefined;
+      out.push({
+        kind: a.name,
+        label: `${ACTIVITY_WORDS[a.name] ?? a.name}${side ? ` (${side})` : ''}${shares !== undefined ? `: ${shares.toLocaleString('en-US', { maximumFractionDigits: 2 })}${a.outcome?.name ? ` ${a.outcome.name}` : ''}` : ''}${price !== undefined && a.name !== 'SPLIT' && a.name !== 'MERGE' ? ` at ${(price * 100).toFixed(1)}¢` : ''}`,
+        marketId: a.market?.id,
+        question: a.market?.question,
+        outcome: a.outcome?.name,
+        shares,
+        price,
+        at: Date.parse(a.createdAt),
+        tx: a.transactionHash ?? undefined,
+        protocol: 'LEGACY',
+      });
+    }
+    if (loggedIn) {
+      const v2 = await readAuthed<{ data: ApiActivityV2[] }>(sub, '/v2/account/activity?first=50', signal).catch(() => undefined);
+      const named: (PredictActivity & { tokenId?: string; marketId: number })[] = [];
+      for (const a of v2?.data ?? []) {
+        const shares = a.amount ? weiNum(a.amount) : undefined;
+        named.push({ kind: a.name, label: '', marketId: a.marketId ?? 0, shares, price: a.price ? weiNum(a.price) : undefined, at: Date.parse(a.createdAt), tx: a.transactionHash, protocol: 'PREDICT', tokenId: a.positionId });
+      }
+      await nameOrders(named.filter((x) => x.marketId > 0), signal);
+      for (const { tokenId: _t, ...x } of named) {
+        const words = ACTIVITY_WORDS[x.kind] ?? x.kind;
+        x.label = `${words}${x.shares !== undefined ? `: ${x.shares.toLocaleString('en-US', { maximumFractionDigits: 2 })}${x.outcome ? ` ${x.outcome}` : ''}` : ''}${x.price !== undefined && x.kind !== 'SPLIT' && x.kind !== 'MERGE' ? ` at ${(x.price * 100).toFixed(1)}¢` : ''}`;
+        out.push(x);
+      }
+    }
+    return out.sort((a, b) => b.at - a.at);
   }
 
   // ---------------------------------------------------------------- state
@@ -1071,38 +2037,14 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const alerts: string[] = [];
     const list: ProtocolPosition[] = [];
     try {
-      for (const p of await positions(sub)) {
-        list.push({
-          id: `position:${p.marketId}:${p.tokenId}`,
-          label: `${p.question}: ${p.outcome}`,
-          kind: 'prediction',
-          rows: [
-            { label: 'Shares', value: fmt(p.amount, 18, 2) },
-            ...(p.averagePrice !== null ? [{ label: 'Average price', value: `${(p.averagePrice * 100).toFixed(1)}¢` }] : []),
-            { label: 'Status', value: p.resolved ? (p.won === true ? 'Won: redeem it' : p.won === false ? 'Lost' : 'Resolved') : 'Open' },
-          ],
-          valueUsd: null,
-          pnlUsd: null,
-          note: 'Test USDT: worthless, and it cannot come back through the relay',
-        });
-        if (p.resolved && p.won) alerts.push(`"${p.question}" resolved: redeem your ${p.outcome} shares`);
-      }
+      for (const p of await positions(sub)) list.push(positionRow(p));
+      const redeemable = list.filter((x) => x.rows.some((r) => r.label === 'Status' && r.value.startsWith('Won')));
+      for (const x of redeemable) alerts.push(`"${x.label.split(': ').slice(0, -1).join(': ')}" resolved: redeem your shares`);
     } catch (e) {
       alerts.push(`Couldn't read positions from Predict.fun: ${(e as Error).message}`);
     }
     try {
-      for (const o of await orders(sub)) {
-        list.push({
-          id: `order:${o.protocol}:${o.id}`,
-          label: `${o.side === 'buy' ? 'Buy' : 'Sell'} ${o.outcome ?? 'order'}${o.question ? `: ${o.question}` : ''}`,
-          kind: 'order',
-          rows: [
-            { label: 'Price', value: `${(o.price * 100).toFixed(1)}¢` },
-            { label: 'Shares', value: `${o.filled.toFixed(2)} of ${o.shares.toFixed(2)} filled` },
-            { label: 'Status', value: o.status },
-          ],
-        });
-      }
+      for (const o of await orders(sub)) list.push(orderRow(o));
     } catch (e) {
       alerts.push(`Couldn't read orders from Predict.fun: ${(e as Error).message}`);
     }
@@ -1114,27 +2056,99 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     state,
     actions: {
       async markets(o) {
-        // Predict's search endpoint is down on testnet: a search filters the most traded pages here instead.
-        const q = o?.search?.trim().toLowerCase();
-        const keep = (a: ApiMarket) => (o?.all || tradable(toMarket(a, 'LEGACY'))) && (!q || `${a.question} ${a.title}`.toLowerCase().includes(q));
+        const q = o?.search?.trim();
+        const keep = (a: ApiMarket) => o?.all || o?.status === 'RESOLVED' || tradable(toMarket(a, 'LEGACY'));
+        // Predict's search first; it answers 500 on testnet, so the most traded pages are filtered here instead.
+        if (q) {
+          const params = new URLSearchParams({ query: q, limit: '50', includeStats: 'true', ...(o?.status === 'RESOLVED' ? { includeResolved: 'true' } : {}) });
+          const s = await ctx.json<{ data?: { markets?: ApiMarket[]; categories?: ApiCategory[] } }>(url(`/v1/search?${params}`), { signal: o?.signal }).catch((e) => {
+            if (e instanceof ProtocolHttpError && e.status >= 500) return undefined;
+            throw apiError(e);
+          });
+          if (s?.data) {
+            for (const c of s.data.categories ?? []) if (c.protocol) protocols.set(c.slug, Promise.resolve(c.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY'));
+            const markets: PredictMarket[] = [];
+            for (const a of (s.data.markets ?? []).filter(keep)) markets.push(await withProtocol(a, o?.signal));
+            return { markets };
+          }
+        }
+        const words = q?.toLowerCase();
+        const match = (a: ApiMarket) => keep(a) && (!words || `${a.question} ${a.title} ${a.categorySlug}`.toLowerCase().includes(words));
         let cursor = o?.cursor;
         const raw: ApiMarket[] = [];
-        for (let page = 0; page < (q ? 3 : 1); page++) {
-          const params = new URLSearchParams({ status: 'OPEN', first: '100', sort: 'VOLUME_TOTAL_DESC', includeStats: 'true' });
+        for (let page = 0; page < (words ? 3 : 1); page++) {
+          const params = new URLSearchParams({ status: o?.status ?? 'OPEN', first: '100', sort: o?.sort ?? 'VOLUME_TOTAL_DESC', includeStats: 'true' });
           if (cursor) params.set('after', cursor);
+          if (o?.tagId) params.set('tagIds', o.tagId);
+          if (o?.variant) params.set('marketVariant', o.variant);
           const r = await get<ApiMarket[]>(`/v1/markets?${params}`, o?.signal);
-          raw.push(...(r.data ?? []).filter(keep));
+          raw.push(...(r.data ?? []).filter(match));
           cursor = r.cursor ?? undefined;
           if (!cursor) break;
         }
         // Protocol per category, one request per new category, in sequence (rate limits).
         const markets: PredictMarket[] = [];
         for (const a of raw) markets.push(await withProtocol(a, o?.signal));
-        return { markets, cursor };
+        return { markets, cursor, searchFallback: q ? true : undefined };
       },
       market,
+      async categories(o) {
+        const params = new URLSearchParams({ first: '50', status: o?.status ?? 'OPEN', sort: 'VOLUME_24H_DESC' });
+        if (o?.cursor) params.set('after', o.cursor);
+        if (o?.tagId) params.set('tagIds', o.tagId);
+        const r = await get<ApiCategory[]>(`/v1/categories?${params}`, o?.signal);
+        const categories = (r.data ?? []).map(toCategory);
+        for (const c of categories) protocols.set(c.slug, Promise.resolve(c.protocol));
+        return { categories, cursor: r.cursor ?? undefined };
+      },
+      category,
+      async tags(signal) {
+        const r = await get<{ id: string; name: string; parentId?: string | null }[]>('/v1/tags', signal);
+        return (r.data ?? []).map((t) => ({ id: String(t.id), name: t.name, parentId: t.parentId ?? null }));
+      },
+      async marketInfo(id, signal) {
+        // Address-free reads: they may run side by side.
+        const [m, stats, sale, logs, board] = await Promise.all([
+          market(id, signal),
+          get<{ volume24hUsd?: number; volumeTotalUsd?: number; totalLiquidityUsd?: number }>(`/v1/markets/${id}/stats`, signal).catch(() => undefined),
+          get<{ outcome?: string; priceInCurrency?: string; quoteType?: string }>(`/v1/markets/${id}/last-sale`, signal).catch(() => undefined),
+          get<{ marketId: number; logs: { status: string; timestamp: string; transactionHash?: Hex | null; proposedOutcomeLabel?: string | null }[] }[]>(`/v1/markets/status-logs?ids=${id}`, signal).catch(() => undefined),
+          get<{ content: string; createdAt: string }[]>(`/v1/markets/${id}/bulletin-board-updates`, signal).catch(() => undefined),
+        ]);
+        const s = stats?.data;
+        const l = sale?.data;
+        return {
+          market: m,
+          stats: s ? { volume24hUsd: n(s.volume24hUsd), volumeTotalUsd: n(s.volumeTotalUsd), liquidityUsd: n(s.totalLiquidityUsd) } : null,
+          lastSale: l?.priceInCurrency ? { outcome: l.outcome ?? '', price: weiNum(l.priceInCurrency), side: l.quoteType === 'Ask' ? 'sell' : 'buy' } : null,
+          resolution: resolutionOf(m, logs?.data?.find((x) => x.marketId === id)?.logs ?? []),
+          updates: (board?.data ?? []).map((u) => ({ content: u.content, at: u.createdAt })).reverse(),
+        };
+      },
+      async history(id, period = '30d', signal) {
+        const now = Math.floor(Date.now() / 1000);
+        const spec = { '1d': ['1h', 86_400], '7d': ['1h', 7 * 86_400], '30d': ['1d', 30 * 86_400], all: ['1w', 364 * 86_400] } as const;
+        const [resolution, span] = spec[period] ?? spec['30d'];
+        const r = await get<{ series?: { x: number; y: number }[] }>(`/v1/markets/${id}/timeseries?metric=chance&resolution=${resolution}&from=${now - span}&limit=250`, signal);
+        return { period, points: (r.data?.series ?? []).map((p) => ({ t: p.x * 1000, chance: p.y / 100 })) };
+      },
       orderbook,
       quote,
+      async profile(sub, signal) {
+        const me = ctx.address(sub);
+        const r = await get<{ name?: string | null; points?: { total?: number; rank?: number | null } | null }>(`/v1/account/${me}`, signal).catch((e: Error) => {
+          if (/not found|404/i.test(e.message)) return undefined;
+          throw e;
+        });
+        return r?.data ? { name: r.data.name ?? null, points: n(r.data.points?.total), rank: n(r.data.points?.rank) } : null;
+      },
+      trades,
+      activity,
+      async pnl(sub, period = 'all', signal) {
+        const me = ctx.address(sub);
+        const r = await get<{ points?: { x: number; y: number }[] }>(`/v1/account/${me}/pnl?period=${period}`, signal);
+        return (r.data?.points ?? []).map((p) => ({ t: p.x * 1000, pnl: p.y }));
+      },
       isLoggedIn: async (sub) => !!(await token(sub)),
       login,
       logout: forget,
@@ -1147,10 +2161,76 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       },
       placeOrder,
       orders,
-      cancelOrder,
+      orderStatus,
+      cancelOrder: (sub, order, opts) => cancelOrders(sub, [order], opts),
+      cancelOrders,
+      cancelOnChain,
+      signedOrders: async (sub) => Object.entries(await loadSigned(sub)).filter(([, v]) => Number(v.message.expiration) * 1000 > Date.now()).map(([h]) => h as Hex),
+      cancelAllLegacyOnChain,
       positions,
       redeem,
+      redeemAll,
+      canSplit,
+      split,
+      merge,
+      convert,
+      setOperation,
+      selfExclusion,
+      selfExclude: (sub, opts) => toggleExclusion(sub, true, opts),
+      cancelSelfExclusion: (sub, opts) => toggleExclusion(sub, false, opts),
     },
+  };
+}
+
+/** Drops kept signatures of orders that expired a day ago or more (the records stay small). */
+function pruneSigned<T extends { message: Record<string, string | number> }>(all: Record<string, T>): Record<string, T> {
+  const cutoff = Date.now() / 1000 - 86_400;
+  return Object.fromEntries(Object.entries(all).filter(([, v]) => Number(v.message?.expiration ?? 0) > cutoff));
+}
+
+const contractNameOf = (a: Address) => PREDICT_CONTRACTS.find((c) => getAddress(c.address) === getAddress(a))?.name ?? a;
+
+/** A position as the panel's list shows it (live and demo). */
+export function positionRow(p: PredictPosition): ProtocolPosition {
+  const status = p.resolved
+    ? p.payout !== null && p.payout > 0 && p.payout < 1
+      ? 'Won half (50-50): redeem it'
+      : p.won === true
+        ? 'Won: redeem it'
+        : p.won === false
+          ? 'Lost'
+          : 'Resolved'
+    : 'Open';
+  const t = (x: number) => `${x < 0 ? '−' : x > 0 ? '+' : ''}${Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} test USDT`;
+  return {
+    id: `position:${p.marketId}:${p.tokenId}`,
+    label: `${p.question}: ${p.outcome}`,
+    kind: 'prediction',
+    rows: [
+      { label: 'Shares', value: fmt(p.amount, 18, 2) },
+      ...(p.averagePrice !== null ? [{ label: 'Average price', value: `${(p.averagePrice * 100).toFixed(1)}¢` }] : []),
+      ...(p.valueUsd !== null ? [{ label: 'Value now', value: t(p.valueUsd).replace(/^\+/, '') }] : []),
+      ...(p.pnlUsd !== null ? [{ label: 'Profit and loss', value: t(p.pnlUsd) }] : []),
+      { label: 'Status', value: status },
+      { label: 'Protocol', value: p.protocol === 'PREDICT' ? 'New' : 'Legacy' },
+    ],
+    valueUsd: null,
+    pnlUsd: null,
+    note: 'Test USDT: worthless, and it cannot come back through the relay',
+  };
+}
+
+/** An open order as the panel's list shows it (live and demo). */
+export function orderRow(o: PredictOrder): ProtocolPosition {
+  return {
+    id: `order:${o.protocol}:${o.id}:${o.hash}`,
+    label: `${o.side === 'buy' ? 'Buy' : 'Sell'} ${o.outcome ?? 'order'}${o.question ? `: ${o.question}` : ''}`,
+    kind: 'order',
+    rows: [
+      { label: 'Price', value: `${(o.price * 100).toFixed(1)}¢` },
+      { label: 'Shares', value: `${o.filled.toFixed(2)} of ${o.shares.toFixed(2)} filled` },
+      { label: 'Status', value: o.status },
+    ],
   };
 }
 
@@ -1191,4 +2271,3 @@ function toOrder(d: ApiOrderData, protocol: PredictProtocol): PredictOrder {
     tokenId: d.order.tokenId ?? d.order.positionId,
   };
 }
-

@@ -1,8 +1,8 @@
 "use client";
 // Predict.fun inside SNAP!: bet on Predict.fun's testnet markets from the selected sub-wallet. The sub-wallet logs in
-// with a signed message, mints Predict's free test USDT, signs EIP-712 orders that Predict's book matches, and
-// redeems resolved positions. Reads and sends go through snap.protocols.get("predictfun"): Nym in live mode, the
-// demo otherwise. Every signature shows one confirmation sheet per action.
+// with a signed message, mints Predict's free test USDT, signs EIP-712 orders that Predict's book matches, splits,
+// merges and converts shares, and redeems resolved positions. Reads and sends go through
+// snap.protocols.get("predictfun"): Nym in live mode, the demo otherwise. Every action shows one confirmation sheet.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LogIn, LogOut, Search } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
@@ -22,8 +22,10 @@ import {
   Reload,
   Rows,
   Segmented,
+  TokenSelect,
   adapterOf,
   fmtUnits,
+  parseInput,
   plain,
   useAction,
   useProtocolState,
@@ -32,17 +34,99 @@ import {
 import { mask } from "../../privacy";
 
 type Predict = ProtocolAdapters["predictfun"];
-type Market = Awaited<ReturnType<Predict["actions"]["markets"]>>["markets"][number];
-type Quote = Awaited<ReturnType<Predict["actions"]["quote"]>>;
+type Actions = Predict["actions"];
+type Market = Awaited<ReturnType<Actions["markets"]>>["markets"][number];
+type Quote = Awaited<ReturnType<Actions["quote"]>>;
+type Info = Awaited<ReturnType<Actions["marketInfo"]>>;
+type Book = Awaited<ReturnType<Actions["orderbook"]>>;
+type History = Awaited<ReturnType<Actions["history"]>>;
+type Category = Awaited<ReturnType<Actions["category"]>>;
+type Tag = Awaited<ReturnType<Actions["tags"]>>[number];
+type Trade = Awaited<ReturnType<Actions["trades"]>>[number];
+type Activity = Awaited<ReturnType<Actions["activity"]>>[number];
 type Side = "buy" | "sell";
 type Kind = "market" | "limit";
+type ShareOp = "split" | "merge" | "convert" | "sets";
+type SetOp = "SPLIT_YES_SET" | "MERGE_YES_SET" | "SPLIT_NO_SET" | "MERGE_NO_SET";
+type Period = History["period"];
+type Log = "trades" | "activity" | "pnl";
 
 const E18 = 10n ** 18n;
 const cents = (p: number | null | undefined) => (p == null ? "–" : `${Math.round(p * 1000) / 10}¢`);
 const SLIPPAGES = [100, 200, 500] as const;
+const UPDOWN = "updown";
+const SORTS = [
+  { value: "VOLUME_TOTAL_DESC", label: "Most traded" },
+  { value: "VOLUME_24H_DESC", label: "Most traded today" },
+  { value: "CHANCE_24H_CHANGE_DESC", label: "Biggest movers" },
+] as const;
+const SET_LABELS: Record<SetOp, string> = {
+  SPLIT_YES_SET: "Split a Yes set",
+  MERGE_YES_SET: "Merge a Yes set",
+  SPLIT_NO_SET: "Split a No set",
+  MERGE_NO_SET: "Merge a No set",
+};
+const when = (ms: number) => new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const usdt = (n: number) => `${n < 0 ? "−" : ""}${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 2 })} test USDT`;
 
-/** "position:<marketId>:<tokenId>" and "order:<protocol>:<id>" from the adapter's state. */
+/** "position:<marketId>:<tokenId>" and "order:<protocol>:<id>:<hash>" from the adapter's state. */
 const parseId = (id: string) => id.split(":");
+
+/** The first outcome's chance over time, as a small line. */
+function Sparkline({ points, label }: { points: { t: number; chance: number }[]; label: string }) {
+  if (points.length < 2) return <p className="prHint">No price history yet.</p>;
+  const w = 280;
+  const h = 56;
+  const t0 = points[0]!.t;
+  const t1 = points[points.length - 1]!.t || t0 + 1;
+  const xy = points.map((p) => `${(((p.t - t0) / Math.max(1, t1 - t0)) * w).toFixed(1)},${(h - p.chance * h).toFixed(1)}`).join(" ");
+  const first = points[0]!.chance;
+  const last = points[points.length - 1]!.chance;
+  return (
+    <figure style={{ margin: "6px 0" }} aria-label={label}>
+      <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} preserveAspectRatio="none" role="img" aria-label={`${label}: from ${cents(first)} to ${cents(last)}`}>
+        <polyline points={xy} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+      </svg>
+      <figcaption className="prMuted" style={{ fontSize: 12 }}>
+        {cents(first)} → {cents(last)}
+      </figcaption>
+    </figure>
+  );
+}
+
+/** One outcome's order book: asks above (best last), bids below (best first). */
+function BookView({ book, outcome }: { book: Book; outcome: string }) {
+  const asks = book.asks.slice(0, 6).reverse();
+  const bids = book.bids.slice(0, 6);
+  if (!asks.length && !bids.length) return <p className="prHint">Nobody is quoting {outcome} right now.</p>;
+  const row = (p: number, q: number, side: "ask" | "bid", i: number) => (
+    <tr key={`${side}${i}`}>
+      <td style={{ color: side === "ask" ? "var(--down, #d33)" : "var(--up, #1a7f37)" }}>{cents(p)}</td>
+      <td style={{ textAlign: "right" }}>{q.toLocaleString("en-US", { maximumFractionDigits: 2 })}</td>
+    </tr>
+  );
+  return (
+    <table className="ppTable" aria-label={`Order book for ${outcome}`} style={{ width: "100%", minWidth: 0 }}>
+      <thead>
+        <tr>
+          <th>Price</th>
+          <th style={{ textAlign: "right" }}>Shares</th>
+        </tr>
+      </thead>
+      <tbody>
+        {asks.map(([p, q], i) => row(p, q, "ask", i))}
+        {asks.length > 0 && bids.length > 0 && (
+          <tr aria-hidden>
+            <td colSpan={2} className="prMuted" style={{ fontSize: 12 }}>
+              spread {cents(asks[asks.length - 1]![0] - bids[0]![0])}
+            </td>
+          </tr>
+        )}
+        {bids.map(([p, q], i) => row(p, q, "bid", i))}
+      </tbody>
+    </table>
+  );
+}
 
 export default function PredictFunPanel({ subWallet, changed, hidden }: PanelProps) {
   const { state, error: stateError, loading: stateLoading, reload } = useProtocolState("predictfun", subWallet, 45_000);
@@ -50,7 +134,12 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
   const [markets, setMarkets] = useState<Market[] | null>(null);
   const [listError, setListError] = useState("");
   const [listLoading, setListLoading] = useState(false);
+  const [searchFallback, setSearchFallback] = useState(false);
   const [search, setSearch] = useState("");
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [topic, setTopic] = useState("");
+  const [sort, setSort] = useState<string>("VOLUME_TOTAL_DESC");
+  const [resolvedList, setResolvedList] = useState(false);
   const [selected, setSelected] = useState<Market | null>(null);
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
 
@@ -64,58 +153,157 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteError, setQuoteError] = useState("");
 
+  const [info, setInfo] = useState<Info | null>(null);
+  const [book, setBook] = useState<Book | null>(null);
+  const [period, setPeriod] = useState<Period>("30d");
+  const [history, setHistory] = useState<History | null>(null);
+  const [detailError, setDetailError] = useState("");
+
+  const [shareOp, setShareOp] = useState<ShareOp>("split");
+  const [shareAmount, setShareAmount] = useState("");
+  const [category, setCategory] = useState<Category | null>(null);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [setOp, setSetOp] = useState<SetOp>("MERGE_YES_SET");
+
+  const [signed, setSigned] = useState<string[]>([]);
+  const [exclusion, setExclusion] = useState<{ active: boolean; pending: boolean } | null>(null);
+  const [profile, setProfile] = useState<Awaited<ReturnType<Actions["profile"]>>>(null);
+  const [log, setLog] = useState<Log | null>(null);
+  const [trades, setTrades] = useState<Trade[] | null>(null);
+  const [activity, setActivity] = useState<Activity[] | null>(null);
+  const [pnl, setPnl] = useState<{ t: number; pnl: number }[] | null>(null);
+  const [logError, setLogError] = useState("");
+
+  const refreshAccount = useCallback(async () => {
+    const a = await adapterOf("predictfun");
+    setLoggedIn(await a.actions.isLoggedIn(subWallet));
+    setSigned(await a.actions.signedOrders(subWallet).catch(() => []));
+    setExclusion(await a.actions.selfExclusion(subWallet).catch(() => null));
+  }, [subWallet]);
+
   const after = useCallback(async () => {
     await reload();
-    setLoggedIn(await (await adapterOf("predictfun")).actions.isLoggedIn(subWallet));
+    await refreshAccount();
     changed();
-  }, [reload, changed, subWallet]);
+  }, [reload, changed, refreshAccount]);
   const action = useAction(after);
 
-  const loadMarkets = useCallback(async (q?: string) => {
-    setListLoading(true);
-    setListError("");
-    try {
-      const a = await adapterOf("predictfun");
-      setMeta(a.meta);
-      const { markets: list } = await a.actions.markets(q ? { search: q } : undefined);
-      setMarkets(list);
-      setSelected((cur) => (cur ? (list.find((m) => m.id === cur.id) ?? cur) : (list[0] ?? null)));
-    } catch (e) {
-      setListError(plain(e));
-    } finally {
-      setListLoading(false);
-    }
-  }, []);
+  const loadMarkets = useCallback(
+    async (q?: string) => {
+      setListLoading(true);
+      setListError("");
+      try {
+        const a = await adapterOf("predictfun");
+        setMeta(a.meta);
+        const r = await a.actions.markets({
+          ...(q ? { search: q } : {}),
+          ...(topic && topic !== UPDOWN ? { tagId: topic } : {}),
+          ...(topic === UPDOWN ? { variant: "CRYPTO_UP_DOWN" } : {}),
+          sort: sort as "VOLUME_TOTAL_DESC",
+          ...(resolvedList ? { status: "RESOLVED" as const } : {}),
+        });
+        setMarkets(r.markets);
+        setSearchFallback(!!r.searchFallback);
+        setSelected((cur) => (cur ? (r.markets.find((m) => m.id === cur.id) ?? cur) : (r.markets[0] ?? null)));
+      } catch (e) {
+        setListError(plain(e));
+      } finally {
+        setListLoading(false);
+      }
+    },
+    [topic, sort, resolvedList],
+  );
   useEffect(() => {
-    void loadMarkets();
+    void loadMarkets(search.trim() || undefined);
+    // Search runs on Enter; filters reload at once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadMarkets]);
   useEffect(() => {
+    void adapterOf("predictfun")
+      .then((a) => a.actions.tags())
+      .then((t) => setTags(t.filter((x) => !x.parentId).slice(0, 12)))
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    let live = true;
+    void refreshAccount().catch(() => undefined);
+    void adapterOf("predictfun")
+      .then((a) => a.actions.profile(subWallet))
+      .then((p) => live && setProfile(p))
+      .catch(() => undefined);
+    setLog(null);
+    setTrades(null);
+    setActivity(null);
+    setPnl(null);
+    return () => {
+      live = false;
+    };
+  }, [subWallet, refreshAccount]);
+
+  // The selected market's details, book and price history (address-free reads).
+  const loadDetails = useCallback(async () => {
+    if (!selected) return;
+    setDetailError("");
+    try {
+      const a = await adapterOf("predictfun");
+      const [i, b] = await Promise.all([a.actions.marketInfo(selected.id), a.actions.orderbook(selected.id, outcome)]);
+      setInfo(i);
+      setBook(b);
+    } catch (e) {
+      setDetailError(plain(e));
+    }
+  }, [selected, outcome]);
+  useEffect(() => {
+    setInfo(null);
+    setBook(null);
+    void loadDetails();
+  }, [loadDetails]);
+  useEffect(() => {
+    if (!selected) return;
+    let live = true;
+    setHistory(null);
+    void adapterOf("predictfun")
+      .then((a) => a.actions.history(selected.id, period))
+      .then((h) => live && setHistory(h))
+      .catch(() => live && setHistory({ period, points: [] }));
+    return () => {
+      live = false;
+    };
+  }, [selected, period]);
+  // A neg-risk market's category, for converts and sets.
+  useEffect(() => {
+    setCategory(null);
+    setPicked(selected ? [selected.id] : []);
+    if (!selected?.isNegRisk) return;
     let live = true;
     void adapterOf("predictfun")
-      .then((a) => a.actions.isLoggedIn(subWallet))
-      .then((v) => live && setLoggedIn(v))
+      .then((a) => a.actions.category(selected.categorySlug))
+      .then((c) => live && setCategory(c))
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [subWallet]);
+  }, [selected]);
 
-  const usdt = state?.balances.find((b) => b.symbol === "USDT")?.amount ?? 0n;
-  const held = useMemo(() => {
-    const tokenId = selected?.outcomes[outcome]?.tokenId;
-    const p = state?.positions.find((x) => x.kind === "prediction" && parseId(x.id)[2] === tokenId);
-    const shares = p?.rows.find((r) => r.label === "Shares")?.value;
-    return shares ? Number(shares.replace(/,/g, "")) : 0;
-  }, [state, selected, outcome]);
+  const usdtBalance = state?.balances.find((b) => b.symbol === "USDT")?.amount ?? 0n;
+  const sharesOf = useCallback(
+    (tokenId?: string) => {
+      const p = state?.positions.find((x) => x.kind === "prediction" && parseId(x.id)[2] === tokenId);
+      const shares = p?.rows.find((r) => r.label === "Shares")?.value;
+      return shares ? Number(shares.replace(/,/g, "")) : 0;
+    },
+    [state],
+  );
+  const held = sharesOf(selected?.outcomes[outcome]?.tokenId);
 
   const input = useMemo(() => {
     if (!selected) return null;
     const n = Number(amount.replace(/,/g, ""));
     if (!amount.trim() || !Number.isFinite(n) || n <= 0) return null;
-    if (kind === "limit") {
+    if (kind === "limit" || selected.tradingStatus === "MATCHING_NOT_ENABLED") {
       const p = Number(price) / 100;
       if (!price.trim() || !Number.isFinite(p)) return null;
-      return { marketId: selected.id, outcome, side, type: kind, price: p, shares: n, postOnly };
+      return { marketId: selected.id, outcome, side, type: "limit" as const, price: p, shares: n, postOnly: postOnly || selected.tradingStatus === "MATCHING_NOT_ENABLED" };
     }
     return side === "buy"
       ? { marketId: selected.id, outcome, side, type: kind, spend: n, slippageBps: slippage }
@@ -142,21 +330,38 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
     };
   }, [input]);
 
+  const run = async <T extends { detail?: string },>(name: string, fn: (a: Predict, opts: Parameters<Actions["login"]>[1] & object) => Promise<T>) => {
+    const a = await adapterOf("predictfun");
+    const r = await action.run(name, (opts) => fn(a, opts), (x) => x.detail);
+    if (r) void loadDetails();
+    return r;
+  };
+
   async function submit() {
     if (!input) return;
-    const a = await adapterOf("predictfun");
-    const r = await action.run("order", (opts) => a.actions.placeOrder(subWallet, input, opts), (x) => x.detail);
+    const r = await run("order", (a, opts) => a.actions.placeOrder(subWallet, input, opts));
     if (r) setAmount("");
   }
 
-  async function mint() {
-    const a = await adapterOf("predictfun");
-    await action.run("mint", (opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts), (x) => x.detail);
-  }
-
-  async function login() {
-    const a = await adapterOf("predictfun");
-    await action.run("login", (opts) => a.actions.login(subWallet, opts), (x) => x.detail);
+  async function shares() {
+    if (!selected) return;
+    let wei: bigint;
+    try {
+      wei = parseInput(shareAmount, 18);
+    } catch {
+      action.setError("Enter an amount");
+      return;
+    }
+    if (wei <= 0n) return action.setError("Enter an amount");
+    const r =
+      shareOp === "split"
+        ? await run("shares", (a, opts) => a.actions.split(subWallet, { marketId: selected.id, amount: wei }, opts))
+        : shareOp === "merge"
+          ? await run("shares", (a, opts) => a.actions.merge(subWallet, { marketId: selected.id, amount: wei }, opts))
+          : shareOp === "convert"
+            ? await run("shares", (a, opts) => a.actions.convert(subWallet, { categorySlug: selected.categorySlug, marketIds: picked, amount: wei }, opts))
+            : await run("shares", (a, opts) => a.actions.setOperation(subWallet, { categorySlug: selected.categorySlug, op: setOp, amount: wei }, opts));
+    if (r) setShareAmount("");
   }
 
   async function logout() {
@@ -165,24 +370,18 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
     await reload();
   }
 
-  async function cancel(p: ProtocolPosition) {
-    const [, protocol, id] = parseId(p.id);
-    const a = await adapterOf("predictfun");
-    await action.run("cancel", (opts) => a.actions.cancelOrder(subWallet, { id: id!, protocol: protocol === "PREDICT" ? "PREDICT" : "LEGACY" }, opts), (x) => x.detail);
-  }
+  const orderOf = (p: ProtocolPosition) => {
+    const [, protocol, id, hash] = parseId(p.id);
+    return { id: id!, hash: hash as `0x${string}`, protocol: protocol === "PREDICT" ? ("PREDICT" as const) : ("LEGACY" as const) };
+  };
 
   async function redeem(p: ProtocolPosition) {
     const tokenId = parseId(p.id)[2];
-    const a = await adapterOf("predictfun");
-    await action.run(
-      "redeem",
-      async (opts) => {
-        const pos = (await a.actions.positions(subWallet)).find((x) => x.tokenId === tokenId);
-        if (!pos) throw new Error("Predict.fun no longer lists this position");
-        return a.actions.redeem(subWallet, pos, opts);
-      },
-      (x) => x.detail,
-    );
+    await run("redeem", async (a, opts) => {
+      const pos = (await a.actions.positions(subWallet)).find((x) => x.tokenId === tokenId);
+      if (!pos) throw new Error("Predict.fun no longer lists this position");
+      return a.actions.redeem(subWallet, pos, opts);
+    });
   }
 
   async function sellFrom(p: ProtocolPosition) {
@@ -196,13 +395,28 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
     setAmount("");
   }
 
+  async function openLog(which: Log) {
+    setLog(which);
+    setLogError("");
+    try {
+      const a = await adapterOf("predictfun");
+      if (which === "trades") setTrades(await a.actions.trades(subWallet));
+      else if (which === "activity") setActivity(await a.actions.activity(subWallet));
+      else setPnl(await a.actions.pnl(subWallet, "all"));
+    } catch (e) {
+      setLogError(plain(e));
+    }
+  }
+
   const o = selected?.outcomes[outcome];
   const matchingOff = selected?.tradingStatus === "MATCHING_NOT_ENABLED";
+  const tradable = selected?.tradingStatus === "OPEN" || matchingOff;
   const quoteRows = quote
     ? [
-        { label: kind === "limit" ? "Price" : "Average price", value: `${cents(Number(quote.pricePerShare) / 1e18)} per share` },
+        { label: kind === "limit" || matchingOff ? "Price" : "Average price", value: `${cents(Number(quote.pricePerShare) / 1e18)} per share` },
         { label: side === "buy" ? (quote.isMinAmountOut ? "Shares, at least" : "Shares") : "Shares", value: fmtUnits(side === "buy" ? quote.takerAmount : quote.makerAmount, 18, 2) },
         { label: side === "buy" ? "Pays" : "Receives at least", value: `${fmtUnits(quote.usdt, 18, 4)} test USDT` },
+        ...(quote.type === "market" ? [{ label: "Price impact", value: `${(quote.priceImpact * 100).toFixed(1)}% (most allowed 10%)` }] : []),
         {
           label: "Fee",
           value:
@@ -216,12 +430,30 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
 
   const shown = markets ?? [];
   const busy = !!action.busy;
+  const orders = state?.positions.filter((p) => p.kind === "order") ?? [];
+  const wonAny = state?.positions.some((p) => p.rows.some((r) => r.label === "Status" && r.value.startsWith("Won"))) ?? false;
+  const legacyOrders = orders.filter((p) => orderOf(p).protocol === "LEGACY");
+  const yesName = selected?.outcomes[0]?.name ?? "Yes";
+  const noName = selected?.outcomes[1]?.name ?? "No";
+  const mergeMost = selected ? Math.min(sharesOf(selected.outcomes[0]?.tokenId), sharesOf(selected.outcomes[1]?.tokenId)) : 0;
+  const shareOps: { value: ShareOp; label: string }[] = [
+    { value: "split", label: "Split" },
+    { value: "merge", label: "Merge" },
+    ...(selected?.isNegRisk ? [{ value: "convert" as const, label: "Convert" }] : []),
+    ...(selected?.isNegRisk && selected.protocol === "PREDICT" ? [{ value: "sets" as const, label: "Sets" }] : []),
+  ];
+  const totalPnl = state?.positions.reduce((s, p) => {
+    const v = p.rows.find((r) => r.label === "Profit and loss")?.value;
+    if (!v) return s;
+    const x = Number(v.replace(/[^\d.]/g, ""));
+    return s + (v.startsWith("−") ? -x : x);
+  }, 0);
 
   return (
     <div className="ppPanel">
       <p className="ppSummary">
-        Predict.fun sees this sub-wallet&apos;s address, its login, and every order, fill and position it makes. It doesn&apos;t see you: the relay funded the sub-wallet with no on-chain link to your
-        account, and it mints its own test USDT from Predict&apos;s public faucet.
+        Predict.fun sees this sub-wallet&apos;s address, its login, and every order, fill, split, merge and position it makes. It doesn&apos;t see you: the relay funded the sub-wallet with no
+        on-chain link to your account, and it mints its own test USDT from Predict&apos;s public faucet.
       </p>
       <Notes notes={meta?.notes} />
       <div className="ppCols">
@@ -240,9 +472,28 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
               </button>
             </div>
           </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "6px 0" }}>
+            <TokenSelect
+              ariaLabel="Topic"
+              value={topic}
+              onChange={setTopic}
+              options={[{ value: "", label: "All topics" }, ...tags.map((t) => ({ value: t.id, label: t.name })), { value: UPDOWN, label: "Up/down rounds" }]}
+            />
+            <TokenSelect ariaLabel="Sort" value={sort} onChange={setSort} options={SORTS.map((s) => ({ value: s.value, label: s.label }))} />
+            <Segmented<string>
+              ariaLabel="Open or resolved"
+              value={resolvedList ? "resolved" : "open"}
+              onChange={(v) => setResolvedList(v === "resolved")}
+              options={[
+                { value: "open", label: "Open" },
+                { value: "resolved", label: "Resolved" },
+              ]}
+            />
+          </div>
+          {searchFallback && <p className="prHint">Predict.fun&apos;s search is down on testnet, so these are its most traded markets that match.</p>}
           <ErrorText text={listError} />
           {!markets && !listError && <Loading text="Reading Predict.fun's markets…" />}
-          {markets && shown.length === 0 && <p className="prHint">No open market with a price right now.</p>}
+          {markets && shown.length === 0 && <p className="prHint">{resolvedList ? "No resolved market here." : "No open market with a price right now."}</p>}
           {shown.length > 0 && (
             <ul className="prList" aria-label="Predict.fun markets" style={{ maxHeight: 380, overflowY: "auto" }}>
               {shown.map((m) => (
@@ -259,9 +510,10 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                   >
                     <b style={{ display: "block" }}>{m.question}</b>
                     <small className="prMuted">
-                      {m.outcomes.map((x) => `${x.name} ${cents(x.bestAsk ?? x.bestBid)}`).join(" · ")}
+                      {m.status === "RESOLVED" ? "Resolved" : m.outcomes.map((x) => `${x.name} ${cents(x.bestAsk ?? x.bestBid)}`).join(" · ")}
                       {m.tradingStatus === "MATCHING_NOT_ENABLED" ? " · matching off" : ""}
                       {m.protocol === "PREDICT" ? " · new protocol" : ""}
+                      {m.isNegRisk ? " · linked markets" : ""}
                     </small>
                   </button>
                 </li>
@@ -273,6 +525,12 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
         <Card title="Bet">
           {!selected || !o ? (
             <p className="prHint">Pick a market.</p>
+          ) : !tradable ? (
+            <p className="prHint">
+              <b>{selected.question}</b>
+              <br />
+              {info?.resolution.summary ?? "This market is not trading."} Your shares in it can be redeemed below once it resolves.
+            </p>
           ) : (
             <div className="prForm">
               <p className="prHint">
@@ -313,9 +571,7 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                 ]}
                 disabled={busy || matchingOff}
               />
-              {(kind === "limit" || matchingOff) && (
-                <AmountInput value={price} onChange={setPrice} symbol="¢" label="Price per share" disabled={busy} ariaLabel="Limit price in cents" />
-              )}
+              {(kind === "limit" || matchingOff) && <AmountInput value={price} onChange={setPrice} symbol="¢" label="Price per share" disabled={busy} ariaLabel="Limit price in cents" />}
               <AmountInput
                 value={amount}
                 onChange={setAmount}
@@ -324,7 +580,7 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                 balance={
                   state
                     ? side === "buy"
-                      ? `Balance ${mask(hidden, fmtUnits(usdt, 18, 2))} test USDT`
+                      ? `Balance ${mask(hidden, fmtUnits(usdtBalance, 18, 2))} test USDT`
                       : `Holding ${mask(hidden, held.toLocaleString("en-US", { maximumFractionDigits: 2 }))} ${o.name}`
                     : undefined
                 }
@@ -347,13 +603,8 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
               )}
               <Rows rows={quoteRows} />
               <ErrorText text={quoteError} />
-              {usdt === 0n && side === "buy" && state && (
-                <p className="prHint">This sub-wallet has no test USDT yet. Get some below: Predict&apos;s faucet is free and public.</p>
-              )}
-              {busy && action.busy !== "login" && <ProgressSteps progress={action.progress} />}
-              <ErrorText text={action.error} />
-              <Notice text={action.notice} />
-              <Cancelled show={action.cancelled} />
+              {usdtBalance === 0n && side === "buy" && state && <p className="prHint">This sub-wallet has no test USDT yet. Get some below: Predict&apos;s faucet is free and public.</p>}
+              {busy && action.busy === "order" && <ProgressSteps progress={action.progress} />}
               <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !input || !quote}>
                 {action.busy === "order" ? "Placing…" : side === "buy" ? `Buy ${o.name}` : `Sell ${o.name}`}
               </button>
@@ -363,6 +614,113 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
         </Card>
       </div>
 
+      <ErrorText text={action.error} />
+      <Notice text={action.notice} />
+      <Cancelled show={action.cancelled} />
+      {busy && action.busy !== "order" && action.busy !== "login" && <ProgressSteps progress={action.progress} />}
+
+      {selected && (
+        <div className="ppCols">
+          <Card title="Market" extra={<Reload onClick={() => void loadDetails()} />}>
+            <ErrorText text={detailError} />
+            {!info && !detailError && <Loading />}
+            {info && (
+              <>
+                <p className="prHint">
+                  <b>{info.resolution.summary}</b>
+                </p>
+                <Rows
+                  rows={[
+                    ...(info.stats ? [{ label: "Volume", value: `$${(info.stats.volumeTotalUsd ?? 0).toLocaleString("en-US")} (today $${(info.stats.volume24hUsd ?? 0).toLocaleString("en-US")})` }] : []),
+                    ...(info.stats?.liquidityUsd != null ? [{ label: "Liquidity", value: `$${info.stats.liquidityUsd.toLocaleString("en-US")}` }] : []),
+                    ...(info.lastSale ? [{ label: "Last trade", value: `${info.lastSale.outcome} at ${cents(info.lastSale.price)}` }] : []),
+                    { label: "Protocol", value: selected.protocol === "PREDICT" ? "Predict.fun's new protocol" : "Legacy exchange" },
+                  ]}
+                />
+                {info.resolution.steps.length > 0 && (
+                  <ol aria-label="Resolution steps" style={{ margin: "6px 0", paddingLeft: 18, fontSize: 13 }}>
+                    {info.resolution.steps.map((s, i) => (
+                      <li key={i}>
+                        {s.label} <span className="prMuted">· {when(Date.parse(s.at))}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {info.updates.map((u, i) => (
+                  <p key={i} className="prHint">
+                    Note from Predict.fun: {u.content}
+                  </p>
+                ))}
+              </>
+            )}
+            <Segmented<Period>
+              ariaLabel="Chart period"
+              value={period}
+              onChange={setPeriod}
+              options={[
+                { value: "1d", label: "1D" },
+                { value: "7d", label: "1W" },
+                { value: "30d", label: "1M" },
+                { value: "all", label: "All" },
+              ]}
+            />
+            {history ? <Sparkline points={history.points} label={`Chance of ${yesName}`} /> : <Loading />}
+          </Card>
+          <Card title="Order book">
+            {o && <p className="prHint">{o.name}: Predict.fun keeps one book; the other outcome&apos;s prices are 1 minus these.</p>}
+            {book && o ? <BookView book={book} outcome={o.name} /> : <Loading />}
+          </Card>
+        </div>
+      )}
+
+      {selected && selected.status !== "RESOLVED" && (
+        <Card title="Shares">
+          <Segmented<ShareOp> ariaLabel="Share action" value={shareOp} onChange={setShareOp} options={shareOps} disabled={busy} />
+          <p className="prHint">
+            {shareOp === "split"
+              ? `Turn test USDT into the same number of ${yesName} and ${noName} shares (1 USDT → 1 + 1). Free of trading fees.${selected.protocol === "PREDICT" ? " On the new protocol only allowlisted wallets may split." : ""}`
+              : shareOp === "merge"
+                ? `Turn equal ${yesName} and ${noName} shares back into test USDT (1 + 1 → 1 USDT), before the market resolves. You can merge up to ${mergeMost.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`
+                : shareOp === "convert"
+                  ? selected.protocol === "PREDICT"
+                    ? "Turn No shares of this market into Yes shares of every other market of the category. No USDT moves."
+                    : "Turn No shares of the markets you pick into Yes shares of every other market, plus test USDT for each picked market after the first."
+                  : "Set operations span every market of the category."}
+          </p>
+          {shareOp === "convert" && category && (
+            <fieldset style={{ border: 0, padding: 0, margin: "4px 0" }}>
+              <legend className="prLabel">No shares to convert{selected.protocol === "PREDICT" ? " (one market)" : ""}</legend>
+              {category.markets.map((m) => (
+                <label key={m.id} className="prHint" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    type={selected.protocol === "PREDICT" ? "radio" : "checkbox"}
+                    name="pf-convert"
+                    checked={picked.includes(m.id)}
+                    onChange={(e) => setPicked((cur) => (selected.protocol === "PREDICT" ? [m.id] : e.target.checked ? [...cur, m.id] : cur.filter((x) => x !== m.id)))}
+                    disabled={busy}
+                  />
+                  {m.title} <span className="prMuted">· holding {mask(hidden, sharesOf(m.outcomes[1]?.tokenId).toLocaleString("en-US", { maximumFractionDigits: 2 }))} No</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {shareOp === "sets" && (
+            <TokenSelect ariaLabel="Set operation" value={setOp} onChange={(v) => setSetOp(v as SetOp)} options={(Object.keys(SET_LABELS) as SetOp[]).map((k) => ({ value: k, label: SET_LABELS[k] }))} />
+          )}
+          <AmountInput
+            value={shareAmount}
+            onChange={setShareAmount}
+            symbol={shareOp === "split" || (shareOp === "sets" && setOp.startsWith("SPLIT")) ? "USDT" : "shares"}
+            label={shareOp === "split" ? "Split" : shareOp === "merge" ? "Merge" : shareOp === "convert" ? "Convert" : "Amount"}
+            max={shareOp === "merge" && mergeMost > 0 ? String(Math.floor(mergeMost * 100) / 100) : undefined}
+            disabled={busy}
+          />
+          <button type="button" className="prPrimary" onClick={() => void shares()} disabled={busy || !shareAmount.trim() || (shareOp === "convert" && picked.length === 0)}>
+            {action.busy === "shares" ? "Working…" : shareOp === "split" ? "Split" : shareOp === "merge" ? "Merge" : shareOp === "convert" ? "Convert" : SET_LABELS[setOp]}
+          </button>
+        </Card>
+      )}
+
       <Card title="Your bets" extra={<Reload onClick={() => void reload()} loading={stateLoading} />}>
         <ErrorText text={stateError} />
         {!state && !stateError && <Loading />}
@@ -370,8 +728,14 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
           <>
             <Alerts alerts={state.alerts} />
             <Balances balances={state.balances} hidden={hidden} />
+            {profile && (
+              <p className="prHint">
+                Predict.fun knows this sub-wallet as <b>{profile.name ?? "an unnamed account"}</b>
+                {totalPnl !== undefined && totalPnl !== 0 ? ` · open positions ${mask(hidden, usdt(totalPnl))}` : ""}
+              </p>
+            )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
-              <button type="button" className="prGhost" onClick={() => void mint()} disabled={busy}>
+              <button type="button" className="prGhost" onClick={() => void run("mint", (a, opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts))} disabled={busy}>
                 {action.busy === "mint" ? "Getting test USDT…" : "Get 100 test USDT"}
               </button>
               {loggedIn ? (
@@ -379,8 +743,23 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                   <LogOut size={14} /> Log out of Predict.fun
                 </button>
               ) : (
-                <button type="button" className="prGhost" onClick={() => void login()} disabled={busy}>
+                <button type="button" className="prGhost" onClick={() => void run("login", (a, opts) => a.actions.login(subWallet, opts))} disabled={busy}>
                   <LogIn size={14} /> {action.busy === "login" ? "Logging in…" : "Log in to Predict.fun"}
+                </button>
+              )}
+              {wonAny && (
+                <button type="button" className="prGhost" onClick={() => void run("redeemAll", (a, opts) => a.actions.redeemAll(subWallet, opts))} disabled={busy}>
+                  {action.busy === "redeemAll" ? "Redeeming…" : "Redeem everything that won"}
+                </button>
+              )}
+              {orders.length > 1 && (
+                <button type="button" className="prGhost" onClick={() => void run("cancelAll", (a, opts) => a.actions.cancelOrders(subWallet, orders.map(orderOf), opts))} disabled={busy}>
+                  {action.busy === "cancelAll" ? "Cancelling…" : "Cancel all orders"}
+                </button>
+              )}
+              {legacyOrders.length > 0 && (
+                <button type="button" className="prGhost" onClick={() => void run("nonce", (a, opts) => a.actions.cancelAllLegacyOnChain(subWallet, opts))} disabled={busy}>
+                  {action.busy === "nonce" ? "Cancelling…" : "Cancel every legacy order on-chain"}
                 </button>
               )}
             </div>
@@ -392,9 +771,16 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
               empty="No bets from this sub-wallet yet."
               action={(p) =>
                 p.kind === "order" ? (
-                  <button type="button" className="prGhost" onClick={() => void cancel(p)} disabled={busy}>
-                    {action.busy === "cancel" ? "Cancelling…" : "Cancel"}
-                  </button>
+                  <>
+                    <button type="button" className="prGhost" onClick={() => void run("cancel", (a, opts) => a.actions.cancelOrder(subWallet, orderOf(p), opts))} disabled={busy}>
+                      {action.busy === "cancel" ? "Cancelling…" : "Cancel"}
+                    </button>
+                    {signed.includes(orderOf(p).hash) && (
+                      <button type="button" className="prGhost" onClick={() => void run("cancelChain", (a, opts) => a.actions.cancelOnChain(subWallet, [orderOf(p).hash], opts))} disabled={busy} title="Makes its signature unusable for good; costs a little BNB">
+                        {action.busy === "cancelChain" ? "Cancelling…" : "Cancel on-chain"}
+                      </button>
+                    )}
+                  </>
                 ) : p.rows.some((r) => r.label === "Status" && r.value.startsWith("Won")) ? (
                   <button type="button" className="prGhost" onClick={() => void redeem(p)} disabled={busy}>
                     {action.busy === "redeem" ? "Redeeming…" : "Redeem"}
@@ -406,8 +792,93 @@ export default function PredictFunPanel({ subWallet, changed, hidden }: PanelPro
                 ) : null
               }
             />
+            {exclusion && (
+              <div style={{ marginTop: 10 }}>
+                <p className="prHint">
+                  {exclusion.active
+                    ? "Self-excluded: none of this sub-wallet's orders on Predict.fun's new protocol can fill."
+                    : exclusion.pending
+                      ? "Self-exclusion starts in a few blocks."
+                      : "Want a break? A self-exclusion on Predict.fun's Exchange stops this sub-wallet's orders on its new protocol from filling, until you lift it."}
+                </p>
+                <button
+                  type="button"
+                  className="prGhost"
+                  onClick={() => void run("exclude", (a, opts) => (exclusion.active || exclusion.pending ? a.actions.cancelSelfExclusion(subWallet, opts) : a.actions.selfExclude(subWallet, opts)))}
+                  disabled={busy}
+                >
+                  {exclusion.active || exclusion.pending ? "Lift the self-exclusion" : "Self-exclude this sub-wallet"}
+                </button>
+              </div>
+            )}
           </>
         )}
+      </Card>
+
+      <Card title="History">
+        <p className="prHint">Read from Predict.fun on request: each read names this sub-wallet only.</p>
+        <Segmented<string>
+          ariaLabel="History"
+          value={log ?? ""}
+          onChange={(v) => void openLog(v as Log)}
+          options={[
+            { value: "trades", label: "Trades" },
+            { value: "activity", label: "Activity" },
+            { value: "pnl", label: "Profit and loss" },
+          ]}
+        />
+        <ErrorText text={logError} />
+        {log === "trades" &&
+          (!trades ? (
+            <Loading />
+          ) : trades.length === 0 ? (
+            <p className="prHint">No fills yet.</p>
+          ) : (
+            <ul className="prList" aria-label="Trades" style={{ maxHeight: 300, overflowY: "auto" }}>
+              {trades.map((t, i) => (
+                <li key={i} className="prHint">
+                  <b>
+                    {t.side === "buy" ? "Bought" : "Sold"} {mask(hidden, t.shares.toLocaleString("en-US", { maximumFractionDigits: 2 }))} {t.outcome ?? ""} at {cents(t.price)}
+                  </b>{" "}
+                  ({t.role}, fee {mask(hidden, `${t.fee.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${t.fee.in === "shares" ? "shares" : "test USDT"}`)})
+                  <br />
+                  <span className="prMuted">
+                    {t.question} · {when(t.at)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ))}
+        {log === "activity" &&
+          (!activity ? (
+            <Loading />
+          ) : activity.length === 0 ? (
+            <p className="prHint">Nothing yet.</p>
+          ) : (
+            <ul className="prList" aria-label="Activity" style={{ maxHeight: 300, overflowY: "auto" }}>
+              {activity.map((a, i) => (
+                <li key={i} className="prHint">
+                  <b>{mask(hidden, a.label)}</b>
+                  <br />
+                  <span className="prMuted">
+                    {a.question ? `${a.question} · ` : ""}
+                    {when(a.at)}
+                  </span>
+                </li>
+              ))}
+              {!loggedIn && <li className="prHint">Log in to see order events too.</li>}
+            </ul>
+          ))}
+        {log === "pnl" &&
+          (!pnl ? (
+            <Loading />
+          ) : pnl.length === 0 ? (
+            <p className="prHint">Predict.fun has no profit-and-loss history for this sub-wallet yet (it updates as positions close).</p>
+          ) : (
+            <p className="prHint">
+              Profit and loss so far: <b>{mask(hidden, usdt(pnl[pnl.length - 1]!.pnl))}</b> (Predict.fun counts it in USD; here it is test USDT)
+            </p>
+          ))}
       </Card>
     </div>
   );
