@@ -69,7 +69,12 @@ function RemoveWallet({ close }: { close: () => void }) {
         className="primary secDanger"
         disabled={!sure}
         onClick={async () => {
-          await (await getSnap()).keys.forget();
+          const snap = await getSnap();
+          // Contacts are kept per wallet on this device (addressBook.ts): they go with it.
+          try {
+            localStorage.removeItem(`snap-contacts:${snap.keys.address().toLowerCase()}`);
+          } catch {}
+          await snap.keys.forget();
           await lockWallet();
         }}
       >

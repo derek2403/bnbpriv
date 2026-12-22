@@ -1,1 +1,139 @@
-/* ---- placeholder: filled by the addressbook work ---- */
+/* ---- Address book (prefix ab, AddressBook.tsx; also in Send's recipient list) ---- */
+
+/* A contact: its name over a short address */
+.abWho {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+}
+.abWho strong {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.abWho small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.sndTo .abWho strong {
+  font-size: 16px;
+}
+.sndTo .abWho small {
+  color: inherit;
+  opacity: 0.8;
+}
+
+/* Profile > Address book */
+.dkCard p.abNote {
+  margin-top: 4px;
+  padding-bottom: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dkSettings > .abRow {
+  gap: 12px;
+  padding: 10px 0;
+}
+.abActions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+.abIcon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.abIcon:hover {
+  color: var(--ink);
+}
+.asSmallButton.abDanger {
+  border-color: var(--down);
+  background: var(--down);
+  color: white;
+}
+.dkSettings > .abAdd {
+  justify-content: flex-start;
+  gap: 10px;
+  color: var(--muted);
+}
+.dkSettings > .abAdd:hover:not(:disabled) {
+  background: none;
+  color: var(--ink);
+}
+.dkSettings > .abAdd:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Adding, renaming, and saving from Send */
+.abForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dkSettings > .abForm {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.abForm input {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  outline: none;
+  background: var(--soft);
+  font-size: 15px;
+}
+.abForm input:focus {
+  border-color: var(--accent);
+}
+.abForm input[aria-invalid="true"] {
+  border-color: var(--down);
+}
+.abNew input {
+  flex-basis: 100%;
+}
+.abButtons {
+  display: flex;
+  gap: 8px;
+}
+.abForm .asError {
+  flex-basis: 100%;
+  margin: 0;
+}
+.abInline {
+  margin-top: 12px;
+}
+.abSave {
+  align-self: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 6px 10px 6px 8px;
+  border-radius: 999px;
+  color: var(--select);
+  font-size: 14px;
+  font-weight: 600;
+}
+.snd p.abSaved {
+  color: var(--up);
+}
+.snd .sndDone p.abSentTo {
+  margin-bottom: 4px;
+  font-size: 16px;
+  font-weight: 600;
+}

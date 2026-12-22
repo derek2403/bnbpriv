@@ -33,6 +33,8 @@ import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
 import NetworkPanel from "./NetworkPanel";
 import SecurityCard from "./Security";
+import AddressBookCard from "./AddressBook.tsx";
+import { ConnectedSitesCard } from "./connect/ConnectRequests";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
@@ -485,6 +487,8 @@ function Profile({
         </button>
       </section>
       {nymEnabled() && <NetworkPanel />}
+      <AddressBookCard />
+      <ConnectedSitesCard />
       <SecurityCard />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Advanced</span>

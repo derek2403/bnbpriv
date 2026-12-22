@@ -14,6 +14,8 @@ import { priceText, type Quotes } from "./quotes";
 import { linkFrom } from "./payLinks";
 import { cachedBalances, getSnap, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
+import { SaveContact } from "./AddressBook.tsx";
+import { searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
 
 interface Held {
   symbol: AssetSymbol;
@@ -115,27 +117,35 @@ function RecipientList({
   /** Opens a pasted payment link on the Pay page. */
   payLink?: (link: string) => void;
 }) {
+  const book = useAddressBook();
   const [text, setText] = useState(value);
   const recent = useRecent();
   const address = text.trim();
   const link = payLink ? linkFrom(address) : null;
-  const wrong = address !== "" && !isAddress(address) && !link;
+  const valid = isAddress(address);
+  // Contacts whose name or address contains what's typed; a full address shows only its own contact.
+  const found = link ? [] : searchContacts(book.contacts, address);
+  // One contact left from a name typed: Enter or the button picks it.
+  const only = !valid && !link && address !== "" && found.length === 1 ? found[0] : undefined;
+  const wrong = address !== "" && !valid && !link && !found.length;
   return (
     <form
       className="sndBody"
       onSubmit={(e) => {
         e.preventDefault();
         if (link) payLink!(link);
-        else if (isAddress(address)) choose(address);
+        else if (valid) choose(address);
+        else if (only) choose(only.address);
       }}
     >
       <Head title="Select address" back={back} />
       <input
         className="sndField"
-        aria-label="Recipient address"
-        placeholder={payLink ? "Paste a 0x address or a payment link" : "Paste a 0x address"}
+        aria-label="Recipient: a contact's name or an address"
+        placeholder={payLink ? "Name, 0x address or payment link" : "Name or 0x address"}
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onFocus={(e) => e.target.select()}
         aria-invalid={wrong}
         autoComplete="off"
         spellCheck={false}
@@ -143,32 +153,61 @@ function RecipientList({
       />
       {wrong && (
         <p className="sndError" role="alert">
-          Enter a full address (0x and 40 characters) or a SNAP! payment link
+          {book.contacts.length > 0 && "No contact matches. "}Enter a full address (0x and 40 characters){payLink ? " or a SNAP! payment link" : ""}
         </p>
       )}
+      {valid && <SaveContact key={address.toLowerCase()} address={address} />}
       {link && (
         <p className="sndNote">
           <ReceiptText size={15} /> A payment request. Open it to see what it asks for before you pay.
         </p>
       )}
-      {recent.length > 0 && (
+      {found.length > 0 && (
         <>
-          <h2>Recent</h2>
+          <h2>Contacts</h2>
           <div className="sndList">
-            {recent.map((a) => (
-              <button type="button" className="sndRow" key={a} onClick={() => choose(a)}>
+            {found.map((c) => (
+              <button type="button" className="sndRow" key={c.address} onClick={() => choose(c.address)} title={c.address}>
                 <span className="sndPerson">
                   <UserRound size={18} />
                 </span>
-                <span className="sndAddress">{a}</span>
+                <span className="abWho">
+                  <strong>{c.name}</strong>
+                  <small>{shortAddress(c.address)}</small>
+                </span>
               </button>
             ))}
           </div>
         </>
       )}
+      {recent.length > 0 && (
+        <>
+          <h2>Recent</h2>
+          <div className="sndList">
+            {recent.map((a) => {
+              const name = book.find(a)?.name;
+              return (
+                <button type="button" className="sndRow" key={a} onClick={() => choose(a)} title={name ? a : undefined}>
+                  <span className="sndPerson">
+                    <UserRound size={18} />
+                  </span>
+                  {name ? (
+                    <span className="abWho">
+                      <strong>{name}</strong>
+                      <small>{shortAddress(a)}</small>
+                    </span>
+                  ) : (
+                    <span className="sndAddress">{a}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
       <footer className="sndFoot">
-        <button className="primary" disabled={!isAddress(address) && !link}>
-          {link ? "Open payment request" : "Use this address"}
+        <button className="primary" disabled={!valid && !link && !only}>
+          {link ? "Open payment request" : only ? `Use ${only.name}` : "Use this address"}
         </button>
       </footer>
     </form>
@@ -251,6 +290,8 @@ export default function SendPage({
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState<{ amount: string; to: string; demo: boolean } | null>(null);
+  const book = useAddressBook();
+  const contact = to ? book.find(to) : undefined;
 
   const token = held?.find((h) => h.symbol === chosen) ?? held?.[0];
   const price = token?.price;
@@ -288,6 +329,7 @@ export default function SendPage({
             <Check size={34} />
           </span>
           <h1>Sent {done.amount}</h1>
+          {book.find(done.to)?.name && <p className="abSentTo">To {book.find(done.to)?.name}</p>}
           <p className="sndAddress">{done.to}</p>
           <p className="sndNote">
             Only you and the recipient can see the amount.{done.demo && " This is the demo wallet, so no real funds moved."}
@@ -358,7 +400,16 @@ export default function SendPage({
           <span className="sndPerson">
             <UserRound size={21} />
           </span>
-          {to ? <span className="sndAddress">{to}</span> : <b>Select address</b>}
+          {contact ? (
+            <span className="abWho" title={contact.address}>
+              <strong>{contact.name}</strong>
+              <small>{shortAddress(contact.address)}</small>
+            </span>
+          ) : to ? (
+            <span className="sndAddress">{to}</span>
+          ) : (
+            <b>Select address</b>
+          )}
           <ChevronRight size={20} />
         </button>
 
