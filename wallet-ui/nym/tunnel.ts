@@ -1,11 +1,14 @@
 // The Nym mixnet tunnel: started once per page, in the browser only (the mix-fetch module is ~6.5 MB gzipped, so it
 // is imported on demand). About half of Nym's exits report "ready" but forward nothing, so a tunnel only counts as
-// ready after one real request has come back through it. The tunnel is a singleton inside mix-fetch and cannot be
-// set up again on the same page: reconnecting means reloading the page (reloadToReconnect).
+// ready after one real request has come back through it. That request is not a separate check the wallet waits on:
+// as soon as the tunnel connects, the warm-up requests to the hosts the wallet uses (WARM_TARGETS) and the IP echo all
+// go out together, and the first answer from any of them makes the tunnel ready. The echo's answer (the exit's IP
+// address, for the Network panel) may come later. The tunnel is a singleton inside mix-fetch and cannot be set up
+// again on the same page: reconnecting means reloading the page (reloadToReconnect).
 import type { SetupMixTunnelOpts } from "@nymproject/mix-fetch";
 
-import { classify, IP_ECHO_URL, rpcMethod } from "./hosts";
-import { errorText, recordRoute } from "./routeLog";
+import { classify, IP_ECHO_URL, loggedPath, RPC_URL, rpcMethod, SEPOLIA_RPC_URL, withoutPath, ZAMA_RELAYER_URL } from "./hosts";
+import { errorText, recordRoute, type RouteTag } from "./routeLog";
 import { createStore } from "./store";
 
 type MixModule = typeof import("@nymproject/mix-fetch");
@@ -23,12 +26,16 @@ export interface TunnelState {
   importMs?: number;
   /** setupMixTunnel: picking a gateway and an exit (IPR). */
   setupMs?: number;
-  /** The first request through the tunnel. */
+  /** From connected to the first answer through the tunnel (from any of the hosts asked at once). */
   probeMs?: number;
+  /** The host whose answer came back first and made the tunnel ready. */
+  firstHost?: string;
   /** From the start to ready, all of the above. */
   totalMs?: number;
-  /** The IP address the probe's echo service saw: the exit's, not yours. */
+  /** The IP address the echo service saw: the exit's, not yours. It may arrive after the tunnel is ready. */
   exitIp?: string;
+  /** The echo service's request: still waiting for it, or it got no answer (exitIp then stays unknown). */
+  echo?: "waiting" | "failed";
   /** Why it failed, in a sentence for the user. */
   error?: string;
   /** The underlying error, for the routing report. */
@@ -71,7 +78,10 @@ function rotateClient() {
     localStorage.setItem(CLIENT_KEY, `snap-wallet-${crypto.randomUUID().slice(0, 8)}`);
   } catch {}
 }
+/** How long the first answer through a new tunnel may take, counted from the requests sent once it connects. */
 const PROBE_TIMEOUT_MS = 45_000;
+/** How long each warm-up request may take (the request inside the tunnel runs on after that, and still opens its connection). */
+const WARM_TIMEOUT_MS = 60_000;
 const WATCH_EVERY_MS = 30_000;
 /** A failed request that took at least this long looks like a stalled tunnel rather than a quick error. */
 const SLOW_FAIL_MS = 15_000;
@@ -160,25 +170,31 @@ async function connect(): Promise<MixFetch> {
     fail("The Nym client stopped while connecting. Reload to try again.", e);
   }
   if (tunnel?.state !== "ready") fail(`The Nym tunnel is ${tunnel?.state ?? "unknown"} after setup. Reload to try again.`, describe(tunnel));
-  patch({ phase: "probing", setupMs: since(tSetup) });
+  patch({ phase: "probing", setupMs: since(tSetup), echo: "waiting" });
 
-  // "Ready" doesn't mean the exit forwards anything: send one real request before trusting it.
+  // "Ready" doesn't mean the exit forwards anything: an answer must come back through it before it is trusted. Rather
+  // than wait on one check request (the echo service alone took 15 s and more), the warm-up requests to the hosts the
+  // wallet needs first and the echo all go out now, and the first answer from any of them proves the exit forwards.
+  // Any HTTP status counts: the request went out through the exit and a server answered. The rest keep going, so
+  // those hosts are resolved and connected (smolmix pools the connection) by the time the wallet asks them.
+  // Only the wait for ready is bounded by PROBE_TIMEOUT_MS: a warm-up still running then may yet open its connection.
   const tProbe = performance.now();
-  const url = new URL(IP_ECHO_URL);
-  let exitIp: string | undefined;
+  const answers = [askEcho(mix.mixFetch), ...[...WARM_TARGETS, ...extraWarm].map((t) => warmOnce(mix.mixFetch, t, WARM_TIMEOUT_MS))];
+  let firstHost: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer through the tunnel within ${PROBE_TIMEOUT_MS / 1000} s`)), PROBE_TIMEOUT_MS);
+  });
   try {
-    const res = await mix.mixFetch(IP_ECHO_URL, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { ip?: unknown };
-    exitIp = typeof body.ip === "string" ? body.ip : undefined;
-    recordRoute({ host: url.host, path: url.pathname, method: "GET", kind: "ipecho", via: "mixnet", ms: since(tProbe), ok: true, status: res.status, tag: "probe" });
+    firstHost = await Promise.race([Promise.any(answers.map((p) => p.then(answered))), bound]);
   } catch (e) {
-    recordRoute({ host: url.host, path: url.pathname, method: "GET", kind: "ipecho", via: "mixnet", ms: since(tProbe), ok: false, error: errorText(e), tag: "probe" });
-    fail("The mixnet exit isn't forwarding traffic. Reload to connect through another one.", e);
+    fail("The mixnet exit isn't forwarding traffic. Reload to connect through another one.", e instanceof AggregateError ? e.errors[0] : e);
+  } finally {
+    clearTimeout(timer);
   }
 
   // A working tunnel starts the count again, here as in sessionStorage, so a later drop gets its full retries.
-  patch({ phase: "ready", attempt: 1, probeMs: since(tProbe), totalMs: since(t0), exitIp, connected: true });
+  patch({ phase: "ready", attempt: 1, probeMs: since(tProbe), firstHost, totalMs: since(t0), connected: true });
   try {
     sessionStorage.removeItem(ATTEMPT_KEY);
   } catch {}
@@ -252,22 +268,9 @@ async function checkStalled() {
   if (checking || !mix || store.get().phase !== "ready") return;
   checking = true;
   const startedAt = Date.now();
-  const t0 = performance.now();
-  const probe = async ({ url, init }: WarmTarget) => {
-    const u = new URL(url);
-    const base = { host: u.host, path: u.pathname, method: (init?.method ?? "GET").toUpperCase(), kind: classify(u, false), rpc: rpcMethod(init?.body), tag: "probe" as const };
-    try {
-      const headers = new Headers(init?.headers);
-      if (!headers.has("accept")) headers.set("accept", "application/json");
-      const res = await mix.mixFetch(url, { ...init, headers, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
-      recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: true, status: res.status });
-    } catch (e) {
-      recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: false, error: errorText(e) });
-      throw e;
-    }
-  };
+  const rpc = WARM_TARGETS[0]!;
   try {
-    await Promise.any([probe({ url: IP_ECHO_URL }), probe(WARM_TARGETS[0]!)]);
+    await Promise.any([sendCheck(mix.mixFetch, IP_ECHO_URL, undefined, "probe", CHECK_TIMEOUT_MS), sendCheck(mix.mixFetch, rpc.url, rpc.init, "probe", CHECK_TIMEOUT_MS)].map((p) => p.then(answered)));
     lastAnswerAt = Date.now();
     slowFails = 0;
   } catch (e) {
@@ -284,6 +287,9 @@ async function checkStalled() {
     checking = false;
   }
 }
+
+/** A check's host if it got an answer; otherwise rejects, for Promise.any. */
+const answered = (r: WarmResult) => (r.ok ? r.host : Promise.reject(new Error(`${r.host}: ${r.error ?? "no answer"}`)));
 
 const describe = (s: unknown) => (s && typeof s === "object" ? JSON.stringify(s) : undefined);
 
@@ -382,23 +388,103 @@ const rpcPing = (url: string): WarmTarget => ({
   init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) },
 });
 
-/** The hosts the wallet uses right after unlocking. The first request to a host through the mixnet takes seconds. */
+/**
+ * The hosts the wallet uses right after unlocking, asked as soon as the tunnel connects (the first answer makes it
+ * ready). The first request to a host through the mixnet takes seconds (a DNS lookup over DoH, then TCP and TLS, all
+ * through the mixnet); after it, smolmix keeps the connection open for the next request. The first entry is also the
+ * stall check's request: the public BNB testnet node the core asks first (utils/src/rpc.ts; the user's own RPC, when
+ * set, is opened by snap.ts). Then Zama's Sepolia key check, its relayer and the SNAP! backend. No request names an
+ * address. Kept short: through the mixnet, connections opened at once share its bandwidth.
+ */
 export const WARM_TARGETS: WarmTarget[] = [
-  rpcPing("https://bsc-testnet-rpc.publicnode.com"),
-  rpcPing("https://ethereum-sepolia-rpc.publicnode.com"),
-  { url: "https://relayer.testnet.zama.org/v2/keyurl" },
+  rpcPing(RPC_URL),
+  rpcPing(SEPOLIA_RPC_URL),
+  { url: `${ZAMA_RELAYER_URL}/v2/keyurl` },
+  { url: "https://api.snapwallet.xyz/health" },
 ];
 
 export interface WarmResult {
   host: string;
+  /** Any HTTP answer came back, whatever its status. */
   ok: boolean;
   ms: number;
+  status?: number;
   error?: string;
 }
 
+const extraWarm: WarmTarget[] = [];
 /**
- * Once the tunnel is ready, sends one cheap request to each host in parallel so the exit has already resolved it
- * and opened a connection before the wallet needs it. Any HTTP answer counts. Never throws.
+ * Also open `target` as soon as the tunnel connects, with WARM_TARGETS (its answer counts towards ready like theirs),
+ * e.g. the user's own RPC. Call it before the tunnel starts; once it has, this sends the warm-up when it is ready. A
+ * path that may carry an API key is masked in the route log (nym/hosts.ts loggedPath).
+ */
+export function warmOnConnect(target: WarmTarget) {
+  if (pending) void warmHosts([target]);
+  else extraWarm.push(target);
+}
+
+/** Each warm-up sent on this page, by method and URL: a host is warmed once, however often it is asked for. */
+const warming = new Map<string, Promise<WarmResult>>();
+
+/** One warm-up request (or the one already sent to the same URL). Never throws. */
+function warmOnce(mixFetch: MixFetch, t: string | WarmTarget, timeoutMs: number): Promise<WarmResult> {
+  const { url, init } = typeof t === "string" ? { url: t, init: undefined } : t;
+  const method = (init?.method ?? "GET").toUpperCase();
+  const key = `${method} ${url}`;
+  let result = warming.get(key);
+  if (!result) {
+    result = sendCheck(mixFetch, url, init, "warm-up", timeoutMs);
+    warming.set(key, result);
+  }
+  return result;
+}
+
+/** A request made by the tunnel's own plumbing, logged with `tag`. Any HTTP answer is `ok`. Never throws. */
+async function sendCheck(mixFetch: MixFetch, url: string, init: RequestInit | undefined, tag: RouteTag, timeoutMs: number, read?: (res: Response) => Promise<void>): Promise<WarmResult> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch (e) {
+    return { host: String(url), ok: false, ms: 0, error: errorText(e) };
+  }
+  const method = (init?.method ?? "GET").toUpperCase();
+  const kind = classify(u, false);
+  const base = { host: u.host, path: loggedPath(u, kind), method, kind, rpc: rpcMethod(init?.body), tag };
+  if (u.protocol !== "https:") {
+    recordRoute({ ...base, via: "blocked", ms: 0, ok: false, error: "not https" });
+    return { host: u.host, ok: false, ms: 0, error: "not https" };
+  }
+  const t0 = performance.now();
+  try {
+    const headers = new Headers(init?.headers);
+    if (!headers.has("accept")) headers.set("accept", "application/json");
+    const res = await mixFetch(url, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
+    await (read ? read(res) : res.arrayBuffer());
+    noteMixnetResult(true, since(t0));
+    recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: true, status: res.status });
+    return { host: u.host, ok: true, ms: since(t0), status: res.status };
+  } catch (e) {
+    const error = withoutPath(errorText(e), u, kind);
+    recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: false, error });
+    return { host: u.host, ok: false, ms: since(t0), error };
+  }
+}
+
+/** The echo service's request, sent with the warm-ups: it counts towards ready like them, and records the exit's IP. */
+function askEcho(mixFetch: MixFetch): Promise<WarmResult> {
+  return sendCheck(mixFetch, IP_ECHO_URL, undefined, "probe", WARM_TIMEOUT_MS, async (res) => {
+    const body = (await res.json().catch(() => undefined)) as { ip?: unknown } | undefined;
+    if (res.ok && typeof body?.ip === "string") patch({ exitIp: body.ip, echo: undefined });
+  }).then((r) => {
+    if (store.get().echo === "waiting") patch({ echo: "failed" });
+    return r;
+  });
+}
+
+/**
+ * Sends one cheap request to each host in parallel, so the exit has already resolved it and opened a connection
+ * before the wallet needs it. The hosts in WARM_TARGETS were already asked when the tunnel connected: their requests
+ * are not sent again, and their results come back as they finish. Any HTTP answer counts. Never throws.
  */
 export async function warmHosts(targets: Array<string | WarmTarget> = WARM_TARGETS): Promise<WarmResult[]> {
   let mixFetch: MixFetch;
@@ -407,31 +493,7 @@ export async function warmHosts(targets: Array<string | WarmTarget> = WARM_TARGE
   } catch (e) {
     return targets.map((t) => ({ host: hostOf(t), ok: false, ms: 0, error: errorText(e) }));
   }
-  return Promise.all(
-    targets.map(async (t): Promise<WarmResult> => {
-      const { url, init } = typeof t === "string" ? { url: t, init: undefined } : t;
-      const u = new URL(url);
-      const method = (init?.method ?? "GET").toUpperCase();
-      const base = { host: u.host, path: u.pathname, method, kind: classify(u, false), rpc: rpcMethod(init?.body), tag: "warm-up" as const };
-      const t0 = performance.now();
-      if (u.protocol !== "https:") {
-        recordRoute({ ...base, via: "blocked", ms: 0, ok: false, error: "not https" });
-        return { host: u.host, ok: false, ms: 0, error: "not https" };
-      }
-      try {
-        const headers = new Headers(init?.headers);
-        if (!headers.has("accept")) headers.set("accept", "application/json");
-        const res = await mixFetch(url, { ...init, headers, signal: AbortSignal.timeout(60_000) });
-        await res.arrayBuffer();
-        noteMixnetResult(true, since(t0));
-        recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: true, status: res.status });
-        return { host: u.host, ok: true, ms: since(t0) };
-      } catch (e) {
-        recordRoute({ ...base, via: "mixnet", ms: since(t0), ok: false, error: errorText(e) });
-        return { host: u.host, ok: false, ms: since(t0), error: errorText(e) };
-      }
-    }),
-  );
+  return Promise.all(targets.map((t) => warmOnce(mixFetch, t, WARM_TIMEOUT_MS)));
 }
 
 const hostOf = (t: string | WarmTarget) => {

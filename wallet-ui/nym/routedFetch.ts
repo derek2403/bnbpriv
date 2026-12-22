@@ -3,7 +3,7 @@
 // fails. The one exception is fast mode, which the user turns on: then only Zama's encryption proof upload for the
 // main account goes direct (see FAST_MODE_PATH, fastModeDirect), and only if the page's Content Security Policy
 // allows the relayer.
-import { classify, FAST_MODE_HOST, FAST_MODE_PATH, rpcMethod } from "./hosts";
+import { classify, FAST_MODE_HOST, FAST_MODE_PATH, loggedPath, rpcMethod, withoutPath } from "./hosts";
 import { errorText, recordRoute, type RouteEntry, type RouteTag } from "./routeLog";
 import { ensureTunnel, getTunnelSnapshot, noteMixnetResult, TunnelError } from "./tunnel";
 
@@ -124,14 +124,17 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
   if (!url) return nativeFetch()(input, init); // not a URL at all: let the browser throw its usual TypeError
   const local = isLocal(url);
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  const kind = classify(url, local);
   const base: Omit<RouteEntry, "id" | "at" | "via" | "ms" | "ok"> = {
     host: url.protocol === "data:" || url.protocol === "blob:" ? url.protocol : url.host,
-    path: url.protocol === "data:" ? "" : url.pathname,
+    // A blockchain RPC's path may hold the user's API key (their own RPC): never kept in the log (hosts.ts).
+    path: url.protocol === "data:" ? "" : loggedPath(url, kind),
     method,
-    kind: classify(url, local),
+    kind,
     rpc: rpcMethod(init?.body),
     tag,
   };
+  const failure = (e: unknown) => withoutPath(errorText(e), url, kind);
   const t0 = performance.now();
   const run = async (via: RouteEntry["via"], go: () => Promise<Response>) => {
     try {
@@ -139,7 +142,7 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
       recordRoute({ ...base, via, ms: since(t0), ok: res.ok, status: res.status });
       return res;
     } catch (e) {
-      recordRoute({ ...base, via, ms: since(t0), ok: false, error: errorText(e) });
+      recordRoute({ ...base, via, ms: since(t0), ok: false, error: failure(e) });
       throw e;
     }
   };
@@ -171,7 +174,7 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
     } catch (e) {
       // Blocked by the page's CSP (or offline). Going through the mixnet instead is still private, so do that.
       if (!(e instanceof TypeError)) throw e;
-      recordRoute({ ...base, via: "blocked", ms: since(t0), ok: false, error: `Fast mode: ${errorText(e)}; sent through the mixnet instead` });
+      recordRoute({ ...base, via: "blocked", ms: since(t0), ok: false, error: `Fast mode: ${failure(e)}; sent through the mixnet instead` });
     }
   }
 
@@ -254,7 +257,8 @@ export function installLeakGuard() {
     const url = urlOf(String(args[1]));
     if (url && !isLocal(url)) {
       const message = `Blocked a direct XMLHttpRequest to ${url.host}: requests leave only through the mixnet.`;
-      recordRoute({ host: url.host, path: url.pathname, method: String(args[0]).toUpperCase(), kind: classify(url, false), via: "blocked", ms: 0, ok: false, error: message });
+      const kind = classify(url, false);
+      recordRoute({ host: url.host, path: loggedPath(url, kind), method: String(args[0]).toUpperCase(), kind, via: "blocked", ms: 0, ok: false, error: message });
       throw new DOMException(message, "SecurityError");
     }
     return open.apply(this, args);
@@ -265,7 +269,8 @@ export function installLeakGuard() {
     navigator.sendBeacon = (target: string | URL, data?: BodyInit | null) => {
       const url = urlOf(target);
       if (url && !isLocal(url)) {
-        recordRoute({ host: url.host, path: url.pathname, method: "POST", kind: classify(url, false), via: "blocked", ms: 0, ok: false, error: "sendBeacon bypasses the mixnet" });
+        const kind = classify(url, false);
+        recordRoute({ host: url.host, path: loggedPath(url, kind), method: "POST", kind, via: "blocked", ms: 0, ok: false, error: "sendBeacon bypasses the mixnet" });
         return false;
       }
       return beacon(target, data);

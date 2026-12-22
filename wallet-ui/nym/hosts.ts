@@ -1,6 +1,9 @@
 // The hosts the wallet talks to, and the kind of request each one carries (for the route log and latency stats).
 
-export const RPC_URL = "https://bsc-testnet-rpc.publicnode.com";
+/** The wallet's first public BNB testnet RPC (utils/src/rpc.ts PUBLIC_RPC_URLS): it also serves the event logs. */
+export const RPC_URL = "https://bsc-prebsc-dataseed.bnbchain.org";
+/** The public node tried last: it refuses (HTTP 403) event logs naming more than 10 addresses. */
+export const PUBLICNODE_RPC_URL = "https://bsc-testnet-rpc.publicnode.com";
 export const SEPOLIA_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com";
 export const ZAMA_RELAYER_URL = "https://relayer.testnet.zama.org";
 /** Zama's public key and CRS bucket (~4.6 MB): too slow over the mixnet, so the apps serve a same-origin mirror. */
@@ -51,11 +54,30 @@ export function classify(url: URL, local: boolean): RouteKind {
   }
   if (host === ZAMA_KEY_HOST || (host.includes("zama") && host.endsWith(".amazonaws.com"))) return "zamakeys";
   if (host === new URL(SEPOLIA_RPC_URL).host || /sepolia/.test(host)) return "keycheck";
-  if (host === new URL(RPC_URL).host || /(^|\.)bnbchain\.org(:\d+)?$/.test(host) || /bsc-testnet|prebsc/.test(host)) return "rpc";
+  if (host === new URL(RPC_URL).host || host === new URL(PUBLICNODE_RPC_URL).host || /(^|\.)bnbchain\.org(:\d+)?$/.test(host) || /bsc-testnet|prebsc/.test(host)) return "rpc";
   if (PRICE_HOSTS.test(url.hostname)) return "prices";
   if (/(^|\.)snapwallet\.xyz$/.test(url.hostname)) return url.pathname === "/api/quotes" ? "prices" : "backend";
   if (host === new URL(IP_ECHO_URL).host) return "ipecho";
   return "other";
+}
+
+/**
+ * The path to keep in the route log. A blockchain RPC's path is shown as "/••••" unless it is just "/": the user's own
+ * RPC (Alchemy, NodeReal...) carries its API key there, and the log is on screen and in the copied routing report.
+ */
+export function loggedPath(url: URL, kind: RouteKind): string {
+  return kind === "rpc" && url.pathname !== "/" && url.pathname !== "" ? "/••••" : url.pathname;
+}
+
+/** `text` (an error message) without `url`'s path, for a blockchain RPC whose path may carry an API key. */
+export function withoutPath(text: string, url: URL, kind: RouteKind): string {
+  const bare = url.pathname === "/" || url.pathname === "";
+  if (kind !== "rpc" || (bare && !url.search)) return text;
+  // The key may also be in the query (?apikey=…): the whole path and query go.
+  const secret = `${url.pathname}${url.search}`;
+  let out = text.split(url.href).join(`${url.origin}/••••`).split(secret).join("/••••");
+  if (url.search) out = out.split(url.search).join("?••••");
+  return bare ? out : out.split(url.pathname).join("/••••");
 }
 
 /** The JSON-RPC method(s) in a request body, for the log ("eth_call"); undefined if it isn't JSON-RPC. */

@@ -271,7 +271,7 @@ export function routingReport(): string {
     "## Tunnel",
     "",
     `- State: ${t.phase}${t.error ? ` (${t.error})` : ""}, page load ${t.attempt}`,
-    `- Setup: module ${secs(t.importMs)}, gateway and exit ${secs(t.setupMs)}, probe ${secs(t.probeMs)}, total ${secs(t.totalMs)}`,
+    `- Setup: module ${secs(t.importMs)}, gateway and exit ${secs(t.setupMs)}, first answer ${secs(t.probeMs)}${t.firstHost ? ` (${t.firstHost})` : ""}, total ${secs(t.totalMs)}`,
     `- Exit IP seen by the echo service: ${t.exitIp ?? "–"}`,
     ...(t.detail ? [`- Detail: ${t.detail}`] : []),
     "",
