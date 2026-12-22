@@ -4,6 +4,10 @@
 @import "./apps/markets.css";
 @import "./apps/protocol.css";
 @import "./send.css";
+@import "./receive.css";
+@import "./private-receive.css";
+@import "./requests.css";
+@import "./shield.css";
 * {
   box-sizing: border-box;
 }

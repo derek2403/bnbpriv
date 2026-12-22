@@ -3,7 +3,7 @@
 // token opens a list in place of the form. Balances and the transfer come from the wallet core.
 import { goBack, pushBack } from "./backStack";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, Search, UserRound, Wallet } from "lucide-react";
+import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, ReceiptText, Search, UserRound, Wallet } from "lucide-react";
 import { formatAmount, parseAmount, type AssetSymbol } from "@snap/utils/mock";
 
 import { signedPct, tokens, usd, type Account } from "./data";
@@ -11,6 +11,7 @@ import Dropdown from "./Dropdown";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
+import { linkFrom } from "./payLinks";
 import { cachedBalances, getSnap, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 
@@ -102,24 +103,37 @@ function Head({ title, back, disabled, children }: { title: string; back: () => 
   );
 }
 
-function RecipientList({ value, choose, back }: { value: string; choose: (address: string) => void; back: () => void }) {
+function RecipientList({
+  value,
+  choose,
+  back,
+  payLink,
+}: {
+  value: string;
+  choose: (address: string) => void;
+  back: () => void;
+  /** Opens a pasted payment link on the Pay page. */
+  payLink?: (link: string) => void;
+}) {
   const [text, setText] = useState(value);
   const recent = useRecent();
   const address = text.trim();
-  const wrong = address !== "" && !isAddress(address);
+  const link = payLink ? linkFrom(address) : null;
+  const wrong = address !== "" && !isAddress(address) && !link;
   return (
     <form
       className="sndBody"
       onSubmit={(e) => {
         e.preventDefault();
-        if (isAddress(address)) choose(address);
+        if (link) payLink!(link);
+        else if (isAddress(address)) choose(address);
       }}
     >
       <Head title="Select address" back={back} />
       <input
         className="sndField"
         aria-label="Recipient address"
-        placeholder="Paste a 0x address"
+        placeholder={payLink ? "Paste a 0x address or a payment link" : "Paste a 0x address"}
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-invalid={wrong}
@@ -129,7 +143,12 @@ function RecipientList({ value, choose, back }: { value: string; choose: (addres
       />
       {wrong && (
         <p className="sndError" role="alert">
-          Enter a full address: 0x and 40 characters
+          Enter a full address (0x and 40 characters) or a SNAP! payment link
+        </p>
+      )}
+      {link && (
+        <p className="sndNote">
+          <ReceiptText size={15} /> A payment request. Open it to see what it asks for before you pay.
         </p>
       )}
       {recent.length > 0 && (
@@ -148,8 +167,8 @@ function RecipientList({ value, choose, back }: { value: string; choose: (addres
         </>
       )}
       <footer className="sndFoot">
-        <button className="primary" disabled={!isAddress(address)}>
-          Use this address
+        <button className="primary" disabled={!isAddress(address) && !link}>
+          {link ? "Open payment request" : "Use this address"}
         </button>
       </footer>
     </form>
@@ -204,6 +223,7 @@ export default function SendPage({
   select,
   sent,
   back,
+  payLink,
 }: {
   accounts: Account[];
   active: number;
@@ -211,6 +231,8 @@ export default function SendPage({
   /** Called once a transfer has gone through, so balances reload. */
   sent: () => void;
   back: () => void;
+  /** Opens a payment link pasted as the recipient. */
+  payLink?: (link: string) => void;
 }) {
   const account = accounts[active]!;
   const { quotes } = useQuotes();
@@ -285,6 +307,7 @@ export default function SendPage({
         <RecipientList
           value={to}
           back={toForm}
+          payLink={payLink}
           choose={(a) => {
             setTo(a);
             setError("");

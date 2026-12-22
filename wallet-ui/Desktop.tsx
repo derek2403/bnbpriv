@@ -37,11 +37,20 @@ import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
 import SendPage from "./SendPage";
+import { takeLinkFromLocation } from "./payLinks";
+import PublicBalance from "./PublicBalance";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
 const Portfolio = lazy(() => import("./Portfolio"));
 const Workspace = lazy(() => import("./Workspace"));
+const ReceivePage = lazy(() => import("./ReceivePage"));
+const ShieldPage = lazy(() => import("./ShieldPage"));
+const PayPage = lazy(() => import("./PayPage"));
+
+/** Pages that take the whole screen on a phone, opened from Home rather than from the tabs. */
+type FullPage = "Send" | "Receive" | "Shield" | "Pay";
+const fullPages: readonly string[] = ["Send", "Receive", "Shield", "Pay"] satisfies FullPage[];
 
 export type DesktopPage = "Home" | "Apps" | "Activity" | "Profile";
 const pages: { name: DesktopPage; icon: typeof House }[] = [
@@ -239,6 +248,7 @@ function Home({
             Swap
           </button>
         </div>
+        <PublicBalance shield={() => open("Shield")} refresh={refresh} />
       </section>
 
       <Alerts />
@@ -512,7 +522,25 @@ export default function Desktop({
   /** wide: a sidebar beside the page (desktop). narrow: a top bar and a bottom tab bar (phone, extension). */
   layout?: "wide" | "narrow";
 }) {
-  const [page, setPage] = useState<DesktopPage | "Send">("Home");
+  const [page, setPage] = useState<DesktopPage | FullPage>("Home");
+  // A payment link opened as a web address (snapwallet.xyz/#snap:pay?r=…) goes straight to paying it.
+  const [payLink, setPayLink] = useState("");
+  useEffect(() => {
+    const take = () => {
+      const link = takeLinkFromLocation();
+      if (!link) return;
+      clearBack();
+      setPayLink(link);
+      setPage("Pay");
+    };
+    take();
+    window.addEventListener("hashchange", take);
+    return () => window.removeEventListener("hashchange", take);
+  }, []);
+  const openFull = (name: FullPage) => {
+    setPage(name);
+    pushBack(() => setPage("Home"));
+  };
   const [launchApp, setLaunchApp] = useState<string | undefined>();
   const [refresh, setRefresh] = useState(0);
   const account = accounts[active]!;
@@ -530,7 +558,7 @@ export default function Desktop({
   };
   const narrow = layout === "narrow";
   return (
-    <div className={`dk ${narrow ? "narrow" : ""} ${page === "Send" ? "full" : ""}`}>
+    <div className={`dk ${narrow ? "narrow" : ""} ${fullPages.includes(page) ? "full" : ""}`}>
       {narrow ? (
         <header className="dkTop">
           <div className="dkBrand">
@@ -575,11 +603,7 @@ export default function Desktop({
             account={account}
             starred={starred}
             toggleStar={toggleStar}
-            open={(name) => {
-              if (name !== "Send") return open(name);
-              setPage("Send");
-              pushBack(() => setPage("Home"));
-            }}
+            open={(name) => (fullPages.includes(name) ? openFull(name as FullPage) : open(name))}
             refresh={refresh}
             compact={narrow && !isExtension()}
             collapsible={narrow && isExtension()}
@@ -594,8 +618,24 @@ export default function Desktop({
           />
         )}
         {page === "Send" && (
-          <SendPage key={account.address} accounts={accounts} active={active} select={select} sent={reload} back={() => goBack() || go("Home")} />
+          <SendPage
+            key={account.address}
+            accounts={accounts}
+            active={active}
+            select={select}
+            sent={reload}
+            back={() => goBack() || go("Home")}
+            payLink={(link) => {
+              setPayLink(link);
+              setPage("Pay");
+            }}
+          />
         )}
+        <Suspense fallback={null}>
+          {page === "Receive" && <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} />}
+          {page === "Shield" && <ShieldPage back={() => goBack() || go("Home")} changed={reload} />}
+          {page === "Pay" && payLink && <PayPage key={payLink} link={payLink} back={() => goBack() || go("Home")} paid={reload} />}
+        </Suspense>
         {page === "Apps" && (
           <section className="dkCard dkApps">
             <Suspense fallback={null}>

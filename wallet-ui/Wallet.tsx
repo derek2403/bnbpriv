@@ -9,6 +9,7 @@ import {
 import { explanations } from "./FeatureBanner";
 import TestTokens from "./TestTokens";
 import { useProtectionWatcher } from "./protection";
+import { useRelayWatcher } from "./relayWatcher";
 import Dialog from "./Dialog";
 
 import { Address } from "./Accounts";
@@ -86,6 +87,7 @@ function useTokenStars() {
 function WalletApp() {
   // Liquidation protection and alerts run while the wallet is unlocked (this unmounts on lock).
   useProtectionWatcher();
+  useRelayWatcher(() => void reload());
   const { starred, toggleStar } = useTokenStars();
   const [, setPage] = useState("Home");
   const wide = useWide();
@@ -278,17 +280,6 @@ function WalletApp() {
               />
               <button className="primary">Create</button>
             </form>
-          )}
-          {modal === "Receive" && (
-            <>
-              <h3>{account.name}</h3>
-              <Address account={account} />
-              <p>
-                {coreMode() === "live"
-                  ? "Your address on BNB testnet. Payers see this address; for a private receive, use a one-time address from a payment request."
-                  : "Demo identifier only. This wallet cannot receive funds."}
-              </p>
-            </>
           )}
         </Dialog>
       )}
