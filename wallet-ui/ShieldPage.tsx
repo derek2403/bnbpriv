@@ -5,13 +5,14 @@
 // releasing the public tokens a few minutes later (BNB comes back as WBNB, which the core counts in public BNB).
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, Check, ChevronDown, Eye, RotateCw, Wallet } from "lucide-react";
-import { ASSETS, formatAmount, parseAmount, type AssetSymbol, type Balance, type Progress } from "@snap/utils/mock";
+import { ASSETS, formatAmount, parseAmount, type AssetSymbol, type Balance, type Progress, type SignIntent } from "@snap/utils/mock";
 
 import { goBack, pushBack } from "./backStack";
 import { tokens, usd } from "./data";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
+import { isCancel } from "./ConfirmSheet";
 
 type Mode = "shield" | "unshield";
 const SYMBOLS: AssetSymbol[] = ["USDC", "BNB", "NVDA", "TSLA"];
@@ -40,6 +41,43 @@ const STEP_TEXT: Record<Progress["step"], string> = {
 };
 
 type Side = Balance[] | null | "error";
+
+/** What a shield or unshield does, for the confirmation sheet. */
+function shieldIntent(mode: Mode, symbol: AssetSymbol, amount: string): SignIntent {
+  const what = `${amount} ${symbol}`;
+  // The same words as every other sheet (the fee line above it reads "About … BNB").
+  const fee = "Paid by your main account, in BNB";
+  if (mode === "shield")
+    return {
+      title: `Shield ${what}`,
+      rows: [
+        { label: "Amount", value: what },
+        { label: "From", value: "Public balance at your main address" },
+        { label: "To", value: "Your private balance" },
+      ],
+      public: ["The amount you shield", "Your main address", "That it moved into your private balance, and when"],
+      private: ["What you do with it afterwards: later amounts stay hidden"],
+      feePayer: fee,
+      steps: [
+        // BNB is wrapped into WBNB first (if the WBNB at your address isn't enough), and any token needs an allowance once.
+        ...(symbol === "BNB" ? [{ label: "Wrap BNB", functionName: "deposit", optional: true }] : []),
+        { label: "Allow", functionName: "approve", optional: true },
+        { label: "Shield", functionName: "wrap" },
+      ],
+    };
+  return {
+    title: `Unshield ${what}`,
+    rows: [
+      { label: "Amount", value: what },
+      { label: "From", value: "Your private balance" },
+      { label: "To", value: `Public ${symbol === "BNB" ? "WBNB" : symbol} at your main address` },
+    ],
+    public: ["The amount, once the SNAP! server finishes the release", "Your main address, which receives the public tokens"],
+    private: ["What stays in your private balance"],
+    feePayer: fee,
+    steps: [{ label: "Unshield", functionName: "unwrap" }],
+  };
+}
 
 /**
  * The main account's public and private balances, each read once (in parallel). The private side starts from what
@@ -162,6 +200,8 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   const [text, setText] = useState("");
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** A calm note, e.g. after the confirmation sheet was cancelled. */
+  const [notice, setNotice] = useState("");
   const [done, setDone] = useState<{ mode: Mode; symbol: AssetSymbol; amount: string; demo: boolean } | null>(null);
 
   const source = mode === "shield" ? pub : priv;
@@ -211,17 +251,21 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   async function submit() {
     if (!ready || !symbol) return;
     setError("");
-    setProgress(`${verb}ing…`);
+    setNotice("");
+    setProgress("Waiting for you to confirm…");
     const onProgress = (p: Progress) => setProgress(p.detail ?? STEP_TEXT[p.step]);
+    const intent = shieldIntent(mode, symbol, fmt(symbol, amount));
     try {
       const snap = await getSnap();
-      if (mode === "shield") await snap.payments.shield(symbol, amount, { onProgress });
-      else await snap.payments.unshield(symbol, amount, { onProgress });
+      if (mode === "shield") await snap.payments.shield(symbol, amount, { onProgress, intent });
+      else await snap.payments.unshield(symbol, amount, { onProgress, intent });
       setDone({ mode, symbol, amount: fmt(symbol, amount), demo: snap.config.mode === "mock" });
       changed();
     } catch (e) {
+      // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
+      if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
       // Chain errors carry a long technical dump in `message`; their `shortMessage` is the readable part.
-      setError(e instanceof Error ? ((e as { shortMessage?: string }).shortMessage ?? e.message) : String(e));
+      else setError(e instanceof Error ? ((e as { shortMessage?: string }).shortMessage ?? e.message) : String(e));
     }
     setProgress("");
   }
@@ -394,6 +438,11 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
         {error && (
           <p className="sndError" role="alert">
             {error}
+          </p>
+        )}
+        {notice && (
+          <p className="sndNote" role="status">
+            {notice}
           </p>
         )}
         {failed && (

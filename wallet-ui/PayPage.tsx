@@ -4,17 +4,50 @@
 // private balance with the same spending limits as a private send.
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, EyeOff, Globe, Wallet } from "lucide-react";
-import { formatAmount, type PaymentRequest } from "@snap/utils/mock";
+import { formatAmount, type PaymentRequest, type SignIntent } from "@snap/utils/mock";
 
 import { tokens } from "./data";
 import { TokenIcon } from "./Icons";
-import { checkOutgoing, recordSpend } from "./limits";
+import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap } from "./snap";
+import { isCancel } from "./ConfirmSheet";
 
 const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const stepText = (p: { step: string; detail?: string }) => p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
+
+/**
+ * The note as the link's maker wrote it, made safe to show: only text, without control or invisible characters
+ * (direction overrides could make it read differently than it is), and short (SNAP! makes notes of 60 at most).
+ */
+function cleanNote(memo: unknown): string | undefined {
+  if (typeof memo !== "string") return undefined;
+  const text = memo.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (!text) return undefined;
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+/** What paying a request does, for the confirmation sheet. */
+function payIntent(r: PaymentRequest): SignIntent {
+  const amount = `${formatAmount(r.amount)} ${r.asset}`;
+  return {
+    title: `Pay ${amount}`,
+    rows: [
+      { label: "To", value: r.payee },
+      { label: "Amount", value: amount },
+      ...(r.memo ? [{ label: "Note", value: r.memo }] : []),
+      { label: "From", value: "Your main account" },
+    ],
+    private: ["The amount, on-chain (anyone with the link can read what it asks for)"],
+    public: r.privateReceive
+      ? ["Your main address, as the sender", "The one-time address it pays, which isn't linked to the requester", "That a transfer happened, and when"]
+      : ["Your main address, as the sender", "The requester's address", "Which request you paid, and when"],
+    feePayer: "Paid by your main account, in BNB",
+    // A private request is paid with a plain private transfer to its one-time address; a normal one through PaymentRequests.
+    steps: [{ label: "Pay", functionName: r.privateReceive ? "confidentialTransfer" : "confidentialTransferAndCall" }],
+  };
+}
 
 function Head({ back, disabled }: { back: () => void; disabled?: boolean }) {
   return (
@@ -41,6 +74,8 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
   const [own, setOwn] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** A calm note, e.g. after the confirmation sheet was cancelled. */
+  const [notice, setNotice] = useState("");
   const [done, setDone] = useState<{ amount: string; to: string } | null>(null);
 
   // Read the link, then the balance: the cached one at once, the fresh one when it has decrypted.
@@ -51,6 +86,8 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
       try {
         snap = await getSnap();
         req = await snap.payments.parseRequestLink(link);
+        // The link is anyone's: its note is shown, never trusted as it comes.
+        req = { ...req, memo: cleanNote(req.memo) };
       } catch (e) {
         if (live) setInvalid(plain(e));
         return;
@@ -92,19 +129,22 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
   async function pay() {
     if (!ready || !request) return;
     setError("");
-    setProgress("Paying…");
+    setNotice("");
+    setProgress("Waiting for you to confirm…");
     try {
       const snap = await getSnap();
       const payer = snap.keys.address();
       // The same spending limits as a private send (snap.ts sendPrivately).
-      const dollars = (Number(request.amount) / 1e6) * ((await snap.balances.prices())[request.asset] ?? 0);
+      const dollars = worthOf(request.amount, (await snap.balances.prices())[request.asset]);
       checkOutgoing(payer, dollars);
-      await snap.payments.payRequest(request.id, request.amount, { onProgress: (p) => setProgress(stepText(p)) });
+      await snap.payments.payRequest(request.id, request.amount, { onProgress: (p) => setProgress(stepText(p)), intent: payIntent(request) });
       recordSpend(payer, dollars);
       setDone({ amount: `${formatAmount(request.amount)} ${request.asset}`, to: request.payee });
       paid();
     } catch (e) {
-      setError(plain(e));
+      // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
+      if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
+      else setError(plain(e));
     }
     setProgress("");
   }
@@ -179,7 +219,9 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
               <div className="sndRow">
                 <span className="reqFactIcon">{request.privateReceive ? <EyeOff size={18} /> : <Globe size={18} />}</span>
                 <span>
-                  <strong>To {shortAddress(request.payee)}</strong>
+                  {/* In full: a shortened address is easy to fake with a look-alike one. */}
+                  <strong>To</strong>
+                  <span className="sndAddress">{request.payee}</span>
                   <small>
                     {request.privateReceive
                       ? "Pays a one-time address, so the requester's main address isn't revealed. The amount stays hidden on-chain; your address shows as the sender."
@@ -219,6 +261,11 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
             {error && (
               <p className="sndError" role="alert">
                 {error}
+              </p>
+            )}
+            {notice && (
+              <p className="sndNote" role="status">
+                {notice}
               </p>
             )}
             {demo && <p className="sndNote">Demo wallet: no real funds move.</p>}

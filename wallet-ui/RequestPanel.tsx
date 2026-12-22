@@ -4,7 +4,7 @@
 // one pays a one-time address (USDC only) and nothing goes on-chain until someone pays it.
 import { useEffect, useState } from "react";
 import { Check, Copy, EyeOff, QrCode, RefreshCw } from "lucide-react";
-import { formatAmount, parseAmount, type AssetSymbol, type PaymentRequest, type RequestStatus } from "@snap/utils/mock";
+import { formatAmount, parseAmount, type AssetSymbol, type PaymentRequest, type RequestStatus, type SignIntent } from "@snap/utils/mock";
 
 import { tokens } from "./data";
 import Dropdown from "./Dropdown";
@@ -14,6 +14,24 @@ import { mask, useHideBalances } from "./privacy";
 import Qr from "./Qr";
 import { ShareButton, useCopy } from "./ReceivePage";
 import { coreMode, getSnap } from "./snap";
+import { isCancel } from "./ConfirmSheet";
+
+/** A normal request is a transaction from the main account (PaymentRequests.create): what it does, for the confirmation sheet. */
+function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIntent {
+  const what = `${formatAmount(amount)} ${asset}`;
+  return {
+    title: `Request ${what}`,
+    rows: [{ label: "Amount", value: what }, ...(memo ? [{ label: "Note", value: memo }] : []), { label: "Paid to", value: "Your main account" }],
+    public: [
+      "That your main address made a payment request, and when",
+      "Your main address, to whoever opens the link",
+      `The amount${memo ? " and the note" : ""}, to anyone with the link (they travel in it, not on-chain)`,
+    ],
+    private: ["The amount, on-chain", "Whether it was paid in full: only you can check"],
+    feePayer: "Paid by your main account, in BNB",
+    steps: [{ label: "Create request", functionName: "create" }],
+  };
+}
 
 const ASSETS: AssetSymbol[] = ["USDC", "BNB", "NVDA", "TSLA"];
 /** Private receive moves money through the relay, and only USDC has one. */
@@ -136,6 +154,8 @@ export default function RequestPanel() {
   const [priv, setPriv] = useState(true);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** A calm note, e.g. after the confirmation sheet was cancelled. */
+  const [notice, setNotice] = useState("");
   const [created, setCreated] = useState<PaymentRequest | null>(null);
 
   const [list, setList] = useState<PaymentRequest[] | null>(null);
@@ -189,18 +209,22 @@ export default function RequestPanel() {
   async function create() {
     if (!ready) return;
     setError("");
-    setProgress(isPrivate ? "Making a one-time address…" : "Creating…");
+    setNotice("");
+    setProgress(isPrivate ? "Making a one-time address…" : "Waiting for you to confirm…");
     try {
       const snap = await getSnap();
+      // A private request is off-chain (nothing to sign); a normal one is a transaction the sheet describes.
       const request = await snap.payments.createRequest(
         { asset, amount, memo: memo.trim() || undefined, privateReceive: isPrivate },
-        { onProgress: (p) => setProgress(stepText(p)) },
+        { onProgress: (p) => setProgress(stepText(p)), intent: isPrivate ? undefined : requestIntent(asset, amount, memo.trim()) },
       );
       setCreated(request);
       setList((l) => [request, ...(l ?? []).filter((r) => r.id !== request.id)]);
       void loadList();
     } catch (e) {
-      setError(plain(e));
+      // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
+      if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
+      else setError(plain(e));
     }
     setProgress("");
   }
@@ -338,6 +362,11 @@ export default function RequestPanel() {
           {error && (
             <p className="sndError" role="alert">
               {error}
+            </p>
+          )}
+          {notice && (
+            <p className="sndNote" role="status">
+              {notice}
             </p>
           )}
           <footer className="sndFoot">

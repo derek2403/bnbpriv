@@ -1,1 +1,290 @@
-/* ---- placeholder: filled by the confirm work ---- */
+/* ---- The confirmation sheet (prefix cf, wallet-ui/ConfirmSheet.tsx): asked before every transaction or signature.
+   A centered dialog on wide screens; below 700px the shared dialog rules in wallet.css make it a bottom sheet. ---- */
+dialog.cfSheet {
+  width: min(460px, 96%);
+}
+dialog.cfSheet article {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+}
+dialog.cfSheet .cfHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 0;
+}
+dialog.cfSheet .cfHead h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+dialog.cfSheet .cfHead h2:focus {
+  outline: none;
+}
+dialog.cfSheet .cfHead h2:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.cfCount {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* Label and value rows: the intent's rows, then who signs, the fee and the signatures. */
+.cfRows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.cfRows > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cfRows dt {
+  flex: none;
+  color: var(--muted);
+  font-size: 14px;
+}
+.cfRows dd {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.cfRows dd small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.cfMono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* What's public and what stays private. */
+.cfPrivacy {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.cfPrivacy section {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--subtle);
+}
+.cfPrivacy h3,
+.cfLater h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.cfPrivacy section:first-child h3 {
+  color: var(--warn);
+}
+.cfPrivacy section:last-child h3 {
+  color: var(--up);
+}
+.cfPrivacy ul,
+.cfLater ul {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding-left: 16px;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+}
+dialog .cfPrivacy p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+@media (max-width: 420px) {
+  .cfPrivacy {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cfLater {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+}
+dialog .cfNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+dialog .cfWarn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--warn-line);
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.cfNote svg,
+.cfWarn svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* Details: contract, function and arguments, in full. */
+.cfDetails {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.cfDetails summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.cfDetails summary::-webkit-details-marker {
+  display: none;
+}
+.cfDetails summary svg {
+  transition: transform 0.15s ease;
+}
+.cfDetails[open] summary svg {
+  transform: rotate(180deg);
+}
+.cfDetails summary:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: -2px;
+  border-radius: 14px;
+}
+.cfDetails dl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0 12px 12px;
+}
+.cfDetails dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cfDetails dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cfDetails dd {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cfDetails dd small {
+  color: var(--muted);
+}
+.cfPre {
+  white-space: pre-wrap;
+}
+
+.cfButtons {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.cfButtons button {
+  flex: 1;
+  height: 48px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.cfCancel {
+  background: var(--soft);
+  color: var(--ink);
+}
+.cfCancel:hover {
+  background: var(--soft-hover);
+}
+.cfConfirm {
+  background: var(--primary);
+  color: white;
+}
+.cfConfirm:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+/* For a moment after the sheet opens (ConfirmSheet.tsx ARM_MS), so a double tap can't confirm unseen. */
+.cfConfirm:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.cfButtons button:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+
+/* The buttons stay in reach at the bottom of the sheet while the rest scrolls: on a phone, and in the centered dialog
+   on a short desktop window (it is capped at 90% of the height). */
+dialog.cfSheet article {
+  padding-bottom: calc(20px + env(safe-area-inset-bottom));
+}
+dialog.cfSheet .cfButtons {
+  position: sticky;
+  /* The dialog itself scrolls (no padding): pin the bar to its visible bottom edge. */
+  bottom: 0;
+  margin: 4px -20px calc(-20px - env(safe-area-inset-bottom));
+  padding: 12px 20px calc(16px + env(safe-area-inset-bottom));
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 699px) {
+  dialog.cfSheet {
+    width: 100%;
+  }
+  dialog.cfSheet .cfHead {
+    margin: -20px -20px 0;
+    padding: 18px 20px 10px;
+  }
+}

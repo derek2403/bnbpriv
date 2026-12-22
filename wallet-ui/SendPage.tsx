@@ -12,10 +12,11 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { linkFrom } from "./payLinks";
-import { cachedBalances, getSnap, sendPrivately, sourceOf } from "./snap";
+import { cachedBalances, getSnap, sendIntent, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 import { SaveContact } from "./AddressBook.tsx";
-import { searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
+import { addressProblem, checkAddress, searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
+import { isCancel } from "./ConfirmSheet";
 
 interface Held {
   symbol: AssetSymbol;
@@ -25,7 +26,9 @@ interface Held {
   /** Dollars per token: the live price, or the core's own when there is none. */
   price?: number;
 }
-const isAddress = (text: string) => /^0x[0-9a-fA-F]{40}$/.test(text);
+/** A full address whose capitals (if mixed) match its checksum. */
+const isAddress = (text: string) => checkAddress(text) !== null;
+const FULL = /^0x[0-9a-fA-F]{40}$/;
 const units = (amount: bigint) => Number(amount) / 1e6;
 const worth = (h: Held) => units(h.amount) * (h.price ?? 0);
 
@@ -126,8 +129,10 @@ function RecipientList({
   // Contacts whose name or address contains what's typed; a full address shows only its own contact.
   const found = link ? [] : searchContacts(book.contacts, address);
   // One contact left from a name typed: Enter or the button picks it.
-  const only = !valid && !link && address !== "" && found.length === 1 ? found[0] : undefined;
-  const wrong = address !== "" && !valid && !link && !found.length;
+  const only = !valid && !link && !FULL.test(address) && address !== "" && found.length === 1 ? found[0] : undefined;
+  // A full address with a wrong checksum is refused even if a contact matches part of it.
+  const typo = FULL.test(address) && !valid;
+  const wrong = address !== "" && !valid && !link && (typo || !found.length);
   return (
     <form
       className="sndBody"
@@ -153,7 +158,13 @@ function RecipientList({
       />
       {wrong && (
         <p className="sndError" role="alert">
-          {book.contacts.length > 0 && "No contact matches. "}Enter a full address (0x and 40 characters){payLink ? " or a SNAP! payment link" : ""}
+          {typo ? (
+            addressProblem(address)
+          ) : (
+            <>
+              {book.contacts.length > 0 && "No contact matches. "}Enter a full address (0x and 40 characters){payLink ? " or a SNAP! payment link" : ""}
+            </>
+          )}
         </p>
       )}
       {valid && <SaveContact key={address.toLowerCase()} address={address} />}
@@ -289,6 +300,8 @@ export default function SendPage({
   const [inDollars, setInDollars] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** A calm note, e.g. after the confirmation sheet was cancelled. */
+  const [notice, setNotice] = useState("");
   const [done, setDone] = useState<{ amount: string; to: string; demo: boolean } | null>(null);
   const book = useAddressBook();
   const contact = to ? book.find(to) : undefined;
@@ -307,16 +320,24 @@ export default function SendPage({
   async function submit() {
     if (!ready || !token) return;
     setError("");
-    setProgress("Sending…");
+    setNotice("");
+    setProgress("Waiting for you to confirm…");
+    const text = formatAmount(amount);
     try {
-      await sendPrivately(token.symbol, to, formatAmount(amount), (p) =>
-        setProgress(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
+      await sendPrivately(
+        token.symbol,
+        to,
+        text,
+        (p) => setProgress(p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`),
+        sendIntent(token.symbol, to, text, contact?.name),
       );
       const demo = (await getSnap()).config.mode === "mock";
-      setDone({ amount: `${formatAmount(amount)} ${token.symbol}`, to, demo });
+      setDone({ amount: `${text} ${token.symbol}`, to, demo });
       sent();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
+      if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
+      else setError(e instanceof Error ? e.message : String(e));
     }
     setProgress("");
   }
@@ -353,6 +374,7 @@ export default function SendPage({
           choose={(a) => {
             setTo(a);
             setError("");
+            setNotice("");
             toForm();
           }}
         />
@@ -370,6 +392,7 @@ export default function SendPage({
             if (symbol !== token?.symbol) setText("");
             setChosen(symbol);
             setError("");
+            setNotice("");
             toForm();
           }}
         />
@@ -430,6 +453,7 @@ export default function SendPage({
                   const next = e.target.value.replace(/,/g, "");
                   if ((inDollars ? /^\d{0,12}(\.\d{0,2})?$/ : /^\d{0,12}(\.\d{0,6})?$/).test(next)) setText(next);
                   setError("");
+                  setNotice("");
                 }}
               />
             </label>
@@ -490,6 +514,11 @@ export default function SendPage({
         {error && (
           <p className="sndError" role="alert">
             {error}
+          </p>
+        )}
+        {notice && (
+          <p className="sndNote" role="status">
+            {notice}
           </p>
         )}
         {!canSend && sourceOf(account) && (
