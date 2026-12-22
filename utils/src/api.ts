@@ -48,6 +48,12 @@ export interface SnapConfig {
    * slow connect doesn't use up every provider's timeout. A rejection fails the request with that error.
    */
   networkReady?: () => Promise<unknown>;
+  /**
+   * Live mode: a restore's recovery scan sends its first request once this resolves or rejects (at most 90 s), e.g. the
+   * app's first private balance read, so the scan doesn't share the mixnet tunnel with it (live/recover.ts). Also
+   * waited for when a reload resumes an unfinished scan. Unset: the scan starts at once.
+   */
+  recoveryStartAfter?: () => Promise<unknown>;
   /** SNAP! backend URL (event index, relay submissions). */
   backendUrl?: string;
   /** Mock mode only: multiply every simulated delay (0 for instant, e.g. in tests). Default 1. */

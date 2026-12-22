@@ -119,7 +119,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   // Decrypted values and permits, sealed in the local records (live/decryptCache.ts). `records` is read through a getter:
   // it is made a few lines below, and only read once a decryption runs.
   const decryptCache = createDecryptCache({ records: () => records, session });
-  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain }, { cache: decryptCache });
+  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain }, { cache: decryptCache, store: baseStore ?? config.storage });
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport: isMain(account.address) ? transport : soloTransport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 
@@ -454,7 +454,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     gate,
     autoGas,
   };
-  const recovery = createRecovery(base);
+  const recovery = createRecovery(base, { startAfter: config.recoveryStartAfter });
   const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
 
   gas = createGas({ ...deps, send: payments.send });

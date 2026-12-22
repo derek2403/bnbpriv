@@ -83,8 +83,9 @@ export interface QuickList {
    */
   all(): Promise<QuickSubWallet[]>;
   /**
-   * Resolves once a recovery scan a restore left to do has finished: true if one was pending (the records may hold
-   * sub-wallets it found, so the list is worth reading again), false if there was none or it failed.
+   * Resolves once a recovery scan a restore left to do has saved the sub-wallets it finds from their own reads (its
+   * first pass; the rest of the scan goes on): true if one was pending (the records may hold sub-wallets it found, so
+   * the list is worth reading again), false if there was none or it failed.
    */
   untilRecovered(): Promise<boolean>;
   /** One sub-wallet's USDC, other assets and BNB, in one eth_call naming only it; cached for the next open. */
@@ -95,7 +96,7 @@ export interface QuickList {
  * `ready`: runs a recovery scan a restore left to do (live/recover.ts ensure). Started in the background by each
  * listing, never waited for, so the list answers at once from the records and a later one shows what the scan found.
  */
-export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'> & { ready?: () => Promise<void> }, cache?: StateCache): QuickList {
+export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'> & { ready?: (o?: { until?: 'subwallets' }) => Promise<void> }, cache?: StateCache): QuickList {
   const rate = (a: (typeof ASSETS)[AssetSymbol]) => 10n ** BigInt(a.underlyingDecimals - a.decimals);
   const multicallAddress = (d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
 
@@ -122,7 +123,8 @@ export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 
     async untilRecovered() {
       const pending = await d.records.load<boolean>('recovery', false).catch(() => false);
       if (!pending || !d.ready) return false;
-      return d.ready().then(
+      // Once the scan's sub-wallet pass is in the records, not the whole scan (relay events, receive addresses).
+      return d.ready({ until: 'subwallets' }).then(
         () => true,
         () => false,
       );
