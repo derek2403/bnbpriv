@@ -5,9 +5,10 @@
 // "not fired" answer is not submitted: the contract doesn't need it (the next check replaces it), so it would
 // only cost gas. The keeper never learns a threshold or a direction, only each check's one bit.
 import { priceFeedAbi, snapRulesAbi, snapSubAccountAbi } from '@snap/utils/generated/abis';
-import { concat, getAddress, isAddressEqual, zeroAddress, type Address, type Hex } from 'viem';
+import { getAddress, isAddressEqual, zeroAddress, type Address, type Hex } from 'viem';
 
 import { account, fhevm, publicClient, snapDeployment } from '../config.ts';
+import { delegationOf, runsSnapSubAccount } from '../delegation.ts';
 import { log, queuedTagged, reason, Reverted, send } from '../tx.ts';
 
 /** Most rules the keeper checks: each check costs it gas, and anyone can create a rule. */
@@ -137,8 +138,8 @@ export async function runRules() {
 }
 
 async function servable(ruleId: bigint, subAccount: Address) {
-  const code = (await publicClient.getCode({ address: subAccount })) ?? '0x';
-  if (code.toLowerCase() !== concat(['0xef0100', delegate!]).toLowerCase()) return false;
+  // The current SnapSubAccount or an earlier one: both keep rule actions in the same storage and run them the same way.
+  if (!runsSnapSubAccount(await delegationOf(subAccount))) return false;
   const action = await publicClient.readContract({ address: subAccount, abi: snapSubAccountAbi, functionName: 'ruleAction', args: [ruleId] });
   return action.target !== zeroAddress;
 }

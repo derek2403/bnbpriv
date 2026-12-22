@@ -47,8 +47,8 @@ import { keeperBalance, log, MAX_TRANSFER_GAS, MIN_TIP, neverSent, queued, reaso
 
 const enabled = process.env.GAS_STATION !== 'off';
 const DB = process.env.GAS_DB || '/data/gas.json';
-/** The station's fee on what it sends and pays, in basis points. */
-const FEE_BPS = Number(process.env.GAS_FEE_BPS || 200);
+/** The station's fee on what it sends and pays, in basis points (sponsored batches take the same). */
+export const FEE_BPS = Number(process.env.GAS_FEE_BPS || 200);
 /** Smallest top-up the apps offer, in micro-USD (cUSDC units). A smaller one that arrives is still credited. */
 const MIN_TOP_UP = parseUnits(process.env.GAS_MIN_TOPUP_USDC || '1', 6);
 /** Most tBNB one drip sends. */
@@ -95,7 +95,8 @@ if (enabled) {
   }
 }
 
-function open(): GasBook {
+/** The gas book, or a 503 when the station is off or its book couldn't be read (sponsor.ts charges it too). */
+export function open(): GasBook {
   if (!enabled) throw new RequestError('The gas station is off', 503);
   if (!book) throw new RequestError('The gas station is unavailable', 503);
   return book;
@@ -107,7 +108,7 @@ let price: { value: bigint; at: number } | undefined;
 let priceRead: Promise<bigint> | undefined;
 
 /** The oracle's BNB price (8 decimals), read at most every 30 s; refused (503) when the feed is stale. */
-function bnbUsd8(): Promise<bigint> {
+export function bnbUsd8(): Promise<bigint> {
   if (price && Date.now() - price.at < 30_000) return Promise.resolve(price.value);
   priceRead ??= (async () => {
     try {
@@ -247,7 +248,7 @@ const checkingDrips = new Gate(4);
 let committed = 0n;
 
 /** The most the keeper may pay per gas unit for a drip: twice the quote (tx.ts), bumped 1.5x if it stalls. */
-const maxGasPrice = (quoted: bigint) => {
+export const maxGasPrice = (quoted: bigint) => {
   const offered = quoted * 2n > MIN_TIP ? quoted * 2n : MIN_TIP;
   return (offered * 3n) / 2n;
 };

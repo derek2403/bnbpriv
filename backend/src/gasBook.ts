@@ -37,6 +37,26 @@ export const GAS_TYPES = {
   ],
 } as const;
 
+/**
+ * The gas account's signature for a sponsored batch (sponsor.ts), kept apart from GAS_TYPES while the wallet core's
+ * copy of GAS_TYPES (utils/src/gas.ts) doesn't have it yet; same domain.
+ */
+export const GAS_SPONSOR_TYPES = {
+  /**
+   * Paying, from main's gas account, the network fee of one sponsored batch (POST /sponsor/execute) that `account`
+   * signed: `batch` is that batch's EIP-712 digest (SnapSubAccount.batchDigest), so this covers that batch alone.
+   * `maxCost` in micro-USD; `nonce` shares the GasDrip nonce space; `deadline` in unix seconds.
+   */
+  GasSponsor: [
+    { name: 'main', type: 'address' },
+    { name: 'account', type: 'address' },
+    { name: 'batch', type: 'bytes32' },
+    { name: 'maxCost', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+  ],
+} as const;
+
 /** How far a GasAccount signature's `ts` may be from now, either way. */
 export const ACCOUNT_SIGNATURE_WINDOW_S = 300;
 /** Latest deadline a drip may carry (from now): used nonces are kept until their deadline, so this bounds them. */
@@ -58,10 +78,11 @@ export const DEFAULT_GAS_LIMITS: GasLimits = { perMainPerHour: 30, perHour: 300,
 export interface GasEntry {
   /** ms since epoch. */
   at: number;
-  kind: 'topup' | 'drip';
-  /** micro-USD credited (top-up) or debited (drip), decimal string. */
+  /** 'sponsor': the network fee of a sponsored batch (the address never got BNB; `sentWei` is 0). */
+  kind: 'topup' | 'drip' | 'sponsor';
+  /** micro-USD credited (top-up) or debited (drip, sponsor), decimal string. */
   amount: string;
-  /** Drips: the address that got the BNB. */
+  /** Drips: the address that got the BNB. Sponsored batches: the address whose batch was paid for. */
   to?: Address;
   /** Drips: wei sent, decimal string. */
   sentWei?: string;
@@ -216,14 +237,52 @@ export async function verifyDripRequest(req: DripRequest): Promise<void> {
   });
 }
 
+export interface SponsorPayment {
+  main: Address;
+  /** The address whose batch it pays for. */
+  account: Address;
+  /** The batch's EIP-712 digest. */
+  batch: Hex;
+  /** micro-USD. */
+  maxCost: bigint;
+  nonce: bigint;
+  deadline: bigint;
+  signature: Hex;
+}
+
+/**
+ * Reads the gas-account part of a sponsored batch ({ main, maxCost, nonce, deadline, signature }) for `account`'s
+ * batch `batch` (digest), checking what needs no signature: the deadline (not past, at most 30 minutes ahead).
+ */
+export function parseSponsorPayment(v: unknown, account: Address, batch: Hex, nowMs: number): SponsorPayment {
+  const b = v as Record<string, unknown> | null;
+  if (!b || typeof b !== 'object') throw new RequestError('Send gasAccount: { main, maxCost, nonce, deadline, signature }');
+  const main = addressField(b.main, 'main address');
+  const maxCost = parseUint(b.maxCost, 'maxCost');
+  const nonce = parseUint(b.nonce, 'nonce');
+  const deadline = parseUint(b.deadline, 'deadline');
+  const now = BigInt(Math.floor(nowMs / 1000));
+  if (deadline < now) throw new RequestError('Gas account payment expired: sign again', 401);
+  if (deadline > now + BigInt(MAX_DRIP_DEADLINE_S)) throw new RequestError('Deadline too far ahead (30 minutes at most)');
+  return { main, account, batch, maxCost, nonce, deadline, signature: signatureField(b.signature) };
+}
+
+export async function verifySponsorPayment(p: SponsorPayment): Promise<void> {
+  await expectSigner(p.main, p.signature, {
+    primaryType: 'GasSponsor',
+    message: { main: p.main, account: p.account, batch: p.batch, maxCost: p.maxCost, nonce: p.nonce, deadline: p.deadline },
+  });
+}
+
 type Typed =
   | { primaryType: 'GasAccount'; message: { main: Address; ts: bigint } }
-  | { primaryType: 'GasDrip'; message: { main: Address; to: Address; wantWei: bigint; nonce: bigint; deadline: bigint } };
+  | { primaryType: 'GasDrip'; message: { main: Address; to: Address; wantWei: bigint; nonce: bigint; deadline: bigint } }
+  | { primaryType: 'GasSponsor'; message: { main: Address; account: Address; batch: Hex; maxCost: bigint; nonce: bigint; deadline: bigint } };
 
 async function expectSigner(main: Address, signature: Hex, typed: Typed) {
   let signer: Address;
   try {
-    signer = await recoverTypedDataAddress({ domain: GAS_DOMAIN, types: GAS_TYPES, signature, ...typed } as never);
+    signer = await recoverTypedDataAddress({ domain: GAS_DOMAIN, types: { ...GAS_TYPES, ...GAS_SPONSOR_TYPES }, signature, ...typed } as never);
   } catch {
     throw new RequestError('Bad signature', 401);
   }
@@ -386,14 +445,17 @@ export class GasBook {
     if (ticket) ticket.wei += wei;
   }
 
-  /** A drip went out: debits its cost (never more than it held, when it held), records it, frees the account. */
-  settle(ticket: DripTicket, r: { cost: bigint; sentWei: bigint; to: Address; hash: Hex }): bigint {
+  /**
+   * A drip (or a sponsored batch, `kind` 'sponsor') went out: debits its cost (never more than it held, when it
+   * held), records it, frees the account.
+   */
+  settle(ticket: DripTicket, r: { cost: bigint; sentWei: bigint; to: Address; hash: Hex }, kind: 'drip' | 'sponsor' = 'drip'): bigint {
     this.live(ticket);
     const cost = ticket.held > 0n && r.cost > ticket.held ? ticket.held : r.cost;
     const a = this.account(ticket.main);
     a.balance -= cost;
     const at = this.now();
-    this.record(a, { at, kind: 'drip', amount: cost.toString(), to: r.to, sentWei: r.sentWei.toString(), hash: r.hash.toLowerCase() as Hex });
+    this.record(a, { at, kind, amount: cost.toString(), to: r.to, sentWei: r.sentWei.toString(), hash: r.hash.toLowerCase() as Hex });
     if (r.sentWei > 0n) this.sentWei.push({ at, wei: r.sentWei });
     this.finish(ticket);
     this.persist();

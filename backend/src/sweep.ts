@@ -5,7 +5,6 @@
 // backend learns which receive addresses it swept, never whose they are or which relay withdrawal follows.
 import { confidentialAssetAbi, snapSubAccountAbi } from '@snap/utils/generated/abis';
 import {
-  concat,
   erc20Abi,
   getAddress,
   isAddress,
@@ -18,9 +17,9 @@ import {
   type Hex,
   type SignedAuthorization,
 } from 'viem';
-import { recoverAuthorizationAddress } from 'viem/utils';
 
-import { account, publicClient, snapDeployment } from './config.ts';
+import { account, publicClient } from './config.ts';
+import { checkAuthorization, currentDelegate, delegationOf, type AuthorizationBody } from './delegation.ts';
 import { giveBackCount, MAX_UINT64, parseUint } from './guards.ts';
 import { checking, checkUserBacklog, RequestError, unreserve, USER_TAG } from './relay.ts';
 import { findRelay, minSweepFee, relayChain } from './relays.ts';
@@ -75,8 +74,11 @@ const sweepTypes = {
 export interface SignedSweep {
   /** The receive address (the EOA that signed). */
   address: Address;
-  /** Its EIP-7702 authorization to SnapSubAccount; omitted once the address is delegated. */
-  authorization?: { address: Address; chainId: number | string; nonce: number | string; r: Hex; s: Hex; yParity: number | string };
+  /**
+   * Its EIP-7702 authorization to the current SnapSubAccount; omitted once the address is delegated (to it or an
+   * earlier SnapSubAccount, which sweeps the same way).
+   */
+  authorization?: AuthorizationBody;
   sweep: {
     relay: Address;
     submitter: Address;
@@ -98,7 +100,7 @@ const isBytes32 = (v: unknown): v is Hex => isHex(v) && v.length === 66;
 let delegateCode: Hex | undefined;
 
 export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
-  const delegate = snapDeployment?.subAccount ? getAddress(snapDeployment.subAccount) : undefined;
+  const delegate = currentDelegate;
   if (!delegate) throw new RequestError('Private receive is not deployed yet', 503);
   const b = body as Partial<SignedSweep> | null;
   const s = b?.sweep;
@@ -167,35 +169,19 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
     }).catch(() => zeroAddress);
     if (!isAddressEqual(signer, address)) throw new RequestError('The sweep is not signed by the receive address');
 
-    // Delegation: exactly ours already, or none yet and a valid authorization to SnapSubAccount for the address's
-    // current nonce. An address delegated to other code is refused: that code, not ours, would run the sweep.
-    const code = ((await publicClient.getCode({ address })) ?? '0x').toLowerCase();
-    const designator = concat(['0xef0100', delegate]).toLowerCase();
-    const delegated = code === designator;
+    // Delegation: a SnapSubAccount already (the current code, or an earlier one: the sweep entry point and its
+    // order are the same), or none yet, and then a valid authorization to the current SnapSubAccount for the
+    // address's current nonce. An address on an earlier SnapSubAccount that sends an authorization moves to the
+    // current code in the same transaction. An address delegated to other code is refused: that code, not ours,
+    // would run the sweep.
+    const delegation = await delegationOf(address);
+    if (delegation === 'other') throw new RequestError('The address is delegated to other code than SnapSubAccount');
+    if (delegation === 'contract') throw new RequestError('The address is a contract');
     let authorization: SignedAuthorization | undefined;
-    if (!delegated) {
-      if (code.startsWith('0xef0100')) throw new RequestError('The address is delegated to other code than SnapSubAccount');
-      if (code !== '0x') throw new RequestError('The address is a contract');
-      const a = b.authorization;
-      if (!a || !isAddress(String(a.address)) || !isBytes32(a.r) || !isBytes32(a.s)) {
-        throw new RequestError('The address is not delegated yet: an EIP-7702 authorization is required');
-      }
-      authorization = {
-        address: getAddress(a.address),
-        chainId: Number(a.chainId),
-        nonce: Number(a.nonce),
-        r: a.r,
-        s: a.s,
-        yParity: Number(a.yParity),
-      };
-      if (authorization.chainId !== CHAIN_ID) throw new RequestError('The authorization is for another chain');
-      if (!isAddressEqual(authorization.address, delegate)) throw new RequestError('The authorization delegates to the wrong code');
-      if (authorization.yParity !== 0 && authorization.yParity !== 1) throw new RequestError('Malformed authorization');
-      const nonce = await publicClient.getTransactionCount({ address });
-      if (authorization.nonce !== nonce) throw new RequestError(`The authorization is for nonce ${authorization.nonce}, the address is at ${nonce}`);
-      const authSigner = await recoverAuthorizationAddress({ authorization }).catch(() => zeroAddress);
-      if (!isAddressEqual(authSigner, address)) throw new RequestError('The authorization is not signed by the receive address');
+    if (delegation === 'none' || (delegation === 'previous' && b.authorization)) {
+      authorization = await checkAuthorization(b.authorization, address);
     }
+    const delegated = !authorization;
 
     // The funds: public tokens covering the wrap and the fee, or a confidential balance at all.
     if (order.wrap) {
