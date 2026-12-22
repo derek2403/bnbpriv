@@ -13,13 +13,17 @@ import {
   type SubWalletsApi,
 } from '../api.ts';
 import { CHAIN_ID } from '../chain.ts';
+import { contractName as contractNameOf, createGate, describeRaw, type Gate } from '../confirm.ts';
 import type { Session } from '../keys.ts';
 import { createRecords } from './records.ts';
 
 /**
  * Websites connected through the browser extension (DappsApi), live on BNB testnet. Each origin gets its own
- * sub-wallet, so a site sees only that address and never the main account. Every request goes through the core's
- * public client, i.e. `config.fetch` (the Nym mixnet in the apps): the site's reads included.
+ * sub-wallet, so a site sees only that address and never the main account. Every request goes through `config.fetch`
+ * (the Nym mixnet in the apps), the site's reads included, on a client of its own (live/index.ts siteClient) with no
+ * JSON-RPC batching and no multicall: a site's call never shares an HTTP request with the wallet's own reads.
+ * Every signature passes the confirmation gate; the extension's request sheet marks its intent pre-confirmed, so
+ * the user sees one sheet per website request.
  */
 
 interface StoredDapp {
@@ -75,7 +79,10 @@ export function parseTypedData(json: string): TypedDataDefinition {
   return data as unknown as TypedDataDefinition;
 }
 
-export function signerFor(account: HDAccount, publicClient: PublicClient): DappSigner {
+/** No confirmation hook: everything is signed at once (tests, scripts). */
+const NO_GATE = createGate({ accountOf: async (a) => ({ kind: 'other', address: a.address }) });
+
+export function signerFor(account: HDAccount, publicClient: PublicClient, gate: Gate = NO_GATE): DappSigner {
   const address = account.address;
   /** Twice the quoted price, as every transaction the core sends (testnet nodes refuse the floor). */
   const gasPrice = async () => (await publicClient.getGasPrice()) * 2n;
@@ -83,7 +90,7 @@ export function signerFor(account: HDAccount, publicClient: PublicClient): DappS
     address,
     async estimate(tx) {
       const t = checkTransaction(tx);
-      // One round trip: viem folds requests made together into one JSON-RPC batch.
+      // In parallel (the site's client doesn't batch, so these are three requests at once).
       const [gas, price, balance] = await Promise.all([
         t.gas ?? publicClient.estimateGas({ account: address, to: t.to, value: t.value, data: t.data }).catch((e: unknown) => e as Error),
         gasPrice(),
@@ -103,6 +110,13 @@ export function signerFor(account: HDAccount, publicClient: PublicClient): DappS
         gasPrice(),
         t.gas ?? publicClient.estimateGas({ account: address, to: t.to, value: t.value, data: t.data }),
       ]);
+      await gate.check(account, {
+        kind: 'transaction',
+        contract: t.to ? { address: t.to, name: contractNameOf(t.to) } : undefined,
+        ...describeRaw(t.to, t.data, address),
+        value: t.value,
+        fee: gas * price,
+      }, opts);
       const serializedTransaction = await account.signTransaction({
         type: 'legacy', chainId: CHAIN_ID, nonce, gas, gasPrice: price, to: t.to ?? null, value: t.value, data: t.data,
       });
@@ -110,14 +124,17 @@ export function signerFor(account: HDAccount, publicClient: PublicClient): DappS
       const hash = await publicClient.sendRawTransaction({ serializedTransaction });
       return { hash };
     },
-    async signMessage(message) {
+    async signMessage(message, opts) {
       if (typeof message !== 'string') throw new Error('The message to sign must be text or hex');
+      await gate.message(account, message, opts);
       // As other wallets do, 0x… (whole bytes) is the bytes it spells; anything else is signed as text, as the sheet
       // shows it (wallet-ui/connect/ConnectRequests.tsx readableMessage).
       return account.signMessage({ message: isHex(message) && message.length % 2 === 0 ? { raw: message } : message });
     },
-    async signTypedData(json) {
-      return account.signTypedData(parseTypedData(json));
+    async signTypedData(json, opts) {
+      const data = parseTypedData(json);
+      await gate.typedData(account, data, opts);
+      return account.signTypedData(data);
     },
   };
 }
@@ -128,9 +145,11 @@ export interface DappDeps {
   /** The store the wallet's records use; the connections are one more record in it (encrypted at rest). */
   store: KeyValueStore;
   subWallets: Pick<SubWalletsApi, 'create'>;
+  /** The confirmation gate (live/index.ts); none means sign at once. */
+  gate?: Gate;
 }
 
-export function createDapps({ publicClient, session, store, subWallets }: DappDeps): DappsApi {
+export function createDapps({ publicClient, session, store, subWallets, gate }: DappDeps): DappsApi {
   const records = createRecords(store, session);
   const load = () => records.load<StoredDapp[]>('dapps', []);
   /** Addresses derived so far, per wallet and index: deriving one takes a moment. */
@@ -171,7 +190,7 @@ export function createDapps({ publicClient, session, store, subWallets }: DappDe
     },
     signer(index) {
       if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');
-      return signerFor(session().subWallet(index), publicClient);
+      return signerFor(session().subWallet(index), publicClient, gate);
     },
     async rpc(method, params) {
       if (!DAPP_READ_METHODS.includes(method)) throw new Error(`${method} is not a read the wallet makes for websites`);

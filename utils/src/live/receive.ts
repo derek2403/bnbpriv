@@ -3,10 +3,11 @@ import { bscTestnet } from 'viem/chains';
 
 import type { ActionOptions, Address, AssetSymbol, Hex, ReceiveAddress, SubWalletRule, TxResult } from '../api.ts';
 import { ASSETS, CHAIN_ID, CONTRACTS } from '../chain.ts';
+import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, priceFeedAbi, snapRelayAbi, snapRulesAbi, snapSubAccountAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
-import { bindingOf, depositIn, relayInfo, relayTickets, type StoredTicket } from './relay.ts';
+import { bindingOf, depositIn, relayInfo, relayLater, relayTickets, type StoredTicket } from './relay.ts';
 import type { Zama } from './zama.ts';
 
 /**
@@ -97,7 +98,7 @@ const randomNonce = () => crypto.getRandomValues(new BigUint64Array(1))[0]!;
 
 /** Whether `address` runs SnapSubAccount; throws if it runs other code. */
 async function isDelegated(d: LiveModuleDeps, address: Address) {
-  const code = ((await d.publicClient.getCode({ address })) ?? '0x').toLowerCase();
+  const code = ((await d.soloClient.getCode({ address })) ?? '0x').toLowerCase();
   if (code === '0x') return false;
   if (code === concat(['0xef0100', SUB_ACCOUNT]).toLowerCase()) return true;
   throw new Error(`${address} already runs other code; SNAP! won't replace it`);
@@ -109,11 +110,14 @@ export function createReceive(d: LiveModuleDeps) {
   const rate = 10n ** BigInt(a.underlyingDecimals - a.decimals);
   const isReceive = (t: StoredTicket, index?: number): t is ReceiveTicket => t.receive !== undefined && (index === undefined || t.receive === index);
 
-  /** What a receive address holds: public underlying units and (decrypted, it reads its own) confidential units. */
+  /**
+   * What a receive address holds: public underlying units and (decrypted, it reads its own) confidential units.
+   * Every read naming a receive address goes unbatched (deps.ts soloClient), so no request names two of them.
+   */
   async function holdings(account: HDAccount) {
     const [pub, handle] = await Promise.all([
-      d.publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
-      d.publicClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
+      d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
+      d.soloClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
     ]);
     const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, a.confidential, [handle]))[0]!;
     return { pub, confidential };
@@ -125,8 +129,8 @@ export function createReceive(d: LiveModuleDeps) {
     for (const other of Object.values(ASSETS)) {
       if (other.symbol === ASSET) continue;
       const [pub, handle] = await Promise.all([
-        d.publicClient.readContract({ address: other.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
-        d.publicClient.readContract({ address: other.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
+        d.soloClient.readContract({ address: other.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
+        d.soloClient.readContract({ address: other.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
       ]);
       const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, other.confidential, [handle]))[0]!;
       if (pub > 0n || confidential > 0n) out.push(other.symbol);
@@ -146,6 +150,18 @@ export function createReceive(d: LiveModuleDeps) {
     if (deposit <= 0n) throw new Error('Too little to sweep: the amount does not cover the fee');
 
     const submitter = (await d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address;
+    const terms = { relay, submitter: getAddress(submitter), wrap, amount: wrapAmount, maxFee, nonce: randomNonce(), deadline: BigInt(Math.floor(Date.now() / 1000) + ORDER_SECONDS) };
+    const typed = (encryptedAmount: Hex, encryptedLock: Hex) => ({
+      domain: { name: 'SnapSubAccount', version: '1', chainId: CHAIN_ID, verifyingContract: account.address },
+      types: sweepTypes,
+      primaryType: 'Sweep' as const,
+      message: { ...terms, encryptedAmount, encryptedLock },
+    });
+    // Asked before the slow encryption: the encrypted fields read "hidden" either way.
+    await d.gate.typedData(account, typed(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE), opts, {
+      later: relayLater('to-main'),
+      notes: [`The SNAP! server sends this order and pays its network fee; it takes ${Number(SWEEP_FEE) / 10 ** a.decimals} USDC from the funds for that.`],
+    });
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay, main);
     opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount and the voucher' });
@@ -154,27 +170,14 @@ export function createReceive(d: LiveModuleDeps) {
     opts?.onProgress?.({ step: 'signing' });
     let authorization;
     if (!(await isDelegated(d, account.address))) {
+      // Once per address: it lets the address run SnapSubAccount, which only takes signed orders like this one.
+      await d.gate.authorization(account, SUB_ACCOUNT, opts);
       // The backend sends and pays (it is not the signer), so the authorization uses the address's own nonce.
-      const nonce = await d.publicClient.getTransactionCount({ address: account.address });
+      const nonce = await d.soloClient.getTransactionCount({ address: account.address });
       authorization = await authorize(account, nonce);
     }
-    const order = {
-      relay,
-      submitter: getAddress(submitter),
-      wrap,
-      amount: wrapAmount,
-      encryptedAmount: handles[0]!,
-      encryptedLock: handles[1]!,
-      maxFee,
-      nonce: randomNonce(),
-      deadline: BigInt(Math.floor(Date.now() / 1000) + ORDER_SECONDS),
-    };
-    const signature = await account.signTypedData({
-      domain: { name: 'SnapSubAccount', version: '1', chainId: CHAIN_ID, verifyingContract: account.address },
-      types: sweepTypes,
-      primaryType: 'Sweep',
-      message: order,
-    });
+    const order = { ...terms, encryptedAmount: handles[0]!, encryptedLock: handles[1]! };
+    const signature = await account.signTypedData(typed(order.encryptedAmount, order.encryptedLock));
 
     // Recorded before the backend sends it: if its answer is lost, relayStatus finds the deposit from this record.
     const fromBlock = await d.publicClient.getBlockNumber();
@@ -199,7 +202,7 @@ export function createReceive(d: LiveModuleDeps) {
     await tickets.patch(t.id, { hash: body.hash });
 
     opts?.onProgress?.({ step: 'confirming' });
-    const receipt = await d.publicClient.waitForTransactionReceipt({ hash: body.hash });
+    const receipt = await d.soloClient.waitForTransactionReceipt({ hash: body.hash });
     if (receipt.status !== 'success') throw new Error(`The sweep failed: ${body.hash}`);
     const ev = depositIn(receipt.logs, t);
     if (!ev) throw new Error('The sweep did not record a relay deposit');
@@ -267,19 +270,23 @@ export function createSubWalletRules(d: LiveModuleDeps) {
     if (await isDelegated(d, sub.address)) return;
     const gasPrice = (await d.publicClient.getGasPrice()) * 2n;
     const fees = { maxFeePerGas: gasPrice > MIN_TIP ? gasPrice : MIN_TIP, maxPriorityFeePerGas: MIN_TIP };
-    const balance = await d.publicClient.getBalance({ address: sub.address });
+    const balance = await d.soloClient.getBalance({ address: sub.address });
     if (balance < DELEGATE_GAS * fees.maxFeePerGas) {
       throw new Error('The sub-wallet needs a little BNB for gas first: fund it through the relay (the payout brings 0.001 BNB)');
     }
     opts?.onProgress?.({ step: 'signing', detail: 'Turning on rules for this sub-wallet' });
+    await d.gate.authorization(sub, SUB_ACCOUNT, opts, {
+      fee: DELEGATE_GAS * fees.maxFeePerGas,
+      notes: ['The sub-wallet sends this itself, to itself, and pays the network fee in BNB.'],
+    });
     // The sub-wallet sends the transaction itself, so its nonce goes up before the authorization is checked.
-    const nonce = await d.publicClient.getTransactionCount({ address: sub.address, blockTag: 'pending' });
+    const nonce = await d.soloClient.getTransactionCount({ address: sub.address, blockTag: 'pending' });
     const authorization = await authorize(sub, nonce + 1);
-    const wallet = createWalletClient({ chain: bscTestnet, transport: d.transport, account: sub });
+    const wallet = createWalletClient({ chain: bscTestnet, transport: d.soloTransport, account: sub });
     opts?.onProgress?.({ step: 'sending' });
     const hash = await wallet.sendTransaction({ authorizationList: [authorization], to: sub.address, gas: DELEGATE_GAS, nonce, ...fees });
     opts?.onProgress?.({ step: 'confirming' });
-    const receipt = await d.publicClient.waitForTransactionReceipt({ hash });
+    const receipt = await d.soloClient.waitForTransactionReceipt({ hash });
     if (receipt.status !== 'success' || !(await isDelegated(d, sub.address))) throw new Error(`Turning on rules failed: ${hash}`);
   }
 
@@ -327,7 +334,7 @@ export function createSubWalletRules(d: LiveModuleDeps) {
         functionName: 'createRule',
         args: [BigInt(marketId), handles[0], handles[1], inputProof, getAddress(action.target), action.data],
       }, opts);
-      const receipt = await d.publicClient.getTransactionReceipt({ hash });
+      const receipt = await d.soloClient.getTransactionReceipt({ hash });
       const ev = parseEventLogs({ abi: snapRulesAbi, eventName: 'RuleCreated', logs: receipt.logs }).find(
         (l) => getAddress(l.address) === RULES && getAddress(l.args.subAccount) === sub.address,
       );
@@ -349,8 +356,8 @@ export function createSubWalletRules(d: LiveModuleDeps) {
         mine.map(async (r): Promise<SubWalletRule> => {
           const ruleId = BigInt(r.ruleId);
           const [onChain, action] = await Promise.all([
-            d.publicClient.readContract({ address: RULES, abi: snapRulesAbi, functionName: 'rule', args: [ruleId] }),
-            d.publicClient.readContract({ address: sub, abi: snapSubAccountAbi, functionName: 'ruleAction', args: [ruleId] }),
+            d.soloClient.readContract({ address: RULES, abi: snapRulesAbi, functionName: 'rule', args: [ruleId] }),
+            d.soloClient.readContract({ address: sub, abi: snapSubAccountAbi, functionName: 'ruleAction', args: [ruleId] }),
           ]);
           // Firing uses up the action; cancelling leaves it registered (it can never run again).
           const state = onChain.active ? 'active' : action.target === ZERO_ADDRESS ? 'fired' : 'cancelled';

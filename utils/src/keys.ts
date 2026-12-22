@@ -57,10 +57,18 @@ interface StoredWallet {
 
 export type Branch = keyof typeof BRANCH;
 
+/** Which branch and index each derived account is, so the confirmation sheet can say who signs without deriving again. */
+const roles = new WeakMap<object, { branch: Branch; index: number }>();
+
 /** The account at `branch`/`index` of a phrase. */
 export function deriveAccount(phrase: string, branch: Branch, index = 0): HDAccount {
-  return mnemonicToAccount(phrase, { accountIndex: BRANCH[branch], addressIndex: index });
+  const account = mnemonicToAccount(phrase, { accountIndex: BRANCH[branch], addressIndex: index });
+  roles.set(account, { branch, index });
+  return account;
 }
+
+/** The branch and index of an account from deriveAccount; undefined for any other account. */
+export const roleOf = (account: object) => roles.get(account);
 
 /**
  * The relay voucher secret for deposit `index`: 64 bits, never zero, recoverable from the phrase.
@@ -206,7 +214,9 @@ export function createKeys(store: KeyValueStore): KeysApi & { session(): Session
     },
     async revealPrivateKey(passcode, account) {
       const phrase = await open(await load(), passcode);
-      if (account.kind !== 'main' && !(Number.isInteger(account.index) && account.index >= 0)) throw new Error('No such account');
+      // Only addresses the user holds: never the voucher branch, whose first key also seals the local records.
+      const known = account.kind === 'main' || ((account.kind === 'subWallet' || account.kind === 'receive') && Number.isInteger(account.index) && account.index >= 0);
+      if (!known) throw new Error('No such account');
       const key = (account.kind === 'main' ? deriveAccount(phrase, 'main') : deriveAccount(phrase, account.kind, account.index)).getHdKey().privateKey;
       if (!key) throw new Error('No private key');
       return bytesToHex(key);

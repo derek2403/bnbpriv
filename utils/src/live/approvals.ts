@@ -82,7 +82,8 @@ export function createApprovals(d: LiveModuleDeps & { known: () => Promise<numbe
     async approvals(index) {
       const sub = await subWallet(index);
       const checks = approvalChecks();
-      const results = await d.publicClient.multicall({
+      // Unbatched client (deps.ts soloClient): the multicall names this sub-wallet only, never the main account too.
+      const results = await d.soloClient.multicall({
         allowFailure: true,
         // One eth_call for all of them: through the mixnet every round trip costs seconds.
         batchSize: 32_768,
@@ -101,7 +102,7 @@ export function createApprovals(d: LiveModuleDeps & { known: () => Promise<numbe
       const t = getAddress(token);
       const s = getAddress(spender);
       opts?.onProgress?.({ step: 'signing', detail: 'Checking the sub-wallet has BNB for the fee' });
-      const [balance, gasPrice] = await Promise.all([d.publicClient.getBalance({ address: sub.address }), d.publicClient.getGasPrice()]);
+      const [balance, gasPrice] = await Promise.all([d.soloClient.getBalance({ address: sub.address }), d.soloClient.getGasPrice()]);
       if (balance === 0n) {
         throw new Error('This sub-wallet has no BNB to pay the network fee. It gets a little with its first payout from the relay.');
       }

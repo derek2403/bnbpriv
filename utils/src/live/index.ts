@@ -19,14 +19,16 @@ import type {
   Hex,
   KeyValueStore,
   PaymentsApi,
+  SigningAccount,
   SnapConfig,
   SwapsApi,
   SwapStatus,
   SwapTicket,
 } from '../api.ts';
 import { ASSETS, BATCHERS, CONTRACTS } from '../chain.ts';
+import { createGate, PLACEHOLDER_HANDLE, type Gate } from '../confirm.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
-import { memoryStore } from '../keys.ts';
+import { memoryStore, roleOf } from '../keys.ts';
 import type { Session } from '../keys.ts';
 import { createAccess } from './access.ts';
 import { createApprovals } from './approvals.ts';
@@ -52,6 +54,8 @@ const MARKET: Partial<Record<AssetSymbol, bigint>> = { BNB: 2n, NVDA: 3n, TSLA: 
 const wbnbAbi = parseAbi(['function deposit() payable']);
 /** The OpenZeppelin wrapper's unwrap with an encrypted input (Zama's official wrapper has the same). */
 const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
+const confidentialTransferAbi = parseAbi(['function confidentialTransfer(address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
+const transferAndCallAbi = parseAbi(['function confidentialTransferAndCall(address to, bytes32 encryptedAmount, bytes inputProof, bytes data) returns (bytes32)']);
 
 export interface LiveDeps {
   config: SnapConfig;
@@ -64,34 +68,82 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   // Through the Nym mixnet the first requests also wait for the tunnel (20 to 45 s), so reads get a long timeout and
   // one retry rather than viem's 10 s default. Not longer: once connected a read answers in a few seconds, and a
   // tunnel that stops answering is noticed by wallet-ui/nym, not by waiting.
-  const transport = http(config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com', {
-    ...(config.fetch ? { fetchFn: config.fetch } : {}),
-    timeout: config.fetch ? 60_000 : 20_000,
-    retryCount: 1,
-    // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
-    batch: { batchSize: 40, wait: 25 },
-  });
+  const rpcUrl = config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com';
+  const httpOptions = { ...(config.fetch ? { fetchFn: config.fetch } : {}), timeout: config.fetch ? 60_000 : 20_000, retryCount: 1 };
+  // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
+  const transport = http(rpcUrl, { ...httpOptions, batch: { batchSize: 40, wait: 25 } });
   // Plain contract reads (no sender, no gas) made together are folded into one Multicall3 call as well.
   const publicClient = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { wait: 25 } } }) as PublicClient;
+  // Websites' reads and sends get their own client with no JSON-RPC batching and no multicall: a site's eth_call
+  // must never travel in the same HTTP request as the main account's reads, or the RPC provider could link them.
+  const siteClient = createPublicClient({ chain: bscTestnet, transport: http(rpcUrl, httpOptions) }) as PublicClient;
+  // The same for the wallet's own sub-wallets and one-time receive addresses: batched, their reads would share an HTTP
+  // request (one eth_call, with multicall) with each other's and the main account's, linking them for the RPC provider.
+  const soloTransport = http(rpcUrl, httpOptions);
+  const soloClient = createPublicClient({ chain: bscTestnet, transport: soloTransport }) as PublicClient;
+  const isMain = (address: Address) => {
+    try {
+      return getAddress(address) === session().main.address;
+    } catch {
+      return false; // locked, or not an address: either way not batched with the main account
+    }
+  };
+  /** The batched client for the main account, the unbatched one for any other address. */
+  const clientFor = (address: Address) => (isMain(address) ? publicClient : soloClient);
   // Contracts the session's decryption permit covers: the tokens and payment requests.
   const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS, PERPS, MARKETS];
-  const zama: Zama = createZama(publicClient, permitContracts);
-  const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport, account });
+  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain });
+  const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport: isMain(account.address) ? transport : soloTransport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
+
+  // Local records, encrypted at rest under a key from the unlocked phrase (live/records.ts).
+  const records = createRecords(baseStore ?? config.storage ?? memoryStore(), session);
+
+  /** Who signs, for the confirmation sheet: from the account's derivation and the local records (labels, websites). */
+  async function accountOf(account: { address: Address }): Promise<SigningAccount> {
+    const address = getAddress(account.address);
+    const s = session();
+    if (address === s.main.address) return { kind: 'main', address };
+    const role = roleOf(account);
+    const load = <T>(name: string) => records.load<T[]>(name, []).catch(() => [] as T[]);
+    if (role?.branch === 'subWallet') {
+      const [subs, sites] = await Promise.all([
+        load<{ index: number; label: string }>('subwallets'),
+        load<{ origin: string; subWallet: number }>('dapps'),
+      ]);
+      return { kind: 'sub-wallet', address, index: role.index, label: subs.find((r) => r.index === role.index)?.label, website: sites.find((d) => d.subWallet === role.index)?.origin };
+    }
+    if (role?.branch === 'receive') {
+      const list = await load<{ index: number; label?: string }>('receive');
+      return { kind: 'receive', address, index: role.index, label: list.find((r) => r.index === role.index)?.label };
+    }
+    return { kind: 'other', address };
+  }
+  const gate: Gate = createGate({ confirm: config.confirm, accountOf });
 
   /**
    * Sends one transaction from `account`, reporting progress. Offers twice the quoted gas price (testnet nodes
-   * refuse the floor). `onSent` gets the hash before the wait for confirmation.
+   * refuse the floor). With a confirmation hook, asks it after the simulation passes and before signing (unless the
+   * call was confirmed ahead, see Gate.ahead). `onSent` gets the hash before the wait for confirmation.
    */
   const write: Write = async (account, call, opts, onSent) => {
     opts?.onProgress?.({ step: 'signing' });
-    const gasPrice = (await publicClient.getGasPrice()) * 2n;
-    const { request } = await publicClient.simulateContract({ ...call, account, gasPrice } as never);
+    const ask = gate.active && !gate.isAhead(opts, account, call);
+    const client = clientFor(account.address);
+    // The fee estimate rides in the same JSON-RPC batch as the gas price, so asking costs no extra round trip.
+    const [quoted, gas] = await Promise.all([
+      client.getGasPrice(),
+      // By address, not the local account: viem would otherwise fill nonce and fees first, in extra round trips.
+      ask ? client.estimateContractGas({ ...call, account: account.address } as never).catch(() => undefined) : undefined,
+    ]);
+    const gasPrice = quoted * 2n;
+    const { request } = await client.simulateContract({ ...call, account, gasPrice } as never);
+    if (ask) await gate.transaction(account, call, opts, gas === undefined ? undefined : gas * gasPrice);
     opts?.onProgress?.({ step: 'sending' });
     const hash = await wallet(account).writeContract(request as never);
     await onSent?.(hash);
     opts?.onProgress?.({ step: 'confirming' });
-    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    const receipt = await client.waitForTransactionReceipt({ hash });
     if (receipt.status !== 'success') throw new Error(`The transaction failed: ${hash}`);
     return { hash };
   };
@@ -129,14 +181,15 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     },
     async public(address) {
       const who = address ?? session().main.address;
+      const client = clientFor(who);
       const p = await prices();
       return Promise.all(
         Object.values(ASSETS).map(async (a): Promise<Balance> => {
           // Public BNB is the native balance (what pays gas) plus WBNB, which is what unshielding BNB returns and what
           // shielding BNB uses first; the others are the ERC-20 behind each asset.
           const [token, native] = await Promise.all([
-            publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] }),
-            a.symbol === 'BNB' ? publicClient.getBalance({ address: who }) : 0n,
+            client.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] }),
+            a.symbol === 'BNB' ? client.getBalance({ address: who }) : 0n,
           ]);
           const raw = token + native;
           const amount = raw / rate(a.symbol);
@@ -163,8 +216,11 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     async unshield(asset, amount, opts) {
       const s = session();
       const token = ASSETS[asset].confidential;
-      const { handle, inputProof } = await encryptFor(token, s.main.address, amount, opts);
-      const result = await write(s.main, { address: token, abi: unwrapAbi, functionName: 'unwrap', args: [s.main.address, s.main.address, handle, inputProof] }, opts);
+      const call = (handle: Hex, inputProof: Hex) => ({ address: token, abi: unwrapAbi, functionName: 'unwrap', args: [s.main.address, s.main.address, handle, inputProof] });
+      // Asked before the slow encryption, so the user doesn't wait 30 s for the sheet.
+      const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
+      const { handle, inputProof } = await encryptFor(token, s.main.address, amount, o);
+      const result = await write(s.main, call(handle, inputProof), o);
       // The SNAP! backend finalizes the unwrap once the amount is decrypted; the public tokens follow.
       opts?.onProgress?.({ step: 'unwrapping', detail: 'Public tokens arrive once the amount is decrypted' });
       return result;
@@ -172,18 +228,17 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     async send(asset, to, amount, opts) {
       const s = session();
       const token = ASSETS[asset].confidential;
-      const { handle, inputProof } = await encryptFor(token, s.main.address, amount, opts);
-      return write(s.main, {
+      const call = (handle: Hex, inputProof: Hex) => ({
         address: token,
-        abi: parseAbi(['function confidentialTransfer(address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']),
+        abi: confidentialTransferAbi,
         functionName: 'confidentialTransfer',
         args: [getAddress(to), handle, inputProof],
-      }, opts);
+      });
+      const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
+      const { handle, inputProof } = await encryptFor(token, s.main.address, amount, o);
+      return write(s.main, call(handle, inputProof), o);
     },
   };
-
-  // Local records, encrypted at rest under a key from the unlocked phrase (live/records.ts).
-  const records = createRecords(baseStore ?? config.storage ?? memoryStore(), session);
 
   // ---------------------------------------------------------------- swaps
   type StoredTicket = Omit<SwapTicket, 'amountIn' | 'batchId'> & { amountIn: string; batchId: string; block: string; batcher: Address };
@@ -212,14 +267,16 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const s = session();
       const batcher = batcherFor(from, to);
       const token = ASSETS[from].confidential;
-      const { handle, inputProof } = await encryptFor(token, s.main.address, amountIn, opts);
-      const batchId = await publicClient.readContract({ address: batcher, abi: pancakeSwapBatcherAbi, functionName: 'currentBatchId' });
-      const { hash } = await write(s.main, {
+      const call = (handle: Hex, inputProof: Hex) => ({
         address: token,
-        abi: parseAbi(['function confidentialTransferAndCall(address to, bytes32 encryptedAmount, bytes inputProof, bytes data) returns (bytes32)']),
+        abi: transferAndCallAbi,
         functionName: 'confidentialTransferAndCall',
         args: [batcher, handle, inputProof, '0x'],
-      }, opts);
+      });
+      const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
+      const { handle, inputProof } = await encryptFor(token, s.main.address, amountIn, o);
+      const batchId = await publicClient.readContract({ address: batcher, abi: pancakeSwapBatcherAbi, functionName: 'currentBatchId' });
+      const { hash } = await write(s.main, call(handle, inputProof), o);
       const receipt = await publicClient.getTransactionReceipt({ hash });
       opts?.onProgress?.({ step: 'waiting-batch', detail: 'The batch trades on PancakeSwap in about a minute' });
       const stored: StoredTicket = { id: hash, from, to, amountIn: amountIn.toString(), batchId: batchId.toString(), createdAt: Date.now(), block: receipt.blockNumber.toString(), batcher };
@@ -253,12 +310,15 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const base = {
     publicClient,
     transport,
+    soloClient,
+    soloTransport,
     zama,
     records,
     session,
     backendUrl: config.backendUrl ?? 'http://localhost:8787',
     fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
     write,
+    gate,
   };
   const recovery = createRecovery(base);
   const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
@@ -281,6 +341,9 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   return {
     zama,
     publicClient,
+    /** For websites only: no batching or multicall shared with the wallet's own requests. */
+    siteClient,
+    gate,
     /** Run after keys.restore: finds used addresses and the voucher counter again (live/recover.ts). */
     afterRestore: recovery.afterRestore,
     /** Deletes wallet `main`'s local records (keys.forget). */

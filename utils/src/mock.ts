@@ -1,4 +1,4 @@
-import { keccak256, toHex } from 'viem';
+import { erc20Abi, getAddress, keccak256, parseAbi, toHex, type HDAccount } from 'viem';
 
 import type {
   AccessApi,
@@ -28,11 +28,18 @@ import type {
   SubWalletsApi,
   SwapsApi,
   SwapStatus,
+  SignRequest,
+  SigningAccount,
   SwapTicket,
   TxResult,
 } from './api.ts';
-import { ASSETS, BATCHERS } from './chain.ts';
-import type { Session } from './keys.ts';
+import { ASSETS, BATCHERS, ZAMA_ACL } from './chain.ts';
+import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './confirm.ts';
+import deployment from './generated/deployment-97.json' with { type: 'json' };
+import { confidentialAssetAbi, pancakeSwapBatcherAbi, paymentRequestsAbi, snapMarketsAbi, snapPerpsAbi, snapRelayAbi } from './generated/abis.ts';
+import { roleOf, type Session } from './keys.ts';
+import { aclAbi, grantCalls, revokeCalls, tokenContracts } from './live/access.ts';
+import { relayLater } from './live/relay.ts';
 
 /**
  * Mock mode: a stateful, in-memory wallet with sample data and realistic delays, for building the UI before
@@ -48,9 +55,23 @@ const DAY = 86_400_000;
 export interface MockDeps {
   session: () => Session;
   speed: number;
+  /** SnapConfig.confirm: the demo asks with the same kind of requests as live mode, so it shows the same sheets. */
+  confirm?: (request: SignRequest) => Promise<boolean>;
 }
 
-export function createMock({ session, speed }: MockDeps) {
+/** The demo's stand-in network fee: 100,000 gas at 2 gwei (0.0002 BNB). */
+const MOCK_FEE = 100_000n * 2_000_000_000n;
+const PH = PLACEHOLDER_HANDLE;
+const transferAbi = parseAbi(['function confidentialTransfer(address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
+const transferAndCallAbi = parseAbi(['function confidentialTransferAndCall(address to, bytes32 encryptedAmount, bytes inputProof, bytes data) returns (bytes32)']);
+const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
+const wbnbAbi = parseAbi(['function deposit() payable']);
+const RELAY = getAddress(deployment.relay.USDC.address);
+const rateOf = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
+/** A mock position id ("p12") as the number the contract would use. */
+const idOf = (positionId: string) => BigInt(positionId.replace(/\D/g, '') || '0');
+
+export function createMock({ session, speed, confirm }: MockDeps) {
   const sleep = (ms: number, signal?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
@@ -141,6 +162,31 @@ export function createMock({ session, speed }: MockDeps) {
     if (privateBal[asset] < amount) throw new Error(`Not enough private ${asset}`);
     privateBal[asset] -= amount;
   };
+  const checkSpend = (asset: AssetSymbol, amount: bigint) => {
+    if (amount <= 0n) throw new Error('Enter an amount above zero');
+    if (privateBal[asset] < amount) throw new Error(`Not enough private ${asset}`);
+  };
+
+  // ---------------------------------------------------------------- clear signing
+  async function accountOf(account: { address: Address }): Promise<SigningAccount> {
+    const address = getAddress(account.address);
+    if (address === session().main.address) return { kind: 'main', address };
+    const role = roleOf(account);
+    if (role?.branch === 'subWallet') {
+      subWalletsReady();
+      const label = subWallets.find((w) => w.index === role.index)?.label;
+      // Websites' sub-wallets are labelled with the site's origin (as live).
+      return { kind: 'sub-wallet', address, index: role.index, label, website: label?.startsWith('http') ? label : undefined };
+    }
+    if (role?.branch === 'receive') return { kind: 'receive', address, index: role.index, label: receives.find((r) => r.index === role.index)?.label };
+    return { kind: 'other', address };
+  }
+  const gate: Gate = createGate({ confirm, accountOf });
+  /** Asks the hook about each call in turn, as live mode would before signing them (nothing changes on a no). */
+  async function ask(account: HDAccount, calls: ContractCall[], opts?: ActionOptions, later?: string[]) {
+    for (const [i, call] of calls.entries()) await gate.transaction(account, call, opts, MOCK_FEE, i === 0 && later ? { later } : undefined);
+  }
+  const main = () => session().main;
 
   // ---------------------------------------------------------------- balances
   const balances: BalancesApi = {
@@ -172,6 +218,13 @@ export function createMock({ session, speed }: MockDeps) {
   const payments: PaymentsApi = {
     async shield(asset, amount, opts) {
       if (publicBal[asset] < amount) throw new Error(`Not enough public ${asset}`);
+      const a = ASSETS[asset];
+      const raw = amount * rateOf(asset);
+      await ask(main(), [
+        ...(asset === 'BNB' ? [{ address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: raw }] : []),
+        { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] },
+        { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [main().address, raw] },
+      ], opts);
       const r = await tx(opts, PLAIN_STEPS);
       publicBal[asset] -= amount;
       privateBal[asset] += amount;
@@ -179,6 +232,8 @@ export function createMock({ session, speed }: MockDeps) {
       return r;
     },
     async unshield(asset, amount, opts) {
+      checkSpend(asset, amount);
+      await ask(main(), [{ address: ASSETS[asset].confidential, abi: unwrapAbi, functionName: 'unwrap', args: [main().address, main().address, PH, '0x'] }], opts);
       spend(asset, amount);
       const r = await tx(opts, [...DEFAULT_STEPS, ['unwrapping', 2500, 'Waiting for the decryption to release public tokens']]);
       publicBal[asset] += amount;
@@ -186,12 +241,18 @@ export function createMock({ session, speed }: MockDeps) {
       return r;
     },
     async send(asset, to, amount, opts) {
+      checkSpend(asset, amount);
+      await ask(main(), [{ address: ASSETS[asset].confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [getAddress(to), PH, '0x'] }], opts);
       spend(asset, amount);
       const r = await tx(opts);
       log({ kind: 'send', counterparty: to, asset, amount, description: `Sent ${fmt(amount)} ${asset}` }, r.hash);
       return r;
     },
     async createRequest({ asset, amount, memo, privateReceive }, opts) {
+      // A private request is off-chain: nothing to sign.
+      if (!privateReceive) {
+        await ask(main(), [{ address: getAddress(deployment.paymentRequests), abi: paymentRequestsAbi, functionName: 'create', args: [ASSETS[asset].confidential, PH, '0x'] }], opts);
+      }
       await tx(opts);
       const payee = privateReceive ? (await payments.newReceiveAddress(memo)).address : session().main.address;
       const id = keccak256(toHex(`request-${requests.length}-${Date.now()}`));
@@ -220,6 +281,13 @@ export function createMock({ session, speed }: MockDeps) {
     async payRequest(id, amount, opts) {
       const r = requests.find((x) => x.id === id);
       if (!r) throw new Error('Unknown request');
+      checkSpend(r.asset, amount);
+      const token = ASSETS[r.asset].confidential;
+      await ask(main(), [
+        r.privateReceive
+          ? { address: token, abi: transferAbi, functionName: 'confidentialTransfer', args: [r.payee, PH, '0x'] }
+          : { address: token, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(deployment.paymentRequests), PH, '0x', r.id] },
+      ], opts);
       spend(r.asset, amount);
       const res = await tx(opts);
       r.paid += amount;
@@ -253,7 +321,10 @@ export function createMock({ session, speed }: MockDeps) {
       return { amountOut: BigInt(Math.floor(Number(amountIn) * price * 0.997)), price, fresh: true };
     },
     async swap(from, to, amountIn, opts) {
-      if (!BATCHERS.some((b) => b.from === from && b.to === to)) throw new Error(`No private swap from ${from} to ${to}`);
+      const batcher = BATCHERS.find((b) => b.from === from && b.to === to)?.batcher;
+      if (!batcher) throw new Error(`No private swap from ${from} to ${to}`);
+      checkSpend(from, amountIn);
+      await ask(main(), [{ address: ASSETS[from].confidential, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(batcher), PH, '0x', '0x'] }], opts);
       spend(from, amountIn);
       const r = await tx(opts);
       const ticket: SwapTicket = { id: r.hash, from, to, amountIn, batchId: BigInt(40 + swaps.length), createdAt: Date.now() };
@@ -272,7 +343,9 @@ export function createMock({ session, speed }: MockDeps) {
       await sleep(200);
       return swapStatus.get(ticket.id) ?? { state: 'pending' };
     },
-    async claim(_ticket, opts) {
+    async claim(ticket, opts) {
+      const batcher = BATCHERS.find((b) => b.from === ticket.from && b.to === ticket.to)?.batcher;
+      if (batcher) await ask(main(), [{ address: getAddress(batcher), abi: pancakeSwapBatcherAbi, functionName: 'claim', args: [ticket.batchId, main().address] }], opts);
       return tx(opts, PLAIN_STEPS);
     },
     async history() {
@@ -316,6 +389,8 @@ export function createMock({ session, speed }: MockDeps) {
     },
     async fund(index, asset, amount, opts) {
       const w = sub(index);
+      checkSpend(asset, amount);
+      await ask(main(), [{ address: RELAY, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], opts, relayLater('to-sub-wallet'));
       spend(asset, amount);
       const r = await tx(opts);
       const ticket: RelayTicket = { id: r.hash, direction: 'to-sub-wallet', subWallet: index, asset, amount, createdAt: Date.now() };
@@ -334,6 +409,14 @@ export function createMock({ session, speed }: MockDeps) {
       const w = sub(index);
       const bal = w.balances.find((b) => b.asset === asset);
       if (!bal || bal.amount === 0n) throw new Error(`"${w.label}" holds no ${asset}`);
+      const a = ASSETS[asset];
+      const s = session().subWallet(index);
+      const raw = bal.amount * rateOf(asset);
+      await ask(s, [
+        { address: RELAY, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] },
+        { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] },
+        { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [s.address, raw] },
+      ], opts, relayLater('to-main'));
       const amount = bal.amount;
       bal.amount = 0n;
       const r = await tx(opts);
@@ -367,8 +450,14 @@ export function createMock({ session, speed }: MockDeps) {
         ? [{ token: ASSETS.USDC.underlying, tokenSymbol: 'USDC', spender: fakeAddress('aster-router'), spenderName: 'Aster router', allowance: null }]
         : [];
     },
-    async revokeApproval(index, _token, _spender, opts) {
+    async revokeApproval(index, token, spender, opts) {
       sub(index);
+      const confidential = Object.values(ASSETS).some((a) => getAddress(a.confidential) === getAddress(token));
+      await ask(session().subWallet(index), [
+        confidential
+          ? { address: token, abi: confidentialAssetAbi, functionName: 'setOperator', args: [spender, 0] }
+          : { address: token, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] },
+      ], opts);
       return tx(opts, PLAIN_STEPS);
     },
   };
@@ -418,6 +507,11 @@ export function createMock({ session, speed }: MockDeps) {
       const m = perpMarkets.find((x) => x.id === order.market);
       if (!m) throw new Error('Unknown market');
       if (order.leverage < 1 || order.leverage > m.maxLeverage) throw new Error(`Leverage must be 1 to ${m.maxLeverage}`);
+      checkSpend('USDC', order.margin);
+      await ask(main(), [{
+        address: getAddress(deployment.perps), abi: snapPerpsAbi, functionName: 'placeOrder',
+        args: [BigInt(order.market), PH, PH, PH, PH, PH, PH, '0x'], value: 2n * 10n ** 14n,
+      }], opts);
       spend('USDC', order.margin);
       const r = await tx(opts, [...DEFAULT_STEPS, ['waiting-batch', 3000, 'Waiting for the fill check']]);
       const margin = Number(order.margin) / 1e6;
@@ -437,6 +531,7 @@ export function createMock({ session, speed }: MockDeps) {
       const i = positions.findIndex((p) => p.id === positionId && p.venue === 'snap-perps');
       if (i < 0) throw new Error('Unknown position');
       const p = positions[i]!;
+      await ask(main(), [{ address: getAddress(deployment.perps), abi: snapPerpsAbi, functionName: 'requestClose', args: [idOf(positionId)] }], opts);
       const r = await tx(opts, [...PLAIN_STEPS, ['decrypting', 2000, 'Waiting for the close check']]);
       positions.splice(i, 1);
       privateBal.USDC += unit(Math.max(0, (p.marginUsd ?? 0) + p.pnlUsd));
@@ -446,6 +541,7 @@ export function createMock({ session, speed }: MockDeps) {
     async setRules(positionId, rules, opts) {
       const p = positions.find((x) => x.id === positionId);
       if (!p) throw new Error('Unknown position');
+      await ask(main(), [{ address: getAddress(deployment.perps), abi: snapPerpsAbi, functionName: 'updateTriggers', args: [idOf(positionId), PH, PH, '0x', '0x'] }], opts);
       const r = await tx(opts);
       if (rules.stopLoss !== undefined) p.stopLoss = rules.stopLoss ?? undefined;
       if (rules.takeProfit !== undefined) p.takeProfit = rules.takeProfit ?? undefined;
@@ -467,6 +563,8 @@ export function createMock({ session, speed }: MockDeps) {
       const m = predictionMarkets.find((x) => x.id === marketId);
       if (!m) throw new Error('Unknown market');
       if (m.closesAt < Date.now()) throw new Error('This market is closed');
+      checkSpend('USDC', amount);
+      await ask(main(), [{ address: getAddress(deployment.markets), abi: snapMarketsAbi, functionName: 'stake', args: [BigInt(marketId), m.outcomes.map(() => PH), '0x'] }], opts);
       spend('USDC', amount);
       const r = await tx(opts);
       const prev = stakes.get(marketId);
@@ -478,6 +576,7 @@ export function createMock({ session, speed }: MockDeps) {
     async claim(marketId, opts) {
       const m = predictionMarkets.find((x) => x.id === marketId);
       if (!m || m.winner === undefined) throw new Error('This market is not resolved yet');
+      await ask(main(), [{ address: getAddress(deployment.markets), abi: snapMarketsAbi, functionName: 'claim', args: [BigInt(marketId)] }], opts);
       return tx(opts);
     },
     async positions() {
@@ -496,11 +595,15 @@ export function createMock({ session, speed }: MockDeps) {
   const access: AccessApi = {
     async grant(viewer, days, label, opts) {
       if (!Number.isInteger(days) || days < 1) throw new Error('Access is granted in whole days');
+      const until = BigInt(Math.floor(Date.now() / 1000) + days * 86_400);
+      await ask(main(), [{ address: ZAMA_ACL, abi: aclAbi, functionName: 'multicall', args: [grantCalls(getAddress(viewer), until)] }], opts);
       const r = await tx(opts, PLAIN_STEPS);
       grants.push({ viewer, label, until: Date.now() + days * DAY });
       return r;
     },
     async revoke(viewer, opts) {
+      const calls = revokeCalls(getAddress(viewer), tokenContracts().map((token) => ({ token, expiry: 1n })));
+      await ask(main(), [{ address: ZAMA_ACL, abi: aclAbi, functionName: 'multicall', args: [calls] }], opts);
       const r = await tx(opts, PLAIN_STEPS);
       const i = grants.findIndex((g) => g.viewer === viewer);
       if (i >= 0) grants.splice(i, 1);
@@ -524,7 +627,7 @@ export function createMock({ session, speed }: MockDeps) {
     },
   };
 
-  return { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access };
+  return { gate, areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access } };
 }
 
 function fmt(amount: bigint) {

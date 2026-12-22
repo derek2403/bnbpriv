@@ -15,6 +15,8 @@ import { approvalChecks, createApprovals, knownSpenders, toApprovals } from '../
 import type { LiveModuleDeps } from '../src/live/deps.ts';
 import { createPublicView, shieldAmountFrom } from '../src/live/publicView.ts';
 import { createRecords } from '../src/live/records.ts';
+import { createRequests, type RequestsDeps } from '../src/live/requests.ts';
+import { createGate } from '../src/confirm.ts';
 
 const PHRASE = 'test test test test test test test test test test test junk';
 const VIEWER = getAddress('0x1111111111111111111111111111111111111111');
@@ -76,6 +78,7 @@ async function setup() {
   let activity: IndexedTransfer[] = [];
   const deps = {
     publicClient,
+    soloClient: publicClient,
     zama,
     records,
     session,
@@ -341,5 +344,53 @@ void describe('public view', () => {
     });
     assert.equal(amounts.get(handle(5)), 42n);
     assert.equal(amounts.get(handle(6)), null);
+  });
+});
+
+void describe('payment links', () => {
+  const PAYEE = getAddress('0x3333333333333333333333333333333333333333');
+  const ID = handle(77);
+  const linkFor = (body: object) =>
+    `snap:pay?r=${btoa(JSON.stringify(body)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+
+  async function withRequest(onChain: { payee: Address; token: Address }) {
+    const s = await setup();
+    const deps = {
+      ...s.deps,
+      publicClient: { ...s.deps.publicClient, readContract: async () => onChain },
+      gate: createGate({ accountOf: async (a) => ({ kind: 'main', address: a.address }) }),
+      zama: { encrypt: async () => ({ handles: [handle(1)], inputProof: '0x' as Hex }) },
+      send: async () => ({ hash: handle(0) }),
+    } as unknown as RequestsDeps;
+    return { ...s, payments: createRequests(deps).payments };
+  }
+
+  it('pays only when the link matches the request on-chain (payee and token)', async () => {
+    const link = linkFor({ v: 1, id: ID, asset: 'USDC', amount: '5000000', payee: PAYEE, p: false });
+
+    const forgedPayee = await withRequest({ payee: OWNER, token: getAddress(ASSETS.USDC.confidential) });
+    await forgedPayee.payments.parseRequestLink(link);
+    await assert.rejects(forgedPayee.payments.payRequest(ID, 5_000_000n), /doesn't match/);
+    assert.equal(forgedPayee.sent.length, 0);
+
+    const forgedToken = await withRequest({ payee: PAYEE, token: getAddress(ASSETS.BNB.confidential) });
+    await forgedToken.payments.parseRequestLink(link);
+    await assert.rejects(forgedToken.payments.payRequest(ID, 5_000_000n), /doesn't match/);
+    assert.equal(forgedToken.sent.length, 0);
+
+    const real = await withRequest({ payee: PAYEE, token: getAddress(ASSETS.USDC.confidential) });
+    await assert.rejects(real.payments.payRequest(ID, 5_000_000n), /Open the payment link first/);
+    await real.payments.parseRequestLink(link);
+    await real.payments.payRequest(ID, 5_000_000n);
+    assert.equal(real.sent.length, 1);
+    assert.equal(real.sent[0]!.address, getAddress(ASSETS.USDC.confidential));
+  });
+
+  it('refuses a link whose note or private flag has the wrong type', async () => {
+    const { payments } = await withRequest({ payee: PAYEE, token: getAddress(ASSETS.USDC.confidential) });
+    const base = { v: 1, id: ID, asset: 'USDC', amount: '1', payee: PAYEE, p: false };
+    await assert.rejects(payments.parseRequestLink(linkFor({ ...base, memo: { x: 1 } })), /not valid/);
+    await assert.rejects(payments.parseRequestLink(linkFor({ ...base, p: 'yes' })), /not valid/);
+    assert.equal((await payments.parseRequestLink(linkFor({ ...base, memo: 'Lunch' }))).memo, 'Lunch');
   });
 });

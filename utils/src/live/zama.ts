@@ -30,10 +30,20 @@ export interface Zama {
 
 const PERMIT_SECONDS = 86_400; // Zama permits run in whole days
 
-export function createZama(publicClient: PublicClient, contracts: () => Address[], sepoliaRpcUrl?: string): Zama {
+/**
+ * `solo`: decrypting reads the ACL with the reader's address (persistAllowed), so accounts other than the main one
+ * decrypt through an unbatched client: one-time addresses and sub-wallets must not share a request with each other.
+ */
+export function createZama(
+  publicClient: PublicClient,
+  contracts: () => Address[],
+  sepoliaRpcUrl?: string,
+  solo?: { client: PublicClient; isMain: (address: Address) => boolean },
+): Zama {
   setFhevmRuntimeConfig({});
   let encryptor: ReturnType<typeof makeEncryptor> | undefined;
   let reader: ReturnType<typeof makeReader> | undefined;
+  let soloReader: ReturnType<typeof makeReader> | undefined;
   const makeEncryptor = () =>
     createFhevmClient({
       chain: fhevmBscTestnet,
@@ -46,9 +56,11 @@ export function createZama(publicClient: PublicClient, contracts: () => Address[
         },
       },
     });
-  const makeReader = () => createFhevmDecryptClient({ chain: fhevmBscTestnet, publicClient });
+  const makeReader = (client: PublicClient = publicClient) => createFhevmDecryptClient({ chain: fhevmBscTestnet, publicClient: client });
   const getEncryptor = () => (encryptor ??= makeEncryptor());
   const getReader = () => (reader ??= makeReader());
+  /** The reader for `account`'s own decryptions (and its permit). */
+  const readerFor = (account: Address) => (solo && !solo.isMain(account) ? (soloReader ??= makeReader(solo.client)) : getReader());
 
   type Reader = ReturnType<typeof makeReader>;
   const permits = new Map<string, { keyPair: Awaited<ReturnType<Reader['generateTransportKeyPair']>>; signed: Awaited<ReturnType<Reader['signDecryptionPermit']>>; expires: number }>();
@@ -58,7 +70,7 @@ export function createZama(publicClient: PublicClient, contracts: () => Address[
     const key = delegated ? `${account.address}:${delegated.owner}:${[...delegated.contracts].map((c) => c.toLowerCase()).sort().join(',')}`.toLowerCase() : account.address;
     const cached = permits.get(key);
     if (cached && cached.expires > Date.now()) return cached;
-    const fhevm = getReader();
+    const fhevm = readerFor(account.address);
     const keyPair = await fhevm.generateTransportKeyPair();
     const signed = await fhevm.signDecryptionPermit({
       contractAddresses: delegated ? delegated.contracts : contracts(),
@@ -89,7 +101,7 @@ export function createZama(publicClient: PublicClient, contracts: () => Address[
     async decrypt(account, contract, handles) {
       if (handles.length === 0) return [];
       const permit = await permitFor(account);
-      const values = await getReader().decryptValues({
+      const values = await readerFor(account.address).decryptValues({
         encryptedValues: handles,
         contractAddress: contract,
         transportKeyPair: permit.keyPair,
@@ -100,7 +112,7 @@ export function createZama(publicClient: PublicClient, contracts: () => Address[
     async decryptAs(account, owner, contracts, contract, handles) {
       if (handles.length === 0) return [];
       const permit = await permitFor(account, { owner, contracts });
-      const values = await getReader().decryptValues({
+      const values = await readerFor(account.address).decryptValues({
         encryptedValues: handles,
         contractAddress: contract,
         transportKeyPair: permit.keyPair,

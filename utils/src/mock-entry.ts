@@ -11,11 +11,12 @@ import { createMockDapps } from './mock-dapp.ts';
 export * from './api.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS } from './chain.ts';
+export { contractName } from './confirm.ts';
 
 export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
   const keys = createKeys(config.storage ?? memoryStore());
-  const mock = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1 });
+  const { gate, areas } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
   const { session: _session, storedAddress: _stored, ...publicKeys } = keys;
-  const dapps = createMockDapps({ session: () => keys.session(), subWallets: mock.subWallets, speed: config.mockSpeed ?? 1 });
-  return { config: Object.freeze({ ...config, mode: 'mock' as const }), keys: publicKeys, ...mock, dapps };
+  const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate });
+  return { config: Object.freeze({ ...config, mode: 'mock' as const }), keys: publicKeys, ...areas, dapps };
 }

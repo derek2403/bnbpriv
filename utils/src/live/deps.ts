@@ -1,13 +1,15 @@
 import type { HDAccount, PublicClient, Transport } from 'viem';
 
 import type { ActionOptions, Address, Hex, TxResult } from '../api.ts';
+import type { Gate } from '../confirm.ts';
 import type { Session } from '../keys.ts';
 import type { Records } from './records.ts';
 import type { Zama } from './zama.ts';
 
 /**
- * Sends one transaction from `account` (simulate, 2x gas price, wait, progress), as in live/index.ts. `onSent`
- * runs as soon as the hash is known, before confirmation, so a caller can record it in case the wait is cut off.
+ * Sends one transaction from `account` (simulate, ask the confirmation hook, 2x gas price, wait, progress), as in
+ * live/index.ts. `onSent` runs as soon as the hash is known, before confirmation, so a caller can record it in case
+ * the wait is cut off. Throws UserRejectedError, with nothing sent, when the user cancels the confirmation sheet.
  */
 export type Write = (
   account: HDAccount,
@@ -18,9 +20,18 @@ export type Write = (
 
 /** What every live module gets from createLive (see live/index.ts). */
 export interface LiveModuleDeps {
+  /**
+   * Batched (JSON-RPC batches and Multicall3): for the main account and for reads that name none of this wallet's
+   * addresses. Reads made together share one HTTP request, so anything naming a sub-wallet or a one-time receive
+   * address (or one of their transactions) must use soloClient instead, or the RPC provider could link them.
+   */
   publicClient: PublicClient;
-  /** The viem transport (routed through config.fetch, i.e. Nym in the apps). */
+  /** The viem transport (routed through config.fetch, i.e. Nym in the apps). Batched, like publicClient. */
   transport: Transport;
+  /** No batching and no multicall: one HTTP request per read. For sub-wallets and one-time receive addresses. */
+  soloClient: PublicClient;
+  /** soloClient's transport, for wallet clients of sub-wallets and receive addresses. */
+  soloTransport: Transport;
   zama: Zama;
   /** Local records, encrypted at rest (live/records.ts). The encrypted keys live elsewhere. */
   records: Records;
@@ -29,6 +40,8 @@ export interface LiveModuleDeps {
   backendUrl: string;
   fetch: typeof fetch;
   write: Write;
+  /** Clear signing: asks SnapConfig.confirm before signatures that don't go through `write` (typed data, authorizations). */
+  gate: Gate;
   /**
    * Resolves once a restored wallet's addresses and voucher counter have been found again (live/recover.ts).
    * Call it before handing out a new voucher, sub-wallet or receive address, so none is ever reused.

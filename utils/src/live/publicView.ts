@@ -32,10 +32,10 @@ export function shieldAmountFrom(logs: Log[], symbol: AssetSymbol): bigint | nul
 }
 
 export function createPublicView(d: LiveModuleDeps & { publicBalances: BalancesApi['public'] }): BalancesApi['publicView'] {
-  async function shieldAmounts(items: IndexedTransfer[]) {
+  async function shieldAmounts(items: IndexedTransfer[], client: LiveModuleDeps['publicClient']) {
     const out = new Map<Hex, bigint | null>();
     const shields = items.filter((i) => i.kind === 'shield').slice(0, AMOUNT_LOOKUPS);
-    const receipts = await Promise.all(shields.map((i) => d.publicClient.getTransactionReceipt({ hash: i.hash }).catch(() => null)));
+    const receipts = await Promise.all(shields.map((i) => client.getTransactionReceipt({ hash: i.hash }).catch(() => null)));
     shields.forEach((i, k) => {
       const r = receipts[k];
       out.set(i.amountHandle, r ? shieldAmountFrom(r.logs as Log[], i.token) : null);
@@ -60,12 +60,21 @@ export function createPublicView(d: LiveModuleDeps & { publicBalances: BalancesA
     if (address !== undefined && !isAddress(address, { strict: false })) throw new Error("That isn't a valid address");
     const who = getAddress(address ?? d.session().main.address);
     const assets = Object.values(ASSETS);
+    // Batched only for the main account: a sub-wallet's (or anyone else's) reads must not share its requests.
+    const main = (() => {
+      try {
+        return d.session().main.address;
+      } catch {
+        return undefined; // locked: any address given is read unbatched
+      }
+    })();
+    const client = who === main ? d.publicClient : d.soloClient;
     const [handles, publicBalances, items] = await Promise.all([
-      Promise.all(assets.map((a) => d.publicClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [who] }) as Promise<Hex>)),
+      Promise.all(assets.map((a) => client.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [who] }) as Promise<Hex>)),
       d.publicBalances(who),
       fetchActivity(d, who, 30),
     ]);
-    const [shields, unshields] = await Promise.all([shieldAmounts(items), unshieldAmounts(items)]);
+    const [shields, unshields] = await Promise.all([shieldAmounts(items, client), unshieldAmounts(items)]);
     const amounts = new Map<Hex, bigint | null>([...shields, ...unshields]);
     return {
       address: who,
