@@ -2433,7 +2433,13 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .addrChip svg {
+  flex: none;
   color: var(--muted);
+}
+/* The address is always one line: never wrap the short form, and never let the row squeeze the chip. */
+.addrChip {
+  flex: none;
+  white-space: nowrap;
 }
 .dkSideAddr {
   margin-top: auto;
