@@ -8,6 +8,9 @@
 @import "./private-receive.css";
 @import "./requests.css";
 @import "./shield.css";
+@import "./addressbook.css";
+@import "./connect.css";
+@import "./confirm.css";
 * {
   box-sizing: border-box;
 }
