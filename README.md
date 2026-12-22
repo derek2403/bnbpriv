@@ -4,7 +4,7 @@
 
 Built on [Zama](https://docs.zama.org/protocol)'s fully homomorphic encryption (FHE) and the [Nym](https://nym.com) mixnet, for the [BNB Privacy Hackathon](https://www.hackquest.io/hackathons/BNB-Privacy-Hackathon).
 
-> **Status, 22 December 2026:** the wallet runs live on BNB testnet at [snapwallet.xyz](https://snapwallet.xyz), with real keys, Zama-encrypted balances and every request to another host routed through the Nym mixnet. [Status](#status) says exactly what works and what doesn't yet. Design details are in [docs/SPEC.md](docs/SPEC.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The Nym routing report is in [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md); the hackathon write-up is in [docs/SUBMISSION.md](docs/SUBMISSION.md).
+> **Status, 22 December 2026:** the wallet runs live on BNB testnet at [snapwallet.xyz](https://snapwallet.xyz), with real keys, Zama-encrypted balances and every request to another host routed through the Nym mixnet. [Status](#status) says exactly what works and what doesn't yet. Design details are in [docs/SPEC.md](docs/SPEC.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The Nym routing report is in [docs/ROUTING-REPORT.md](docs/ROUTING-REPORT.md); the hackathon write-up is in [docs/SUBMISSION.md](docs/SUBMISSION.md). Which BNB Chain platforms SNAP! could wrap, on testnet and mainnet, is in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## Try it
 
