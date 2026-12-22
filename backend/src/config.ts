@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { bscTestnet as fhevmBscTestnet } from '@fhevm/sdk/chains';
 import { createFhevmBaseClient, setFhevmRuntimeConfig } from '@fhevm/sdk/viem';
-import { ASSETS, BATCHERS, CONTRACTS, type Address } from '@snap/utils';
+import { ASSETS, BATCHERS, CONTRACTS, STOCK_LIST, type Address } from '@snap/utils';
 import { createPublicClient, createWalletClient, getAddress, http, type Hex, type PublicClient } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { bscTestnet } from 'viem/chains';
@@ -45,14 +45,36 @@ export const contracts = {
   tokens: Object.values(ASSETS).map((a) => ({ symbol: a.symbol, address: getAddress(a.confidential) })),
 };
 
-/** Markets in the price feed, by id, and where their price comes from (Hyperliquid; "xyz:" is its stock dex). */
-export const markets = [
+export interface FeedMarket {
+  id: number;
+  symbol: string;
+  /** Hyperliquid coin: "BTC", or "xyz:NVDA" on its stock dex. */
+  source: string;
+}
+
+const BASE_MARKETS: FeedMarket[] = [
   { id: 0, symbol: 'BTC', source: 'BTC' },
   { id: 1, symbol: 'ETH', source: 'ETH' },
   { id: 2, symbol: 'BNB', source: 'BNB' },
   { id: 3, symbol: 'NVDA', source: 'xyz:NVDA' },
   { id: 4, symbol: 'TSLA', source: 'xyz:TSLA' },
-] as const;
+];
+
+/**
+ * Markets in the price feed, by id, and where their price comes from (Hyperliquid; "xyz:" is its stock dex). The
+ * tokenized stocks come from utils/src/generated/stocks-97.json (ids 5 on), deployed or not: a price can be posted
+ * to any id, and the deploy seeds each pool at the price already on-chain. All go out in one post (jobs/prices.ts).
+ */
+export const markets: FeedMarket[] = [
+  ...BASE_MARKETS,
+  ...STOCK_LIST.filter((s) => !BASE_MARKETS.some((m) => m.id === s.marketId || m.symbol === s.symbol)).map((s) => ({ id: s.marketId, symbol: s.symbol, source: `xyz:${s.symbol}` })),
+];
+{
+  const ids = markets.map((m) => m.id);
+  if (new Set(ids).size !== ids.length || ids.some((id) => !Number.isInteger(id) || id < 0)) throw new Error(`Price feed market ids must be distinct whole numbers: ${ids.join(', ')}`);
+}
+/** A market's symbol by id, for the logs. */
+export const marketSymbol = (id: number) => markets.find((m) => m.id === id)?.symbol ?? `market ${id}`;
 
 const num = (name: string, fallback: number) => Number(process.env[name] || fallback);
 export const settings = {

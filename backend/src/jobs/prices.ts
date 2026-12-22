@@ -2,7 +2,7 @@
 // moves. The swap batchers' minimum output (and later perps and rules) depend on these prices being fresh.
 import { priceFeedAbi } from '@snap/utils/generated/abis';
 
-import { contracts, markets, publicClient, settings } from '../config.ts';
+import { contracts, markets, marketSymbol, publicClient, settings } from '../config.ts';
 import { log, send } from '../tx.ts';
 
 const API = 'https://api.hyperliquid.xyz/info';
@@ -44,16 +44,21 @@ export async function fetchPrices(): Promise<Map<number, bigint>> {
 
 /** Starts from the prices already on-chain, so the jump check also holds for the first post after a restart. */
 async function seed() {
-  await Promise.all(
-    markets.map(async (m) => {
-      // `latest` reverts for a market never posted (a fresh feed, a new market): ask for its round number first,
-      // so one such market can't stop every price from being posted.
-      const round = await publicClient.readContract({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'latestRound', args: [BigInt(m.id)] });
-      if (round === 0n) return;
-      const r = await publicClient.readContract({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'getRound', args: [BigInt(m.id), round] });
-      if (r.price > 0n) posted.set(m.id, { price: BigInt(r.price), at: 0 });
-    }),
-  );
+  // Two eth_calls (multicall) however many markets. `latest` reverts for a market never posted (a fresh feed, a new
+  // stock): its round number is read first, so such a market is simply left unseeded.
+  const feed = { address: contracts.priceFeed, abi: priceFeedAbi } as const;
+  const rounds = await publicClient.multicall({
+    allowFailure: false,
+    contracts: markets.map((m) => ({ ...feed, functionName: 'latestRound', args: [BigInt(m.id)] }) as const),
+  });
+  const known = markets.filter((_, i) => rounds[i]! > 0n);
+  const latest = await publicClient.multicall({
+    allowFailure: false,
+    contracts: known.map((m) => ({ ...feed, functionName: 'getRound', args: [BigInt(m.id), rounds[markets.indexOf(m)]!] }) as const),
+  });
+  known.forEach((m, i) => {
+    if (latest[i]!.price > 0n) posted.set(m.id, { price: BigInt(latest[i]!.price), at: 0 });
+  });
   seeded = true;
 }
 
@@ -69,7 +74,7 @@ function confirmed(id: number, price: bigint) {
   const before = unconfirmed.get(id);
   unconfirmed.set(id, price);
   const seenBefore = before !== undefined && Math.sign(Number(before - last.price)) === Math.sign(move) && Math.abs(Number(before - last.price)) / Number(last.price) > MAX_JUMP;
-  if (!seenBefore) log(`prices: ${markets[id]!.symbol} jumped ${(move * 100).toFixed(1)}% to ${Number(price) / 1e8}; waiting for the next fetch to confirm`);
+  if (!seenBefore) log(`prices: ${marketSymbol(id)} jumped ${(move * 100).toFixed(1)}% to ${Number(price) / 1e8}; waiting for the next fetch to confirm`);
   return seenBefore;
 }
 
@@ -86,5 +91,5 @@ export async function postPrices() {
   await send({ address: contracts.priceFeed, abi: priceFeedAbi, functionName: 'post', args: [due.map(([id]) => BigInt(id)), due.map(([, p]) => p)] }, 'prices');
   for (const id of due.map(([id]) => id)) unconfirmed.delete(id);
   for (const [id, price] of due) posted.set(id, { price, at: Date.now() });
-  log(`prices ${due.map(([id, p]) => `${markets[id]!.symbol} ${Number(p) / 1e8}`).join(', ')}`);
+  log(`prices ${due.map(([id, p]) => `${marketSymbol(id)} ${Number(p) / 1e8}`).join(', ')}`);
 }

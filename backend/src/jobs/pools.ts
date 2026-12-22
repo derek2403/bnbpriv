@@ -2,8 +2,8 @@
 // pool pays within the batcher's slippage allowance of the oracle (the sandwich guard), else it is cancelled and
 // every deposit goes back. On testnet nobody else trades these pools, so as real prices move the pools drift
 // past that allowance and every swap would cancel. Every few minutes this trades each pool back to the oracle:
-// test USDC, NVDA and TSLA are minted (open mint); BNB is wrapped from the keeper's tBNB, a little at a time.
-import { ASSETS, BATCHERS, CONTRACTS } from '@snap/utils';
+// test USDC and the test stocks are minted (open mint); BNB is wrapped from the keeper's tBNB, a little at a time.
+import { ASSETS, BATCHERS, CONTRACTS, type AssetSymbol } from '@snap/utils';
 import { maxUint256, parseAbi, type Address } from 'viem';
 
 import { account, publicClient } from '../config.ts';
@@ -39,23 +39,32 @@ const batcherAbi = parseAbi(['function router() view returns (address)']);
 const oracleAbi = parseAbi(['function quote(address tokenIn, address tokenOut, uint256 amountIn) view returns (bool fresh, uint256 amountOut)']);
 
 let nextAt = 0;
+let running = false;
 const routers = new Map<Address, Address>();
 
+/**
+ * Every pool behind a USDC batcher (BNB and each stock of utils/src/generated/stocks-97.json), one after another,
+ * in the background: with a dozen pools a run takes minutes of waiting for receipts, and the main loop (prices
+ * above all) must not wait for it. Its transactions go in the routine lane, behind price posts.
+ */
 export async function runPools() {
-  if (process.env.POOLS === 'off' || Date.now() < nextAt) return;
+  if (process.env.POOLS === 'off' || running || Date.now() < nextAt) return;
   nextAt = Date.now() + EVERY_MS;
-  for (const b of BATCHERS.filter((x) => x.from === 'USDC')) {
-    try {
-      await repeg(b.to, b.batcher);
-    } catch (error) {
-      log(`pools ${b.to}: ${reason(error)}`);
+  running = true;
+  void (async () => {
+    for (const b of BATCHERS.filter((x) => x.from === 'USDC')) {
+      try {
+        await repeg(b.to, b.batcher);
+      } catch (error) {
+        log(`pools ${b.to}: ${reason(error)}`);
+      }
     }
-  }
+  })().finally(() => (running = false));
 }
 
 const units = (amount: number, decimals: number) => BigInt(Math.floor(amount * 10 ** Math.min(decimals, 12))) * 10n ** BigInt(Math.max(0, decimals - 12));
 
-async function repeg(symbol: keyof typeof ASSETS, batcher: Address) {
+async function repeg(symbol: AssetSymbol, batcher: Address) {
   const usdc = ASSETS.USDC.underlying;
   const token = ASSETS[symbol].underlying;
   const du = ASSETS.USDC.underlyingDecimals;
@@ -65,6 +74,7 @@ async function repeg(symbol: keyof typeof ASSETS, batcher: Address) {
   if (!router) routers.set(batcher, (router = await publicClient.readContract({ address: batcher, abi: batcherAbi, functionName: 'router' })));
   const factory = await publicClient.readContract({ address: router, abi: routerAbi, functionName: 'factory' });
   const pair = await publicClient.readContract({ address: factory, abi: factoryAbi, functionName: 'getPair', args: [usdc, token] });
+  if (BigInt(pair) === 0n) return; // no pool yet (a stock still being deployed)
   const [[r0, r1], token0, [fresh, fairOne]] = await Promise.all([
     publicClient.readContract({ address: pair, abi: pairAbi, functionName: 'getReserves' }),
     publicClient.readContract({ address: pair, abi: pairAbi, functionName: 'token0' }),
