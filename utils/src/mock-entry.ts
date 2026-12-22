@@ -7,16 +7,34 @@ import type { Snap, SnapConfig } from './api.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createMock } from './mock.ts';
 import { createMockDapps } from './mock-dapp.ts';
+import { createMockProtocols } from './protocols/mock-index.ts';
 
 export * from './api.ts';
+export {
+  NotBuiltYetError,
+  PROTOCOL_KEYS,
+  ProtocolHttpError,
+  type ActionResult as ProtocolActionResult,
+  type KnownContract,
+  type ProtocolAdapter,
+  type ProtocolAdapters,
+  type ProtocolCategory,
+  type ProtocolKey,
+  type ProtocolMeta,
+  type ProtocolPosition,
+  type ProtocolState,
+  type ProtocolsApi,
+  type TokenAmount,
+} from './protocols/types.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS } from './chain.ts';
 export { contractName } from './confirm.ts';
 
 export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
   const keys = createKeys(config.storage ?? memoryStore());
-  const { gate, areas } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
+  const { gate, ledger, areas } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
   const { session: _session, storedAddress: _stored, ...publicKeys } = keys;
   const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate });
-  return { config: Object.freeze({ ...config, mode: 'mock' as const }), keys: publicKeys, ...areas, dapps };
+  const protocols = createMockProtocols({ session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger });
+  return { config: Object.freeze({ ...config, mode: 'mock' as const }), keys: publicKeys, ...areas, dapps, protocols };
 }

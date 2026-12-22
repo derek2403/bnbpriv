@@ -6,6 +6,22 @@ import { createMock } from './mock.ts';
 import { createMockSnap } from './mock-entry.ts';
 
 export * from './api.ts';
+export {
+  NotBuiltYetError,
+  PROTOCOL_KEYS,
+  ProtocolHttpError,
+  type ActionResult as ProtocolActionResult,
+  type KnownContract,
+  type ProtocolAdapter,
+  type ProtocolAdapters,
+  type ProtocolCategory,
+  type ProtocolKey,
+  type ProtocolMeta,
+  type ProtocolPosition,
+  type ProtocolState,
+  type ProtocolsApi,
+  type TokenAmount,
+} from './protocols/types.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, ZAMA_RELAYER_URL, bscTestnet } from './chain.ts';
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
@@ -66,6 +82,7 @@ export function createSnap(config: SnapConfig): Snap {
     markets: live.markets,
     portfolio: live.portfolio,
     prewarm: () => live.zama.prewarm(),
+    protocols: live.protocols,
     dapps: createDapps({ publicClient: live.siteClient, session, store, subWallets: live.subWallets, gate: live.gate }),
   };
 }

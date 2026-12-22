@@ -37,6 +37,7 @@ import { createPublicView } from './publicView.ts';
 import { createMarkets, MARKETS } from './markets.ts';
 import { createPerps, PERPS } from './perps.ts';
 import { createPortfolio } from './portfolio.ts';
+import { createProtocols } from '../protocols/index.ts';
 import { createReceive, createSubWalletRules } from './receive.ts';
 import { createRecords } from './records.ts';
 import { createRecovery } from './recover.ts';
@@ -332,6 +333,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const access = createAccess({ ...deps, prices });
   const approvals = createApprovals({ ...deps, known: async () => (await records.load<{ index: number }[]>('subwallets', [])).map((r) => r.index) });
   const publicView = createPublicView({ ...deps, publicBalances: balances.public });
+  const protocols = createProtocols(deps);
   const portfolio = createPortfolio({
     privateBalances: balances.private,
     subWalletBalances: async () => (await subWallets.list()).flatMap((w) => w.balances),
@@ -366,5 +368,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     perps,
     markets,
     portfolio,
+    /** Public protocols used inside the app from sub-wallets (protocols/index.ts). */
+    protocols,
   };
 }
