@@ -17,7 +17,7 @@ import { coreMode, getSnap } from "./snap";
 type Status = ReceiveAddress["status"];
 type Polled = readonly [RelayTicket, RelayStatus];
 
-/** What the relay keeps for moving a payment in (0.3 USDC, in the token's units). */
+/** What SNAP! takes for moving a payment in (it pays the gas) (0.3 USDC, in the token's units). */
 const FEE = 300_000n;
 const POLL_MS = 8_000;
 const DEMO_POLL_MS = 5_000;
@@ -493,13 +493,13 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
                   {sweeping ? sweep?.text : "Move to private balance"}
                 </button>
                 <p className="prvSmall">
-                  The relay keeps 0.3 USDC per move.{others.length > 0 && ` ${others.join(" and ")} can’t be moved yet and stays here.`}
+                  SNAP! takes 0.3 USDC per move for the gas it pays.{others.length > 0 && ` ${others.join(" and ")} can’t be moved yet and stays here.`}
                 </p>
               </>
             ) : (
               <p className="prvSmall">
                 {usdc > 0n
-                  ? "Less than the 0.3 USDC the relay keeps, so it can’t be moved."
+                  ? "Less than the 0.3 USDC fee for moving it, so it can’t be moved."
                   : `${others.join(" and ") || "This"} can’t be moved yet: only USDC goes through the relay so far.`}
               </p>
             )}
@@ -552,7 +552,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
             <p>Give a payer a one-time address instead of your main one. Nothing on the chain links it to you.</p>
             <p>
               Once paid, <b>Move to private balance</b> brings the money in through the relay, mixed with other people’s deposits.
-              The relay keeps 0.3 USDC per move, and only USDC can be moved for now.
+              SNAP! takes 0.3 USDC per move for the gas it pays, and only USDC can be moved for now.
             </p>
             <p className="prvSmall">
               Public: what lands at the one-time address, that it went into the relay, and that your main account later took a hidden
