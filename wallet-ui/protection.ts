@@ -19,6 +19,7 @@ import type { Alert, Position, SignIntent, Snap } from "@snap/utils/mock";
 import { settingsOf } from "./limits";
 import { coreMode, getSnap } from "./snap";
 import { mainFeePayer } from "./gas";
+import { startPoll, whenBalanceSettled, type Poll } from "./apps/pacing";
 
 // ------------------------------------------------------------------ health maths
 
@@ -304,6 +305,20 @@ let again = false;
 /** When each risk alert first showed (the core stamps them with the time of the read). */
 const firstSeen = new Map<string, number>();
 
+/** A position this close to liquidation (the core's risk, 0 to 1) keeps the checks at their quickest. */
+const NEAR_RISK = 0.4;
+
+/** What the last check found, for the pace of the next one (see `pacer`). */
+interface Outcome {
+  /** What the check found that matters: the positions, what protection did or plans, the alerts, the errors. */
+  found: string;
+  /** Something needs watching closely: a position near liquidation, or a stop or close not in force yet. */
+  urgent: boolean;
+  /** Protection is on and covers at least one position: it keeps checking while the page is hidden. */
+  guarding: boolean;
+}
+let outcome: Outcome | null = null;
+
 async function tick() {
   if (running) {
     again = true;
@@ -383,9 +398,20 @@ async function tick() {
     const alerts = items.filter((a) => !hidden.has(a.id)).sort((a, b) => b.at - a.at);
     notify(alerts);
     set({ positions: watched, alerts, checkedAt: Date.now(), error: errors.join(" ") });
+    outcome = {
+      found: JSON.stringify([
+        positions.map((p) => [p.id, p.stopLoss ?? null]),
+        watched.map((w) => [w.id, w.state, w.stop]),
+        alerts.map((a) => a.id),
+        errors,
+      ]),
+      urgent: positions.some((p) => p.risk >= NEAR_RISK) || watched.some((w) => w.state !== "covered"),
+      guarding: mine.protection && watched.length > 0,
+    };
   } catch (e) {
     // A locked wallet, or a read that failed through the network: try again on the next round.
     set({ error: state.checkedAt ? "" : `Couldn't check positions: ${plain(e)}` });
+    outcome = { found: `error: ${plain(e)}`, urgent: false, guarding: outcome?.guarding ?? false };
   } finally {
     set({ busy: false, detail: "" });
     running = false;
@@ -396,47 +422,103 @@ async function tick() {
   }
 }
 
-/** Checks now, e.g. right after a trade. */
+let poll: Poll | null = null;
+
+/** Where limits.ts keeps every account's settings. */
+const SETTINGS_KEY = "snap-account-settings";
+function settingsRaw() {
+  try {
+    return localStorage.getItem(SETTINGS_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Checks now, e.g. right after a trade (once the first balance read has answered, if it hasn't yet). */
 export function recheckProtection() {
-  void tick();
+  if (poll) poll.now();
+  else void tick();
 }
 
 let users = 0;
 let stop: (() => void) | null = null;
 
+/** The quickest pace: every 15 s in demo mode, every 45 s live. */
+const BASE_MS = { demo: 15_000, live: 45_000 };
+/** The slowest pace, reached by doubling while nothing changes. */
+const SLOWEST_MS = { demo: 60_000, live: 5 * 60_000 };
+/** The pace while the page is hidden (only while protection covers a position). */
+const HIDDEN_MS = 2 * 60_000;
+
 /**
- * Starts the watcher (once, however many callers) and returns its stop. It checks every 15 s in demo mode and every
- * 45 s live (2 minutes while the page is hidden, to keep encrypted reads through the mixnet down), at once when an
- * account's settings change or the page comes back into view.
+ * Pace (apps/pacing.ts startPoll asks after each check): the quickest while something changed since the check
+ * before, or a position is near liquidation, or a stop or close isn't in force yet; otherwise twice the last pause, up
+ * to SLOWEST_MS. Positions appear by the user's own action (an app can call recheckProtection after a trade), and
+ * a position far from liquidation needs no quick checks, so a quiet portfolio needs few reads: each check is several
+ * reads and decryptions through the mixnet.
+ */
+function pacer() {
+  const mode = () => (coreMode() === "demo" ? "demo" : "live");
+  let pause = 0;
+  let before: string | undefined;
+  return {
+    /** After a check: the next pause, from what it found. */
+    checked() {
+      const now = outcome;
+      if (!now || now.urgent || now.found !== before || pause === 0) pause = BASE_MS[mode()];
+      else pause = Math.min(pause * 2, SLOWEST_MS[mode()]);
+      before = now?.found;
+    },
+    /** The pause before the next check. */
+    every() {
+      const p = pause || BASE_MS[mode()];
+      return typeof document !== "undefined" && document.visibilityState !== "visible" ? Math.max(p, HIDDEN_MS) : p;
+    },
+  };
+}
+
+/**
+ * Starts the watcher (once, however many callers) and returns its stop. Live, its first check waits for the first
+ * balance read (apps/pacing.ts), so it doesn't compete with it. Then it checks every 45 s, slowing to every 5 minutes
+ * while nothing changes and nothing is near liquidation (15 s to a minute in demo mode); one check at a time; at once
+ * when an account's settings change. While the page is hidden it checks only if protection covers a position (every
+ * 2 minutes at most); otherwise the next check goes when the page is shown, if it is due by then.
  */
 export function startProtection(): () => void {
   users++;
   if (!stop) {
-    const every = () => (coreMode() === "demo" ? 15_000 : document.visibilityState === "visible" ? 45_000 : 120_000);
-    let timer = 0;
+    outcome = null;
+    const pace = pacer();
+    poll = startPoll(
+      async () => {
+        await tick();
+        pace.checked();
+      },
+      pace.every,
+      { after: whenBalanceSettled(), whileHidden: () => coreMode() === "live" && !!outcome?.guarding },
+    );
     let soon = 0;
-    let on = true;
-    const loop = () => {
-      if (on) timer = window.setTimeout(() => void tick().finally(loop), every());
-    };
-    // A settings write fires on every change (and on spending); wait for a pause before checking.
-    const changed = () => {
+    // The settings event also fires on spending (limits.ts records it), and "storage" on any key another tab writes:
+    // check again only when the account settings themselves changed, after a pause (a write fires on every change).
+    let settings = settingsRaw();
+    const changed = (e: Event) => {
+      if (e instanceof StorageEvent && e.key !== null && e.key !== SETTINGS_KEY) return;
       window.clearTimeout(soon);
-      soon = window.setTimeout(() => void tick(), 600);
+      soon = window.setTimeout(() => {
+        const now = settingsRaw();
+        if (now === settings) return;
+        settings = now;
+        poll?.now();
+      }, 600);
     };
-    const visible = () => document.visibilityState === "visible" && changed();
     window.addEventListener("snap-account-settings", changed);
     window.addEventListener("storage", changed);
-    document.addEventListener("visibilitychange", visible);
-    void tick();
-    loop();
     stop = () => {
-      on = false;
-      window.clearTimeout(timer);
+      poll?.();
+      poll = null;
       window.clearTimeout(soon);
       window.removeEventListener("snap-account-settings", changed);
       window.removeEventListener("storage", changed);
-      document.removeEventListener("visibilitychange", visible);
     };
   }
   let stopped = false;

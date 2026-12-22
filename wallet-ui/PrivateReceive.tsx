@@ -3,8 +3,8 @@
 // account. Live, money paid to one is then moved into the private balance through each token's relay (the backend
 // pays the gas and keeps a small fee per move: 0.3 USDC, or about $0.30 of another token). The relay transfer only
 // moves forward while
-// someone asks for its status, so this tab polls its open transfers (relayWatcher.ts shares the calls with the
-// wallet-wide watcher).
+// someone asks for its status, so this tab polls its open transfers every 20 s while it is shown (relayWatcher.ts
+// shares the calls with the wallet-wide watcher).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, Plus, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
 import {
@@ -24,7 +24,8 @@ import Qr from "./Qr";
 import SmallCrowdStep, { ON_TESTNET } from "./SmallCrowd";
 import { AddressText, ShareButton, useCopy } from "./ReceivePage";
 import { mask, useHideBalances } from "./privacy";
-import { arrivalHandled, onRelayArrival, pollRelay } from "./relayWatcher";
+import { arrivalHandled, nextRelayCheck, onRelayArrival, pollRelay } from "./relayWatcher";
+import { pollEvery, startPoll } from "./apps/pacing";
 import { coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
@@ -45,7 +46,13 @@ function feeOf(asset: AssetSymbol): bigint | null {
 }
 /** The fee in words, e.g. "0.3 USDC" or "0.00069 BNB". */
 const feeText = (asset: AssetSymbol) => `${formatAmount(feeOf(asset) ?? 0n, ASSETS[asset]?.decimals ?? 6, 6)} ${asset}`;
-const POLL_MS = 8_000;
+/**
+ * How often the open tab asks about a moving payment (two in the extension). The batch fills with deposits about once
+ * a minute at most and the random wait is 30 s to 2 min, so asking faster moves nothing sooner; a random wait that
+ * ends before the next check is checked when it ends (nextRelayCheck).
+ */
+const POLL_MS = 20_000;
+/** Demo: the sample payment moves on its own, and the read is a local one. */
 const DEMO_POLL_MS = 5_000;
 
 const PILL: Record<Status, string> = { waiting: "Waiting", paid: "Paid", moving: "Moving", arrived: "Arrived" };
@@ -359,10 +366,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
   useEffect(() => {
     if (!live || !openKey) return;
     let stopped = false;
-    let busy = false;
     async function tick() {
-      if (busy || document.visibilityState !== "visible") return;
-      busy = true;
       // One at a time, like the watcher: a due transfer sends a transaction from the main account, and two sent at
       // once could clash; each call is also a few reads through the mixnet.
       for (const t of ticketsRef.current.filter((x) => !final(statusesRef.current[x.id]))) {
@@ -371,13 +375,13 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
         // Taken in even if this loop was replaced meanwhile, so the answer isn't asked for twice.
         if (s) absorb([[t, s]]);
       }
-      busy = false;
     }
-    void tick();
-    const timer = setInterval(() => void tick(), POLL_MS);
+    // One check at a time, none while the page is hidden (apps/pacing.ts), and at the end of a random wait that
+    // ends before the next check.
+    const stop = startPoll(tick, () => nextRelayCheck(Object.values(statusesRef.current), pollEvery(POLL_MS)));
     return () => {
       stopped = true;
-      clearInterval(timer);
+      stop();
     };
   }, [live, openKey, absorb]);
 
@@ -393,8 +397,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
   const unsettled = !live && !!list?.some((a) => a.status !== "arrived");
   useEffect(() => {
     if (!unsettled) return;
-    const timer = setInterval(() => document.visibilityState === "visible" && void load(true), DEMO_POLL_MS);
-    return () => clearInterval(timer);
+    return startPoll(() => load(true), DEMO_POLL_MS, { immediate: false });
   }, [unsettled, load]);
 
   /** Progress and the end of a sweep, possibly one started before this tab was last opened. */

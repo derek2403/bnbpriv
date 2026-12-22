@@ -15,6 +15,7 @@ import { pollEvery, usePoll } from "./pacing";
 import type { AppViewProps } from "./catalog";
 import { errorText } from "../errors";
 import { mainFeePayer } from "../gas";
+import { recheckProtection } from "../protection";
 
 // ------------------------------------------------------------------ formatting
 
@@ -320,6 +321,8 @@ export default function PerpsApp({ changed }: AppViewProps) {
   const market = markets?.find((m) => m.id === marketId) ?? markets?.[0];
   const after = () => {
     changed();
+    // Protection slows to a check every few minutes while nothing changes: a new or changed position is checked now.
+    recheckProtection();
     return load();
   };
 

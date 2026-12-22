@@ -1,9 +1,10 @@
 "use client";
-// An honest loading line for live mode. Every request goes through the Nym mixnet, and the first connection takes
-// about 20 seconds, so instead of a bare spinner this says what the wait is: connecting privately, then whatever the
-// screen is reading (the private balance, an app's sub-wallet...). The connection part follows the tunnel's real
-// state (nym/hooks.ts); the step after it comes from the caller. It counts the seconds and says so when the wait runs
-// past the usual, rather than promising a time it can't keep.
+// An honest loading line for live mode. Every request goes through the Nym mixnet, and connecting takes about 10 to
+// 20 seconds, so instead of a bare spinner this says what the wait is: connecting privately, then whatever the screen
+// is reading (the private balance, an app's sub-wallet...). The connection part follows the tunnel's real state
+// (nym/hooks.ts); the step after it comes from the caller. Once the tunnel has connected, the screen's own read is the
+// first request through it (nym/tunnel.ts whenConnected), so from then on the line says what is being read. It counts
+// the seconds and says so when the wait runs past the usual, rather than promising a time it can't keep.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { LoaderCircle, ShieldCheck, TriangleAlert } from "lucide-react";
 
@@ -14,7 +15,7 @@ import type { TunnelState } from "./nym/tunnel";
 /** What the screen is waiting for once the mixnet connection is up. */
 export type LoadingStep = "balance" | "positions" | "activity" | "app" | "send" | "custom";
 
-/** About how long the first mixnet connection takes, in seconds (the setup plus the first answer through it). */
+/** About how long connecting to the mixnet takes, in seconds (finding a gateway and an exit). */
 export const TYPICAL_CONNECT_S = 20;
 
 const STEPS: Record<Exclude<LoadingStep, "custom" | "app">, { title: string; hint: string }> = {
@@ -83,7 +84,8 @@ export default function LoadingNote({
   const live = liveProp && (mixnet || !!override);
   // Reloading to reconnect (nym/tunnel.ts reloadToReconnect) is still connecting, as far as the user is concerned.
   const reloading = live && tunnel.phase === "failed" && !!tunnel.reloading;
-  const connecting = live && (tunnel.phase === "idle" || tunnel.phase === "connecting" || tunnel.phase === "probing" || reloading);
+  // "probing" (connected, its first answer still on the way) is not: the screen's own read is already being sent.
+  const connecting = live && (tunnel.phase === "idle" || tunnel.phase === "connecting" || reloading);
   const failed = live && tunnel.phase === "failed" && !reloading;
   const seconds = useSecondsSince(tunnel.startedAt, connecting && tunnel.phase !== "idle");
 
@@ -96,12 +98,7 @@ export default function LoadingNote({
     line = "Reconnecting through a new route…";
     sub = "The page reloads to pick another way through the mixnet. Nothing is sent in the clear meanwhile.";
   } else if (connecting) {
-    line =
-      tunnel.phase === "probing"
-        ? "Connected to the mixnet. Waiting for the first answer through it…"
-        : seconds > TYPICAL_CONNECT_S + 10
-          ? "Still connecting through the Nym mixnet…"
-          : `Connecting privately through the Nym mixnet… about ${TYPICAL_CONNECT_S} s`;
+    line = seconds > TYPICAL_CONNECT_S + 10 ? "Still connecting through the Nym mixnet…" : `Connecting privately through the Nym mixnet… about ${TYPICAL_CONNECT_S} s`;
     sub =
       seconds > TYPICAL_CONNECT_S + 10
         ? "Taking longer than usual. Some gateways are slow; it keeps trying and never falls back to a direct connection."

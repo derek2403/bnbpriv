@@ -961,8 +961,10 @@ export function OwnRpcSetting() {
           </button>
         </div>
       ) : (
+        // The address book's add form layout: the URL on its own line, the buttons together below it, so a narrow
+        // screen doesn't wrap Cancel alone onto a line of its own.
         <form
-          className="abForm"
+          className="abForm abNew"
           onSubmit={(e) => {
             e.preventDefault();
             void save();
@@ -979,18 +981,20 @@ export function OwnRpcSetting() {
             value={url}
             onChange={(e) => (setUrl(e.target.value), setResult(null))}
           />
-          <button type="button" className="asSmallButton" disabled={!typed || !!problem || testing} onClick={() => void test()}>
-            {testing ? "Testing…" : "Test"}
-          </button>
-          <button type="submit" className="asSmallButton dark" disabled={!typed || !!problem || testing}>
-            Save
-          </button>
-          {saved && (
-            <button type="button" className="asSmallButton" onClick={() => (setEditing(false), setUrl(""), setResult(null))}>
-              Cancel
-            </button>
-          )}
           {problem && <p className="asError">{problem}</p>}
+          <span className="abButtons">
+            <button type="button" className="asSmallButton" disabled={!typed || !!problem || testing} onClick={() => void test()}>
+              {testing ? "Testing…" : "Test"}
+            </button>
+            <button type="submit" className="asSmallButton dark" disabled={!typed || !!problem || testing}>
+              Save
+            </button>
+            {saved && (
+              <button type="button" className="asSmallButton" onClick={() => (setEditing(false), setUrl(""), setResult(null))}>
+                Cancel
+              </button>
+            )}
+          </span>
         </form>
       )}
       {result && "ok" in result && <p className={result.ok ? "abNote" : "asError"}>{result.text}</p>}

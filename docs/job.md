@@ -90,7 +90,7 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 - [x] Live mode on BNB testnet by default; demo mode in Profile.
 - [x] Buy, then Get test tokens (backend faucet).
 - [x] Send, and Receive: the address with a QR code, Copy, and Share where the system share sheet exists.
-- [x] Private receive (S§4.5): one-time addresses with QR, status and "Move to private balance" through the relay (USDC only, 0.3 USDC per move), with relay progress and a warned "Move anyway". Moving payments are followed every 30 s while the wallet is open.
+- [x] Private receive (S§4.5): one-time addresses with QR, status and "Move to private balance" through the relay (USDC only, 0.3 USDC per move), with relay progress and a warned "Move anyway". Moving payments are followed every minute while the wallet is open (every 20 s on the Receive page).
 - [x] Payment requests (S§4.1): create (private by default for USDC), link as a web address and QR code, "Your requests" with Check payment; a Pay page for links opened in the address bar or pasted into Send.
 - [x] Shield and unshield page, and a Home row for public tokens worth shielding.
 - [x] Swap screen with batch progress (S§4.3).

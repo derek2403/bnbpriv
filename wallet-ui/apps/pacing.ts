@@ -98,51 +98,90 @@ export const pollEvery = (ms: number) => (onExtension() ? ms * 2 : ms);
 const RUN_CAP_FACTOR = 4;
 const RUN_CAP_MIN_MS = 180_000;
 
+export interface PollOptions {
+  /** Run once at the start (default true); otherwise the first run is one interval later. */
+  immediate?: boolean;
+  /** Start only once this has settled (e.g. whenBalanceSettled()): the first run, or the first interval, after it. */
+  after?: Promise<unknown>;
+  /** Keep running while the page is hidden as long as this says so (read before each run). Default: never. */
+  whileHidden?: () => boolean;
+}
+
+/** startPoll's stop, which can also ask for a run now. */
+export type Poll = (() => void) & {
+  /**
+   * Runs now (once the start is allowed): after the run under way if there is one, at once otherwise. While the page
+   * is hidden, the run goes when it is shown again.
+   */
+  now: () => void;
+};
+
 /**
- * Runs `run` every `everyMs`, measured from the end of the last run, so two never overlap. Nothing runs while the
- * page is hidden; when it is shown again, a run that came due meanwhile goes at once. `immediate` (default true)
- * runs once now. Returns the stop.
+ * Runs `run` every `every` ms, measured from the end of the last run, so two never overlap. Nothing runs while the
+ * page is hidden (unless `whileHidden` says so); when it is shown again, a run that came due meanwhile goes at once.
+ * `every` may be a function, asked after each run (and when the page is shown again), for a poll that slows down
+ * when nothing changes or wakes up for something due sooner. Returns the stop, with `now()` to run at once.
  */
-export function startPoll(run: () => unknown, everyMs: number, { immediate = true }: { immediate?: boolean } = {}): () => void {
+export function startPoll(run: () => unknown, every: number | (() => number), { immediate = true, after, whileHidden }: PollOptions = {}): Poll {
+  const interval = typeof every === "function" ? every : () => every;
   let stopped = false;
+  let started = !after;
   let busy = false;
+  let again = false;
   let last = immediate ? 0 : Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const schedule = (ms: number) => {
     clearTimeout(timer);
     timer = setTimeout(() => void tick(), Math.max(0, ms));
   };
+  const mayRun = () => isVisible() || !!whileHidden?.();
   async function tick() {
     clearTimeout(timer);
-    // Hidden: wait for the page to be shown (onShown). Busy: the running read schedules the next one.
-    if (stopped || busy || !isVisible()) return;
+    // Busy: the running read schedules the next one. Hidden: wait for the page to be shown (onShown), unless
+    // whileHidden says to keep going, at the pace `every` gives.
+    if (stopped || !started || busy || !mayRun()) return;
     busy = true;
+    again = false;
     let cap: ReturnType<typeof setTimeout> | undefined;
     try {
       // A read that never settles (a request lost in the mixnet with no timeout) must not stop the polling for good:
       // after RUN_CAP_FACTOR intervals (at least RUN_CAP_MIN_MS) the next tick is scheduled anyway.
-      await Promise.race([run(), new Promise((resolve) => (cap = setTimeout(resolve, Math.max(RUN_CAP_MIN_MS, everyMs * RUN_CAP_FACTOR))))]);
+      await Promise.race([run(), new Promise((resolve) => (cap = setTimeout(resolve, Math.max(RUN_CAP_MIN_MS, interval() * RUN_CAP_FACTOR))))]);
     } catch {
       // The caller shows its own errors; the next tick tries again.
     } finally {
       clearTimeout(cap);
       busy = false;
-      last = Date.now();
-      if (!stopped) schedule(everyMs);
+      last = again ? 0 : Date.now();
+      if (!stopped) schedule(again ? 0 : interval());
     }
   }
   const onShown = () => {
-    if (stopped || busy || !isVisible()) return;
-    schedule(everyMs - (Date.now() - last));
+    if (stopped || !started || busy || !isVisible()) return;
+    schedule(interval() - (Date.now() - last));
+  };
+  const begin = () => {
+    if (stopped) return;
+    started = true;
+    if (immediate || last === 0) void tick();
+    else schedule(interval());
   };
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onShown);
-  if (immediate) void tick();
-  else schedule(everyMs);
-  return () => {
+  if (after) void after.then(begin, begin);
+  else begin();
+  const stop = () => {
     stopped = true;
     clearTimeout(timer);
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onShown);
   };
+  return Object.assign(stop, {
+    now() {
+      if (stopped) return;
+      last = 0; // due: a hidden page runs it when shown
+      if (busy) again = true;
+      else if (started) void tick();
+    },
+  });
 }
 
 /**

@@ -169,6 +169,40 @@ function lockToMixnet(fastMode: boolean) {
   document.head.prepend(meta);
 }
 
+// ---- After the first balance ------------------------------------------------------------------------------------
+// Through the mixnet requests leave about one at a time, so at start-up the private balance's read goes first and
+// what isn't needed for it waits until it has been read (loadAccounts): a restore's recovery scan and the IP echo (nym
+// warmLater). Zama's encryption setup waits for the first decryption by itself (live/zama.ts prewarm), and Home's
+// own deferred reads follow the same rule (apps/pacing.ts).
+
+/** The longest those wait, from the first balance read's start: a read that never settles must not hold them for good. */
+const FIRST_BALANCE_CAP_MS = 90_000;
+/** The IP echo is only for the Network panel: after the reads that follow the balance (sub-wallets, Home's cards). */
+const LATER_WARM_DELAY_MS = 30_000;
+let firstBalanceDone = false;
+let firstBalanceCap: ReturnType<typeof setTimeout> | undefined;
+const afterFirst: (() => void)[] = [];
+/** Runs `task` once the first private balance read on this page has answered or failed (at once if it has). */
+function afterFirstBalance(task: () => void) {
+  if (firstBalanceDone) task();
+  else afterFirst.push(task);
+}
+/** Resolves once the first private balance read on this page has answered or failed (or the cap passed). */
+const firstBalance = new Promise<void>((resolve) => afterFirstBalance(resolve));
+function firstBalanceStarted() {
+  if (!firstBalanceDone && firstBalanceCap === undefined) firstBalanceCap = setTimeout(firstBalanceSettled, FIRST_BALANCE_CAP_MS);
+}
+function firstBalanceSettled() {
+  if (firstBalanceDone) return;
+  firstBalanceDone = true;
+  clearTimeout(firstBalanceCap);
+  for (const task of afterFirst.splice(0)) {
+    try {
+      task();
+    } catch {}
+  }
+}
+
 /** The fetch the live core uses: through the mixnet when network privacy is on. */
 async function networkFetch(): Promise<typeof fetch | undefined> {
   if (!nymEnabled()) return undefined;
@@ -179,12 +213,14 @@ async function networkFetch(): Promise<typeof fetch | undefined> {
   const own = ownRpcUrl();
   if (own) {
     markRpcHost(own);
-    // The core asks it first: opened as soon as the tunnel connects, with the hosts below (eth_chainId names no address).
+    // The core asks it first: opened when the tunnel connects if the wallet asks nothing then (eth_chainId names no address).
     nym.warmOnConnect({ url: own, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) } });
   }
-  // Connecting also opens connections to the hosts the wallet asks first (nym/tunnel.ts WARM_TARGETS: the first public
-  // RPC node, Zama's, the backend). Started before the mirror's manifest is read below, which only Zama's key reads need.
+  // Started before the mirror's manifest is read below, which only Zama's key reads need. The wallet's own first reads
+  // (the private balance) are the first requests through it (nym/tunnel.ts); the IP echo waits until the first balance
+  // has been read.
   void nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3));
+  afterFirstBalance(() => setTimeout(() => nym.warmLater(), LATER_WARM_DELAY_MS));
   // Zama's 4.6 MB key and CRS, mirrored on this origin when the app was built: far faster than the mixnet. The SDK
   // still checks them against the on-chain digests. Files not in the mirror (after a key rotation) go through Nym.
   try {
@@ -217,12 +253,16 @@ export function getSnap(): Promise<Snap> {
           const fetch = await networkFetch();
           const { createSnap } = await import("@snap/utils");
           const core = createSnap({
+            // A restore's recovery scan sends its first request once the first balance has been read, so it doesn't
+            // share the tunnel with that read (live/recover.ts RecoveryOptions.startAfter; at most 90 s).
+            recoveryStartAfter: () => firstBalance,
             mode: "live",
             storage: browserStore,
             // The user's own RPC when set (read on every request), else the public BNB testnet nodes.
             rpcUrl: ownRpcUrl,
-            // RPC timeouts count from when the tunnel is up, not while it connects.
-            networkReady: fetch ? async () => void (await (nymModule ??= await import("./nym")).ensureTunnel()) : undefined,
+            // RPC timeouts count from when the tunnel has connected, not while it connects. Its first answer is the
+            // wallet's own first read, sent the moment it connects (nym/tunnel.ts whenConnected).
+            networkReady: fetch ? async () => void (await (nymModule ??= await import("./nym")).whenConnected()) : undefined,
             backendUrl: BACKEND_URL,
             fetch,
             confirm: confirmRequest,
@@ -448,7 +488,10 @@ export async function lastKnownAccounts(): Promise<Account[] | undefined> {
   const main = snap.keys.address();
   const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(known.balances) }];
   sources.set(short(main), { kind: "main", address: main });
-  if (home?.value && !lastHome) lastHome = home.value;
+  if (home?.value && !lastHome) {
+    lastHome = home.value;
+    homeOf = main;
+  }
   for (const w of home?.value.subs ?? []) {
     const account: Account = { name: w.label, address: short(w.address), values: toValues(w.balances) };
     accounts.push(w.unread ? ({ ...account, unread: true } as Account) : account);
@@ -462,6 +505,10 @@ export async function lastKnownAccounts(): Promise<Account[] | undefined> {
 type ListedSub = Awaited<ReturnType<Snap["subWallets"]["list"]>>[number] & { balancesError?: string; balancesAt?: number };
 /** The Home snapshot last read or written on this device: a sub-wallet that can't be read keeps its saved balances. */
 let lastHome: HomeSnapshot | undefined;
+/** The main address lastHome belongs to: another wallet unlocked on the same page never shows its sub-wallets. */
+let homeOf: string | undefined;
+/** The sub-wallets last listed live on this page, and the wallet they belong to. */
+let lastListed: { main: string; subs: ListedSub[] } | undefined;
 
 /**
  * A sub-wallet as an account. One whose balances couldn't be read (and that has none from earlier in this session)
@@ -479,35 +526,80 @@ function subAccount(w: ListedSub): { account: Account; balances: Balance[] | und
 /**
  * The main account (private balances) followed by each sub-wallet. Live, `onSubWallets` gets the sub-wallets as soon
  * as their list answers: their reads are plain balance reads, while the main account's private balance decrypts through
- * the mixnet for much longer, and the sub-wallets must not wait for it.
+ * the mixnet for much longer, and the sub-wallets must not wait for it. Nor does the main account wait for them: with
+ * `onSubWallets`, this resolves once the private balance has been read, with the sub-wallets as last listed if their
+ * list hasn't answered yet (it then reaches `onSubWallets` when it does).
  */
 export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Promise<Account[]> {
   const snap = await getSnap();
   const owner = sealedCache(snap)?.owner?.();
-  const listed = snap.subWallets.list() as Promise<ListedSub[]>;
-  if (onSubWallets && coreMode() === "live")
-    void listed.then(
-      (subs) => onSubWallets(subs.map((w) => subAccount(w).account)),
-      () => undefined,
-    );
-  const [balances, subWallets, prices] = await Promise.all([snap.balances.private(), listed, snap.balances.prices()]);
+  const live = coreMode() === "live";
+  let me: string | undefined;
+  try {
+    me = snap.keys.address();
+  } catch {
+    me = undefined; // locked: the balance read below fails the same way
+  }
+  // The private balance's read first: its handles (with the prices, in one request) are the first thing through a new
+  // tunnel. Each sub-wallet is read on its own request (never batched with another address), and sent beside it they
+  // would open more connections to the same node, which the tunnel carries one after the other: they go once the
+  // tunnel has answered (at once when it already has).
+  firstBalanceStarted();
+  const balance = snap.balances.private();
+  void balance.then(firstBalanceSettled, firstBalanceSettled);
+  const pricing = snap.balances.prices();
+  const listed = (async () => {
+    if (live && nymEnabled()) await (nymModule ??= await import("./nym")).ensureTunnel();
+    return (await snap.subWallets.list()) as ListedSub[];
+  })();
+  let listedNow: ListedSub[] | undefined;
+  void listed.then(
+    (subs) => {
+      listedNow = subs;
+      if (me) lastListed = { main: me, subs };
+      if (onSubWallets && live) onSubWallets(subs.map((w) => subAccount(w).account));
+    },
+    () => undefined,
+  );
+  // Kept for the next reload once everything has been read (whichever comes last).
+  void Promise.all([balance, listed, pricing]).then(([, subWallets, prices]) => rememberHome(snap, owner, me, subWallets, prices), () => undefined);
+  const waitForList = !(live && onSubWallets);
+  const [balances, prices] = await Promise.all([balance, pricing, waitForList ? listed : undefined]);
   applyPrices(prices);
   const main = snap.keys.address();
   lastBalances.main = balances;
   const accounts: Account[] = [{ name: "Main account", address: short(main), values: toValues(balances) }];
   sources.set(short(main), { kind: "main", address: main });
+  if (listedNow) accounts.push(...listedNow.map((w) => subAccount(w).account));
+  else if (!waitForList) accounts.push(...knownSubAccounts(main));
+  setFreshness({ state: "live", savedAt: Date.now() });
+  return accounts;
+}
+
+/** `main`'s sub-wallets as last listed on this page (or this device), while their list is read again. */
+function knownSubAccounts(main: string): Account[] {
+  if (lastListed?.main === main) return lastListed.subs.map((w) => subAccount(w).account);
+  if (homeOf !== main) return [];
+  return (lastHome?.subs ?? []).map((w) => {
+    sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
+    const account: Account = { name: w.label, address: short(w.address), values: toValues(w.balances) };
+    return w.unread ? ({ ...account, unread: true } as Account) : account;
+  });
+}
+
+/** The sub-wallets and prices just read: for screens like Send, and sealed for the next reload when they changed. */
+function rememberHome(snap: Snap, owner: string | undefined, main: string | undefined, subWallets: ListedSub[], prices: Partial<Record<AssetSymbol, number>>) {
   const subs: HomeSnapshot["subs"] = [];
   for (const w of subWallets) {
-    const { account, balances: shown } = subAccount(w);
-    accounts.push(account);
+    const { balances: shown } = subAccount(w);
     if (shown) lastBalances.subs.set(w.index, shown);
     // An unread sub-wallet with nothing saved is kept in the snapshot with no balances, so a reload still lists it.
     subs.push({ index: w.index, label: w.label, address: w.address, protocol: w.protocol, balances: shown ?? [], ...(shown ? {} : { unread: true }) });
   }
-  setFreshness({ state: "live", savedAt: Date.now() });
-  // Kept sealed for the next reload (the core keeps the main account's balances itself), only when it changed.
+  // The core keeps the main account's balances itself; written only when this changed.
   const home: HomeSnapshot = { subs, prices };
   lastHome = home;
+  homeOf = main;
   const text = JSON.stringify(home, (_, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
   if (text !== savedHome) {
     savedHome = text;
@@ -515,7 +607,6 @@ export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Pr
       ?.set("panel", HOME_KEY, home, owner)
       .catch(() => undefined);
   }
-  return accounts;
 }
 
 /** Assets the core can send privately from the main account. */
