@@ -3,6 +3,7 @@
 // panel in its tab and passes PanelProps; a panel reads and acts through snap.protocols.get(key), so every signature
 // goes through the confirmation sheet and every request through Nym (live) or the demo (mock).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { TokenIcon } from "../../Icons";
 import { Check, CircleAlert, Info, LoaderCircle, RefreshCw } from "lucide-react";
 import type {
   ActionOptions,
@@ -183,21 +184,24 @@ export function Cancelled({ show }: { show: boolean }) {
 export function Notes({ notes }: { notes?: string[] }) {
   if (!notes?.length) return null;
   return (
-    <ul className="ppNotes">
-      {notes.map((n) => (
-        <li key={n}>
-          <Info size={13} /> <span>{n}</span>
-        </li>
-      ))}
-    </ul>
+    <details className="ppAbout">
+      <summary>About this testnet</summary>
+      <ul className="ppNotes">
+        {notes.map((n) => (
+          <li key={n}>
+            <Info size={13} /> <span>{n}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
-/** A spinner line, e.g. while the state loads. */
+/** Reserve space, e.g. while the state loads. */
 export function Loading({ text = "Loading…" }: { text?: string }) {
   return (
-    <div className="prEmpty">
-      <LoaderCircle size={18} className="prSpin" /> {text}
+    <div className="ppSkeleton" role="status" aria-label={text}>
+      <i /><i /><i />
     </div>
   );
 }
@@ -323,9 +327,11 @@ export function Balances({ balances, hidden, title = "In this sub-wallet" }: { b
     <div className="ppBalances">
       <h4>{title}</h4>
       <ul>
+        {!balances.length && <li>Fund this sub-wallet to see your tokens.</li>}
         {balances.map((b) => (
           <li key={`${b.symbol}:${b.token ?? "native"}`}>
             <span>
+              <TokenIcon symbol={b.symbol} size={28} color="var(--muted)" />
               {b.symbol}
               {b.testOnly && <em className="ppTest">test</em>}
             </span>
