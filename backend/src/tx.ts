@@ -10,11 +10,12 @@ export const reason = (error: unknown) =>
 /**
  * Transactions go out one at a time so their nonces never clash. Lanes drain in order: price posts first, so
  * nothing (user requests included) can ever delay a price; then urgent ones (batch callbacks, relay withdrawals,
- * sweeps, check answers, faucet claims); then routine ones (new checks, claims, unwrap finalization).
+ * sweeps, check answers, faucet claims); then gas station drips (a user waits on each, but they are paid for and
+ * rate-limited apart from the rest); then routine ones (new checks, claims, unwrap finalization).
  */
-export type Lane = 'prices' | 'urgent' | 'routine';
+export type Lane = 'prices' | 'urgent' | 'gas' | 'routine';
 type Job = { tag?: string; run: () => Promise<TransactionReceipt>; resolve: (r: TransactionReceipt) => void; reject: (e: unknown) => void };
-const lanes: Record<Lane, Job[]> = { prices: [], urgent: [], routine: [] };
+const lanes: Record<Lane, Job[]> = { prices: [], urgent: [], gas: [], routine: [] };
 let draining = false;
 
 /** A transaction that was mined but reverted: it cost gas, unlike a refused simulation. */
@@ -54,7 +55,7 @@ const unsent = new WeakSet<object>();
 export const neverSent = (error: unknown) => typeof error === 'object' && error !== null && unsent.has(error);
 
 /** BNB testnet nodes refuse a tip below 0.1 gwei (contracts/scripts/check-7702.ts). */
-const MIN_TIP = parseGwei('0.2');
+export const MIN_TIP = parseGwei('0.2');
 
 /**
  * Queues a transaction. `tag` names whose work it is, so a job can budget its own queued transactions
@@ -81,7 +82,7 @@ export function sendValue(to: Address, value: bigint, lane: Lane = 'urgent', tag
  * withdrawals, rule and perps checks, pool trades, cover) is refused before it is sent, so nothing anyone can
  * ask the backend to pay for can starve the oracle that the swaps, perps and rules all depend on.
  */
-const RESERVE = parseEther(process.env.KEEPER_RESERVE_BNB || '0.1');
+export const RESERVE = parseEther(process.env.KEEPER_RESERVE_BNB || '0.1');
 const BALANCE_TTL_MS = 10_000;
 let balance: { value: bigint; at: number } | undefined;
 /** The read in flight (shared, so a burst of requests makes one read), and which spend it was started after. */
@@ -153,7 +154,7 @@ async function drain() {
   }
 }
 
-const next = () => lanes.prices.shift() ?? lanes.urgent.shift() ?? lanes.routine.shift();
+const next = () => lanes.prices.shift() ?? lanes.urgent.shift() ?? lanes.gas.shift() ?? lanes.routine.shift();
 
 async function sendNow(label: string, broadcastIt: () => Promise<Hex>): Promise<TransactionReceipt> {
   let hash: Hex;

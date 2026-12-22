@@ -5,6 +5,10 @@
 //   GET  /activity/:address       confidential transfers touching an address (amounts as encrypted handles)
 //   POST /faucet                  "Get test tokens" for an address (body: { address }): tBNB, then cUSDC, cNVDA, cTSLA
 //   GET  /faucet/:address         that claim's progress: { state, steps, txs, error?, nextAllowedAt }
+//   GET  /gas/info                the gas station: { station, feeBps, minTopUp, maxDripWei, bnbUsd, ... } (gas.ts)
+//   POST /gas/topup               credit a cUSDC transfer to the station (body: { main, hash [, ts, signature] })
+//   POST /gas/account             a gas account's balance and history (body: { main, ts, signature }, EIP-712)
+//   POST /gas/drip                send tBNB for network fees from the gas account (body: signed GasDrip)
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
 import { isAddress } from 'viem';
@@ -13,6 +17,7 @@ import { account, settings, snapDeployment } from './config.ts';
 import { activityOf } from './jobs/activity.ts';
 import { RequestError } from './errors.ts';
 import { faucetStatus, requestFaucet } from './faucet.ts';
+import { gasAccount, gasDrip, gasInfo, gasTopUp } from './gas.ts';
 import { submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { submitSweep } from './sweep.ts';
 import { roundAge, STALE_MS } from './liveness.ts';
@@ -61,7 +66,7 @@ export function startApi() {
             lastRoundAgeMs: age,
             submitter: account.address,
             relays: snapDeployment?.relay ?? {},
-            queued: { prices: queued('prices'), urgent: queued('urgent'), routine: queued('routine') },
+            queued: { prices: queued('prices'), urgent: queued('urgent'), gas: queued('gas'), routine: queued('routine') },
           });
         }
         const activity = /^\/activity\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname);
@@ -76,6 +81,10 @@ export function startApi() {
         }
         const faucet = /^\/faucet\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname);
         if (req.method === 'GET' && faucet) return reply(res, 200, faucetStatus(faucet[1] as `0x${string}`));
+        if (req.method === 'GET' && url.pathname === '/gas/info') return reply(res, 200, await gasInfo());
+        if (req.method === 'POST' && url.pathname === '/gas/topup') return reply(res, 200, await gasTopUp(await readJson(req)));
+        if (req.method === 'POST' && url.pathname === '/gas/account') return reply(res, 200, await gasAccount(await readJson(req)));
+        if (req.method === 'POST' && url.pathname === '/gas/drip') return reply(res, 200, await gasDrip(await readJson(req)));
         if (req.method === 'POST' && url.pathname === '/receive/sweep') {
           return reply(res, 200, await submitSweep(await readJson(req)));
         }

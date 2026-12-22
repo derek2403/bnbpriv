@@ -14,6 +14,8 @@ COPY backend/package.json backend/
 RUN npm ci -w @snap/backend -w @snap/utils --omit=dev --no-audit --no-fund --ignore-scripts
 COPY utils/src utils/src
 COPY backend/src backend/src
+# The gas station's book lives in /data (the snap-data volume); a new named volume takes this owner.
+RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 8787
 CMD ["node", "backend/src/index.ts"]

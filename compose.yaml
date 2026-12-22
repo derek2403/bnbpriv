@@ -14,6 +14,11 @@ services:
     environment:
       KEEPER_PRIVATE_KEY: ${KEEPER_PRIVATE_KEY:?set KEEPER_PRIVATE_KEY in .env}
       RPC_URL: ${RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
+      # The gas station's book (prepaid gas balances): on the snap-data volume, so it survives rebuilds.
+      GAS_DB: /data/gas.json
+    volumes:
+      # Holds users' prepaid gas balances: never `docker compose down -v`.
+      - snap-data:/data
     networks:
       - proxy
     labels:
@@ -82,6 +87,10 @@ services:
       start_period: 30s
     security_opt:
       - no-new-privileges:true
+
+volumes:
+  snap-data:
+    name: snap-data
 
 networks:
   proxy:
