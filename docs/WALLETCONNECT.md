@@ -2,6 +2,16 @@
 
 **Implementation plan · 23 December 2026 · baseline `7325c82`**
 
+## Current implementation
+
+The foreground pilot is implemented under `wallet-ui/walletconnect/`. Web, PWA and the Chrome side panel share the same controls in **Profile → WalletConnect**. The checklist below describes the broader rollout, including unverified and unshipped work.
+
+- **Offline demo** — In a disposable demo wallet choose **Try demo**, then **Connect**, **Continue** and **Confirm**. A local sample peer requests a fixed message. SNAP! uses the demo sub-wallet to sign it and verifies the signature locally. Neither WalletKit nor its public relay runs in this mode. Disconnect to remove access.
+- **Live pilot** — Configure a public Wallet project ID with `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` for web and mobile, or `WXT_WALLETCONNECT_PROJECT_ID` for the extension, and rebuild. If absent, the card accepts an ID for the current page. Verify the metadata in `sdk.ts` before release. No IDs or pairing links belong in source control.
+- **Privacy** — The pilot blocks live WalletConnect while Nym is enabled. Only use a disposable test wallet in direct mode if you accept direct network exposure. Changing Network privacy affects the entire wallet. SNAP! never toggles this automatically. After explicit consent, paste a fresh v2 pairing link from a dapp that supports chain 97. The SDK starts on demand. Session authority lives in memory and requires an unlocked wallet. Explicitly disconnect before closing the page because a browser shutdown can interrupt peer notification.
+- **Scope** — One pending review at a time. New peers receive a fresh sub-wallet. A request must match the granted method, chain, active topic and address. Transactions with arbitrary calldata cannot be valued for dollar limits, so the wallet declines them when a sub-wallet spending limit applies. QR scanning, automatic app links, background delivery, durable sessions, WalletGuide approval and mainnet remain outside this pilot.
+- **Verification** — `node --test utils/test/confirm.test.ts utils/test/walletconnect-policy.test.ts`, `npm run test:e2e -- walletconnect.spec.ts` and `npm run test:e2e:ext` cover policy, signing consent, the offline flow and regression checks for the separate injected connector. An additional local interoperability check exercised WalletKit and Sign Client with a simulated loopback relay, including pairing, a verified personal signature and disconnect. Public relay, live transactions and directory visibility require separate validation.
+
 Start with a private chain-97 pilot using a copied WalletConnect link. Prove pairing, approval, signing and disconnect on two devices before investing in directory placement. Confirm testnet eligibility with WalletGuide in parallel. A copy-and-paste pilot alone does not meet the public discovery goal.
 
 ## What users should see

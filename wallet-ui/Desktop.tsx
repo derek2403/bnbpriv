@@ -35,6 +35,7 @@ import NetworkPanel from "./NetworkPanel";
 import SecurityCard from "./Security";
 import AddressBookCard from "./AddressBook.tsx";
 import { ConnectedSitesCard } from "./connect/ConnectRequests";
+import { WalletConnectCard } from "./walletconnect/WalletConnect";
 import { QuoteCells, useQuoteSort } from "./LiveQuote";
 import { MASK, mask, useHideBalances } from "./privacy";
 import { coreMode, getSnap, nymAvailable, nymEnabled, setCoreMode, setNymEnabled, sourceOf } from "./snap";
@@ -489,6 +490,7 @@ function Profile({
       {nymEnabled() && <NetworkPanel />}
       <AddressBookCard />
       <ConnectedSitesCard />
+      <WalletConnectCard />
       <SecurityCard />
       <section className="dkCard dkSettings">
         <span className="dkLabel">Advanced</span>

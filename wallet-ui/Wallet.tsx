@@ -13,6 +13,7 @@ import { useRelayWatcher } from "./relayWatcher";
 import Dialog from "./Dialog";
 import NetworkBanner from "./NetworkBanner";
 import ConnectRequests from "./connect/ConnectRequests";
+import { WalletConnectRequests } from "./walletconnect/WalletConnect";
 import ConfirmSheet from "./ConfirmSheet";
 
 import { Address } from "./Accounts";
@@ -303,6 +304,7 @@ function WalletApp() {
       {dialogs}
       <NetworkBanner />
       <ConnectRequests />
+      <WalletConnectRequests changed={reload} />
       {/* The core asks here before every transaction or signature (snap.ts registers it as the confirm hook). */}
       <ConfirmSheet />
     </>

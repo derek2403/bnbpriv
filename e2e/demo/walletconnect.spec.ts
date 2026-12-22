@@ -1,0 +1,30 @@
+import { confirmSheet, expect, nav, openWallet, test } from "../support/fixtures";
+
+test("WalletConnect offline peer: decline, connect, verify a local signature and disconnect", async ({ page }) => {
+  const external: string[] = [];
+  page.on("websocket", ws => external.push(new URL(ws.url()).hostname));
+  await openWallet(page);
+  await nav(page, "Profile").click();
+  const card = page.getByRole("region", { name: "WalletConnect" });
+  const start = card.getByRole("button", { name: "Try demo" });
+  const proposal = page.getByRole("dialog", { name: "Connect to this app?" });
+  await start.click();
+  await expect(proposal).toContainText("https://demo.example");
+  await proposal.getByRole("button", { name: "Reject" }).click();
+  await expect(card).toContainText("Request declined.");
+  await card.getByRole("button", { name: "Stop" }).click();
+  await start.click();
+  await proposal.getByRole("button", { name: "Connect", exact: true }).click();
+  const address = await card.locator("code").innerText();
+  expect(address).toMatch(/^0x[0-9a-f]{40}$/i);
+  const message = page.getByRole("dialog", { name: "Review message" });
+  await expect(message).toContainText(address);
+  await message.getByRole("button", { name: "Continue" }).click();
+  await confirmSheet(page);
+  await expect(card).toContainText("Sample signature verified locally.");
+  await card.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(card.locator("code")).toHaveCount(0);
+  await card.getByRole("button", { name: "Stop" }).click();
+  await expect(start).toBeVisible();
+  expect(external).toEqual([]);
+});

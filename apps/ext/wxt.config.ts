@@ -46,6 +46,14 @@ function mirrorZamaKeys() {
 
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
+  // Match Next's public build-time substitution without exposing the rest of process.env.
+  vite: () => ({
+    define: {
+      'process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID': JSON.stringify(
+        process.env.WXT_WALLETCONNECT_PROJECT_ID ?? process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? '',
+      ),
+    },
+  }),
   manifest: {
     name: WALLET_NAME,
     action: { default_title: `Open ${WALLET_NAME}` },

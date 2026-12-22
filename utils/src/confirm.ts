@@ -305,6 +305,7 @@ export function createGate({ confirm, accountOf }: GateDeps): Gate {
   const actions = new WeakMap<SignIntent, ActionState>();
 
   async function check(account: { address: Address }, draft: Draft, opts?: ActionOptions) {
+    opts?.signal?.throwIfAborted();
     if (!confirm) return;
     const intent = opts?.intent;
     let state: ActionState | undefined;
@@ -323,6 +324,8 @@ export function createGate({ confirm, accountOf }: GateDeps): Gate {
       return;
     }
     const ok = await confirm({ ...draft, intent, account: await accountOf(account), step, planned: planned || !intent });
+    // A remote session may have expired or been revoked while its sheet was open.
+    opts?.signal?.throwIfAborted();
     if (!ok) throw new UserRejectedError();
     if (planned) {
       state!.confirmed = true;
