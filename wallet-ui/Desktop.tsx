@@ -623,7 +623,10 @@ export default function Desktop({
         )}
         {page === "Send" && (
           <SendPage
-            key={account.address}
+            // A new form for another account, but not when the core's accounts replace the placeholder ones shown
+            // right after unlocking (samples in demo mode, an empty main account live): that would throw away what
+            // was already typed. useHeld reloads the balances when the account behind the index changes.
+            key={active}
             accounts={accounts}
             active={active}
             select={select}
