@@ -1,5 +1,5 @@
-// The apps: a private swap, SNAP! perps (open, then close), a SNAP! markets stake, and a shielded sub-wallet for a
-// public protocol (create, then fund through the relay). Each action goes through exactly one confirmation sheet.
+// The apps: a private swap, SNAP! perps (open, then close) and a SNAP! markets stake. Each action goes through exactly
+// one confirmation sheet. Accounts for the public protocols: accounts.spec.ts (funding) and account-picker.spec.ts.
 import { cancelSheet, confirmSheet, expect, openApp, openWallet, sheetsShown, statusIn, test } from "../support/fixtures";
 
 test.beforeEach(async ({ page }) => {
@@ -65,51 +65,4 @@ test("markets: stake 25 USDC on Yes, privately", async ({ page }) => {
   await confirmSheet(page, /^Stake 25(\.00)? USDC on Yes$/);
   await expect(stake.getByRole("status").filter({ hasText: /Staked 25(\.00)? USDC on Yes\. Only you can see it\./ })).toBeVisible();
   expect(await sheetsShown(page)).toHaveLength(1);
-});
-
-test("sub-wallet for a public protocol: create one, then fund it through the relay", async ({ page }) => {
-  await openApp(page, "Aster");
-  // Aster runs inside SNAP!: its own tab comes first, the sub-wallets and the relay in the next one.
-  await page.getByRole("tablist", { name: "Aster in SNAP!" }).getByRole("tab", { name: "Sub-wallets" }).click();
-  const list = page.getByRole("listbox", { name: "Sub-wallets for Aster" });
-  // The demo already has one sub-wallet for Aster ("Aster perps").
-  await expect(list.getByRole("option").first()).toBeVisible();
-  const before = await list.getByRole("option").count();
-  await page.getByRole("button", { name: "New", exact: true }).click();
-  await expect(page.getByRole("main").getByRole("status").filter({ hasText: /Created Aster \d+\. Nothing is on-chain until you fund it\./ })).toBeVisible();
-  await expect(list.getByRole("option")).toHaveCount(before + 1);
-  const created = list.getByRole("option", { selected: true });
-  await expect(created).toContainText(/Aster \d+/);
-  const name = (await created.innerText()).match(/Aster \d+/)![0];
-
-  await page.getByRole("textbox", { name: "Amount of USDC" }).fill("20");
-  await page.getByRole("button", { name: `Fund ${name}` }).click();
-  await confirmSheet(page);
-  // The notice says what arrives (the demo relay takes no fee) and when.
-  await expect(page.getByRole("main").getByRole("status").filter({ hasText: new RegExp(`Sent into the relay\\. ${name} receives 20(\\.00)? USDC, usually in`) })).toBeVisible();
-  // The transfer is tracked under Relay transfers, stage by stage.
-  const transfer = page.locator(".prTransfer").filter({ hasText: `To ${name}` });
-  await expect(transfer).toHaveCount(1);
-  await expect(transfer).toContainText(/20(\.00)? USDC/);
-  await expect(transfer.getByRole("list", { name: "Relay progress" }).getByRole("listitem")).not.toHaveCount(0);
-  expect(await sheetsShown(page)).toHaveLength(1);
-});
-
-test("any token with a relay: fund a sub-wallet with BNB through its relay", async ({ page }) => {
-  await openApp(page, "Aster");
-  await page.getByRole("tablist", { name: "Aster in SNAP!" }).getByRole("tab", { name: "Sub-wallets" }).click();
-  const list = page.getByRole("listbox", { name: "Sub-wallets for Aster" });
-  await expect(list.getByRole("option").first()).toBeVisible();
-  const name = (await list.getByRole("option", { selected: true }).innerText()).match(/Aster perps/)![0];
-
-  // Each token has its own relay: pick BNB, and the amount and its private balance follow.
-  await page.getByRole("button", { name: "Token to fund with" }).click();
-  await page.getByRole("listbox", { name: "Token to fund with" }).getByRole("option", { name: /^BNB/ }).click();
-  await page.getByRole("textbox", { name: "Amount of BNB" }).fill("0.5");
-  await page.getByRole("button", { name: `Fund ${name}` }).click();
-  await confirmSheet(page, "Fund Aster perps with 0.5 BNB");
-  await expect(page.getByRole("main").getByRole("status").filter({ hasText: `Sent into the relay. ${name} receives 0.5 BNB, usually in` })).toBeVisible();
-  const transfer = page.locator(".prTransfer").filter({ hasText: `To ${name}` });
-  await expect(transfer).toHaveCount(1);
-  await expect(transfer).toContainText("0.5 BNB");
 });

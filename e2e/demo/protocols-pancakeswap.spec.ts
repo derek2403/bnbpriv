@@ -9,11 +9,11 @@ test.beforeEach(async ({ page }) => {
   await openWallet(page);
 });
 
+/** PancakeSwap's panel, from the demo account made for it ("PancakeSwap trades"). */
 async function openPancake(page: Page) {
   await openApp(page, "PancakeSwap");
-  const tabs = page.getByRole("tablist", { name: "PancakeSwap in SNAP!" });
-  await expect(tabs.getByRole("tab", { name: "Swap" })).toHaveAttribute("aria-selected", "true");
-  return page.getByRole("tabpanel", { name: "Swap" });
+  await expect(page.getByRole("button", { name: "Account for PancakeSwap: PancakeSwap trades" })).toBeVisible();
+  return page.getByRole("region", { name: "PancakeSwap in SNAP!" });
 }
 
 const notice = (page: Page, text: string | RegExp) => page.getByRole("main").locator(".prNotice").filter({ hasText: text });
@@ -23,7 +23,7 @@ const opt = (symbol: string) => new RegExp(`^${symbol.replace(/[.*+?^${}()|[\]\\
 
 /** One swap through the Swap section. */
 async function swap(page: Page, from: string, to: string, amount: string) {
-  const panel = page.getByRole("tabpanel", { name: "Swap" });
+  const panel = page.getByRole("region", { name: "PancakeSwap in SNAP!" });
   await panel.getByRole("radio", { name: "Swap", exact: true }).click();
   const card = panel.getByRole("region", { name: "Swap", exact: true });
   await card.getByRole("button", { name: "Token to pay" }).click();
@@ -104,7 +104,7 @@ test("PancakeSwap: an unlimited approval shows in Approvals and is revoked; then
   await confirmSheet(page, "Remove PancakeSwap v2 router's USDC allowance");
   await expect(approvals.getByText(/No allowances left/)).toBeVisible();
 
-  const wallet = panel.getByRole("region", { name: "This sub-wallet" });
+  const wallet = panel.getByRole("region", { name: "Holdings" });
   await wallet.getByRole("button", { name: "Swap all to USDC" }).click();
   await confirmSheet(page, "Swap 1 token to USDC");
   await expect(notice(page, /Swapped CAKE for about [\d.,]+ USDC/)).toBeVisible();

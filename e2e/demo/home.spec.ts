@@ -15,7 +15,7 @@ test("balances: total, actions, assets and positions", async ({ page }) => {
   const assets = page.getByRole("region", { name: "Assets" });
   await expect(assets.getByRole("button", { name: /^USD Coin [\d,.]+ USDC$/ })).toBeVisible();
   await expect(assets.getByRole("button", { name: /^BNB [\d.]+ BNB$/ })).toBeVisible();
-  // Sample positions in the native apps and through sub-wallets.
+  // Sample positions in the native apps and through accounts.
   await expect(page.getByText("Your positions")).toBeVisible();
   await expect(page.getByRole("button", { name: /^BTC Long 10x · SNAP! perps/ })).toBeVisible();
   // The address in the header or sidebar is the wallet's own.
@@ -78,7 +78,7 @@ test("Buy explains test tokens in demo mode", async ({ page }) => {
 });
 
 test("every tab and every app opens without a page error", async ({ page, problems }) => {
-  for (const tab of ["Apps", "Activity", "Profile", "Home"] as const) {
+  for (const tab of ["Accounts", "Apps", "Activity", "Profile", "Home"] as const) {
     await nav(page, tab).click();
     if (tab === "Home") await expect(page.getByText("Total balance")).toBeVisible();
     else await expect(page.getByRole("heading", { level: 1, name: tab })).toBeVisible();

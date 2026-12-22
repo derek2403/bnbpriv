@@ -58,14 +58,14 @@ With SNAP! she uses the same protocols from one app, her balances and positions 
 - **Prediction markets:** stakes and sides stay encrypted until the market resolves.
 - **Tokenized stocks:** confidential versions of stock tokens, bought and sold through private swaps.
 
-### 4.4 Shielded sub-wallets
-1. **Create.** The app derives a fresh address from the recovery phrase, for example "sub-wallet #3 for Aster". It has no history and no on-chain link to Linh.
-2. **Fund.** Only what the position needs leaves her private balance. It goes through the shared relay: in encrypted, out later in a batch, so the payout can't be matched to her deposit.
-3. **Use.** The app signs with the sub-wallet's key; Linh just confirms in SNAP!. Her main key never touches the protocol.
+### 4.4 Shielded sub-wallets (accounts)
+1. **Create.** On the Accounts page Linh creates a named account, for example "Trading". The app derives a fresh address from the recovery phrase. It has no history and no on-chain link to Linh.
+2. **Fund.** On the same page she adds several tokens at once (rows of token and amount, one confirmation sheet). Only what she means to use leaves her private balance. Each token goes through its own shared relay: in encrypted, out later in a batch as the public token (BNB as BNB), so the payout can't be matched to her deposit.
+3. **Use.** Every in-app platform has an account picker at the top, like MetaMask's, remembered per app; she picks "Trading". The app signs with the account's key; Linh just confirms in SNAP!. Her main key never touches the protocol. Using one account in several apps links that activity together, and the app says so. If the account lacks a token, the app offers "Add funds", which opens the Accounts page prefilled.
 4. **Watch.** Her portfolio reads every sub-wallet's balances and positions from each protocol.
-5. **Return.** When she is done, the funds go back through the relay into her private balance, encrypted again.
+5. **Return.** When she is done, "Move to private balance" on the Accounts page sends the funds back through the relay into her private balance, encrypted again.
 
-Gas for a sub-wallet travels through the relay with its funds, so no BNB is sent from her main account.
+Gas for an account travels through the relay with its funds (or comes from the gas station), so no BNB is sent from her main account.
 
 ### 4.5 Private receive
 A private transfer hides the amount, but everyone still sees who paid whom. Private receive hides the recipient too:
@@ -96,7 +96,7 @@ If the payer sends confidential tokens, the amount stays hidden as well. With or
 ### 4.9 Apps
 - **Web** app for desktop.
 - **Mobile** app, installable as a progressive web app.
-- **Browser extension** that stands in for a wallet on any website and connects each site through its own sub-wallet.
+- **Browser extension** that stands in for a wallet on any website and connects each site through an account (a new one for the site by default, or one the user picks).
 
 ## 5. Protocols
 
@@ -179,7 +179,7 @@ As of 22 December 2026. The README's status table and [ARCHITECTURE.md](ARCHITEC
 | Security (section 4.2) | Passcode lock with auto-lock (locking locks every tab; a new tab asks for the passcode), one recovery phrase, spending limits per account (checked in the app, not on-chain), separate sub-wallets. A confirmation sheet in plain words before every signature, one per action (the session's decryption permit, which moves nothing, is signed without one). Address book, kept on the device. Each sub-wallet's approvals, with revoke |
 | Native modules, sub-wallets, portfolio, rules (sections 4.3 to 4.7) | Private swaps, SNAP! perps with hidden stop-loss and take-profit, SNAP! markets, private stocks (test tokens), sub-wallets funded and returned through the relay with rules, the portfolio with alerts, and liquidation protection on SNAP! perps |
 | Nym routing (section 4.8) | Live in the web app, the mobile app and the extension: no clearnet fallback, a Content Security Policy that blocks direct connections, Network panel, self-test, fast mode (main account's proofs only) and routing report ([ROUTING-REPORT.md](ROUTING-REPORT.md)). A tunnel that stops answering is noticed, and a bar on every screen reconnects by itself when it is safe |
-| Apps (section 4.9) | Web app live at [snapwallet.xyz](https://snapwallet.xyz). Mobile app (installable PWA, with an offline page) live at [m.snapwallet.xyz](https://m.snapwallet.xyz). Both serve Zama's public key from their own origin (mirrored at build time). Chrome extension side panel, built from the repository, with Zama's key inside it; it connects each website through its own sub-wallet |
+| Apps (section 4.9) | Web app live at [snapwallet.xyz](https://snapwallet.xyz). Mobile app (installable PWA, with an offline page) live at [m.snapwallet.xyz](https://m.snapwallet.xyz). Both serve Zama's public key from their own origin (mirrored at build time). Chrome extension side panel, built from the repository, with Zama's key inside it; it connects each website through an account (a new one for the site, or one the user picks) |
 | Not live (hidden in live mode) | Manual swap claim (the backend claims for users) |
 | Protocols (section 5) | PancakeSwap on testnet; the others are mainnet-only |
 

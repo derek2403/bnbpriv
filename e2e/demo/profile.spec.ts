@@ -1,4 +1,4 @@
-// Profile: account settings (read access, approvals, spending limits), a new sub-wallet, the address book, and
+// Profile: account settings (read access, approvals, spending limits), creating an account, the address book, and
 // Security (auto-lock, lock now, the recovery phrase behind the passcode, removing the wallet).
 import { type Page } from "@playwright/test";
 
@@ -50,7 +50,7 @@ test.describe("account settings", () => {
     await expect(grant).toHaveCount(0);
   });
 
-  test("approvals: a sub-wallet's approval is revoked", async ({ page }) => {
+  test("approvals: an account's approval is revoked", async ({ page }) => {
     const dialog = await openSettings(page, "Aster perps");
     const approval = dialog.locator(".asItem").filter({ hasText: "Aster router" });
     await expect(approval).toContainText("USDC · Unlimited");
@@ -92,11 +92,14 @@ test.describe("account settings", () => {
   });
 });
 
-test("a new sub-wallet appears under the main account", async ({ page }) => {
-  await page.getByRole("button", { name: "New sub-wallet" }).click();
-  await page.getByRole("textbox", { name: "Sub-wallet name" }).fill("Savings");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page.getByRole("button", { name: /^S Savings Sub-wallet · not linked to you/ })).toBeVisible();
+test("Create account opens the Accounts page, and the new account appears under the main account", async ({ page }) => {
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Account name" }).fill("Savings");
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Created Savings. Add funds to start using it." })).toBeVisible();
+  await nav(page, "Profile").click();
+  await expect(page.getByRole("button", { name: /^S Savings Account · not linked to you/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Settings for Savings" })).toBeVisible();
 });
 

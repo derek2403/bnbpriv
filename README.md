@@ -29,7 +29,7 @@ Want to look around without waiting? Profile, then Advanced, then Wallet core sw
 
 **Mobile app:** [https://m.snapwallet.xyz](https://m.snapwallet.xyz), the same wallet UI in a mobile layout, also in live mode by default. Open it in your phone's browser and add it to the home screen to install it as an app. When the server can't be reached, its service worker shows an offline page.
 
-**Browser extension** (Chrome, MV3 side panel): build it with `cd apps/ext && npx wxt zip`. That writes `apps/ext/.output/snapext-0.1.0-chrome.zip` and the unpacked build in `apps/ext/.output/chrome-mv3`. To load it, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick `apps/ext/.output/chrome-mv3`. Click the toolbar icon to open the wallet in the side panel. It runs the same wallet UI and routes through the mixnet the same way, and Zama's key ships inside the extension. Websites can connect to it like any browser wallet, each through its own sub-wallet; `apps/ext/test-dapp.html` is a test page ([apps/ext/README.md](apps/ext/README.md) says how to serve it).
+**Browser extension** (Chrome, MV3 side panel): build it with `cd apps/ext && npx wxt zip`. That writes `apps/ext/.output/snapext-0.1.0-chrome.zip` and the unpacked build in `apps/ext/.output/chrome-mv3`. To load it, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick `apps/ext/.output/chrome-mv3`. Click the toolbar icon to open the wallet in the side panel. It runs the same wallet UI and routes through the mixnet the same way, and Zama's key ships inside the extension. Websites can connect to it like any browser wallet, each through an account (a new one for the site, or one you pick); `apps/ext/test-dapp.html` is a test page ([apps/ext/README.md](apps/ext/README.md) says how to serve it).
 
 **Backend:** [https://api.snapwallet.xyz](https://api.snapwallet.xyz) (health, activity index, relay withdrawals, sponsored private-receive sweeps, unshield releases, the test-token faucet, swap batches, perps keeper, rules, market settlement, pool keeper).
 
@@ -65,9 +65,9 @@ flowchart TB
 ### Mode 1: native private modules
 For products we can run on Zama's FHE, every number in the position is encrypted on-chain. The contracts compute profit, loss, margin and triggers without decrypting them, and reveal only what must be public, such as "this position must close now", as a single yes or no. Liquidity comes from real BNB venues: swaps, for example, are batched and executed on PancakeSwap, and only the batch total is ever decrypted.
 
-### Mode 2: shielded sub-wallets
-Public protocols can't run on encrypted data, so their positions are visible. What SNAP! hides is **who owns them**:
-- **A fresh address per protocol or position.** Its key is derived from your main wallet's secret, so only you can find your sub-wallets, and nothing on-chain connects them to you or to each other.
+### Mode 2: private accounts (shielded sub-wallets)
+Public protocols can't run on encrypted data, so their positions are visible. What SNAP! hides is **who owns them**. You create named **accounts** (for example "Trading") on the Accounts page; in the code they are sub-wallets:
+- **A fresh address per account.** Its key is derived from your main wallet's secret, so only you can find your accounts, and nothing on-chain connects them to you or to each other. Using one account in several apps does link that activity together, so the app says so.
 - **Funded through a shared relay.** Money moves from your vault into an encrypted relay pool that every user shares, and from there to the sub-wallet in batches. There is no direct transfer from you to it.
 - **Read authority stays with you.** Your main wallet knows every sub-wallet's address, so it can read their positions on any protocol, and Zama's decryption delegation lets it read anything encrypted that a sub-wallet holds.
 - **Automation without handing over keys.** A sub-wallet can give the keeper a narrow permission (for example "close this one position and send the proceeds back to the relay") so secret rules can act on public protocols. The keeper can't do anything else with it.
@@ -88,17 +88,15 @@ sequenceDiagram
     R->>V: Back into the vault, encrypted again
 ```
 
-1. **Create it.** The app derives a new key from your main wallet's secret, for example "sub-wallet #3 for Aster". Nothing goes on-chain, so the address has no history and no link to you. Because it is derived, your main wallet's recovery restores every sub-wallet; there is nothing extra to back up.
-2. **Fund it with only what the position needs.** To open a $1,000 position, only $1,000 leaves the vault. A hacked or broken protocol can reach that $1,000 and nothing else. The money goes through the relay, never straight from you: going in, the amount is encrypted and looks like every other user's deposit; coming out, it arrives as a normal token (the protocol needs real tokens), in a batch and after a delay, so it can't be matched to your deposit.
-3. **The sub-wallet signs.** The app holds the sub-wallet's key and signs with it for you. You tap "Open long on Aster" in SNAP! and confirm; the app signs as the sub-wallet in the background. Your main key never touches the protocol.
+1. **Create it.** On the Accounts page, name it ("Trading"); the app derives a new key from your main wallet's secret. Nothing goes on-chain, so the address has no history and no link to you. Because it is derived, your main wallet's recovery restores every sub-wallet; there is nothing extra to back up.
+2. **Add funds.** On the Accounts page, pick one or more tokens and amounts; each goes through its own relay, all under one confirmation sheet, and arrives as the normal public token (BNB as BNB) in usually 4 to 8 minutes on testnet. Fund it with only what you mean to use: to open a $1,000 position, only $1,000 leaves the vault. A hacked or broken protocol can reach that $1,000 and nothing else. The money goes through the relay, never straight from you: going in, the amount is encrypted and looks like every other user's deposit; coming out, it arrives as a normal token (the protocol needs real tokens), in a batch and after a delay, so it can't be matched to your deposit.
+3. **Pick it in an app and use it.** Every in-app platform has a MetaMask-style account picker at the top (your accounts, or "Main account (public)"), remembered per app. The app holds the account's key and signs with it for you. You tap "Open long on Aster" in SNAP! and confirm; the app signs as the sub-wallet in the background. Your main key never touches the protocol.
 4. **Your main wallet stays in charge.** The app knows every sub-wallet's address, so it reads their positions, profit and loss and liquidation prices from each protocol into your portfolio. Closing, adjusting and secret stop-losses all go through the sub-wallet's key.
-5. **Bring the money back.** When the position closes, the funds go from the sub-wallet through the relay back into the vault, where they are encrypted again.
+5. **Bring the money back.** "Move to private balance" on the Accounts page (several tokens at once) sends the funds from the account through the relay back into the vault, where they are encrypted again.
 
 **Gas.** A sub-wallet also needs BNB to pay transaction fees. Sending that BNB straight from your main wallet would link the two, so gas travels through the relay together with the funds. When a sub-wallet runs low, the gas account (see Wallet basics) can top it up from the SNAP! gas station instead, at the cost of trusting the station not to keep records of which sub-wallets it pays for.
 
-**Opening an app.** An app with a sub-wallet opens straight in. Otherwise SNAP! asks how to use it: privately (recommended: a new sub-wallet just for that app, which it then offers to fund) or with the main account, in public, with a plain warning. The choice is remembered per app and can be switched from the app's header.
-
-**On-demand funding.** When an amount in an app is more than its sub-wallet holds (USDC for now, in PancakeSwap and Flap), the button becomes "Top up privately and swap" (or buy): SNAP! moves the shortfall plus a small buffer and the relay fee through the relay, shows each relay step, and runs the action once the money arrives. The page has to stay open meanwhile.
+**Opening an app.** An app opens straight in with the account picked for it last (else the account used there before, the last used one, or the first). Apps never create or fund accounts: when the picked account lacks a token, the app says so ("Trading holds 0 USDC. This needs 5.") with "Add funds", which opens the Accounts page with that token prefilled. Accounts made per app before this change stay, as accounts with their old names.
 
 **When no sub-wallet is needed.** Native SNAP! modules (private swaps, perps and prediction markets) never move money out of the vault. The vault itself holds the encrypted position.
 
@@ -135,7 +133,7 @@ This section describes the product. What is live on testnet today is in [Status]
 - **Activity history** of everything you did, readable only by you.
 - **Public view:** see your wallet the way everyone else sees it: which tokens it holds, its public balances, and its transfers with addresses and times, every private amount blacked out (in each account's settings, main account and sub-wallets).
 - **Accountant view:** give an accountant read access to your private balances and transfers until an end date (7, 30 or 90 days, or a year), and revoke it early. It uses Zama's decryption delegation, one transaction for every token. The accountant opens it in their own SNAP! wallet under "View an account shared with you".
-- **Connect to websites** (extension): a website connects to its own sub-wallet, made for it on first connect, so your main account is never exposed to a dApp. Each request opens a sheet in the side panel; connected sites are listed in Profile.
+- **Connect to websites** (extension): a website connects to an account, a new one made for it by default or one of yours picked in the connect sheet, so your main account is never exposed to a dApp. Each request opens a sheet in the side panel; connected sites are listed in Profile.
 
 ### Security
 - **Passcode lock:** the app locks itself after a time you choose (every time, 5 minutes, 15 minutes by default, 1 hour, 4 hours or 1 day), and your keys are encrypted with your passcode. The unlock key is kept in this tab's session storage only, so a new tab asks for the passcode; locking or removing the wallet locks every open tab.

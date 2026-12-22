@@ -147,7 +147,7 @@ export const alertIn = (page: Page) => page.getByRole("main").getByRole("alert")
 export const statusIn = (page: Page) => page.getByRole("main").getByRole("status");
 
 /** A tab in the sidebar (desktop) or the bottom bar (phone). */
-export function nav(page: Page, name: "Home" | "Apps" | "Activity" | "Profile"): Locator {
+export function nav(page: Page, name: "Home" | "Accounts" | "Apps" | "Activity" | "Profile"): Locator {
   return page.getByRole("navigation").getByRole("button", { name, exact: true });
 }
 

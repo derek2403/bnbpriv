@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }) => {
 const FIRST_RUN = `snap-first-run-dismissed-${MAIN_ADDRESS.toLowerCase()}`;
 
 test("first-run checklist: not shown to a wallet that has done it all, ticks its steps, and Hide is remembered", async ({ page }) => {
-  // The demo wallet already holds tokens, has sent and has app sub-wallets: it isn't new, so no checklist.
+  // The demo wallet already holds tokens, has sent and has accounts used in apps: it isn't new, so no checklist.
   await expect(page.getByRole("button", { name: "Receive", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Get started" })).toHaveCount(0);
 
@@ -42,7 +42,8 @@ test("Home and Receive don't show the \"What others can see\" card", async ({ pa
 
 test("platform positions on Home: a Venus supply shows under On platforms and opens Venus", async ({ page }) => {
   await openApp(page, "Venus");
-  const panel = page.getByRole("tabpanel", { name: "Lend" });
+  // The app's panel (no tabs any more: the account picker sits above it).
+  const panel = page.getByRole("main");
   await panel.getByRole("region", { name: "Venus test tokens" }).getByRole("button", { name: /^Get 100 USDC/ }).click();
   await confirmSheet(page);
   const act = panel.getByRole("region", { name: "Lend and borrow" });

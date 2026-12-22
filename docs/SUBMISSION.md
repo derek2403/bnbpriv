@@ -66,7 +66,7 @@ Posts oracle prices, runs the one-bit checks, dispatches swap batches and claims
 | **Zama's relayer and KMS** | Decryption and proof requests, through the mixnet (not from the user's IP; with fast mode on, the main account's proof uploads arrive direct, with its IP) | Plaintexts the ACL doesn't allow; the IP behind sub-wallet and one-time address proofs, which stay on the mixnet even in fast mode |
 | **Zama's DAO-chosen observers** | Balances and transfers of Zama's official cUSDC (including margin and stakes moved in cUSDC), as a compliance feature | Our own wrapped assets (cWBNB, cNVDA, cTSLA), which have no observer |
 | **RPC nodes and APIs** | Requests, through Nym exits; the main account's reads in batches | The user's IP; two of a wallet's addresses in one request (reads naming a sub-wallet, a one-time address or a website's request go one by one) |
-| **A website connected to the extension** | Its own sub-wallet's address and what that address does on-chain; the user's IP (the site loads in the browser as usual); that the extension is installed (any website can tell) | The main account, other sub-wallets, balances; the wallet's own requests, which go through the mixnet |
+| **A website connected to the extension** | The address of the account it is connected to and what that address does on-chain; the user's IP (the site loads in the browser as usual); that the extension is installed (any website can tell) | The main account, other sub-wallets, balances; the wallet's own requests, which go through the mixnet |
 
 ### Known limits
 
@@ -83,7 +83,7 @@ From [ARCHITECTURE.md](ARCHITECTURE.md) sections 4.3, 5, 6.2, 6.3 and 9, and the
 - **Protection, alerts and spending limits run in the app.** Protection places its hidden stop-losses only while the wallet is unlocked in an open tab (the keeper then enforces them); limits are checked before signing, not on-chain, and their records are kept on the device keyed by account address. Sub-wallet positions on public protocols aren't protected automatically yet.
 - **One Nym exit per session.** All of a wallet's requests leave through the same exit. Reads never bundle two of its addresses, but timing and the exit's IP could still link them.
 - **The Zama decryption permit** (one per session) is signed without a confirmation sheet; it moves nothing. Every other signature gets a sheet.
-- **The extension is detectable.** Every website can tell it is installed, as with any wallet extension; a connected site sees its own sub-wallet's address and the user's IP.
+- **The extension is detectable.** Every website can tell it is installed, as with any wallet extension; a connected site sees the address of the account it is connected to and the user's IP.
 - **Not live yet:** manual swap claim (the backend claims for users; hidden in live mode). Demo-mode payment requests live in memory only. Protocols beyond PancakeSwap are mainnet-only and on the roadmap.
 - **Testnet only**, unaudited. Zama's confidential tokens are not on BNB mainnet yet; Zama on BNB mainnet is planned for Q1 2027. Stock tokens are test tokens.
 - **Slow.** Through the mixnet, a private send takes about 39 s and a swap about 2.5 minutes end to end. If the tunnel stalls, the app notices and reconnects by reloading the page: in a test that cut the network, the reconnect bar showed after 94 s and the wallet worked again 38 s after the network came back.

@@ -1,5 +1,5 @@
-// The protocols wrapped inside SNAP! (demo mode): PancakeSwap, Aster, Venus, Predict.fun and Flap, each used from its
-// own tab for one of the demo sub-wallets. Every action goes through exactly one confirmation sheet.
+// The protocols wrapped inside SNAP! (demo mode): PancakeSwap, Aster, Venus, Predict.fun and Flap, each used from
+// one of the demo accounts, picked at the top of the app. Every action goes through exactly one confirmation sheet.
 //
 // E2E_SHOTS=<dir> also saves a screenshot of each panel (the phone project gives the 390 px ones).
 import path from "node:path";
@@ -11,12 +11,16 @@ test.beforeEach(async ({ page }) => {
   await openWallet(page);
 });
 
-/** The app's own tab (the first of "<App> in SNAP!"), where its panel runs. */
-async function openPanel(page: Page, app: string, tab: string) {
+/**
+ * The app's panel ("<App> in SNAP!"), under the account picker. With no choice stored, the picker opens on the demo
+ * account made for the app before accounts existed (`account`).
+ */
+async function openPanel(page: Page, app: string, account: string) {
   await openApp(page, app);
-  const tabs = page.getByRole("tablist", { name: `${app} in SNAP!` });
-  await expect(tabs.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-  return page.getByRole("tabpanel", { name: tab });
+  await expect(page.getByRole("button", { name: `Account for ${app}: ${account}` })).toBeVisible();
+  const panel = page.getByRole("region", { name: `${app} in SNAP!` });
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
 /** A done notice from the panel (not the quote spinner's status line). Its text starts after an icon and a space. */
@@ -35,10 +39,10 @@ async function shot(page: Page, name: string) {
   await page.setViewportSize(size);
 }
 
-test("PancakeSwap: swap 10 USDC to BNB from the sub-wallet", async ({ page }) => {
-  const panel = await openPanel(page, "PancakeSwap", "Swap");
+test("PancakeSwap: swap 10 USDC to BNB from the account", async ({ page }) => {
+  const panel = await openPanel(page, "PancakeSwap", "PancakeSwap trades");
   const swap = panel.getByRole("region", { name: "Swap", exact: true });
-  await expect(panel.getByRole("region", { name: "This sub-wallet" }).getByText("USDC").first()).toBeVisible();
+  await expect(panel.getByRole("region", { name: "Holdings" }).getByText("USDC").first()).toBeVisible();
   await swap.getByRole("textbox", { name: "Amount of USDC to pay" }).fill("10");
   await expect(swap.getByText("Route", { exact: true })).toBeVisible();
   await expect(swap.getByText("USDC → BNB")).toBeVisible();
@@ -50,7 +54,7 @@ test("PancakeSwap: swap 10 USDC to BNB from the sub-wallet", async ({ page }) =>
 });
 
 test("Aster: get test margin, open a long, then close it", async ({ page }) => {
-  const panel = await openPanel(page, "Aster", "Trade");
+  const panel = await openPanel(page, "Aster", "Aster perps");
   await panel.getByRole("button", { name: "Get test margin" }).click();
   await confirmSheet(page);
   await expect(notice(page, "Got 1,000 test USDT and 1,000 test ASTER on Aster")).toBeVisible();
@@ -74,7 +78,7 @@ test("Aster: get test margin, open a long, then close it", async ({ page }) => {
 });
 
 test("Aster: take-profit and stop-loss, cancel all, settings, perps to spot, spot buy", async ({ page }) => {
-  const panel = await openPanel(page, "Aster", "Trade");
+  const panel = await openPanel(page, "Aster", "Aster perps");
   await panel.getByRole("button", { name: "Get test margin" }).click();
   await confirmSheet(page);
   await expect(notice(page, "Got 1,000 test USDT and 1,000 test ASTER on Aster")).toBeVisible();
@@ -117,7 +121,7 @@ test("Aster: take-profit and stop-loss, cancel all, settings, perps to spot, spo
 });
 
 test("Venus: get test USDC, supply it as collateral, then borrow against it", async ({ page }) => {
-  const panel = await openPanel(page, "Venus", "Lend");
+  const panel = await openPanel(page, "Venus", "Venus lending");
   await panel.getByRole("region", { name: "Venus test tokens" }).getByRole("button", { name: /^Get 100 USDC/ }).click();
   await confirmSheet(page);
   await expect(notice(page, "Got 100 USDC (Venus test tokens)")).toBeVisible();
@@ -148,7 +152,7 @@ test("Venus: get test USDC, supply it as collateral, then borrow against it", as
 });
 
 test("Predict.fun: get test USDT, then buy Yes at market (login, approval and order on one sheet)", async ({ page }) => {
-  const panel = await openPanel(page, "Predict Fun", "Bet");
+  const panel = await openPanel(page, "Predict Fun", "Predict.fun bets");
   const markets = panel.getByRole("list", { name: "Predict.fun markets" });
   await markets.getByRole("button", { name: /Will the Fed cut rates/ }).click();
   const bets = panel.getByRole("region", { name: "Your bets" });
@@ -169,7 +173,7 @@ test("Predict.fun: get test USDT, then buy Yes at market (login, approval and or
 });
 
 test("Flap: buy a meme coin with 5 USDC, then sell it all for USDC", async ({ page }) => {
-  const panel = await openPanel(page, "Flap", "Trade");
+  const panel = await openPanel(page, "Flap", "Flap coins");
   const list = panel.getByRole("list", { name: "Flap tokens" });
   await list.getByRole("button").first().click();
   const trade = panel.getByRole("region", { name: /^Trade / });
@@ -193,7 +197,7 @@ test("Flap: buy a meme coin with 5 USDC, then sell it all for USDC", async ({ pa
 });
 
 test("Venus: repay all and withdraw all, then E-mode on and off", async ({ page }) => {
-  const panel = await openPanel(page, "Venus", "Lend");
+  const panel = await openPanel(page, "Venus", "Venus lending");
   await panel.getByRole("region", { name: "Venus test tokens" }).getByRole("button", { name: /^Get 100 USDT/ }).click();
   await confirmSheet(page);
   await expect(notice(page, "Got 100 USDT (Venus test tokens)")).toBeVisible();
@@ -246,7 +250,7 @@ test("Venus: repay all and withdraw all, then E-mode on and off", async ({ page 
 });
 
 test("Venus: test USDT to VAI at the Peg Stability Module, then stake the VAI in the VAI Vault", async ({ page }) => {
-  const panel = await openPanel(page, "Venus", "Lend");
+  const panel = await openPanel(page, "Venus", "Venus lending");
   await panel.getByRole("region", { name: "Venus test tokens" }).getByRole("button", { name: /^Get 100 USDT/ }).click();
   await confirmSheet(page);
   await expect(notice(page, "Got 100 USDT (Venus test tokens)")).toBeVisible();
@@ -273,7 +277,7 @@ test("Venus: test USDT to VAI at the Peg Stability Module, then stake the VAI in
 });
 
 test("Predict.fun: a post-only limit buy, cancelled; then split test USDT into Yes and No and merge them back", async ({ page }) => {
-  const panel = await openPanel(page, "Predict Fun", "Bet");
+  const panel = await openPanel(page, "Predict Fun", "Predict.fun bets");
   await panel.getByRole("list", { name: "Predict.fun markets" }).getByRole("button", { name: /Will the Fed cut rates/ }).click();
   const bets = panel.getByRole("region", { name: "Your bets" });
   await bets.getByRole("button", { name: "Get 100 test USDT" }).click();
@@ -308,7 +312,7 @@ test("Predict.fun: a post-only limit buy, cancelled; then split test USDT into Y
 });
 
 test("Flap: launch a tax token with a first buy in USDC, then lock some of it", async ({ page }) => {
-  const panel = await openPanel(page, "Flap", "Trade");
+  const panel = await openPanel(page, "Flap", "Flap coins");
   const section = (name: string) => panel.getByRole("radiogroup", { name: "Flap section" }).getByRole("radio", { name });
   await section("Launch a token").click();
   const launch = panel.getByRole("region", { name: "Launch a token" });

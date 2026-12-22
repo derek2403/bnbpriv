@@ -19,15 +19,19 @@ platform's logo and the line that says what that platform can see.
 
 | What | File |
 |---|---|
-| The screen around every platform: app bar, tabs (platform tab + "Sub-wallets"), the sub-wallet bar, error boundary | `wallet-ui/apps/ProtocolApp.tsx` |
+| The screen around every platform: app bar, the account picker on top, then the panel, error boundary | `wallet-ui/apps/ProtocolApp.tsx` |
+| The account picker (MetaMask-style: the main account or one of the user's accounts, remembered per app) | `wallet-ui/AccountPicker.tsx` |
+| The Accounts page (create, rename, add funds and move back, several tokens under one sheet) and the one balance source every screen reads accounts from | `wallet-ui/AccountsPage.tsx`, `wallet-ui/accountStore.ts`, `wallet-ui/accountsNav.ts` |
 | One panel per platform | `wallet-ui/apps/protocols/PancakeSwapPanel.tsx`, `AsterPanel.tsx`, `VenusPanel.tsx`, `PredictFunPanel.tsx`, `FlapPanel.tsx` |
-| Shared panel pieces: `AmountInput`, `TokenSelect`, `Segmented`, `Rows`, `Balances`, `Positions`, `Alerts`, `ProgressSteps`, `Notice`, `ErrorText`, `Cancelled`, `Notes`, `Loading`, `Card`, `Reload`, and the hooks `useProtocolState`, `useAction` | `wallet-ui/apps/protocols/shared.tsx` |
+| Shared panel pieces: `AmountInput`, `TokenSelect`, `Segmented`, `Rows`, `Balances`, `NeedFunds`, `Positions`, `Alerts`, `ProgressSteps`, `Notice`, `ErrorText`, `Cancelled`, `Notes`, `Loading`, `Card`, `Reload`, and the hooks `useProtocolState`, `useAction` | `wallet-ui/apps/protocols/shared.tsx` |
 | Styles for all panels | `wallet-ui/apps/protocols.css` (imported from `wallet-ui/wallet.css`) |
 | The gallery entries ("In app" badge, categories) | `wallet-ui/apps/catalog.ts`, `wallet-ui/Workspace.tsx` |
 | What each panel can do (data and actions) | `utils/src/protocols/<key>.ts` (live) and `<key>.mock.ts` (demo). Don't change these for UI work; if a screen needs data the adapter doesn't return, ask |
 
-The panels get everything from the adapter through `useProtocolState(key, subWallet)` (balances, positions, alerts) and
-the adapter's `actions`. Every action already opens the confirmation sheet, reports progress and handles "Cancelled.
+The panels get the platform's own data from the adapter through `useProtocolState(key, subWallet)` (positions, alerts,
+platform tokens) and the adapter's `actions`; the SNAP tokens an account holds come from `accountStore.ts` (one shared
+read per account). Apps never create or fund accounts: when the picked account lacks a token, the panel shows
+`NeedFunds` ("Trading holds 0 USDC. This needs 5." with "Add funds", which opens the Accounts page prefilled). Every action already opens the confirmation sheet, reports progress and handles "Cancelled.
 Nothing was sent." through `useAction`. Keep using those; the UI work is above them.
 
 ## What to align with
@@ -73,7 +77,7 @@ can, rather than inventing new ones.
 
 - Short, plain English. No jargon in main text (no "calldata", "selector", "EIP-712", "JWT"); contract and function
   names belong only in the confirmation sheet's Details.
-- Say once per screen what the platform can see, in one line under the app bar: e.g. "Aster sees this sub-wallet and its
+- Say once per screen what the platform can see, in one line under the app bar: e.g. "Aster sees this account and its
   orders, never your main account." Don't repeat it inside the form or after every action.
 - Testnet limits (test tokens, odd prices, minimums) go in one place: an "About this testnet" note or info popover, not a
   list of grey notes under every panel. Keep the small "test" badge on test tokens.
@@ -83,17 +87,14 @@ can, rather than inventing new ones.
 
 ### Everywhere (the host, `ProtocolApp.tsx`)
 
-1. **Sub-wallet bar.** The name is cut to "Panc…" and the address wraps onto two lines on phones. Show the sub-wallet's
-   label on one line, its short address and USDC/BNB balances on a second line, and "Fund or return" as a small pill.
-   Consider a dropdown to switch sub-wallets, like Send's account picker.
+1. **Account picker.** Done: the per-app sub-wallet bar, the "Sub-wallets" tab and the first-open choice screen are
+   gone. The picker on top shows "{name} · {total}"; funding happens on the Accounts page.
 2. **The summary banner.** The pink box at the top repeats the "what the platform sees" line. Make it a single muted
    line under the app bar title.
-3. **Tabs.** "Swap | Sub-wallets" looks like a form control. Use the same tab style as Receive's tabs (`rcvTabs`), and
-   consider calling the second tab "Funds".
-4. **One holdings list.** PancakeSwap shows "In this sub-wallet" and "Holdings" with the same tokens twice. Keep one
-   list, styled like Home's holdings rows (logo, name, amount, value).
-5. **Notes.** Replace the grey bullet notes at the bottom of each panel with one collapsible "About this testnet" row.
-6. **Stacked controls.** Several panels stack three or four full-width segmented controls (outcome, side, order type,
+3. **One holdings list.** Keep one list of what the account holds, styled like Home's holdings rows (logo, name,
+   amount, value).
+4. **Notes.** Replace the grey bullet notes at the bottom of each panel with one collapsible "About this testnet" row.
+5. **Stacked controls.** Several panels stack three or four full-width segmented controls (outcome, side, order type,
    slippage). Keep only the primary choice visible; move the rest into the ticket's options.
 
 ### PancakeSwap: make it look like Private swap
@@ -166,8 +167,8 @@ can, rather than inventing new ones.
 ## How to work
 
 - **Demo mode** shows every panel with sample data and no waiting: Profile → Advanced → Wallet core → switch to demo
-  (or set `localStorage['snap-core-mode'] = 'demo'` before loading). Demo sub-wallets for the platforms already hold
-  funds. The confirmation sheets and progress steps behave as in live mode.
+  (or set `localStorage['snap-core-mode'] = 'demo'` before loading). The demo's accounts (the old per-platform ones, e.g.
+  "PancakeSwap trades") already hold funds. The confirmation sheets and progress steps behave as in live mode.
 - **Run:** `npm run dev:web` (http://localhost:3000). Open Apps → a platform with the "In app" badge.
 - **Check:** `npm run test:e2e` (about 1.5 minutes, phone and desktop) and `cd apps/web && npx tsc --noEmit -p .`.
 - **Look at it** at 390 px and 1400 px, light and dark, and once in the extension (`cd apps/ext && npx wxt`, side panel).
@@ -179,7 +180,7 @@ can, rather than inventing new ones.
 - [ ] Each platform screen uses the same cards, token boxes, tickets, tabs and position cards as its SNAP! counterpart.
 - [ ] No panel shows the same balances twice; testnet notes are in one collapsible place; the privacy line appears once.
 - [ ] No more than one full-width segmented control visible per ticket; settings are behind options.
-- [ ] Sub-wallet bar readable at 390 px (no "Panc…"), header text doesn't wrap oddly.
+- [ ] Account picker readable at 390 px, header text doesn't wrap oddly.
 - [ ] Loading, empty and error states designed for each panel.
 - [ ] Light and dark, 390 px, 1400 px and the extension side panel checked; screenshots in the PR.
 - [ ] `npm run test:e2e` passes; typecheck clean; no logic changed in `utils/src/protocols/`.

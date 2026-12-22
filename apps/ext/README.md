@@ -21,7 +21,7 @@ Every build (`wxt build`, `wxt zip`, `wxt` dev) first runs `apps/web/scripts/mir
 
 ## Website connections
 
-The extension answers websites like other browser wallets: `window.ethereum` (EIP-1193), also announced through EIP-6963 (`rdns: xyz.snapwallet`). Each website (origin) is connected to **its own sub-wallet**, made for it the first time it connects (labelled with the origin) and reused when it connects again, so a site never sees the main account. Like every sub-wallet, it is funded through the relay.
+The extension answers websites like other browser wallets: `window.ethereum` (EIP-1193), also announced through EIP-6963 (`rdns: xyz.snapwallet`). Each website (origin) is connected to **an account** (a sub-wallet): by default a new one made for it the first time it connects (named after the site's host), or any of the user's accounts picked in the connect sheet's "Account" choice. The choice is reused when the site connects again, so a site never sees the main account. Like every account, it is funded through the relay on the Accounts page. Using the same account on a site and in other apps links that activity together; the sheet says so.
 
 | Piece | File |
 |---|---|
