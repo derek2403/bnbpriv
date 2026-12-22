@@ -11,6 +11,7 @@ import TestTokens from "./TestTokens";
 import { useProtectionWatcher } from "./protection";
 import { useRelayWatcher } from "./relayWatcher";
 import Dialog from "./Dialog";
+import NetworkBanner from "./NetworkBanner";
 
 import { Address } from "./Accounts";
 import { customize } from "./Apps";
@@ -298,6 +299,7 @@ function WalletApp() {
         changed={reload}
       />
       {dialogs}
+      <NetworkBanner />
     </>
   );
 }
