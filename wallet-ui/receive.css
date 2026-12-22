@@ -1,0 +1,104 @@
+/* ---- Receive page (prefix rcv, ReceivePage.tsx) and its tabs ---- */
+.rcvTabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-top: 14px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.rcvTabs button {
+  height: 38px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rcvTabs button[aria-selected="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
+}
+.rcvPanel {
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+}
+.rcvQr {
+  display: grid;
+  place-items: center;
+  margin: 22px auto 0;
+}
+.qr {
+  display: block;
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--border);
+}
+.rcvQrWait {
+  width: 200px;
+  height: 200px;
+  border-radius: 16px;
+  background: var(--soft);
+}
+.snd .rcvAddress {
+  align-self: center;
+  margin: 16px auto 0;
+  max-width: 340px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+  word-break: break-all;
+}
+.rcvButtons {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+.rcvButton {
+  gap: 8px;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.rcvButton:hover:not(:disabled) {
+  background: var(--soft-hover);
+}
+.rcvLink {
+  gap: 8px;
+  align-self: center;
+  margin-top: 14px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: none;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+.rcvLink:hover {
+  background: var(--accent-soft);
+}
+.rcv p.sndNote {
+  text-align: center;
+}
+
+/* Lists follow the form here, so on a phone the button stays in the flow instead of sticking to the bottom. */
+.dk.narrow .rcv .sndFoot {
+  position: static;
+  margin: 20px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.dk.narrow .rcv {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
