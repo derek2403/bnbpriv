@@ -141,12 +141,13 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
   return {
     ensure,
     /**
-     * Called right after keys.restore. A failed scan (network trouble) doesn't fail the restore: the flag stays
-     * set, and the scan runs again before the next voucher, sub-wallet or receive address is handed out.
+     * Called right after keys.restore. The scan runs in the background, so the wallet opens at once (through the
+     * mixnet the scan takes dozens of requests). Anything that hands out a new voucher, sub-wallet or receive
+     * address waits for it (ensure, through ready()). A failed scan leaves the flag set and runs again then.
      */
     async afterRestore() {
       await d.records.save('recovery', true);
-      await ensure().catch(() => undefined);
+      void ensure().catch(() => undefined);
     },
   };
 }

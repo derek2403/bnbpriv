@@ -57,7 +57,8 @@ export function createSnap(config: SnapConfig): Snap {
     ...publicKeys,
     async restore(phrase, passcode) {
       const result = await keys.restore(phrase, passcode);
-      // Find the used sub-wallets, receive addresses and voucher count again, so none is reused.
+      // Find the used sub-wallets, receive addresses and voucher count again, so none is reused (in the background:
+      // whatever hands one out waits for it).
       await live.afterRestore();
       return result;
     },
