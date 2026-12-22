@@ -119,6 +119,42 @@ async function setup() {
   const sweep = (sub: Sub, s: Signed, fee: bigint, from: Wallet = keeper) =>
     sub.contract.write.sweepToRelay([s.order, fee, s.inputProof, s.signature], { account: from.account });
 
+  const batchTypes = {
+    Batch: [
+      { name: 'calls', type: 'Call[]' },
+      { name: 'submitter', type: 'address' },
+      { name: 'feeToken', type: 'address' },
+      { name: 'maxFee', type: 'uint256' },
+      { name: 'nonce', type: 'uint256' },
+      { name: 'deadline', type: 'uint256' },
+    ],
+    Call: [
+      { name: 'target', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'data', type: 'bytes' },
+    ],
+  } as const;
+  type BatchCall = { target: Address; value: bigint; data: Hex };
+  /** A batch the sub-wallet's key signs for a sponsor (the keeper by default) to send, fee in USDC up to `maxFee`. */
+  const signBatch = async (
+    sub: Sub,
+    calls: BatchCall[],
+    { feeToken = usdc.address as Address, maxFee = usd(1), submitter = addr(keeper) as Address, deadline = maxUint256, nonce = nextNonce++, signer = sub.account, chainId, verifyingContract = sub.address }:
+      { feeToken?: Address; maxFee?: bigint; submitter?: Address; deadline?: bigint; nonce?: bigint; signer?: PrivateKeyAccount; chainId?: number; verifyingContract?: Address } = {},
+  ) => {
+    const batch = { calls, submitter, feeToken, maxFee, nonce, deadline };
+    const signature = await signer.signTypedData({
+      domain: { name: 'SnapSubAccount', version: '1', chainId: chainId ?? (await publicClient.getChainId()), verifyingContract },
+      types: batchTypes, primaryType: 'Batch', message: batch,
+    });
+    return { batch, signature };
+  };
+  type SignedBatch = Awaited<ReturnType<typeof signBatch>>;
+  const runBatch = (sub: Sub, s: SignedBatch, fee: bigint, from: Wallet = keeper) =>
+    sub.contract.write.executeSigned([s.batch, fee, s.signature], { account: from.account });
+  const transferCall = (to: Address, amount: bigint): BatchCall =>
+    ({ target: usdc.address, value: 0n, data: encodeFunctionData({ abi: usdc.abi, functionName: 'transfer', args: [to, amount] }) });
+
   /** A cover deposit of zero from the keeper, to fill a relay bucket. */
   const coverDeposit = async () => {
     await cUsdc.write.setOperator([relay.address, 2 ** 47], { account: keeper.account });
@@ -166,7 +202,7 @@ async function setup() {
 
   return {
     viem, fhevm, publicClient, testClient, owner, keeper, main, payer, stranger, usdc, cUsdc, relay, feed, rules, impl, addr,
-    newSubWallet, selfCall, shield, balance, encryptDeposit, signSweep, sweep, coverDeposit, encryptRule, sendToMain, createRule, requestCheck, check, lastCheck, postPrice,
+    newSubWallet, selfCall, shield, balance, encryptDeposit, signSweep, sweep, signBatch, runBatch, transferCall, coverDeposit, encryptRule, sendToMain, createRule, requestCheck, check, lastCheck, postPrice,
   };
 }
 
@@ -297,6 +333,149 @@ void describe('SnapSubAccount', () => {
     await assert.rejects(t.sweep(sub, cancelled, 0n), /NonceUsed|0x/);
     await t.sweep(sub, open, usd(0.5), t.stranger);
     assert.equal(await t.balance(t.relay.address), usd(50));
+  });
+
+  void it('runs a signed batch that a sponsor sends and pays for, taking its fee from the address\'s own USDC', async () => {
+    const t = await setup();
+    const sub = await t.newSubWallet(); // never holds BNB
+    await t.usdc.write.mint([sub.address, usd(100)]);
+    const calls = [
+      { target: t.usdc.address, value: 0n, data: encodeFunctionData({ abi: t.usdc.abi, functionName: 'approve', args: [t.cUsdc.address, usd(50)] }) },
+      { target: t.cUsdc.address, value: 0n, data: encodeFunctionData({ abi: t.cUsdc.abi, functionName: 'wrap', args: [sub.address, usd(50)] }) },
+      t.transferCall(t.addr(t.payer), usd(10)),
+    ];
+    const s = await t.signBatch(sub, calls, { maxFee: usd(1) });
+    // The results come back (the first call's `true`), and a simulation names them before anything is sent.
+    const { result } = await t.publicClient.simulateContract({ address: sub.address, abi: t.impl.abi, functionName: 'executeSigned', args: [s.batch, usd(0.3), s.signature], account: t.keeper.account });
+    assert.equal(result.length, 3);
+    assert.equal(BigInt(result[0]!), 1n);
+    const hash = await t.runBatch(sub, s, usd(0.3));
+
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.keeper)]), usd(0.3), 'fee to the sponsor, no more than it asked');
+    assert.equal(await t.usdc.read.balanceOf([sub.address]), usd(39.7), 'the unused fee cap stays with the address');
+    assert.equal(await t.balance(sub.address), usd(50), 'approve and wrap ran');
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.payer)]), usd(10));
+    assert.equal(await t.publicClient.getBalance({ address: sub.address }), 0n, 'the address never needed BNB');
+    assert.equal(await sub.contract.read.nonceUsed([s.batch.nonce]), true);
+    const receipt = await t.publicClient.getTransactionReceipt({ hash });
+    const ev = await t.publicClient.getContractEvents({ address: sub.address, abi: t.impl.abi, eventName: 'ExecutedSigned', blockHash: receipt.blockHash });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0]!.args.submitter, t.addr(t.keeper));
+    assert.equal(ev[0]!.args.fee, usd(0.3));
+    assert.equal(ev[0]!.args.calls, 3n);
+  });
+
+  void it('delegates and runs a signed batch in the same sponsored type-4 transaction', async () => {
+    const t = await setup();
+    const account = privateKeyToAccount(generatePrivateKey());
+    const sub = { account, address: getAddress(account.address), contract: await t.viem.getContractAt('SnapSubAccount', account.address) } as Awaited<ReturnType<typeof t.newSubWallet>>;
+    await t.usdc.write.mint([sub.address, usd(20)]);
+    const s = await t.signBatch(sub, [t.transferCall(t.addr(t.payer), usd(19))]);
+    const authorization = await t.keeper.signAuthorization({ account, contractAddress: t.impl.address });
+    await sub.contract.write.executeSigned([s.batch, usd(1), s.signature], { account: t.keeper.account, authorizationList: [authorization] });
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.payer)]), usd(19));
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.keeper)]), usd(1));
+    assert.equal(await t.usdc.read.balanceOf([sub.address]), 0n);
+    assert.equal(await t.publicClient.getBalance({ address: sub.address }), 0n);
+  });
+
+  void it('runs a batch with no on-chain fee when it names no fee token, and then refuses any fee', async () => {
+    const t = await setup();
+    const sub = await t.newSubWallet();
+    await t.usdc.write.mint([sub.address, usd(5)]);
+    // The cap is ignored without a fee token: the sponsor is paid off-chain (a prepaid gas account).
+    const s = await t.signBatch(sub, [t.transferCall(t.addr(t.payer), usd(5))], { feeToken: zeroAddress, maxFee: usd(5) });
+    await assert.rejects(t.runBatch(sub, s, 1n), /FeeTooHigh/);
+    await t.runBatch(sub, s, 0n);
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.payer)]), usd(5));
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.keeper)]), 0n);
+  });
+
+  void it('forwards only BNB the address holds: the sponsor cannot be made to add any', async () => {
+    const t = await setup();
+    const sub = await t.newSubWallet({ fund: true }); // holds 1 BNB
+    const to = t.addr(t.stranger);
+    const before = await t.publicClient.getBalance({ address: to });
+    const s = await t.signBatch(sub, [{ target: to, value: parseEther('0.4'), data: '0x' }], { feeToken: zeroAddress });
+    // executeSigned is not payable: a sponsor's value is refused outright.
+    await assert.rejects(t.keeper.writeContract({ address: sub.address, abi: t.impl.abi, functionName: 'executeSigned', args: [s.batch, 0n, s.signature], value: 1n } as never));
+    await t.runBatch(sub, s, 0n);
+    assert.equal(await t.publicClient.getBalance({ address: to }), before + parseEther('0.4'), 'a plain BNB transfer to an account');
+    assert.equal(await t.publicClient.getBalance({ address: sub.address }), parseEther('0.6'));
+    // More than the address holds fails, whatever the sponsor has.
+    const tooMuch = await t.signBatch(sub, [{ target: to, value: parseEther('5'), data: '0x' }], { feeToken: zeroAddress });
+    await assert.rejects(t.runBatch(sub, tooMuch, 0n), /CallFailed/);
+    assert.equal(await sub.contract.read.nonceUsed([tooMuch.batch.nonce]), false);
+  });
+
+  void it('refuses a wrong signer, a changed batch, another address\'s or chain\'s signature, a fee above the cap, the wrong submitter, an expired batch, a replay and a cancelled nonce', async () => {
+    const t = await setup();
+    const sub = await t.newSubWallet();
+    const other = await t.newSubWallet();
+    await t.usdc.write.mint([sub.address, usd(100)]);
+    await t.usdc.write.mint([other.address, usd(100)]);
+    const pay = (n: number) => [t.transferCall(t.addr(t.payer), usd(n))];
+    const stranger = privateKeyToAccount(generatePrivateKey());
+
+    await assert.rejects(t.runBatch(sub, await t.signBatch(sub, pay(1), { signer: stranger }), 0n), /BadSignature/);
+    await assert.rejects(t.runBatch(sub, { batch: (await t.signBatch(sub, pay(1))).batch, signature: '0x1234' }, 0n), /BadSignature/);
+    const good = await t.signBatch(sub, pay(1));
+    await assert.rejects(t.runBatch(sub, { ...good, batch: { ...good.batch, calls: pay(99) } }, 0n), /BadSignature/, 'calls changed');
+    await assert.rejects(t.runBatch(sub, { ...good, batch: { ...good.batch, maxFee: usd(50) } }, usd(50)), /BadSignature/, 'cap raised');
+    await assert.rejects(t.runBatch(sub, { ...good, batch: { ...good.batch, feeToken: t.cUsdc.address } }, 0n), /BadSignature/, 'fee token changed');
+    // Signed for `other` (same key holder, other address) or for another chain: not valid here.
+    const forOther = await t.signBatch(sub, pay(1), { verifyingContract: other.address });
+    await assert.rejects(t.runBatch(sub, forOther, 0n), /BadSignature/);
+    const otherOwn = await t.signBatch(other, pay(1));
+    await assert.rejects(t.runBatch(sub, otherOwn, 0n), /BadSignature/, "other's own order presented to sub");
+    await assert.rejects(t.runBatch(sub, await t.signBatch(sub, pay(1), { chainId: 56 }), 0n), /BadSignature/);
+    await assert.rejects(t.runBatch(sub, good, usd(1.01)), /FeeTooHigh/);
+    await assert.rejects(t.runBatch(sub, good, 0n, t.stranger), /WrongSubmitter/);
+    const now = (await t.publicClient.getBlock()).timestamp;
+    await assert.rejects(t.runBatch(sub, await t.signBatch(sub, pay(1), { deadline: now - 1n }), 0n), /Expired/);
+
+    await t.runBatch(sub, good, usd(0.5));
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.payer)]), usd(1));
+    await assert.rejects(t.runBatch(sub, good, 0n), /NonceUsed/, 'replay');
+    // The same nonce space as sweeps.
+    await assert.rejects(t.runBatch(sub, await t.signBatch(sub, pay(1), { nonce: good.batch.nonce }), 0n), /NonceUsed/);
+
+    // The owner cancels a batch it signed, with a signed batch of its own (no BNB needed): a call to itself.
+    const cancelled = await t.signBatch(sub, pay(1));
+    const cancel = await t.signBatch(sub, [{ target: sub.address, value: 0n, data: encodeFunctionData({ abi: t.impl.abi, functionName: 'cancelNonce', args: [cancelled.batch.nonce] }) }]);
+    await t.runBatch(sub, cancel, 0n);
+    await assert.rejects(t.runBatch(sub, cancelled, 0n), /NonceUsed/);
+    // An order for anyone to submit works from a stranger, who takes the fee.
+    const open = await t.signBatch(sub, pay(2), { submitter: zeroAddress });
+    await t.runBatch(sub, open, usd(0.25), t.stranger);
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.stranger)]), usd(0.25));
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.payer)]), usd(3));
+  });
+
+  void it('reverts the whole batch when a call reverts, naming the call: no fee, nonce unused', async () => {
+    const t = await setup();
+    const sub = await t.newSubWallet();
+    await t.usdc.write.mint([sub.address, usd(100)]);
+    const s = await t.signBatch(sub, [t.transferCall(t.addr(t.payer), usd(10)), t.transferCall(t.addr(t.payer), usd(1000))]);
+    const err = await t.publicClient
+      .simulateContract({ address: sub.address, abi: t.impl.abi, functionName: 'executeSigned', args: [s.batch, usd(1), s.signature], account: t.keeper.account })
+      .then(() => undefined, (e: unknown) => e as { cause?: { data?: { errorName?: string; args?: readonly unknown[] } } });
+    assert.equal(err?.cause?.data?.errorName, 'CallFailed');
+    assert.equal(err?.cause?.data?.args?.[0], 1n, 'the second call failed');
+    await assert.rejects(t.runBatch(sub, s, usd(1)), /CallFailed/);
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.payer)]), 0n, 'the first call was undone too');
+    assert.equal(await t.usdc.read.balanceOf([t.addr(t.keeper)]), 0n, 'no fee');
+    assert.equal(await sub.contract.read.nonceUsed([s.batch.nonce]), false, 'the owner can sign it again');
+
+    // Calldata to an address without code, a fee the address can't pay, and re-entering are refused too.
+    const noCode = await t.signBatch(sub, [{ target: t.addr(t.stranger), value: 0n, data: '0x12345678' }]);
+    await assert.rejects(t.runBatch(sub, noCode, 0n), /NoCode/);
+    const broke = await t.signBatch(sub, [t.transferCall(t.addr(t.payer), usd(100))]);
+    await assert.rejects(t.runBatch(sub, broke, usd(1)), /ERC20InsufficientBalance/);
+    const inner = await t.signBatch(sub, [t.transferCall(t.addr(t.payer), usd(1))], { submitter: zeroAddress });
+    const reenter = await t.signBatch(sub, [{ target: sub.address, value: 0n, data: encodeFunctionData({ abi: t.impl.abi, functionName: 'executeSigned', args: [inner.batch, 0n, inner.signature] }) }]);
+    await assert.rejects(t.runBatch(sub, reenter, 0n), /CallFailed/);
+    assert.equal(await t.usdc.read.balanceOf([sub.address]), usd(100), 'nothing moved');
   });
 
   void it('lets only SnapRules run a registered action', async () => {

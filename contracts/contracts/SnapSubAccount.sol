@@ -21,6 +21,9 @@ import {SnapRules} from "./SnapRules.sol";
 ///         itself and `msg.sender == address(this)` means a transaction the address's own key sent.
 /// @dev What it allows:
 ///      - The address's own key: any batch of calls ({execute}), for example approve and act in one transaction.
+///      - Anyone (or the submitter the order names), with a batch the address's key signed (EIP-712): the same
+///        batch of calls ({executeSigned}). The sender pays the gas and may take a fee, at most the signed cap, in
+///        the ERC-20 the order names, from this address's own tokens; so an address that never holds BNB can act.
 ///      - Anyone, with an order the address's key signed (EIP-712): sweep received funds into a SnapRelay with a new
 ///        voucher ({sweepToRelay}). The backend sends it, often in the same type-4 transaction that delegates the
 ///        address, and takes a fee the order capped, so an address without BNB can still move its funds.
@@ -60,6 +63,24 @@ contract SnapSubAccount is EIP712, ReentrancyGuardTransient, IERC7984Receiver {
         uint256 deadline;
     }
 
+    /// @notice A batch of calls signed by the address's own key, for someone else to send and pay gas for.
+    /// @param calls Run in order, as this address; all revert if one reverts. `value` comes from this address's own
+    ///        BNB ({executeSigned} takes none from the sender).
+    /// @param submitter Who may send the batch (and earn the fee); zero for anyone.
+    /// @param feeToken The ERC-20 the fee is paid in, from this address's balance after the calls ran; zero for no
+    ///        on-chain fee (the sender is paid some other way, for example from a prepaid gas account).
+    /// @param maxFee The most the sender may take, in `feeToken` units; ignored (no fee) when `feeToken` is zero.
+    /// @param nonce Any unused number: one nonce space with {Sweep} orders and {cancelNonce}.
+    /// @param deadline Unix time after which the batch can't be sent.
+    struct Batch {
+        Call[] calls;
+        address submitter;
+        address feeToken;
+        uint256 maxFee;
+        uint256 nonce;
+        uint256 deadline;
+    }
+
     struct RuleAction {
         address target;
         bytes data;
@@ -78,10 +99,19 @@ contract SnapSubAccount is EIP712, ReentrancyGuardTransient, IERC7984Receiver {
         "Sweep(address relay,address submitter,bool wrap,uint256 amount,bytes32 encryptedAmount,bytes32 encryptedLock,uint256 maxFee,uint256 nonce,uint256 deadline)"
     );
 
+    bytes32 public constant CALL_TYPEHASH = keccak256("Call(address target,uint256 value,bytes data)");
+
+    bytes32 public constant BATCH_TYPEHASH = keccak256(
+        "Batch(Call[] calls,address submitter,address feeToken,uint256 maxFee,uint256 nonce,uint256 deadline)Call(address target,uint256 value,bytes data)"
+    );
+
     /// @notice The SnapRules contract, the only caller allowed to run a registered rule action.
     address public immutable rules;
 
     event Executed(uint256 calls);
+    event ExecutedSigned(
+        uint256 indexed nonce, address indexed submitter, address feeToken, uint256 fee, uint256 calls
+    );
     event Swept(address indexed relay, uint256 indexed depositIndex, uint256 nonce, address submitter, uint256 fee);
     event NonceCancelled(uint256 nonce);
     event RuleActionSet(uint256 indexed ruleId, address indexed target);
@@ -98,6 +128,10 @@ contract SnapSubAccount is EIP712, ReentrancyGuardTransient, IERC7984Receiver {
     error NoRuleAction(uint256 ruleId);
     error NotOwnRule(uint256 ruleId);
     error UnauthorizedAmount();
+    /// @notice Call `index` of a signed batch reverted with `reason` (its own revert data).
+    error CallFailed(uint256 index, bytes reason);
+    /// @notice Call `index` of a signed batch carries calldata for an address without code.
+    error NoCode(uint256 index, address target);
 
     modifier onlySelf() {
         if (msg.sender != address(this)) revert OnlySelf();
@@ -122,7 +156,7 @@ contract SnapSubAccount is EIP712, ReentrancyGuardTransient, IERC7984Receiver {
         emit Executed(calls.length);
     }
 
-    /// @notice Makes a signed sweep order unusable. Only this address's own key.
+    /// @notice Makes a signed order (a sweep or a batch) unusable. Only this address's own key.
     function cancelNonce(uint256 nonce) external onlySelf {
         _layout().nonceUsed[nonce] = true;
         emit NonceCancelled(nonce);
@@ -157,6 +191,72 @@ contract SnapSubAccount is EIP712, ReentrancyGuardTransient, IERC7984Receiver {
     function clearRuleAction(uint256 ruleId) external onlySelf {
         delete _layout().ruleActions[ruleId];
         emit RuleActionCleared(ruleId);
+    }
+
+    // ---------------------------------------------------------------- sponsored batches
+
+    /// @notice Runs a batch of calls this address's key signed, sent and paid for by someone else (a sponsor), so
+    ///         the address needs no BNB. Anyone may send it, or only `b.submitter` if set; the sender takes `fee`,
+    ///         at most `b.maxFee`, in `b.feeToken` from this address's own balance once the calls ran.
+    /// @dev Safety:
+    ///      - Replay: the EIP-712 domain is (name, version, chainid, address(this)). Under EIP-7702 address(this) is
+    ///        the delegating address, so an order binds one address on one chain; the nonce is spent in this call.
+    ///        On the code's own deployment the signer would have to be the code's address, which has no key.
+    ///      - Atomic: a failing call reverts everything, the nonce and the fee included, so a sender can't take the
+    ///        fee for a batch that did not run, and can't starve the calls of gas to make one fail on its own.
+    ///      - Not payable: `value` in the calls comes only from BNB this address already holds.
+    ///      - The calls run as this address (msg.sender == address(this)), so they may use this code's own-key
+    ///        functions ({execute}, {cancelNonce}, rules); sweeps and signed batches can't be re-entered.
+    function executeSigned(Batch calldata b, uint256 fee, bytes calldata signature)
+        external
+        nonReentrant
+        returns (bytes[] memory results)
+    {
+        if (b.submitter != address(0) && msg.sender != b.submitter) revert WrongSubmitter();
+        if (block.timestamp > b.deadline) revert Expired();
+        uint256 cap = b.feeToken == address(0) ? 0 : b.maxFee;
+        if (fee > cap) revert FeeTooHigh(fee, cap);
+        Layout storage l = _layout();
+        if (l.nonceUsed[b.nonce]) revert NonceUsed(b.nonce);
+        l.nonceUsed[b.nonce] = true;
+        (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(batchDigest(b), signature);
+        if (err != ECDSA.RecoverError.NoError || signer != address(this)) revert BadSignature();
+
+        uint256 n = b.calls.length;
+        results = new bytes[](n);
+        for (uint256 i = 0; i < n; i++) {
+            Call calldata c = b.calls[i];
+            // A plain BNB transfer may go to any address; calldata to an address without code would "succeed"
+            // doing nothing (a wrong token address, say), so it is refused.
+            if (c.data.length > 0 && c.target.code.length == 0) revert NoCode(i, c.target);
+            (bool ok, bytes memory ret) = c.target.call{value: c.value}(c.data);
+            if (!ok) revert CallFailed(i, ret);
+            results[i] = ret;
+        }
+        if (fee > 0) SafeERC20.safeTransfer(IERC20(b.feeToken), msg.sender, fee);
+        emit ExecutedSigned(b.nonce, msg.sender, b.feeToken, fee, n);
+    }
+
+    function batchDigest(Batch calldata b) public view returns (bytes32) {
+        uint256 n = b.calls.length;
+        bytes32[] memory callHashes = new bytes32[](n);
+        for (uint256 i = 0; i < n; i++) {
+            Call calldata c = b.calls[i];
+            callHashes[i] = keccak256(abi.encode(CALL_TYPEHASH, c.target, c.value, keccak256(c.data)));
+        }
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    BATCH_TYPEHASH,
+                    keccak256(abi.encodePacked(callHashes)),
+                    b.submitter,
+                    b.feeToken,
+                    b.maxFee,
+                    b.nonce,
+                    b.deadline
+                )
+            )
+        );
     }
 
     // ---------------------------------------------------------------- the keeper's permission

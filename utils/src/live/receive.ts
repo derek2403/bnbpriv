@@ -25,6 +25,10 @@ import type { Zama } from './zama.ts';
  */
 
 const SUB_ACCOUNT = getAddress(deployment.subAccount);
+/** Earlier SnapSubAccount code an address may still run: its sweep and rule entry points are unchanged, so it still works. */
+const SUB_ACCOUNT_CODES = [SUB_ACCOUNT, ...((deployment as { subAccountPrevious?: string[] }).subAccountPrevious ?? []).map((a) => getAddress(a))].map((a) =>
+  concat(['0xef0100', a]).toLowerCase(),
+);
 const RULES = getAddress(deployment.rules);
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 /**
@@ -109,11 +113,11 @@ function authorize(account: HDAccount, nonce: number) {
 const json = (v: unknown) => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'bigint' ? x.toString() : x));
 const randomNonce = () => crypto.getRandomValues(new BigUint64Array(1))[0]!;
 
-/** Whether `address` runs SnapSubAccount; throws if it runs other code. */
+/** Whether `address` runs SnapSubAccount (the current code or an earlier one); throws if it runs other code. */
 async function isDelegated(d: LiveModuleDeps, address: Address) {
   const code = ((await d.soloClient.getCode({ address })) ?? '0x').toLowerCase();
   if (code === '0x') return false;
-  if (code === concat(['0xef0100', SUB_ACCOUNT]).toLowerCase()) return true;
+  if (SUB_ACCOUNT_CODES.includes(code)) return true;
   throw new Error(`${address} already runs other code; SNAP! won't replace it`);
 }
 

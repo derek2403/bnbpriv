@@ -63,6 +63,10 @@
   "perps": "0xa433d936768feaf940c06f426ec735bfd84db4c7",
   "markets": "0xad71ecb630a2cbe6128c5d1014376e63224e617b",
   "rules": "0x5bc4c52b484fccade4a8258a679d243d741d3abb",
-  "subAccount": "0x3596da42a72bb78caf31f9295c2d9373141958db",
-  "modulesDeployedAt": "2026-12-21T12:59:38.240Z"
+  "subAccount": "0xf1004f8d9884A8208B11AE06aD32A9685581449d",
+  "modulesDeployedAt": "2026-12-21T12:59:38.240Z",
+  "subAccountPrevious": [
+    "0x3596dA42A72bB78cAf31F9295C2D9373141958DB"
+  ],
+  "subAccountDeployedAt": "2026-12-22T21:00:39.196Z"
 }
