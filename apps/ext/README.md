@@ -37,15 +37,17 @@ What a site can ask:
 
 - `eth_requestAccounts` / `wallet_requestPermissions`: the sheet asks the user the first time; a connected site gets its address at once. `eth_accounts`, `wallet_getPermissions`, `wallet_revokePermissions` (disconnects).
 - `eth_chainId` (`0x61`), `net_version` (`97`). `wallet_switchEthereumChain` / `wallet_addEthereumChain` succeed only for `0x61`; any other chain is refused with 4902 and a plain message.
-- Reads (`eth_call`, `eth_getBalance`, `eth_blockNumber`, `eth_estimateGas`, `eth_getTransactionReceipt`, `eth_gasPrice`, `eth_getLogs` and the rest of `DAPP_READ_METHODS` in `utils/src/api.ts`): sent by the wallet core through the Nym mixnet, never from the page.
-- `personal_sign`, `eth_signTypedData_v4`, `eth_sendTransaction`: signed by the site's sub-wallet after the user approves in the sheet (site, sub-wallet, the message as text, or to, amount in BNB, data size and function selector, estimated fee and the sub-wallet's BNB). Typed data for another chain and `eth_sign` are refused.
+- Reads (`eth_call`, `eth_getBalance`, `eth_blockNumber`, `eth_estimateGas`, `eth_getTransactionReceipt`, `eth_gasPrice`, `eth_getLogs` and the rest of `DAPP_READ_METHODS` in `utils/src/api.ts`): sent by the wallet core through the Nym mixnet, never from the page, on a separate client with no JSON-RPC batching or multicall, so a site's read never shares an HTTP request with the wallet's own.
+- `personal_sign`, `eth_signTypedData_v4`, `eth_sendTransaction`: signed by the site's sub-wallet after the user approves in the sheet (site, sub-wallet, the message as text, or to (named when it is a known contract), amount in BNB, data size and function selector, estimated fee and the sub-wallet's BNB). The approve button arms after 800 ms, so a click meant for the page can't land on it. Typed data for another chain and `eth_sign` are refused.
 - Events: `accountsChanged` (connect, disconnect), `connect`. `chainChanged` is supported but never fires: there is one chain.
 
 The keys and the mixnet tunnel live in the side panel, which talks to the background only while the wallet is open and unlocked. While it isn't, reads fail at once with 4100 ("Snap Wallet is closed or locked…"), and connect or signing requests wait up to 2 minutes with a badge on the toolbar icon. Chrome only opens the side panel in answer to a click on the extension, so the background's `sidePanel.open` attempt usually fails and the user clicks the icon. `eth_accounts` keeps answering while the panel is closed, from a list the panel sends the background, kept in `storage.session` (memory only, gone when the browser closes). The connections themselves are stored with the wallet's other local records, encrypted.
 
-The connected sites list opens from the small link pill at the bottom right of the side panel (shown while a site is connected). `ConnectedSites` in `ConnectRequests.tsx` can also be placed in Profile.
+Limits per site, so a page can't flood the wallet's one Nym tunnel or bury it under prompts: at most 32 requests open at once over all its tabs, of which at most 5 waiting for the wallet to open, and 5 waiting in the sheet; a request whose params are over about 1 MB (as JSON) is refused. Over a limit, the site gets an error (-32005 for too many open) with a plain message.
 
-What a site still sees: its sub-wallet's address and everything that address does on-chain (public, like any address), and, because the site itself loads in the browser as usual, the user's IP address. Only the wallet's own requests go through the mixnet.
+The connected sites list opens from the small link pill at the bottom right of the side panel (shown while a site is connected), and from Profile (`ConnectedSitesCard`).
+
+What a site still sees: its sub-wallet's address and everything that address does on-chain (public, like any address), and, because the site itself loads in the browser as usual, the user's IP address. Only the wallet's own requests go through the mixnet. Every website, connected or not, can tell that the extension is installed: the provider is injected into every page and announced through EIP-6963, as other wallet extensions do.
 
 ### Try it
 

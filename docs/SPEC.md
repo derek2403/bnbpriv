@@ -173,18 +173,21 @@ As of 22 December 2026. The README's status table and [ARCHITECTURE.md](ARCHITEC
 | Part | State |
 |---|---|
 | Contracts: relay, private swaps through PancakeSwap (batcher with noise), payment requests, perps, prediction markets, rules, sub-wallet account (EIP-7702) | Built, 96 tests, independently reviewed with fixes, live on BNB testnet |
-| Wallet core (`utils`) | Live on testnet: keys, balances, shield, unshield, send, payment requests, private receive, swaps, sub-wallets and relay, activity, perps, prediction markets, sub-wallet rules, portfolio. Demo mode (sample data, no network requests) covers everything |
+| Wallet core (`utils`) | Live on testnet: keys, balances, shield, unshield, send, payment requests, private receive, swaps, sub-wallets and relay, activity, perps, prediction markets, sub-wallet rules, portfolio, accountant read access, sub-wallet approvals and revoke, the public view, and signing for websites through a site's sub-wallet. A confirmation hook before every signature. Demo mode (sample data, no network requests) covers everything |
 | Backend | Live at `https://api.snapwallet.xyz`: prices, swap batches, relay withdrawals and cover deposits, unwraps, activity index, perps keeper, rule checks, prediction market settlement, sponsored private-receive sweeps, the test-token faucet and the pool keeper |
-| Wallet basics (section 4.1) | Onboarding and keys, Home, Send, Activity, Portfolio. Receive: the address with a QR code; private receive with one-time addresses; payment requests shared as a link or QR code, with a Pay page for links opened in the browser or pasted into Send. Shield and unshield, with a Home prompt when public tokens sit at the main address |
-| Security (section 4.2) | Passcode lock with auto-lock, one recovery phrase, spending limits per account (checked in the app, not on-chain), separate sub-wallets |
+| Wallet basics (section 4.1) | Onboarding and keys, Home, Send, Activity, Portfolio. Receive: the address with a QR code; private receive with one-time addresses; payment requests shared as a link or QR code, with a Pay page for links opened in the browser or pasted into Send. Shield and unshield, with a Home prompt when public tokens sit at the main address. The public view of each account, and the accountant view: read access until a set date, revocable |
+| Security (section 4.2) | Passcode lock with auto-lock (locking locks every tab; a new tab asks for the passcode), one recovery phrase, spending limits per account (checked in the app, not on-chain), separate sub-wallets. A confirmation sheet in plain words before every signature, one per action (the session's decryption permit, which moves nothing, is signed without one). Address book, kept on the device. Each sub-wallet's approvals, with revoke |
 | Native modules, sub-wallets, portfolio, rules (sections 4.3 to 4.7) | Private swaps, SNAP! perps with hidden stop-loss and take-profit, SNAP! markets, private stocks (test tokens), sub-wallets funded and returned through the relay with rules, the portfolio with alerts, and liquidation protection on SNAP! perps |
-| Nym routing (section 4.8) | Live in the web app, the mobile app and the extension: no clearnet fallback, a Content Security Policy that blocks direct connections, Network panel, self-test, fast mode and routing report ([ROUTING-REPORT.md](ROUTING-REPORT.md)) |
-| Apps (section 4.9) | Web app live at [snapwallet.xyz](https://snapwallet.xyz). Mobile app (installable PWA) live at [m.snapwallet.xyz](https://m.snapwallet.xyz). Both serve Zama's public key from their own origin (mirrored at build time). Chrome extension side panel, built from the repository; it downloads Zama's key through the mixnet |
-| Not built | A separate confirmation sheet for every transaction, the address book, and the extension's injected website provider (connecting to websites through a sub-wallet) |
-| Not live (hidden in live mode) | Accountant read access, the sub-wallet approvals list and revoke, manual swap claim (the backend claims for users), public view |
+| Nym routing (section 4.8) | Live in the web app, the mobile app and the extension: no clearnet fallback, a Content Security Policy that blocks direct connections, Network panel, self-test, fast mode (main account's proofs only) and routing report ([ROUTING-REPORT.md](ROUTING-REPORT.md)). A tunnel that stops answering is noticed, and a bar on every screen reconnects by itself when it is safe |
+| Apps (section 4.9) | Web app live at [snapwallet.xyz](https://snapwallet.xyz). Mobile app (installable PWA, with an offline page) live at [m.snapwallet.xyz](https://m.snapwallet.xyz). Both serve Zama's public key from their own origin (mirrored at build time). Chrome extension side panel, built from the repository, with Zama's key inside it; it connects each website through its own sub-wallet |
+| Not live (hidden in live mode) | Manual swap claim (the backend claims for users) |
 | Protocols (section 5) | PancakeSwap on testnet; the others are mainnet-only |
 
 Known limits of what is built:
 - Private receive takes USDC only, the only asset with a relay so far, and keeps 0.3 USDC per move (two moves if both public and private USDC arrived at one address).
 - A payment moving through the relay advances only while a wallet is open, because the wallet sends the withdrawal itself.
 - In demo mode, payment requests live in memory only.
+- All of a wallet's requests leave through one Nym exit, so their timing could still link its addresses.
+- Spending-limit records on the device are keyed by account address.
+- Every website can detect that the extension is installed.
+- Zama's confidential tokens are not on BNB mainnet yet.
