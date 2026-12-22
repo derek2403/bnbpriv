@@ -21,6 +21,8 @@ export default defineContentScript({
         toPage(message);
       });
       p.onDisconnect.addListener(() => {
+        // Mark a refused connection as handled (the background was restarting); the page gets an error below.
+        void browser.runtime.lastError;
         port = undefined;
         // The service worker restarted (or the extension was updated): requests in flight have no answer coming.
         for (const id of open) toPage({ id, error: { code: ERR.disconnected, message: 'Snap Wallet restarted. Try again.' } });

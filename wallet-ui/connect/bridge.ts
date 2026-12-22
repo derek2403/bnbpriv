@@ -13,7 +13,7 @@ interface ChromePort {
   onMessage: { addListener(fn: (message: unknown) => void): void };
   onDisconnect: { addListener(fn: () => void): void };
 }
-const runtime = () => (globalThis as { chrome?: { runtime?: { id?: string; connect?(info: { name: string }): ChromePort } } }).chrome?.runtime;
+const runtime = () => (globalThis as { chrome?: { runtime?: { id?: string; lastError?: unknown; connect?(info: { name: string }): ChromePort } } }).chrome?.runtime;
 
 /** In the browser extension's side panel (not the web or mobile app). */
 export const inExtension = () => typeof document !== "undefined" && document.documentElement.dataset.surface === "extension" && !!runtime()?.connect;
@@ -245,6 +245,8 @@ export function startBridge(): () => void {
   if (!inExtension()) return () => {};
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  /** Wait before reconnecting: 1 s, doubling to 15 s while the background keeps refusing, back to 1 s once it answers. */
+  let wait = 1000;
   const open = () => {
     try {
       port = runtime()!.connect!({ name: PANEL_PORT });
@@ -254,6 +256,7 @@ export function startBridge(): () => void {
     }
     const mine = port;
     mine.onMessage.addListener((m) => {
+      wait = 1000;
       const message = m as PanelInbound;
       if (message?.type === "cancel") return dropAsk(message.id);
       if (message?.type !== "request") return;
@@ -261,10 +264,16 @@ export function startBridge(): () => void {
       onRequest(id, origin, method, Array.isArray(params) ? params : []).catch((e) => fail(id, toRpcError(e)));
     });
     mine.onDisconnect.addListener(() => {
+      // Reading lastError marks it handled: a refused connection ("Receiving end does not exist", the background
+      // was still starting or restarting) is expected here and retried, not an error for Chrome to report.
+      void runtime()?.lastError;
       if (port === mine) port = undefined;
-      // The background restarted: what it asked is gone with it. Connect again.
+      // The background restarted: what it asked is gone with it. Connect again, backing off while it refuses.
       set({ asks: [] });
-      if (!stopped) retry = setTimeout(open, 1000);
+      if (!stopped) {
+        retry = setTimeout(open, wait);
+        wait = Math.min(wait * 2, 15_000);
+      }
     });
     loaded = refreshConnections().catch(() => {});
   };
