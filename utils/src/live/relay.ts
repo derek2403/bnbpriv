@@ -117,6 +117,8 @@ interface StoredSubWallet {
   label: string;
   protocol?: SubWallet['protocol'];
   createdAt: number;
+  /** Added by the recovery scan after a restore (recover.ts), not yet given to an app. */
+  recovered?: boolean;
 }
 
 export interface RelayDeps extends LiveModuleDeps {
@@ -195,7 +197,7 @@ export function relayTickets(d: Pick<LiveModuleDeps, 'records' | 'ready'>) {
   };
 }
 
-export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create' | 'rename' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & {
+export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & {
   acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']>;
   planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
 } {
@@ -239,7 +241,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     await ensureOperator(from, assetOf(base.asset).confidential, relay.address, opts);
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
-    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount and the voucher' });
+    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
     const { handles, inputProof } = await d.zama.encrypt(relay.address, from.address, [BigInt(base.amount), lock]);
     const fromBlock = await d.publicClient.getBlockNumber();
     const t: StoredTicket = {
@@ -550,6 +552,18 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       );
       if (!found) throw new Error(`No sub-wallet ${index}`);
     },
+    async setApp(index, protocol) {
+      let found = false;
+      await d.records.update<StoredSubWallet[]>('subwallets', [], (records) =>
+        records.map((r) => {
+          if (r.index !== index) return r;
+          found = true;
+          const { protocol: _old, recovered: _found, ...rest } = r;
+          return protocol ? { ...rest, protocol } : rest;
+        }),
+      );
+      if (!found) throw new Error(`No sub-wallet ${index}`);
+    },
     async fund(index, asset, amount, opts) {
       if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No sub-wallet ${index}`);
       const relay = relayInfo(asset);
@@ -573,7 +587,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       if (amount > balance) throw new Error(`Not enough private ${asset}: you have ${fmt(asset, balance)}`);
 
       const t = await deposit(m, { direction: 'to-sub-wallet', subWallet: index, asset, amount: amount.toString(), recipient }, opts);
-      opts?.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the bucket to fill and a random delay' });
+      opts?.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
       return toTicket(t);
     },
     async returnFunds(index, asset, opts) {
@@ -663,7 +677,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
           state: 'waiting-bucket',
           bucketFill: { have: Number(size), need: Number(size) },
           crowd: { have: crowd, need: minCrowd },
-          detail: `Bucket ${bucket} filled up with deposits from only ${crowd} of the ${minCrowd} people needed (the backend's cover deposits and your own addresses don't count). ` +
+          detail: `Batch ${bucket} filled up with deposits from only ${crowd} of the ${minCrowd} people needed (the backend's cover deposits and your own addresses don't count). ` +
             'Withdrawing now could link this transfer to you, so SNAP! holds it.',
         } satisfies RelayStatus;
       }

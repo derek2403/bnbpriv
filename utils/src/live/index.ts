@@ -439,6 +439,20 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     });
   const subWallets = {
     ...relay,
+    // The relay module values only USDC (1:1); every other token a relay brought (NVDA, TSLA, BNB...) is valued here
+    // at the same oracle prices as the private balance, so Home's totals count it. Without prices it stays unvalued.
+    async list() {
+      const [wallets, p] = await Promise.all([relay.list(), prices().catch(() => null)]);
+      if (!p) return wallets;
+      return wallets.map((w) => ({
+        ...w,
+        balances: w.balances.map((b) => {
+          const asset = ASSETS[b.asset];
+          if ((b.usd !== null && b.usd !== undefined) || !asset) return b;
+          return { ...b, usd: (Number(b.amount) / 10 ** asset.decimals) * (p[b.asset] ?? 0) };
+        }),
+      }));
+    },
     fundAndWait: (index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => fundAndWaitWith(relay, waitFor, 15_000, index, asset, amount, opts),
   };
   const requests = createRequests({ ...deps, send: payments.send });
@@ -464,6 +478,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     gate,
     /** Run after keys.restore: finds used addresses and the voucher counter again (live/recover.ts). */
     afterRestore: recovery.afterRestore,
+    /** Runs a recovery scan a restore left to do (retried until it succeeds); listings start it in the background. */
+    ensureRecovery: recovery.ensure,
     /** Deletes wallet `main`'s local records (keys.forget). */
     forgetRecords: (main: Address) => records.forget(main),
     balances: { ...balances, publicView },

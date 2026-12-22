@@ -1,12 +1,15 @@
 import type { Alert, PortfolioApi, PortfolioSummary, Position, Protocol } from '../api.ts';
 import { PANCAKE_TESTNET_TOKENS } from './pancakeswap-data.ts';
-import type { ProtocolKey, ProtocolPosition, ProtocolState, ProtocolsApi } from './types.ts';
+import { MAIN_ACCOUNT, type ProtocolKey, type ProtocolPosition, type ProtocolState, type ProtocolsApi } from './types.ts';
 
 /**
  * Platform positions for Home and the portfolio (both modes): for every sub-wallet tagged with an integrated platform
  * (SubWallet.protocol), that platform's adapter reads the sub-wallet's state (adapter.state(i): live, on the unbatched
  * client and the routed fetch, one sub-wallet per request), and each ProtocolPosition becomes a portfolio Position.
  *
+ * - The main account too, for each platform it was used with in main-account mode (deps.mainPlatforms, MAIN_ACCOUNT):
+ *   those positions have holder 'main', subWallet MAIN_ACCOUNT (-1) and mainAccount true. They are public and linked
+ *   to the user, unlike a sub-wallet's.
  * - One read per tagged sub-wallet, `concurrency` at a time (default 2), each with its own timeout. A platform that
  *   fails or times out lands in `errors`; the others still come back.
  * - Wallet holdings (PancakeSwap's token rows, kind 'swap') are left out by default: the sub-wallet's balances
@@ -23,8 +26,12 @@ import type { ProtocolKey, ProtocolPosition, ProtocolState, ProtocolsApi } from 
 export interface PlatformPosition extends Omit<Position, 'venue' | 'holder'> {
   /** The platform (also its app id). */
   venue: ProtocolKey;
-  holder: { subWallet: number };
+  /** The sub-wallet that holds it, or 'main' for the main account used in main-account mode (public). */
+  holder: { subWallet: number } | 'main';
+  /** The sub-wallet's index, or MAIN_ACCOUNT (-1) for the main account. */
   subWallet: number;
+  /** Held by the main account (main-account mode): public, linked to the user. */
+  mainAccount?: true;
   /** The platform's own words, e.g. "BTCUSDT long", "USDC supplied". */
   label: string;
   /** The adapter's kind ('borrow', 'staking', ...): Position.kind is coarser. */
@@ -43,6 +50,7 @@ export interface PlatformPosition extends Omit<Position, 'venue' | 'holder'> {
 
 export interface PlatformReadError {
   venue: ProtocolKey;
+  /** The sub-wallet, or MAIN_ACCOUNT (-1) for the main account. */
   subWallet: number;
   /** Plain words for the UI. */
   message: string;
@@ -65,6 +73,8 @@ export interface ProtocolPositionsDeps {
    * rather than subWallets.list(), which also reads every balance.
    */
   subWallets(): Promise<readonly { index: number; protocol?: Protocol | string }[]>;
+  /** The platforms the main account was used with (main-account mode): their positions are read for it too. */
+  mainPlatforms?(): Promise<readonly string[]>;
   protocols: Pick<ProtocolsApi, 'has' | 'get'>;
 }
 
@@ -167,12 +177,14 @@ export function toPlatformPosition(
   if (p.kind === 'swap' && !include.holdings) return null;
   if (p.kind === 'order' && !include.orders) return null;
   const h = p as ProtocolPosition & Hints;
+  const main = subWallet === MAIN_ACCOUNT;
   const base = {
-    id: `${venue}:${subWallet}:${p.id}`,
+    id: `${venue}:${main ? 'main' : subWallet}:${p.id}`,
     sourceId: p.id,
     venue,
-    holder: { subWallet },
+    holder: main ? ('main' as const) : { subWallet },
     subWallet,
+    ...(main ? { mainAccount: true as const } : {}),
     label: p.label,
     platformKind: p.kind,
     kind: KIND[p.kind] ?? ('liquidity' as const),
@@ -255,6 +267,9 @@ export function positionsOfState(venue: ProtocolKey, state: ProtocolState, inclu
  * Plain words for Home: viem's short message (not its full text, which carries the request body and the sub-wallet's
  * address), first line only, at most 160 characters.
  */
+/** "main account" or "sub-wallet 3" (1-based, as the app names them). */
+const whose = (subWallet: number) => (subWallet === MAIN_ACCOUNT ? 'main account' : `sub-wallet ${subWallet + 1}`);
+
 const errorText = (e: unknown) => {
   const short = (e as { shortMessage?: unknown } | null)?.shortMessage;
   const text = typeof short === 'string' && short ? short : e instanceof Error ? e.message : String(e);
@@ -301,8 +316,13 @@ export async function allProtocolPositions(deps: ProtocolPositionsDeps, opts: Pr
   const timeoutMs = opts.timeoutMs ?? 90_000;
   signal?.throwIfAborted();
 
-  const wallets = await deps.subWallets();
+  const [wallets, mainUsed] = await Promise.all([deps.subWallets(), deps.mainPlatforms?.().catch(() => [] as string[]) ?? []]);
   const jobs: { venue: ProtocolKey; subWallet: number }[] = [];
+  // The main account first, once per platform it was used with.
+  for (const tag of new Set(mainUsed)) {
+    if (!deps.protocols.has(tag) || (only && !only.includes(tag))) continue;
+    jobs.push({ venue: tag, subWallet: MAIN_ACCOUNT });
+  }
   const seen = new Set<number>();
   for (const w of [...wallets].sort((a, b) => a.index - b.index)) {
     const tag = w.protocol;
@@ -326,7 +346,7 @@ export async function allProtocolPositions(deps: ProtocolPositionsDeps, opts: Pr
       const started = Date.now();
       try {
         const adapter = deps.protocols.get(venue);
-        const state = await withTimeout(Promise.resolve().then(() => adapter.state(subWallet)), timeoutMs, signal, `${adapter.meta?.name ?? venue} (sub-wallet ${subWallet})`);
+        const state = await withTimeout(Promise.resolve().then(() => adapter.state(subWallet)), timeoutMs, signal, `${adapter.meta?.name ?? venue} (${whose(subWallet)})`);
         const list = positionsOfState(venue, { ...state, subWallet }, include);
         positions.push(...list);
         read[slot] = { venue, subWallet, ok: true, ms: Date.now() - started };
@@ -452,7 +472,7 @@ export function withProtocolPositions(base: PortfolioApi, reader: Pick<ProtocolP
         .map((p): Alert => ({
           id: `risk-${p.id}`,
           level: p.risk >= 0.85 ? 'danger' : 'warning',
-          message: `${p.label} (sub-wallet ${p.subWallet + 1}) is ${Math.round(p.risk * 100)}% of the way to liquidation${p.liquidationPrice ? ` (${p.liquidationPrice.toFixed(2)})` : ''}`,
+          message: `${p.label} (${whose(p.subWallet)}) is ${Math.round(p.risk * 100)}% of the way to liquidation${p.liquidationPrice ? ` (${p.liquidationPrice.toFixed(2)})` : ''}`,
           positionId: p.id,
           at: Date.now(),
         }));

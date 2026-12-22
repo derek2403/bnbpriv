@@ -280,14 +280,30 @@ export interface KeysApi {
 export interface BalancesApi {
   /** Every supported asset. */
   assets(): Asset[];
-  /** The main account's private (confidential) balances, decrypted. */
+  /** The main account's private (confidential) balances, decrypted. Each successful read is kept for lastKnown(). */
   private(): Promise<Balance[]>;
+  /**
+   * The last private balances private() read successfully for this wallet, with when, or null when none was read on
+   * this device yet. No network: show it at once (e.g. after a reload) and replace it when private() answers.
+   * Live: kept in the wallet's sealed local records (encrypted, per wallet, deleted by keys.forget). Demo: the demo
+   * balances.
+   */
+  lastKnown(): Promise<LastKnownBalances | null>;
   /** Public balances of an address (ERC-20s; BNB is native tBNB plus WBNB); the main account by default. */
   public(address?: Address): Promise<Balance[]>;
   /** USD prices per asset. */
   prices(): Promise<Record<AssetSymbol, number>>;
   /** What anyone can see about an address: which tokens it holds, never the amounts. */
   publicView(address?: Address): Promise<PublicView>;
+}
+
+/** balances.lastKnown(): the main account's private balances as last read. */
+export interface LastKnownBalances {
+  balances: Balance[];
+  /** When they were read (ms since epoch). */
+  savedAt: number;
+  /** How long ago, in ms. */
+  ageMs: number;
 }
 
 export interface PublicView {
@@ -416,6 +432,11 @@ export interface SubWallet {
   balances: Balance[];
   /** BNB for gas, in wei. */
   gas: bigint;
+  /**
+   * Found again by the scan after a restore (live): its name and app were only on the old device, so it is listed as
+   * "Sub-wallet N" with no app. Offer it to an app (setApp) or let the user rename it. Cleared once given an app.
+   */
+  recovered?: boolean;
 }
 
 export interface RelayTicket {
@@ -495,6 +516,11 @@ export interface SubWalletsApi {
   /** Derives the next sub-wallet. Nothing goes on-chain. */
   create(label: string, protocol?: Protocol): Promise<SubWallet>;
   rename(index: number, label: string): Promise<void>;
+  /**
+   * Gives a sub-wallet to an app (its SubWallet.protocol), e.g. a recovered one, or takes it away (null). Local only:
+   * nothing goes on-chain. Clears SubWallet.recovered.
+   */
+  setApp(index: number, protocol: Protocol | null): Promise<void>;
   /** Moves `amount` from the private balance to the sub-wallet through the relay. */
   fund(index: number, asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<RelayTicket>;
   /** Moves the sub-wallet's funds back into the private balance through the relay. */
@@ -549,7 +575,10 @@ export type Venue = 'snap-perps' | 'snap-markets' | 'pancakeswap' | 'aster' | 'v
 export interface Position {
   id: string;
   venue: Venue;
-  /** 'main' for native modules (encrypted), or the sub-wallet that holds it (public, not linked to you). */
+  /**
+   * 'main' for native modules (encrypted) and for a platform used from the main account (mainAccount: public, linked
+   * to you), or the sub-wallet that holds it (public, not linked to you).
+   */
   holder: 'main' | { subWallet: number };
   kind: 'perp' | 'prediction' | 'lending' | 'liquidity';
   market: string;
@@ -569,8 +598,13 @@ export interface Position {
   label?: string;
   /** What it is worth now in USD ((marginUsd ?? sizeUsd) + pnlUsd); null when the platform gives no price. */
   valueUsd?: number | null;
-  /** The sub-wallet that holds it (platform positions; the same as holder.subWallet). */
+  /** The sub-wallet that holds it (platform positions; the same as holder.subWallet), or -1 (MAIN_ACCOUNT) for the main account. */
   subWallet?: number;
+  /**
+   * A platform position held by the main account (main-account mode): holder is 'main', but unlike SNAP!'s own
+   * encrypted positions it is public and linked to you. List it with the platform positions, named "Main account".
+   */
+  mainAccount?: boolean;
   /** The platform's own faucet money (testnet): show it, but leave it out of every total. */
   testOnly?: boolean;
   /** A debt (a Venus borrow): sizeUsd and valueUsd are negative. */

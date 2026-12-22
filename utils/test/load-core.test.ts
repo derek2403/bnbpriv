@@ -16,12 +16,12 @@ import {
 } from 'viem';
 import { bscTestnet } from 'viem/chains';
 
-import type { Address, KeyValueStore } from '../src/api.ts';
+import type { Address, Balance, KeyValueStore } from '../src/api.ts';
 import { ASSETS } from '../src/chain.ts';
 import { deriveAccount, memoryStore, voucherSecret, type Session } from '../src/keys.ts';
 import { createQuickList, matchesApp, MULTICALL3, readBalancesOnce } from '../src/live/quickList.ts';
 import { createRecords } from '../src/live/records.ts';
-import { createStateCache, decodeValue, encodeValue, STATE_CACHE_RECORD } from '../src/live/stateCache.ts';
+import { createStateCache, decodeValue, encodeValue, keepPrivateBalances, STATE_CACHE_RECORD } from '../src/live/stateCache.ts';
 import type { ProtocolState } from '../src/protocols/types.ts';
 
 const PHRASE_A = 'test test test test test test test test test test test junk';
@@ -192,6 +192,81 @@ describe('state cache', () => {
     await cache.set('panel', 'k', { v: 2 });
     await loading;
     assert.deepEqual(cache.peek('panel', 'k')?.value, { v: 2 });
+  });
+});
+
+describe('last known private balances', () => {
+  const sample = (usdc: bigint): Balance[] => [
+    { asset: 'USDC', amount: usdc, usd: Number(usdc) / 1e6 },
+    { asset: 'BNB', amount: 2_000_000n, usd: 1200 },
+  ];
+
+  it('keeps each successful private() read, sealed and per wallet, for lastKnown() after a reload', async () => {
+    const dev = device();
+    let reads = 0;
+    let next: () => Promise<Balance[]> = async () => sample(42_000_000n);
+    const read = () => {
+      reads++;
+      return next();
+    };
+    const k = keepPrivateBalances(createStateCache(dev, { now: dev.now }), read);
+    assert.equal(await k.lastKnown(), null, 'nothing read on this device yet');
+
+    assert.deepEqual(await k.privateBalances(), sample(42_000_000n));
+    await new Promise((r) => setTimeout(r, 10));
+    dev.tick(3_000);
+    // A reload: a new cache over the same device answers without reading anything.
+    const after = keepPrivateBalances(createStateCache(dev, { now: dev.now }), read);
+    const last = await after.lastKnown();
+    assert.equal(reads, 1, 'lastKnown never reads the chain');
+    assert.deepEqual(last?.balances, sample(42_000_000n));
+    assert.equal(last?.savedAt, 1_000_000);
+    assert.equal(last?.ageMs, 3_000);
+
+    // At rest: sealed, no amount readable.
+    const raw = await rawDump(dev.base, [`snap:${STATE_CACHE_RECORD}:${SESSIONS.a.main.address}`]);
+    assert.match(raw, /"sealed":1/);
+    assert.ok(!raw.includes('42000000'));
+
+    // A failed read keeps the last one.
+    next = () => Promise.reject(new Error('mixnet timeout'));
+    await assert.rejects(after.privateBalances(), /mixnet/);
+    assert.deepEqual((await after.lastKnown())?.balances, sample(42_000_000n));
+
+    // Another wallet has none of it; locked gives null.
+    dev.use('b');
+    assert.equal(await after.lastKnown(), null);
+    dev.use(null);
+    assert.equal(await after.lastKnown(), null);
+  });
+
+  it("saves one shared read once, and never a read that finished under another wallet", async () => {
+    const dev = device();
+    const cache = createStateCache(dev, { now: dev.now });
+    let sets = 0;
+    const counting = { ...cache, set: (...a: Parameters<typeof cache.set>) => (sets++, cache.set(...a)) };
+    let release!: (b: Balance[]) => void;
+    const shared = new Promise<Balance[]>((r) => (release = r));
+    const k = keepPrivateBalances(counting, () => shared);
+    const both = Promise.all([k.privateBalances(), k.privateBalances()]);
+    // Wallet B is unlocked before wallet A's read answers.
+    dev.use('b');
+    release(sample(5n));
+    await both;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sets, 1, 'one save for one shared read');
+    assert.equal(await k.lastKnown(), null, "A's balances are not B's");
+    dev.use('a');
+    assert.equal(await k.lastKnown(), null, 'and dropped for A too');
+  });
+
+  it('demo mode returns the demo balances', async () => {
+    const { createMockSnap } = await import('../src/mock-entry.ts');
+    const snap = createMockSnap({ mockSpeed: 0 });
+    await snap.keys.create('correct horse');
+    const last = await snap.balances.lastKnown();
+    assert.deepEqual(last?.balances, await snap.balances.private());
+    assert.equal(last?.ageMs, 0);
   });
 });
 

@@ -40,6 +40,8 @@ Keys are real in both modes: the recovery phrase is generated on the device and 
 
 `keys.restore` scans the chain before it resolves: sub-wallets and receive addresses are checked in order until 5 unused ones in a row (used means it sent or authorized a transaction, has code, holds any token, or used the relay), and the relay voucher counter moves past every deposit the wallet's addresses made. So no one-time address and no voucher secret is reused. If the scan fails (network trouble), the restore still succeeds and the scan runs again before the next transfer, sub-wallet or receive address.
 
+Found sub-wallets come back as "Sub-wallet N" with `recovered: true` and no app (their names and apps were only on the old device). `snap.quick.recovered()` lists the ones not yet given to an app, from the records with no chain read, and `subWallets.setApp(index, protocol)` gives one to an app (clearing `recovered`). The scan runs in the background: `subWallets.list()` and the quick listings answer from the records at once and start a scan still left to do, so a later listing shows what it found.
+
 Names, requests, swaps and relay tickets are not on-chain and don't come back. **Relay transfers in flight can't be resumed on a new device**: which recipient a deposit was locked to is not recoverable from the chain. Let every transfer finish (state `done`) before moving to a new device.
 
 ## Relay transfers (live)
@@ -62,6 +64,12 @@ Names, requests, swaps and relay tickets are not on-chain and don't come back. *
 - `subWallets.fundAndWait(index, asset, amount, opts)`: `fund`, then follows `relayStatus` until `done`, with `opts.onStatus` and plain `onProgress` details (`relayDetail`). When the full bucket holds too few people, `opts.onSmallCrowd` is asked once; without a yes it rejects with `RelayHeldError` (the transfer stays held). The page must stay open. In demo mode the timeline runs in about 11 s.
 - `snap.protocols.planFunding(subWallet, 'USDC', need)` says what a top-up would move (shortfall, a 2% or 0.5 USDC buffer, the relay fee, rounded up to whole USDC, at least the relay's minimum); `ensureFunds` does it and resolves when the funds have arrived (also on `ProtocolContext`, for adapters).
 - Main-account mode: `MAIN_ACCOUNT` (-1) in place of a sub-wallet index makes a platform's adapter act from the main account, publicly (`protocols/types.ts`); its sheets carry `SigningAccount.public` (`{ kind: 'main', public: true }`), so the UI names the signer "Main account (public)".
+- A platform used from the main account (any adapter call with `MAIN_ACCOUNT`) is noted in the sealed records, and `portfolio.positions()` then lists that platform's positions for the main account too: `holder: 'main'`, `subWallet: -1`, `mainAccount: true` (public and linked to you, unlike SNAP!'s own `'main'` positions).
+
+## Opening fast
+
+- `balances.lastKnown()`: the private balances the last successful `balances.private()` read, with `savedAt` and `ageMs`, or null. No network, so Home can show them at once after a reload and replace them when the fresh read answers. Live: kept in the sealed state cache (per wallet, deleted by `keys.forget()`); demo: the demo balances.
+- PancakeSwap reads every token balance of a sub-wallet in one Multicall3 call on the unbatched client (naming only that sub-wallet), not one request per token.
 
 ## Status
 

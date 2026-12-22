@@ -37,7 +37,7 @@ import {
   type PcsToken,
   type V3Fee,
 } from './pancakeswap-data.ts';
-import { approveStep, fmt, plainError } from './shared.ts';
+import { approveStep, balancesAt, fmt, plainError } from './shared.ts';
 import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 
 /**
@@ -710,6 +710,8 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const owner = ctx.address(subWallet);
     return t.address ? read<bigint>(t.address, erc20Abi, 'balanceOf', [owner]) : c.getBalance({ address: owner });
   }
+  /** Every token's balance in one multicall (unbatched client: the eth_call names only this sub-wallet). */
+  const balancesOf = (subWallet: number, list: readonly PcsToken[]) => balancesAt(c, ctx.address(subWallet), list);
   const allowance = (subWallet: number, token: Address, spender: Address) => read<bigint>(token, erc20Abi, 'allowance', [ctx.address(subWallet), spender]);
 
   /** Sends an exact (or unlimited) approval when the allowance is short, and records it for the approvals list. */
@@ -854,7 +856,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
   async function toUsdc(subWallet: number, p: { slippageBps?: number; deadlineMin?: number; walletLabel?: string } = {}, opts?: ActionOptions): Promise<ActionResult & { skipped: string[] }> {
     const me = ctx.address(subWallet);
     const all = (await tokens()).filter((t) => t.address && t.id !== 'USDC');
-    const bals = await Promise.all(all.map((t) => balanceOf(subWallet, t)));
+    const bals = await balancesOf(subWallet, all);
     const skipped: string[] = [];
     const quotes: PancakeQuote[] = [];
     for (let i = 0; i < all.length; i++) {
@@ -1443,7 +1445,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
 
   async function state(subWallet: number): Promise<ProtocolState> {
     const all = await tokens();
-    const [amounts, o] = await Promise.all([Promise.all(all.map((t) => balanceOf(subWallet, t))), overview(subWallet)]);
+    const [amounts, o] = await Promise.all([balancesOf(subWallet, all), overview(subWallet)]);
     const held = await Promise.all(all.map(async (token, i) => ({ token, amount: amounts[i]!, price: amounts[i]! > 0n || token.id === 'BNB' ? await testPrice(token).catch(() => null) : null })));
     return pancakeState(subWallet, ctx.address(subWallet), held.map((h) => ({ ...h, price: h.token.source === 'custom' ? null : h.price })), o);
   }

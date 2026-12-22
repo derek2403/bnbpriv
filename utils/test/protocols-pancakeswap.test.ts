@@ -18,6 +18,9 @@ const CAKE = tokenOf('CAKE');
 const OLDCAKE = tokenOf('CAKE.old');
 const NVDA = getAddress(ASSETS.NVDA!.underlying);
 const PAIR_CAKE_WBNB = getAddress('0x00000000000000000000000000000000000000c1');
+const MC3 = getAddress('0xca11bde05977b3631167028862be2a173976ca11');
+/** A pasted token whose balanceOf reverts. */
+const BROKEN = getAddress('0x00000000000000000000000000000000000000d1');
 const FARM_PAIR = V2_FARMS[0]!.pair;
 
 const sorted = (a: string, b: string) => (a.toLowerCase() < b.toLowerCase() ? [a, b] : [b, a]);
@@ -40,7 +43,8 @@ function fake(opts: { balances?: Record<string, bigint>; allowances?: Record<str
   const staked: Record<number, bigint> = {};
   const sent: SubWalletCall[] = [];
   const reads: string[] = [];
-  const client = {
+  const multicalls: { address: string; functionName: string; args?: readonly unknown[] }[][] = [];
+  const client: PublicClient = {
     async readContract(a: { address: string; functionName: string; args?: readonly unknown[] }) {
       reads.push(a.functionName);
       const args = (a.args ?? []) as unknown[];
@@ -101,6 +105,21 @@ function fake(opts: { balances?: Record<string, bigint>; allowances?: Record<str
       reads.push('getBalance');
       return balances.native!;
     },
+    chain: { contracts: { multicall3: { address: MC3 } } },
+    // Multicall3 as viem's client.multicall sees it: one eth_call for every contract read.
+    async multicall(a: { contracts: { address: string; functionName: string; args?: readonly unknown[] }[]; allowFailure?: boolean }) {
+      reads.push('multicall');
+      multicalls.push(a.contracts);
+      return Promise.all(
+        a.contracts.map(async (x) => {
+          if (x.address === BROKEN) return { status: 'failure', error: new Error('execution reverted') };
+          if (x.functionName === 'getEthBalance') return { status: 'success', result: x.address === MC3 && x.args?.[0] === ME ? balances.native! : -1n };
+          const result = await client.readContract(x as never);
+          reads.pop();
+          return { status: 'success', result };
+        }),
+      );
+    },
     async getCode() {
       return '0x6080';
     },
@@ -126,7 +145,7 @@ function fake(opts: { balances?: Record<string, bigint>; allowances?: Record<str
       },
     },
   } as unknown as ProtocolContext;
-  return { ctx, sent, reads, balances, allowances, staked };
+  return { ctx, sent, reads, multicalls, balances, allowances, staked };
 }
 
 describe('PancakeSwap shared math', () => {
@@ -303,6 +322,34 @@ describe('PancakeSwap live adapter', () => {
     assert.ok(s.balances.some((b) => b.symbol === 'CAKE' && b.usd == null), 'no USD for PancakeSwap test tokens');
     assert.ok(s.positions.find((p) => p.id === 'token:CAKE')!.rows.some((r) => r.label === 'Test price'));
     assert.ok(s.alerts!.some((a) => /swap .*NVDA.* to USDC/.test(a)));
+  });
+
+  it('reads every token balance in one multicall naming only this sub-wallet', async () => {
+    const f = fake({ balances: { [NVDA]: 2n * 10n ** 18n, [CAKE]: 10n ** 18n } });
+    const pcs = createPancakeSwap(f.ctx);
+    const tokens = await pcs.actions.tokens();
+    const s = await pcs.state(0);
+    assert.equal(f.multicalls.length, 1, 'one eth_call for the balances');
+    const calls = f.multicalls[0]!;
+    assert.equal(calls.length, tokens.length, 'one entry per token, BNB included');
+    assert.ok(tokens.length >= 15);
+    assert.ok(calls.every((c) => (c.functionName === 'balanceOf' || c.functionName === 'getEthBalance') && c.args?.length === 1 && c.args[0] === ME), 'every call names this sub-wallet and nothing else');
+    assert.ok(!f.reads.includes('getBalance'), 'BNB comes through Multicall3 too');
+    assert.equal(s.balances.find((b) => b.symbol === 'BNB')!.amount, 10n ** 16n);
+    assert.equal(s.balances.find((b) => b.symbol === 'CAKE')!.amount, 10n ** 18n);
+    assert.equal(s.balances.find((b) => b.symbol === 'USDC')!.amount, 100_000_000n);
+    f.multicalls.length = 0;
+    await pcs.actions.toUsdc(0);
+    assert.equal(f.multicalls.length, 1, 'swap-all reads its balances in one call too');
+  });
+
+  it('shows a pasted token whose balanceOf reverts as zero instead of failing the whole panel', async () => {
+    const f = fake({ balances: { [CAKE]: 10n ** 18n } });
+    const pcs = createPancakeSwap(f.ctx);
+    await f.ctx.store.update('tokens', [], () => [{ id: BROKEN, symbol: 'BRK', name: 'Broken', address: BROKEN, decimals: 18, source: 'custom' }]);
+    const s = await pcs.state(0);
+    assert.equal(s.balances.find((b) => b.symbol === 'CAKE')!.amount, 10n ** 18n);
+    assert.ok(!s.balances.some((b) => b.symbol === 'BRK' && b.amount !== 0n));
   });
 
   it("puts the routers' revert reasons in plain words", () => {

@@ -1,6 +1,7 @@
-import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, maxUint256 } from 'viem';
+import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, maxUint256, type PublicClient } from 'viem';
 
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
+import { readBalancesOnce } from '../live/quickList.ts';
 import { testTokenAbi } from './abis.ts';
 import type { ActionResult, ProtocolContext, TokenAmount } from './types.ts';
 
@@ -23,6 +24,18 @@ export function fmt(amount: bigint, decimals: number, max = 4): string {
   const [whole, frac = ''] = s.split('.');
   const f = frac.slice(0, max).replace(/0+$/, '');
   return `${BigInt(whole!).toLocaleString('en-US')}${f ? `.${f}` : ''}`;
+}
+
+/**
+ * Balances of `tokens` at `owner` (address undefined: native BNB, through Multicall3's getEthBalance) in one eth_call.
+ * Pass the unbatched client (ctx.client): the multicall then names this one address and nothing else, so it links
+ * nothing for the RPC provider, and twenty tokens cost one round trip through the mixnet instead of twenty.
+ * A token whose balanceOf reverts (a broken pasted token) reads as 0 rather than failing the rest.
+ */
+export async function balancesAt(client: PublicClient, owner: Address, tokens: readonly { address?: Address }[]): Promise<bigint[]> {
+  const multicall = client.chain?.contracts?.multicall3?.address as Address | undefined;
+  const raw = await readBalancesOnce(client, owner, tokens.map((t) => t.address), multicall);
+  return raw.map((r) => r ?? 0n);
 }
 
 /** Balances of `tokens` at the sub-wallet, one unbatched read each. */

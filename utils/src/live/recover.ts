@@ -116,9 +116,10 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
     const now = Date.now();
     // New sub-wallets and receive addresses take the index after the highest recorded one, so recording the used
     // ones puts the counters past them.
-    await d.records.update<{ index: number; label: string; createdAt: number }[]>('subwallets', [], (list) => {
+    // Marked recovered: their names and apps were only on the old device, so the app can offer them to an app.
+    await d.records.update<{ index: number; label: string; createdAt: number; recovered?: boolean }[]>('subwallets', [], (list) => {
       const have = new Set(list.map((r) => r.index));
-      const add = subs.filter((i) => !have.has(i)).map((i) => ({ index: i, label: `Sub-wallet ${i + 1}`, createdAt: now }));
+      const add = subs.filter((i) => !have.has(i)).map((i) => ({ index: i, label: `Sub-wallet ${i + 1}`, createdAt: now, recovered: true }));
       return [...list, ...add].sort((a, b) => a.index - b.index);
     });
     await d.records.update<{ index: number; label?: string; createdAt: number }[]>('receive', [], (list) => {

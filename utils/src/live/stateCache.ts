@@ -1,12 +1,13 @@
-import type { Address, Balance } from '../api.ts';
+import type { Address, Balance, LastKnownBalances } from '../api.ts';
 import type { Session } from '../keys.ts';
 import type { ProtocolKey, ProtocolState } from '../protocols/types.ts';
 import type { Records } from './records.ts';
 
 /**
  * The last thing each screen read, kept so an app opens at once from it while the fresh read goes through the mixnet
- * (stale-while-revalidate): each platform's last ProtocolState per sub-wallet, each sub-wallet's last balances, and
- * any other panel read (Aster's account, Venus's pool) under 'panel'.
+ * (stale-while-revalidate): each platform's last ProtocolState per sub-wallet, each sub-wallet's last balances, any
+ * other panel read (Aster's account, Venus's pool) under 'panel', and the main account's last private balances under
+ * 'main' (balances.lastKnown()).
  *
  * Stored in the wallet's sealed local records (live/records.ts: per wallet, AES-GCM under a key from the unlocked
  * phrase), in one record, so it is as private at rest as the sub-wallet list itself and forget() deletes it with the
@@ -19,7 +20,11 @@ import type { Records } from './records.ts';
 /** The record name (add it to records.ts NAMES so forget() deletes it even while locked). */
 export const STATE_CACHE_RECORD = 'statecache';
 
-export type CacheKind = 'state' | 'balances' | 'panel';
+/** state: a platform's ProtocolState. balances: a sub-wallet's balances. panel: any other panel read. main: the main account's own reads (MAIN_PRIVATE_KEY). */
+export type CacheKind = 'state' | 'balances' | 'panel' | 'main';
+
+/** Under kind 'main': the main account's private balances as balances.private() last read them (balances.lastKnown()). */
+export const MAIN_PRIVATE_KEY = 'private';
 
 /** A cached value, how old it is and when it was saved (ms since epoch). */
 export interface Cached<T> {
@@ -85,7 +90,7 @@ interface Doc {
   entries: Partial<Record<CacheKind, Record<string, Entry>>>;
 }
 const EMPTY: Doc = { v: 1, entries: {} };
-const KINDS: readonly CacheKind[] = ['state', 'balances', 'panel'];
+const KINDS: readonly CacheKind[] = ['state', 'balances', 'panel', 'main'];
 const id = (kind: CacheKind, key: string) => `${kind}\u0000${key}`;
 
 /** JSON has no bigint: each becomes {"$bigint": "123"} on the way in and a bigint again on the way out. */
@@ -244,4 +249,28 @@ export function createStateCache(
     setBalances: (b, owner) => cache.set('balances', balancesKey(b.index), b, owner),
   };
   return cache;
+}
+
+/**
+ * balances.private() and balances.lastKnown() over a cache: `read` is the plain private-balance read. Each successful
+ * read is saved under ('main', MAIN_PRIVATE_KEY) for the wallet it began under (one that finishes after another wallet
+ * was unlocked is not saved), once per read however many screens shared it; a failed read leaves the last one.
+ */
+export function keepPrivateBalances(cache: Pick<StateCache, 'owner' | 'set' | 'get'>, read: () => Promise<Balance[]>) {
+  let saving: Promise<Balance[]> | undefined;
+  return {
+    privateBalances(): Promise<Balance[]> {
+      const owner = cache.owner();
+      const p = read();
+      if (p !== saving) {
+        saving = p;
+        void p.then((b) => cache.set('main', MAIN_PRIVATE_KEY, b, owner), () => undefined);
+      }
+      return p;
+    },
+    async lastKnown(): Promise<LastKnownBalances | null> {
+      const c = await cache.get<Balance[]>('main', MAIN_PRIVATE_KEY);
+      return c && Array.isArray(c.value) ? { balances: c.value, savedAt: c.savedAt, ageMs: c.ageMs } : null;
+    },
+  };
 }

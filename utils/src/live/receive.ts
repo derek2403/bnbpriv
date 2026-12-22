@@ -165,7 +165,7 @@ export function createReceive(d: LiveModuleDeps) {
     });
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay, main);
-    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount and the voucher' });
+    opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
     const { handles, inputProof } = await d.zama.encrypt(relay, account.address, [deposit, lock]);
 
     opts?.onProgress?.({ step: 'signing' });
@@ -208,7 +208,7 @@ export function createReceive(d: LiveModuleDeps) {
     const ev = depositIn(receipt.logs, t);
     if (!ev) throw new Error('The sweep did not record a relay deposit');
     await tickets.patch(t.id, { depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
-    opts?.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the bucket to fill and a random delay' });
+    opts?.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
     return { hash: body.hash };
   }
 

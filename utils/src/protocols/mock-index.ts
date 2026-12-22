@@ -5,15 +5,16 @@ import { createMockProtocolContext, type MockContextDeps } from './mock-context.
 import { createPancakeSwapMock } from './pancakeswap.mock.ts';
 import { createPredictFunMock } from './predictfun.mock.ts';
 import { createProtocolsApi } from './registry.ts';
-import type { ProtocolsApi } from './types.ts';
+import type { ProtocolKey, ProtocolsApi } from './types.ts';
 import { createVenusMock } from './venus.mock.ts';
 
-export function createMockProtocols(d: MockContextDeps): ProtocolsApi {
+/** `onMainUse(key)`: an adapter was used for the main account (registry.ts watchMainUse). */
+export function createMockProtocols(d: MockContextDeps, onMainUse?: (key: ProtocolKey) => void): ProtocolsApi {
   return createProtocolsApi({
     pancakeswap: () => createPancakeSwapMock(createMockProtocolContext(d, 'pancakeswap')),
     aster: () => createAsterMock(createMockProtocolContext(d, 'aster')),
     venus: () => createVenusMock(createMockProtocolContext(d, 'venus')),
     predictfun: () => createPredictFunMock(createMockProtocolContext(d, 'predictfun')),
     flap: () => createFlapMock(createMockProtocolContext(d, 'flap')),
-  }, d.funding);
+  }, d.funding, onMainUse);
 }

@@ -4,6 +4,7 @@
  *   import { createMockSnap } from '@snap/utils/mock';
  */
 import type { Snap, SnapConfig } from './api.ts';
+import type { ProtocolKey } from './protocols/types.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createMock } from './mock.ts';
 import { createMockDapps } from './mock-dapp.ts';
@@ -41,10 +42,28 @@ export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
   const { session: _session, storedAddress: _stored, ...publicKeys } = keys;
   const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate });
   const autoGas = () => (typeof config.autoGas === 'function' ? config.autoGas() : !!config.autoGas);
-  const protocols = createMockProtocols({ session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger, funding, gas: areas.gas, autoGas });
+  // The platforms each wallet's main account was used with (main-account mode), so Home lists those positions too.
+  const usedByMain = new Map<string, Set<ProtocolKey>>();
+  const mainOf = () => {
+    try {
+      return keys.session().main.address;
+    } catch {
+      return undefined;
+    }
+  };
+  const onMainUse = (key: ProtocolKey) => {
+    const main = mainOf();
+    if (!main) return;
+    if (!usedByMain.has(main)) usedByMain.set(main, new Set());
+    usedByMain.get(main)!.add(key);
+  };
+  const protocols = createMockProtocols({ session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger, funding, gas: areas.gas, autoGas }, onMainUse);
   // Platform positions (Aster, Venus, Predict.fun, PancakeSwap, Flap) join the sample ones, as in live mode; test money is
   // listed, never counted (protocols/positions.ts). Kept 5 s: the demo reads are local.
-  const platformPositions = createProtocolPositionsReader({ subWallets: () => areas.subWallets.list(), protocols }, { ttlMs: 5_000 });
+  const platformPositions = createProtocolPositionsReader(
+    { subWallets: () => areas.subWallets.list(), mainPlatforms: async () => [...(usedByMain.get(mainOf() ?? '') ?? [])], protocols },
+    { ttlMs: 5_000 },
+  );
   return {
     config: Object.freeze({ ...config, mode: 'mock' as const }),
     keys: publicKeys,

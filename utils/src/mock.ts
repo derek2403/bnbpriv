@@ -220,6 +220,10 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       await sleep(400);
       return toBalances(privateBal);
     },
+    // The demo balances live in memory, so the last known ones are simply the current ones (no wait).
+    async lastKnown() {
+      return { balances: toBalances(privateBal), savedAt: Date.now(), ageMs: 0 };
+    },
     async public() {
       await sleep(200);
       return toBalances(publicBal);
@@ -443,6 +447,12 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     },
     async rename(index, label) {
       sub(index).label = label;
+    },
+    async setApp(index, protocol) {
+      const w = sub(index);
+      if (protocol) w.protocol = protocol;
+      else delete w.protocol;
+      delete w.recovered;
     },
     fund: (index, asset, amount, opts) => fundWith(index, asset, amount, 1, opts),
     fundAndWait: (index, asset, amount, opts) =>

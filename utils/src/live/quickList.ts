@@ -25,6 +25,7 @@ interface StoredSubWallet {
   label: string;
   protocol?: Protocol;
   createdAt: number;
+  recovered?: boolean;
 }
 
 /** A sub-wallet from the records, with its last known balances (empty and 0 when never read on this device). */
@@ -71,30 +72,41 @@ export async function readBalancesOnce(
 export interface QuickList {
   /** This app's sub-wallets from the local records, no chain read; balances as last cached. */
   subWalletsFor(match: AppMatch): Promise<QuickSubWallet[]>;
+  /**
+   * Sub-wallets a restore found again (SubWallet.recovered) and not yet given to an app, from the records with no
+   * chain read, so an app can offer them ("Use a recovered sub-wallet") before creating a new one.
+   */
+  recovered(): Promise<QuickSubWallet[]>;
   /** One sub-wallet's USDC, other assets and BNB, in one eth_call naming only it; cached for the next open. */
   balancesOf(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<SubWalletBalances>;
 }
 
-export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'>, cache?: StateCache): QuickList {
+/**
+ * `ready`: runs a recovery scan a restore left to do (live/recover.ts ensure). Started in the background by each
+ * listing, never waited for, so the list answers at once from the records and a later one shows what the scan found.
+ */
+export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'> & { ready?: () => Promise<void> }, cache?: StateCache): QuickList {
   const rate = (a: (typeof ASSETS)[AssetSymbol]) => 10n ** BigInt(a.underlyingDecimals - a.decimals);
   const multicallAddress = (d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
 
+  async function listed(keep: (r: StoredSubWallet) => boolean): Promise<QuickSubWallet[]> {
+    // Not waiting for a recovery scan (minutes through the mixnet): the records known now; the scan runs behind.
+    const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
+    void d.ready?.().catch(() => undefined);
+    const session = d.session();
+    return Promise.all(
+      records.filter(keep).map(async (r): Promise<QuickSubWallet> => {
+        const address = session.subWallet(r.index).address;
+        const c = await cache?.getBalances(r.index);
+        const hit = c && c.value.address === address ? c : undefined;
+        return { ...r, address, balances: hit?.value.balances ?? [], gas: hit?.value.gas ?? 0n, balancesAt: hit?.savedAt };
+      }),
+    );
+  }
+
   return {
-    async subWalletsFor(match) {
-      // No d.ready(): like list(), the records known now (a restore's recovery scan adds the rest later).
-      const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
-      const session = d.session();
-      return Promise.all(
-        records
-          .filter((r) => matchesApp(r, match))
-          .map(async (r): Promise<QuickSubWallet> => {
-            const address = session.subWallet(r.index).address;
-            const c = await cache?.getBalances(r.index);
-            const hit = c && c.value.address === address ? c : undefined;
-            return { ...r, address, balances: hit?.value.balances ?? [], gas: hit?.value.gas ?? 0n, balancesAt: hit?.savedAt };
-          }),
-      );
-    },
+    subWalletsFor: (match) => listed((r) => matchesApp(r, match)),
+    recovered: () => listed((r) => !!r.recovered && !r.protocol),
 
     async balancesOf(index, prices) {
       if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');

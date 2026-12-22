@@ -17,7 +17,7 @@ import {
   withProtocolPositions,
   type ProtocolPositionsDeps,
 } from '../src/protocols/positions.ts';
-import type { ProtocolKey, ProtocolPosition, ProtocolState, TokenAmount } from '../src/protocols/types.ts';
+import { MAIN_ACCOUNT, type ProtocolKey, type ProtocolPosition, type ProtocolState, type TokenAmount } from '../src/protocols/types.ts';
 
 const ADDR = '0x000000000000000000000000000000000000dEaD' as const;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -215,7 +215,7 @@ test('reads only sub-wallets tagged with an integrated platform, one call each, 
   assert.equal(r.errors[0]!.message, 'RPC down');
   assert.deepEqual(r.read.map((x) => `${x.venue}:${x.subWallet}:${x.ok}`), ['aster:0:true', 'venus:1:true', 'flap:4:false']);
   // Each position names its own sub-wallet.
-  for (const p of r.positions) assert.equal(p.holder.subWallet, p.venue === 'aster' ? 0 : 1);
+  for (const p of r.positions) assert.deepEqual(p.holder, { subWallet: p.venue === 'aster' ? 0 : 1 });
 });
 
 test('at most `concurrency` reads run at once', async () => {
@@ -360,4 +360,84 @@ test('withProtocolPositions adds platform positions and leaves test money out of
   assert.equal(alerts.length, 1);
   assert.match(alerts[0]!.message, /BTCUSDT long \(sub-wallet 1\)/);
   assert.equal((await reader.errors())[0]!.venue, 'venus');
+});
+
+test("reads the main account's positions on the platforms it was used with (main-account mode)", async () => {
+  const { api, calls } = fakeProtocols({
+    venus: async (i) => stateFor(i, [venusSupply]),
+    aster: async (i) => stateFor(i, asterPositionsOf([asterLong], [])),
+  });
+  const deps: ProtocolPositionsDeps = {
+    subWallets: async () => [{ index: 0, protocol: 'aster' }],
+    mainPlatforms: async () => ['venus', 'venus', 'notaplatform'],
+    protocols: api,
+  };
+  const r = await allProtocolPositions(deps);
+  assert.deepEqual(calls.map((c) => `${c.key}:${c.i}`).sort(), ['aster:0', `venus:${MAIN_ACCOUNT}`], 'once per platform, unknown ones skipped');
+  const mine = r.positions.find((p) => p.venue === 'venus')!;
+  assert.equal(mine.holder, 'main');
+  assert.equal(mine.subWallet, MAIN_ACCOUNT);
+  assert.equal(mine.mainAccount, true);
+  assert.match(mine.id, /^venus:main:/);
+  const sub = r.positions.find((p) => p.venue === 'aster')!;
+  assert.deepEqual(sub.holder, { subWallet: 0 });
+  assert.equal(sub.mainAccount, undefined);
+
+  // `only` applies to the main account too; a failing main read is reported as the main account's.
+  const failing = fakeProtocols({ venus: async () => Promise.reject(new Error('RPC down')) });
+  const f = await allProtocolPositions({ subWallets: async () => [], mainPlatforms: async () => ['venus'], protocols: failing.api });
+  assert.deepEqual(f.errors.map((e) => [e.venue, e.subWallet, e.message]), [['venus', MAIN_ACCOUNT, 'RPC down']]);
+  assert.equal((await allProtocolPositions({ ...deps, protocols: api }, { only: ['aster'] })).positions.some((p) => p.mainAccount), false);
+  // A records read that fails never fails the sub-wallets' positions.
+  const broken = await allProtocolPositions({ ...deps, mainPlatforms: () => Promise.reject(new Error('locked')) });
+  assert.ok(broken.positions.length > 0 && broken.positions.every((p) => !p.mainAccount));
+});
+
+test("an alert on a main-account position says it is the main account's", async () => {
+  const base: PortfolioApi = {
+    summary: async () => ({ totalUsd: 0, privateUsd: 0, subWalletsUsd: 0, positionsUsd: 0, pnlUsd: 0, exposure: [] }),
+    positions: async () => [],
+    alerts: async () => [],
+  };
+  const { api } = fakeProtocols({ aster: async (i) => stateFor(i, asterPositionsOf([{ ...asterLong, markPrice: 88_500 }], [])) });
+  const portfolio = withProtocolPositions(base, createProtocolPositionsReader({ subWallets: async () => [], mainPlatforms: async () => ['aster'], protocols: api }));
+  const alerts = await portfolio.alerts();
+  assert.match(alerts[0]!.message, /BTCUSDT long \(main account\)/);
+  assert.equal((await portfolio.positions())[0]!.holder, 'main');
+});
+
+test('an adapter used for the main account is noted, and only then', async () => {
+  const { watchMainUse, mainPlatformsIn, MAIN_USE } = await import('../src/protocols/registry.ts');
+  let marks = 0;
+  const adapter = watchMainUse(
+    {
+      meta: { name: 'Venus' } as never,
+      state: async (i: number) => stateFor(i, []),
+      actions: { supply: async (i: number, amount: bigint) => `${i}:${amount}`, pools: () => ['core'] },
+    },
+    () => marks++,
+  );
+  await adapter.state(2);
+  await adapter.actions.supply(0, 5n);
+  assert.deepEqual(adapter.actions.pools(), ['core']);
+  assert.equal(marks, 0, 'sub-wallets and plain calls are not the main account');
+  assert.equal(await adapter.actions.supply(MAIN_ACCOUNT, 7n), `${MAIN_ACCOUNT}:7`, 'the action still runs as before');
+  await adapter.state(MAIN_ACCOUNT);
+  assert.equal(marks, 2);
+
+  const records = { load: async <T,>() => ({ venus: { [MAIN_USE]: true, tokens: [] }, aster: { other: 1 }, nope: { [MAIN_USE]: true } }) as T };
+  assert.deepEqual(await mainPlatformsIn(records), ['venus']);
+});
+
+test('demo: a platform used from the main account shows its positions on Home as the main account', async () => {
+  const { createMockSnap } = await import('../src/mock-entry.ts');
+  const snap = createMockSnap({ mockSpeed: 0, confirm: async () => true });
+  await snap.keys.create('correct horse');
+  assert.equal((await snap.portfolio.positions()).some((p) => (p as { mainAccount?: boolean }).mainAccount), false);
+  const venus = snap.protocols.get('venus');
+  await venus.actions.getTestTokens(MAIN_ACCOUNT, { asset: 'USDT', amount: 100_000_000n });
+  await venus.actions.supply(MAIN_ACCOUNT, { asset: 'USDT', amount: 50_000_000n });
+  snap.portfolio.refreshPlatforms?.();
+  const mine = (await snap.portfolio.positions()).filter((p) => (p as { mainAccount?: boolean }).mainAccount);
+  assert.deepEqual(mine.map((p) => [p.id, p.holder, p.label]), [['venus:main:supply-USDT', 'main', 'USDT supplied']]);
 });

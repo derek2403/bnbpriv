@@ -123,7 +123,7 @@ const HIDDEN_PRICE = /threshold|price|trigger/i;
 /** An encrypted input in plain words, by its name. */
 function hiddenText(name: string, type: string): string {
   if (/ebool/i.test(type) || /^(isLong|below)$/.test(name)) return 'hidden (yes or no)';
-  if (/secret|lock/i.test(name)) return 'hidden (relay voucher)';
+  if (/secret|lock/i.test(name)) return 'hidden (the relay\'s claim code)';
   if (HIDDEN_PRICE.test(name)) return 'hidden price';
   return 'hidden amount';
 }
