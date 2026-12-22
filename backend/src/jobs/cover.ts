@@ -11,11 +11,16 @@
 // relay per hour, caps for all relays together per hour and per day, a few fills at once, the longest-waiting
 // bucket first, and none while the keeper is low on BNB. Fills run in the background so the other jobs never
 // wait for them.
+//
+// How soon a bucket gets cover depends on the relay profile (config.ts relaySettings). Private (mainnet): once per
+// round of the main loop, after the bucket has gone a minute without a new deposit. Fast (testnet): the job looks
+// for new deposits on its own timer every couple of seconds and fills a bucket as soon as a user's deposit in it
+// is seen, its deposits encrypted together; a transfer's bucket is full within seconds rather than minutes.
 import { createZama, type Address } from '@snap/utils';
 import { confidentialAssetAbi, snapRelayAbi } from '@snap/utils/generated/abis';
 import { isAddressEqual, parseEther, type Hex, type PublicClient } from 'viem';
 
-import { account, publicClient } from '../config.ts';
+import { account, publicClient, relayProfile, relaySettings, settings } from '../config.ts';
 import { CoverBudget, coverLimitsFromEnv, planCover, type CoverCandidate, type CoverGrant } from '../coverBook.ts';
 import { follow } from '../events.ts';
 import type { RelayEntry } from '../relayList.ts';
@@ -23,14 +28,16 @@ import { RELAYS, relayChain } from '../relays.ts';
 import { keeperBalance, log, reason, send } from '../tx.ts';
 
 const env = (name: string, fallback: number) => Number(process.env[name] || fallback);
-/** How long a bucket must sit partly filled before it gets cover. */
-const COVER_AFTER_MS = env('COVER_AFTER_MS', 60_000);
+/** How long a bucket must sit partly filled, with no new deposit, before it gets cover (config.ts relaySettings). */
+const COVER_AFTER_MS = relaySettings.coverAfterMs;
 /** Deposits from someone other than the backend a bucket must hold before it gets cover: no covering only cover. */
 const COVER_MIN_REAL = BigInt(env('COVER_MIN_REAL', 1));
+/** The job's own timer (0: it runs once per round of the main loop instead). */
+const POLL_MS = Number.isFinite(relaySettings.coverPollMs) && relaySettings.coverPollMs > 0 ? Math.max(500, relaySettings.coverPollMs) : 0;
 /** No cover while the keeper holds less than this: withdrawals, sweeps and prices need the gas more. */
 const COVER_MIN_KEEPER_BNB = parseEther(process.env.COVER_MIN_KEEPER_BNB || '0.2');
 
-const budget = new CoverBudget(coverLimitsFromEnv());
+const budget = new CoverBudget(coverLimitsFromEnv(relayProfile === 'fast'));
 /** A relay's own hourly cap: COVER_MAX_PER_HOUR_<SYMBOL>, else the list's coverPerHour, else the default. */
 const capOf = (r: RelayEntry) => {
   const own = process.env[`COVER_MAX_PER_HOUR_${r.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`];
@@ -49,6 +56,19 @@ const operatorSet = new Set<string>();
 const depositors = new Map<Address, Map<bigint, Address>>();
 /** Relays with a fill running in the background. */
 const busy = new Set<Address>();
+/**
+ * Relays whose count changed at the last read and whose bucket is partly filled: read again at the next look (not
+ * only every TICK_MS), so a bucket gets cover as soon as its count has held still for one look.
+ */
+const unsettled = new Set<Address>();
+/**
+ * The least count each relay is known to have reached: a fill's own deposits are mined. A read below it comes from
+ * a node that lags behind, and filling on it would overfill the bucket into the next one.
+ */
+const floor = new Map<Address, bigint>();
+/** When the deposit counts were last read. */
+let lastRead = 0;
+let looping = false;
 /** Messages already logged, so a bucket waiting for real deposits or for a cap logs once. */
 const logged = new Set<string>();
 const once = (key: string, message: string) => {
@@ -58,8 +78,39 @@ const once = (key: string, message: string) => {
   log(message);
 };
 
+/**
+ * The main loop's call. With a timer of its own (COVER_POLL_MS, the fast profile), the first call starts it and the
+ * rest return at once; otherwise each call is one look.
+ */
 export async function runCover() {
   if (!deposits) return;
+  if (POLL_MS === 0) return look();
+  if (looping) return;
+  looping = true;
+  log(`cover: ${relayProfile} profile, looking every ${POLL_MS} ms, cover ${COVER_AFTER_MS > 0 ? `after ${COVER_AFTER_MS} ms without a new deposit` : 'as soon as a deposit has settled'}`);
+  // The encrypt client (a key of several MB, checked on Sepolia) starts now, not during the first fill: cold, the
+  // first proof took 14 s against 3 s warm. One throwaway proof starts it (prewarm() alone waits up to 90 s).
+  const z = (zama ??= createZama(publicClient as PublicClient, () => []));
+  void z.encrypt(relays[0]!.address, account.address, [0n]).catch(() => z.prewarm());
+  const tick = async () => {
+    try {
+      await look();
+    } catch (error) {
+      // Every couple of seconds: the same failure is logged once a minute, not on every look.
+      const why = reason(error);
+      once(`look:${why}:${Math.floor(Date.now() / 60_000)}`, `cover failed: ${why}`);
+    }
+    // Unref'd: on shutdown the main loop's end is what lets the process exit.
+    setTimeout(() => void tick(), POLL_MS).unref();
+  };
+  void tick();
+}
+
+/** One look: new deposits, then (when something may have changed) every idle relay's count, then fills. */
+async function look() {
+  if (!deposits) return;
+  /** Relays with a new deposit in this look. */
+  const fresh = new Set<Address>();
   for (const l of await deposits.poll()) {
     const { index, depositor } = (l as unknown as { args: { index: bigint; depositor: Address } }).args;
     const relay = relays.find((r) => isAddressEqual(r.address, l.address))?.address;
@@ -67,7 +118,12 @@ export async function runCover() {
     const byIndex = depositors.get(relay) ?? new Map<bigint, Address>();
     byIndex.set(index, depositor);
     depositors.set(relay, byIndex);
+    fresh.add(relay);
   }
+  // The counts are read when a deposit was seen, when a count has yet to settle, and at least every TICK_MS (a
+  // bucket can be waiting on its quiet time or a cap, and a deposit older than the logs looked at is caught here).
+  if (fresh.size === 0 && unsettled.size === 0 && Date.now() - lastRead < settings.tickMs) return;
+  lastRead = Date.now();
   const idle = relays.filter((r) => !busy.has(r.address));
   if (idle.length === 0) return;
   // One multicall for every relay's count, rather than one read each per round.
@@ -76,7 +132,7 @@ export async function runCover() {
     allowFailure: true,
   });
   const now = Date.now();
-  const candidates: (CoverCandidate & { r: Relay; bucketStart: bigint })[] = [];
+  const candidates: (CoverCandidate & { r: Relay; bucketStart: bigint; count: bigint })[] = [];
   idle.forEach((r, i) => {
     const result = counts[i]!;
     if (result.status !== 'success') {
@@ -84,11 +140,19 @@ export async function runCover() {
       return;
     }
     const count = result.result as bigint;
+    // A node behind the deposits this job already saw mined: wait for one that has them.
+    if (count < (floor.get(r.address) ?? 0n)) {
+      unsettled.add(r.address);
+      return;
+    }
     const last = seen.get(r.address);
     if (!last || last.count !== count) {
       seen.set(r.address, { count, since: now });
+      if (count % r.size === 0n) unsettled.delete(r.address);
+      else unsettled.add(r.address);
       return;
     }
+    unsettled.delete(r.address);
     const bucketStart = count - (count % r.size);
     const byIndex = depositors.get(r.address);
     for (const k of byIndex?.keys() ?? []) if (k < bucketStart) byIndex!.delete(k);
@@ -105,7 +169,7 @@ export async function runCover() {
       once(`real:${r.address}:${bucketStart}`, `relay ${r.entry.symbol}: the bucket from deposit ${bucketStart} has ${real} known deposits from users (cover needs ${COVER_MIN_REAL})`);
       return;
     }
-    candidates.push({ relay: r.address, missing: Number(missing), waitingSince: last.since, cap: r.cap, r, bucketStart });
+    candidates.push({ relay: r.address, missing: Number(missing), waitingSince: last.since, cap: r.cap, r, bucketStart, count });
   });
   if (candidates.length === 0) return;
 
@@ -120,10 +184,17 @@ export async function runCover() {
     if (why) once(`cap:${c.relay}:${c.bucketStart}:${why}`, `relay ${c.r.entry.symbol}: ${why}; the bucket waits`);
   }
   for (const grant of grants) {
-    const r = candidates.find((c) => c.relay === grant.relay)!.r;
+    const { r, count } = candidates.find((c) => c.relay === grant.relay)!;
     // In the background: encrypting and sending several deposits takes a while, and the other jobs go on.
     busy.add(r.address);
+    unsettled.delete(r.address);
+    const started = Date.now();
     void fill(r, grant)
+      .then((sent) => {
+        // Counts only grow: the deposits this fill saw mined are a floor for the next read.
+        if (sent > 0) floor.set(r.address, count + BigInt(sent));
+        if (sent > 0) log(`relay ${r.entry.symbol}: ${sent} cover deposit${sent === 1 ? '' : 's'} sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      })
       .catch((error: unknown) => log(`relay ${r.entry.symbol}: cover deposits failed: ${reason(error)}`))
       .finally(() => {
         busy.delete(r.address);
@@ -132,7 +203,30 @@ export async function runCover() {
   }
 }
 
-async function fill(r: Relay, grant: CoverGrant) {
+/** Runs `jobs` at most `n` at a time, in order; each promise settles with its own job. */
+function limited<T>(n: number, jobs: (() => Promise<T>)[]): Promise<T>[] {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return jobs.map(
+    (job) =>
+      new Promise<T>((resolve, reject) => {
+        const run = () => {
+          active++;
+          job()
+            .then(resolve, reject)
+            .finally(() => {
+              active--;
+              queue.shift()?.();
+            });
+        };
+        if (active < n) run();
+        else queue.push(run);
+      }),
+  );
+}
+
+/** Sends the grant's cover deposits; resolves with how many were mined. */
+async function fill(r: Relay, grant: CoverGrant): Promise<number> {
   let done = 0;
   /** Deposits handed to the queue: one that failed may still have reached the chain, so it counts as used. */
   let attempted = 0;
@@ -146,15 +240,26 @@ async function fill(r: Relay, grant: CoverGrant) {
       operatorSet.add(pair);
     }
     // Encryption is bound to the relay (the contract) and the keeper, whatever the token: one client serves all.
-    zama ??= createZama(publicClient as PublicClient, () => []);
+    const z = (zama ??= createZama(publicClient as PublicClient, () => []));
+    // Each deposit needs its own input proof from Zama's relayer, seconds each: they are asked for together
+    // (COVER_ENCRYPT_PARALLEL at a time) and the deposits go out in order as their proofs arrive.
+    const proofs = limited(
+      relaySettings.coverEncryptParallel,
+      Array.from({ length: grant.n }, () => () => {
+        const lock = BigInt(`0x${Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString('hex')}`);
+        return z.encrypt(r.address, account.address, [0n, lock]);
+      }),
+    );
+    // A failure is met where its deposit's turn comes; the ones after it are dropped, never left unhandled.
+    for (const p of proofs) p.catch(() => {});
     for (; done < grant.n; done++) {
-      const lock = BigInt(`0x${Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString('hex')}`);
-      const { handles, inputProof } = await zama.encrypt(r.address, account.address, [0n, lock]);
+      const { handles, inputProof } = await proofs[done]!;
       attempted++;
       await send({ address: r.address, abi: snapRelayAbi, functionName: 'deposit', args: [handles[0] as Hex, handles[1] as Hex, inputProof] }, 'routine');
     }
   } finally {
     grant.done(attempted); // the rest of the reservation is given back
-    if (done > 0) log(`relay ${r.entry.symbol}: ${done} cover deposit${done === 1 ? '' : 's'} sent`);
+    if (done > 0 && done < grant.n) log(`relay ${r.entry.symbol}: ${done} of ${grant.n} cover deposits sent`);
   }
+  return done;
 }

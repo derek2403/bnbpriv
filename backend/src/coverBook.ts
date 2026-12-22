@@ -23,11 +23,17 @@ const env = (name: string, fallback: number) => {
   return Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback;
 };
 
-export const coverLimitsFromEnv = (): CoverLimits => ({
-  perRelayPerHour: env('COVER_MAX_PER_HOUR', 24),
-  totalPerHour: env('COVER_MAX_PER_HOUR_TOTAL', 48),
-  totalPerDay: env('COVER_MAX_PER_DAY_TOTAL', 240),
-  maxConcurrent: Math.max(1, env('COVER_MAX_CONCURRENT', 2)),
+/**
+ * The caps, from the environment. `fast` (the relay's fast profile, config.ts relayProfile: testnet) has higher
+ * defaults: there each transfer gets its cover at once, so a bucket that hits a cap would wait up to an hour, far
+ * longer than anything the fast profile saves. A cover deposit cost about 0.00012 tBNB in a live run (testnet,
+ * 0.2 gwei), so the day's cap is about 0.12 tBNB. The private profile keeps the original caps.
+ */
+export const coverLimitsFromEnv = (fast = false): CoverLimits => ({
+  perRelayPerHour: env('COVER_MAX_PER_HOUR', fast ? 56 : 24),
+  totalPerHour: env('COVER_MAX_PER_HOUR_TOTAL', fast ? 160 : 48),
+  totalPerDay: env('COVER_MAX_PER_DAY_TOTAL', fast ? 960 : 240),
+  maxConcurrent: Math.max(1, env('COVER_MAX_CONCURRENT', fast ? 4 : 2)),
 });
 
 /** A reservation of cover deposits for one relay. `done(used)` gives back what was reserved but not sent. */

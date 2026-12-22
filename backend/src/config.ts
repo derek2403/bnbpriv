@@ -33,6 +33,8 @@ interface SnapDeployment {
   markets?: Address;
   rules?: Address;
   subAccount?: Address;
+  /** Earlier SnapSubAccount code addresses: addresses still delegated to one keep working (delegation.ts). */
+  subAccountPrevious?: Address[];
 }
 const deploymentFile = new URL('../../utils/src/generated/deployment-97.json', import.meta.url);
 export const snapDeployment: SnapDeployment | null = existsSync(deploymentFile)
@@ -92,4 +94,35 @@ export const settings = {
   logChunk: BigInt(num('LOG_CHUNK', 3_000)),
   /** HTTP port of the backend API. */
   port: num('PORT', 8787),
+};
+
+/**
+ * How the relay trades privacy for speed: "fast" or "private". The default is "fast" on BNB testnet and "private"
+ * on any other chain; RELAY_PROFILE sets it, and each value below can still be set on its own.
+ *
+ * "private" (mainnet): a bucket that holds a user's deposit waits COVER_AFTER_MS (a minute) with no new deposit
+ * before the backend fills it with cover, so other people's deposits can join it first: more real people per
+ * bucket, and deposit and withdrawal times further apart. Cover is checked once per round of the main loop.
+ * "fast" (testnet): testnet has almost no other users, so that minute bought no crowd and only made every
+ * transfer slower. The bucket is filled as soon as a user's deposit is seen (a few seconds), with fewer real
+ * people in it than waiting could have gathered; the app's random delay (utils relayDelayMs) is what's left to
+ * break the link between deposit and withdrawal times.
+ */
+export const relayProfile: 'fast' | 'private' = (process.env.RELAY_PROFILE || (chainId === 97 ? 'fast' : 'private')) === 'fast' ? 'fast' : 'private';
+const fast = relayProfile === 'fast';
+export const relaySettings = {
+  /** How long a bucket must sit partly filled, with no new deposit, before it gets cover. */
+  coverAfterMs: num('COVER_AFTER_MS', fast ? 0 : 60_000),
+  /**
+   * How often the cover job looks for new relay deposits, on its own timer (0: once per round of the main loop,
+   * which also waits for prices, batches and the rest, so 10 s or more). Each look is a block number and a log
+   * query (two with more than ten relays); the deposit counts are read when a deposit is seen, or every TICK_MS.
+   */
+  coverPollMs: num('COVER_POLL_MS', fast ? 2_000 : 0),
+  /**
+   * Cover deposits encrypted at once. Each needs its own input proof from Zama's relayer (seconds each), so one at
+   * a time made a fill of 7 take a minute or more. The deposits still go out one after the other, in order. No
+   * privacy cost: cover deposits come from the keeper's address either way.
+   */
+  coverEncryptParallel: Math.max(1, num('COVER_ENCRYPT_PARALLEL', fast ? 8 : 2)),
 };
