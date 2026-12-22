@@ -1,8 +1,11 @@
 "use client";
 // A shielded app: a public protocol on BNB Chain, reached through a fresh sub-wallet that the relay funds, so
 // nothing on-chain links it back to the main account. Pick or create the app's sub-wallet, fund it, open the app.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// Protocols wrapped inside SNAP! (snap.protocols) get their own tab too: the protocol's panel
+// (apps/protocols/<Name>Panel.tsx) acts for the selected sub-wallet right here, above the fund and return controls.
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type LazyExoticComponent, type ReactNode } from "react";
 import {
+  AppWindow,
   ArrowRight,
   Check,
   CircleAlert,
@@ -23,6 +26,8 @@ import {
   type AssetSymbol,
   type Progress,
   type Protocol,
+  type ProtocolKey,
+  type ProtocolMeta,
   type RelayStatus,
   type RelayTicket,
   type Step,
@@ -37,9 +42,36 @@ import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
 import { getSnap } from "../snap";
 import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
+import type { PanelProps } from "./protocols/shared";
 
 const ASSET: AssetSymbol = "USDC";
-const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "fourmeme"];
+const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "flap", "fourmeme"];
+
+/** Each integrated protocol's panel, loaded only when its tab opens. */
+const PANELS: Record<ProtocolKey, LazyExoticComponent<ComponentType<PanelProps>>> = {
+  pancakeswap: lazy(() => import("./protocols/PancakeSwapPanel")),
+  aster: lazy(() => import("./protocols/AsterPanel")),
+  venus: lazy(() => import("./protocols/VenusPanel")),
+  predictfun: lazy(() => import("./protocols/PredictFunPanel")),
+  flap: lazy(() => import("./protocols/FlapPanel")),
+};
+
+/** Keeps a panel's failure inside its tab: the fund and return controls stay usable. */
+class PanelBoundary extends Component<{ children: ReactNode; name: string }, { error: string | null }> {
+  override state = { error: null as string | null };
+  static getDerivedStateFromError(e: unknown) {
+    return { error: e instanceof Error && e.message ? e.message : "Something went wrong" };
+  }
+  override render() {
+    if (this.state.error)
+      return (
+        <div className="prError" role="alert">
+          <CircleAlert size={15} /> {this.props.name} couldn&apos;t load here ({this.state.error}). Your funds are where they were.
+        </div>
+      );
+    return this.props.children;
+  }
+}
 const protocolOf = (id: string): Protocol => (PROTOCOLS.includes(id as Protocol) ? (id as Protocol) : "other");
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
@@ -112,6 +144,21 @@ function ActionSteps({ progress }: { progress?: Progress }) {
 export default function ProtocolApp({ app, changed }: AppViewProps) {
   const { hidden } = useHideBalances();
   const protocol = protocolOf(app.id);
+  // An integration inside SNAP!: its metadata (tab label, summary, notes), or null for a link-out app.
+  const [meta, setMeta] = useState<ProtocolMeta | null>(null);
+  const [tab, setTab] = useState<"use" | "funds">("use");
+  useEffect(() => {
+    let live = true;
+    setMeta(null);
+    setTab("use");
+    void getSnap().then((snap) => {
+      if (live && snap.protocols?.has(app.id)) setMeta(snap.protocols.get(app.id).meta);
+    });
+    return () => {
+      live = false;
+    };
+  }, [app.id]);
+  const inApp = meta !== null;
 
   const [wallets, setWallets] = useState<SubWallet[] | null>(null);
   const [privateUsdc, setPrivateUsdc] = useState<bigint | null>(null);
@@ -328,11 +375,92 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
 
   return (
     <div className="pr">
+      {inApp && (
+        <div className="ppTabs" role="tablist" aria-label={`${app.name} in SNAP!`}>
+          <button type="button" role="tab" id="pp-tab-use" aria-controls="pp-use" aria-selected={tab === "use"} onClick={() => setTab("use")}>
+            {meta.tab}
+          </button>
+          <button type="button" role="tab" id="pp-tab-funds" aria-controls="pp-funds" aria-selected={tab === "funds"} onClick={() => setTab("funds")}>
+            Sub-wallets
+          </button>
+        </div>
+      )}
+
+      {inApp && tab === "use" && (
+        <div className="ppHost" role="tabpanel" id="pp-use" aria-labelledby="pp-tab-use">
+          {meta.summary && (
+            <p className="ppSummary">
+              <AppWindow size={14} /> {meta.summary.replace(/\.$/, "")}. {app.name} sees this sub-wallet only, never your main account.
+            </p>
+          )}
+          {wallets === null ? (
+            <div className="prEmpty">
+              <LoaderCircle size={18} className="prSpin" /> Loading sub-wallets…
+            </div>
+          ) : !current ? (
+            <div className="prEmpty column">
+              <span>No sub-wallet for {app.name} yet. Create one, then fund it through the relay.</span>
+              <button type="button" className="prPrimary" onClick={() => void create().then(() => setTab("funds"))} disabled={busy}>
+                {action?.kind === "create" ? <LoaderCircle size={16} className="prSpin" /> : <Plus size={16} />}
+                Create a sub-wallet for {app.name}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="ppWalletBar">
+                <div>
+                  <b>{current.label}</b>
+                  <code title={current.address}>{short(current.address)}</code>
+                </div>
+                <small>
+                  {money(usdcOf(current))}
+                  <Fuel size={12} aria-label="Gas" />
+                  {mask(hidden, `${formatAmount(current.gas, 18, 4)} BNB`)}
+                </small>
+                {wallets.length > 1 && (
+                  <Dropdown className="prDropdown" ariaLabel={`Sub-wallet to use ${app.name} with`} value={String(current.index)} options={options} onChange={(v) => setSelected(Number(v))} />
+                )}
+                <button type="button" className="prGhost" onClick={() => setTab("funds")}>
+                  Fund or return
+                </button>
+              </div>
+              <PanelBoundary key={`${app.id}:${current.index}`} name={app.name}>
+                <Suspense fallback={<div className="prEmpty"><LoaderCircle size={18} className="prSpin" /> Loading {app.name}…</div>}>
+                  {(() => {
+                    const Panel = PANELS[meta.id];
+                    return (
+                      <Panel
+                        subWallet={current.index}
+                        wallet={current}
+                        app={app}
+                        hidden={hidden}
+                        changed={() => {
+                          void load();
+                          changedRef.current();
+                        }}
+                      />
+                    );
+                  })()}
+                </Suspense>
+              </PanelBoundary>
+            </>
+          )}
+        </div>
+      )}
+
+      {(!inApp || tab === "funds") && (
+      <div className="ppFunds" role={inApp ? "tabpanel" : undefined} id={inApp ? "pp-funds" : undefined} aria-labelledby={inApp ? "pp-tab-funds" : undefined}>
       <div className="prIntro">
         <h3>How it works</h3>
-        <span className="prBadge">
-          <Globe size={13} /> {app.name} runs on BNB Chain mainnet
-        </span>
+        {inApp ? (
+          <span className="prBadge inApp">
+            <AppWindow size={13} /> {app.name} runs inside SNAP! on BNB testnet
+          </span>
+        ) : (
+          <span className="prBadge">
+            <Globe size={13} /> {app.name} runs on BNB Chain mainnet
+          </span>
+        )}
       </div>
 
       <ol className="prFlow" aria-label="How it works">
@@ -355,13 +483,18 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           </div>
         </li>
         <li>
-          <i>
-            <ExternalLink size={18} />
-          </i>
-          <div>
-            <b>3. Open {app.name}</b>
-            <span>Connected as that sub-wallet. {app.name} only sees the sub-wallet.</span>
-          </div>
+          <i>{inApp ? <AppWindow size={18} /> : <ExternalLink size={18} />}</i>
+          {inApp ? (
+            <div>
+              <b>3. Use {app.name} here</b>
+              <span>In the {meta.tab} tab, as that sub-wallet. {app.name} only sees the sub-wallet.</span>
+            </div>
+          ) : (
+            <div>
+              <b>3. Open {app.name}</b>
+              <span>Connected as that sub-wallet. {app.name} only sees the sub-wallet.</span>
+            </div>
+          )}
         </li>
       </ol>
 
@@ -589,6 +722,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             </form>
           </section>
 
+          {!inApp && (
           <section className="prCard prOpen">
             <div className="prCardHead">
               <h3>Open {app.name}</h3>
@@ -629,8 +763,11 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
               </span>
             </div>
           </section>
+          )}
         </div>
       </div>
+      </div>
+      )}
     </div>
   );
 }

@@ -44,6 +44,8 @@ export const appImages: Record<string, ImageAsset> = {
   lista: { url: "/logos/lista.png" },
   // The square logo file name carries a build hash on four.meme; the touch icon is the stable fallback.
   fourmeme: { url: "/logos/fourmeme.png" },
+  // Flap's mark is a violet butterfly on a transparent background.
+  flap: { url: "/logos/flap.png", bg: "#ffffff", pad: 0.1 },
   usyc: { url: "/logos/usyc.png" },
   buidl: { url: "/logos/buidl.png" },
 };

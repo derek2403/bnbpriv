@@ -3,6 +3,7 @@
 @import "./apps/perps.css";
 @import "./apps/markets.css";
 @import "./apps/protocol.css";
+@import "./apps/protocols.css";
 @import "./send.css";
 @import "./receive.css";
 @import "./private-receive.css";
