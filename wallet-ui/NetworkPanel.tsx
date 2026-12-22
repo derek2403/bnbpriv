@@ -145,7 +145,7 @@ export default function NetworkPanel() {
           Fast mode
           <small>
             {fast.on
-              ? "On. Sends from your main account are about 30 s faster: the proof for each hidden amount goes straight to Zama's relayer, which sees your IP address with that account. Sub-wallets, one-time addresses and everything else stay on the mixnet."
+              ? "On. Sends from your main account are about 30 s faster: the proof for each hidden amount goes straight to Zama's relayer, which sees your IP address with that account. Accounts, one-time addresses and everything else stay on the mixnet."
               : "Off. Everything goes through the mixnet. Turn it on to make sends from your main account about 30 s faster, but Zama's relayer would see your IP address with that account."}
           </small>
         </span>

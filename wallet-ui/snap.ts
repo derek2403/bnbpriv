@@ -5,6 +5,7 @@
 import { createMockSnap, normalizeRpcUrl, parseAmount, PREBSC_RPC_URL, rpcUrlProblem, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type SignIntent, type Snap } from "@snap/utils/mock";
 import { isAddress } from "viem";
 
+import { seedAccounts } from "./accountStore";
 import { confirmRequest } from "./ConfirmSheet";
 import { tokens, type Account } from "./data";
 import { autoGasEnabled, mainFeePayer } from "./gas";
@@ -383,8 +384,10 @@ export interface AccountSource {
   kind: "main" | "sub-wallet";
   address: `0x${string}`;
   subWallet?: number;
-  /** The protocol a sub-wallet was made for, e.g. "aster". */
+  /** Legacy: the protocol an old sub-wallet was made for, e.g. "aster". */
   protocol?: string;
+  /** The in-app platforms this account acted in (SubWallet.apps), e.g. ["pancakeswap"]. */
+  apps?: string[];
 }
 const sources = new Map<string, AccountSource>();
 export const sourceOf = (account: Account) => sources.get(account.address);
@@ -518,7 +521,7 @@ function subAccount(w: ListedSub): { account: Account; balances: Balance[] | und
   const unread = !!w.balancesError && w.balances.length === 0 && w.balancesAt === undefined;
   const saved = unread ? lastHome?.subs.find((s) => s.index === w.index && s.address === w.address)?.balances : undefined;
   const balances = unread ? saved : w.balances;
-  sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol });
+  sources.set(short(w.address), { kind: "sub-wallet", address: w.address, subWallet: w.index, protocol: w.protocol, apps: w.apps });
   const account: Account = { name: w.label, address: short(w.address), values: toValues(balances ?? []) };
   return { account: balances ? account : ({ ...account, unread: true } as Account), balances };
 }
@@ -548,6 +551,7 @@ export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Pr
   const balance = snap.balances.private();
   void balance.then(firstBalanceSettled, firstBalanceSettled);
   const pricing = snap.balances.prices();
+  const listStarted = Date.now();
   const listed = (async () => {
     if (live && nymEnabled()) await (nymModule ??= await import("./nym")).ensureTunnel();
     return (await snap.subWallets.list()) as ListedSub[];
@@ -557,6 +561,9 @@ export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Pr
     (subs) => {
       listedNow = subs;
       if (me) lastListed = { main: me, subs };
+      // The one balance source (accountStore.ts) takes this read: the Accounts page, Home's card and the apps' pickers
+      // don't read the list again at start-up.
+      seedAccounts(subs, me, listStarted);
       if (onSubWallets && live) onSubWallets(subs.map((w) => subAccount(w).account));
     },
     () => undefined,

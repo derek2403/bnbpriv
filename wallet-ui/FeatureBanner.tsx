@@ -39,11 +39,11 @@ const features = [
     target: "Secret rules",
   },
   {
-    title: "Shielded sub-wallets",
+    title: "Private accounts",
     description:
-      "See how Snap could separate your main wallet from each connected app.",
-    action: "Explore sub-wallets",
-    target: "Shielded sub-wallets",
+      "See how separate accounts keep your main wallet apart from the apps you use.",
+    action: "Explore accounts",
+    target: "Private accounts",
   },
   {
     title: "Shield and unshield",
@@ -93,8 +93,8 @@ export const explanations: Record<string, string> = {
     "A payer pays a fresh one-time address that has no link to you. The payment then moves through a shared relay into your private balance, so the payer never learns your main address.",
   "Secret rules":
     "Stop-losses, take-profits and liquidation protection are stored encrypted. The keeper only learns when to act, never your numbers, so no one can hunt your stops.",
-  "Shielded sub-wallets":
-    "Each public app connects through its own sub-wallet, funded through a shared relay, so the app sees a position but nothing on-chain links it to you. It can only reach what you moved into it.",
+  "Private accounts":
+    "You create accounts on the Accounts page and add funds to them through a shared relay, so an app sees the account's position but nothing on-chain links it to you. An app can only reach what you moved into the account you picked for it, and using one account in several apps links that activity together.",
 };
 
 function Mark({ target }: { target: string }) {

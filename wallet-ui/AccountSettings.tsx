@@ -8,10 +8,8 @@ import {
   ASSETS,
   formatAmount,
   maskRpcUrl,
-  relayOf,
   rpcUrlProblem,
   WrongPasscodeError,
-  type AssetSymbol,
   type AccessGrant,
   type ActivityItem,
   type Approval,
@@ -34,7 +32,7 @@ import { useAccountSettings, type AccountSettings } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProtection } from "./protection";
 import { coreMode, getSnap, nymEnabled, ownRpcUrl, setOwnRpcUrl, sourceOf, subscribeOwnRpc, testRpcUrl } from "./snap";
-import { returnIntent } from "./subWalletIntents";
+import { openAccounts, type AccountsRequest } from "./accountsNav";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
 
@@ -107,14 +105,14 @@ function revokeApprovalIntent(w: { label: string; address: string } | null, a: A
   return {
     title: `Revoke ${a.spenderName ?? shortAddress(a.spender)}'s ${a.tokenSymbol} approval`,
     rows: [
-      { label: "Sub-wallet", value: w ? `${w.label} · ${w.address}` : "This sub-wallet" },
+      { label: "Account", value: w ? `${w.label} · ${w.address}` : "This account" },
       { label: "Approved", value: to },
       { label: "Can take now", value: `${allowanceText(a)} ${a.tokenSymbol}` },
       { label: "After this", value: "Nothing" },
     ],
-    public: ["That the sub-wallet ended this approval, and when (approvals are public on-chain)"],
+    public: ["That the account ended this approval, and when (approvals are public on-chain)"],
     private: [],
-    feePayer: "Paid by the sub-wallet, in BNB",
+    feePayer: "Paid by the account, in BNB",
     steps: [privateToken ? { label: "Revoke", functionName: "setOperator" } : { label: "Revoke", functionName: "approve" }],
   };
 }
@@ -124,13 +122,13 @@ function cancelRuleIntent(w: { label: string; address: string } | null, r: SubWa
   return {
     title: `Cancel stop-loss rule ${r.ruleId}`,
     rows: [
-      { label: "Sub-wallet", value: w ? `${w.label} · ${w.address}` : "This sub-wallet" },
+      { label: "Account", value: w ? `${w.label} · ${w.address}` : "This account" },
       { label: "Rule", value: `Market ${r.marketId} · ${r.below ? "at or below" : "at or above"} $${r.price}` },
       { label: "After this", value: "The keeper can never run it" },
     ],
-    public: [`That the sub-wallet cancelled rule ${r.ruleId}, and when`],
+    public: [`That the account cancelled rule ${r.ruleId}, and when`],
     private: ["The rule's price and direction stay encrypted"],
-    feePayer: "Paid by the sub-wallet, in BNB",
+    feePayer: "Paid by the account, in BNB",
     steps: [{ label: "Cancel the rule", functionName: "cancel" }],
   };
 }
@@ -196,7 +194,7 @@ function PublicViewSection({ address, isSub }: { address: string; isSub?: boolea
       title="What anyone can see"
       note={
         isSub
-          ? "Anyone can look this sub-wallet up on-chain. Funded through the relay, it shows no direct transfer from your main account."
+          ? "Anyone can look this account up on-chain. Funded through the relay, it shows no direct transfer from your main account."
           : "Anyone can look your address up on-chain. This is what they find."
       }
     >
@@ -642,18 +640,22 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
   );
 }
 
-function SubSections({ index, settings, save, changed }: { index: number; settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; changed: () => void }) {
+function SubSections({ index, settings, save, close }: { index: number; settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; close: () => void }) {
   const { hidden } = useHideBalances();
   const [wallet, setWallet] = useState<SubWallet | null>(null);
   const [approvals, setApprovals] = useState<Approval[] | null | undefined>(null);
   const [rules, setRules] = useState<SubWalletRule[] | null | undefined>(undefined);
-  const [working, setWorking] = useState("");
-  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [revoking, setRevoking] = useState<{ id: string; text: string } | null>(null);
   const [approvalError, setApprovalError] = useState("");
   // Where the user last cancelled a confirmation sheet, to say so calmly next to it.
-  const [cancelled, setCancelled] = useState<"holdings" | "approvals" | "rules" | null>(null);
+  const [cancelled, setCancelled] = useState<"approvals" | "rules" | null>(null);
+  /** Funding and moving back happen on the Accounts page (several tokens under one sheet): close and open it there. */
+  const manage = (req: AccountsRequest) => {
+    close();
+    openAccounts({ account: index, ...req });
+  };
+  const held = wallet?.balances.some((b) => b.amount > 0n) ?? false;
 
   async function load() {
     const snap = await getSnap();
@@ -674,34 +676,6 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index]);
 
-  // Every token it holds that has a relay can go back privately, USDC first.
-  const movable = (wallet?.balances ?? [])
-    .filter((b) => b.amount > 0n && relayOf(b.asset))
-    .sort((a, b) => (a.asset === "USDC" ? -1 : b.asset === "USDC" ? 1 : 0));
-
-  async function giveBack(asset: AssetSymbol, held: bigint) {
-    if (!wallet) return;
-    setError("");
-    setNotice("");
-    setCancelled(null);
-    setWorking("Starting");
-    try {
-      const snap = await getSnap();
-      await snap.subWallets.returnFunds(index, asset, {
-        onProgress: (p) => setWorking(p.detail ?? p.step),
-        intent: returnIntent(wallet, held > 0n ? formatAmount(held, ASSETS[asset]?.decimals ?? 6) : null, asset),
-      });
-      setNotice("On its way back to your private balance through the relay. It arrives once the batch clears.");
-      changed();
-      await load();
-    } catch (e) {
-      // Cancelled in the confirmation sheet: nothing went out.
-      if (isCancel(e)) setCancelled("holdings");
-      else setError(plain(e));
-    } finally {
-      setWorking("");
-    }
-  }
   async function revoke(a: Approval) {
     setApprovalError("");
     setCancelled(null);
@@ -746,38 +720,29 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
             <span className="asValue">{mask(hidden, usd(b.usd ?? 0))}</span>
           </div>
         ))}
-        {wallet && !wallet.balances.some((b) => b.amount > 0n) && <p className="asEmpty">Empty. Fund it from its app.</p>}
+        {wallet && !held && <p className="asEmpty">Empty. Add funds on the Accounts page.</p>}
         {wallet && (
           <div className="asItem">
             <span className="asItemText">
               <strong>Gas</strong>
-              <small>BNB for fees, sent through the relay with its funds</small>
+              <small>BNB for network fees</small>
             </span>
             <span className="asValue">{mask(hidden, `${formatAmount(wallet.gas, 18, 4)} BNB`)}</span>
           </div>
         )}
-        {working ? (
-          <button className="asWide" disabled>
-            {`${working[0]!.toUpperCase()}${working.slice(1)}…`}
+        <button className="asWide" onClick={() => manage({ fund: [{ asset: "USDC", amount: "" }] })}>
+          Add funds
+        </button>
+        {held && (
+          <button className="asWide" onClick={() => manage({})}>
+            Move to private balance
           </button>
-        ) : movable.length === 0 ? (
-          <button className="asWide" disabled>
-            Return USDC to private balance
-          </button>
-        ) : (
-          movable.map((b) => (
-            <button key={b.asset} className="asWide" onClick={() => void giveBack(b.asset, b.amount)}>
-              Return {b.asset} to private balance
-            </button>
-          ))
         )}
-        {notice && <p className="asNote">{notice}</p>}
-        {cancelled === "holdings" && <p className="asNote">{CANCELLED}</p>}
       </Section>
       {approvals !== undefined && (
       <Section
         title="Approvals"
-        note="What this sub-wallet lets an app or contract take from it. Revoking is a transaction from the sub-wallet, paid with its BNB."
+        note="What this account lets an app or contract take from it. Revoking is a transaction from the account, paid with its BNB."
       >
         {approvals === null && <p className="asEmpty">Checking…</p>}
         {approvals && !approvals.length && <p className="asEmpty">None.</p>}
@@ -841,8 +806,8 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
       title="Private key"
       note={
         isSub
-          ? "Opens just this sub-wallet in another wallet, like MetaMask. Your other accounts stay out of it."
-          : "Opens just your main account in another wallet. Sub-wallets have their own keys; your recovery phrase restores them all."
+          ? "Opens just this account in another wallet, like MetaMask. Your other accounts stay out of it."
+          : "Opens just your main account in another wallet. Your accounts have their own keys; your recovery phrase restores them all."
       }
     >
       {key ? (
@@ -1034,7 +999,7 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
             <input
               className="asName"
               value={name}
-              aria-label="Sub-wallet name"
+              aria-label="Account name"
               onChange={(e) => setName(e.target.value)}
               onBlur={rename}
               onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
@@ -1044,8 +1009,8 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
           )}
           <small>
             {isSub
-              ? `Sub-wallet ${(source?.subWallet ?? 0) + 1} · from your recovery phrase · not linked to you on-chain`
-              : "Your private balance and the root of every sub-wallet"}
+              ? `Account ${(source?.subWallet ?? 0) + 1} · from your recovery phrase · not linked to you on-chain`
+              : "Your private balance and the root of every account"}
           </small>
         </span>
       </div>
@@ -1075,7 +1040,7 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
           <>
             <Limit
               label="Per transaction"
-              hint="A send, or money moved into a sub-wallet"
+              hint="A send, or money moved into an account"
               value={settings.perTransaction}
               fallback={500}
               onChange={(perTransaction) => save({ perTransaction })}
@@ -1092,7 +1057,7 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
         )}
       </Section>
 
-      {isSub && source?.subWallet !== undefined ? <SubSections index={source.subWallet} settings={settings} save={save} changed={changed} /> : <MainSections settings={settings} save={save} address={address} />}
+      {isSub && source?.subWallet !== undefined ? <SubSections index={source.subWallet} settings={settings} save={save} close={close} /> : <MainSections settings={settings} save={save} address={address} />}
 
       <Section title="Alerts" note="Shown on Home, and as browser notifications if you allow them.">
         <Switch

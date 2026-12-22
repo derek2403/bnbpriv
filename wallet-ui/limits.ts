@@ -123,14 +123,14 @@ export function checkIncoming(sub: string, usd: number, balanceUsd: number) {
   const s = settingsOf(sub);
   // As checkOutgoing: an unknown worth (no price) with a limit set is refused, never counted as nothing.
   if (!Number.isFinite(usd) && (s.maxBalance !== null || s.perDay !== null)) {
-    throw new Error("There's no price for this token right now, so this sub-wallet's limit can't be checked. Try again later.");
+    throw new Error("There's no price for this token right now, so this account's limit can't be checked. Try again later.");
   }
   if (s.maxBalance !== null && balanceUsd + usd > s.maxBalance) {
-    throw new Error(`This sub-wallet can hold at most ${money(s.maxBalance)}. Change it in Profile.`);
+    throw new Error(`This account can hold at most ${money(s.maxBalance)}. Change it in Profile.`);
   }
   if (s.perDay !== null && spentToday(sub) + usd > s.perDay) {
     const left = Math.max(0, s.perDay - spentToday(sub));
-    throw new Error(`That's over this sub-wallet's daily limit of ${money(s.perDay)}. ${money(left)} can go in today.`);
+    throw new Error(`That's over this account's daily limit of ${money(s.perDay)}. ${money(left)} can go in today.`);
   }
 }
 

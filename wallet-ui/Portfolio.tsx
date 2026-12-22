@@ -452,7 +452,7 @@ export default function Portfolio({
           positions={scoped}
           open={openPosition}
           title={`On platforms · ${accounts.find((a) => a.address === scope)?.name ?? "this account"}`}
-          subWalletName={(p) => p.accountName ?? `Sub-wallet ${Number(p.subWallet) + 1}`}
+          subWalletName={(p) => p.accountName ?? `Account ${Number(p.subWallet) + 1}`}
         />
       )}
     </section>

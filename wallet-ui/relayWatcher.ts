@@ -1,5 +1,6 @@
 "use client";
-// Following relay transfers that bring private-receive payments into the private balance. Live, asking the core
+// Following relay transfers: private-receive payments coming into the private balance, and funds moving between the
+// private balance and the accounts (the Accounts page's "Add funds" and "Move to private balance"). Live, asking the core
 // for a transfer's status is also what moves it forward: relayStatus() sends the withdrawal once the bucket is
 // full, holds enough people and the random wait is over. So something has to keep asking: the Private tab of the
 // Receive page while it is open (every 20 s), and this watcher while the wallet is unlocked (every minute), each
@@ -13,6 +14,7 @@
 import { useEffect, useRef } from "react";
 import type { RelayStatus, RelayTicket } from "@snap/utils/mock";
 
+import { refreshAccount } from "./accountStore";
 import { coreMode, getSnap } from "./snap";
 import { pollEvery, startPoll, whenBalanceSettled } from "./apps/pacing";
 
@@ -76,6 +78,8 @@ const EVERY_MS = 60_000;
 const FIRST_MS = 8_000;
 /** The soonest a check goes after another: a random wait that ends sooner than EVERY_MS is checked when it ends. */
 const SOONEST_MS = 5_000;
+/** Demo mode: its simulated relay takes about 10 s and costs no network read, so the watcher looks often. */
+const DEMO_EVERY_MS = 3_000;
 
 /**
  * When the next check of these statuses is due: at the end of the soonest random wait if that comes before `every`
@@ -90,10 +94,11 @@ export function nextRelayCheck(statuses: readonly (RelayStatus | null | undefine
 }
 
 /**
- * Live only: follows the relay transfers that came from one-time receive addresses until they finish, and calls
- * `onDone` when one arrives in the private balance. Through apps/pacing.ts startPoll: once a minute (two in the
- * extension), one check at a time, none while the page is hidden. With no transfer under way, a check reads only the
- * list kept on this device (no network).
+ * Follows every unfinished relay transfer until it finishes (live: receive sweeps and account transfers; demo mode:
+ * account transfers), and when one arrives reads that account again (accountStore.ts) and calls `onDone` (the
+ * balances moved). Through apps/pacing.ts startPoll: live once a minute (two in the extension), sooner at the end of
+ * a random wait, one check at a time, none while the page is hidden. With no transfer under way, a check reads only
+ * the list kept on this device (no network).
  */
 export function useRelayWatcher(onDone?: () => void) {
   const done = useRef(onDone);
@@ -101,12 +106,15 @@ export function useRelayWatcher(onDone?: () => void) {
     done.current = onDone;
   });
   useEffect(() => {
-    if (coreMode() !== "live") return;
+    const live = coreMode() === "live";
     watchers++;
     let stopped = false;
     let first = true;
     let seen: RelayStatus[] = [];
-    const off = onRelayArrival((t) => t.receive !== undefined && done.current?.());
+    const off = onRelayArrival((t) => {
+      if (t.subWallet !== undefined) void refreshAccount(t.subWallet);
+      done.current?.();
+    });
     async function tick() {
       first = false;
       seen = [];
@@ -114,7 +122,9 @@ export function useRelayWatcher(onDone?: () => void) {
         const snap = await getSnap();
         if (!snap.keys.isUnlocked()) return;
         const owner = snap.keys.address();
-        const open = (await snap.subWallets.transfers()).filter((t) => t.receive !== undefined && !finished.has(`${owner}:${t.id}`));
+        const open = (await snap.subWallets.transfers()).filter(
+          (t) => (live || t.subWallet !== undefined) && !finished.has(`${owner}:${t.id}`),
+        );
         // One at a time: each is a few reads through the mixnet, and the rest of the wallet shares it.
         for (const t of open) {
           if (stopped) break;
@@ -126,7 +136,7 @@ export function useRelayWatcher(onDone?: () => void) {
       }
     }
     // The first check waits a little: unlocking is busy decrypting balances.
-    const stop = startPoll(tick, () => (first ? FIRST_MS : nextRelayCheck(seen, pollEvery(EVERY_MS))), {
+    const stop = startPoll(tick, () => (!live ? DEMO_EVERY_MS : first ? FIRST_MS : nextRelayCheck(seen, pollEvery(EVERY_MS))), {
       immediate: false,
       after: whenBalanceSettled(),
     });

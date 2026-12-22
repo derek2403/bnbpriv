@@ -83,7 +83,7 @@ export function accountName(a: SigningAccount, r?: SignRequest): string {
     case "main":
       return r && isPublicMain(r) ? "Main account (public)" : "Main account";
     case "sub-wallet":
-      return a.website ? `Sub-wallet for ${hostOf(a.website)}` : a.label ? `Sub-wallet “${a.label}”` : `Sub-wallet ${a.index + 1}`;
+      return a.website ? `Account for ${hostOf(a.website)}` : a.label ? `Account “${a.label}”` : `Account ${a.index + 1}`;
     case "receive":
       return a.label ? `One-time address “${a.label}”` : `One-time address ${a.index + 1}`;
     default:
@@ -121,7 +121,7 @@ function privacy(r: SignRequest): { pub: string[]; priv: string[] } {
       ],
       priv: [],
     };
-  const who = { main: "your main account", "sub-wallet": "this sub-wallet", receive: "this one-time address", other: "this account" }[r.account.kind];
+  const who = { main: "your main account", "sub-wallet": "this account", receive: "this one-time address", other: "this account" }[r.account.kind];
   const hidden = r.args?.some((a) => a.value.startsWith("hidden") || /hidden amounts$/.test(a.value)) ?? false;
   const pub =
     r.intent?.public ??

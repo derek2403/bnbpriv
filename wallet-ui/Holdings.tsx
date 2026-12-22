@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, SlidersHorizontal, Star } from "lucide-react";
+import { openAccounts } from "./accountsNav";
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
 import { TokenIcon } from "./Icons";
 import LoadingNote from "./LoadingNote";
@@ -61,8 +62,10 @@ export default function Holdings({
   }, [filter, asc, hideSmall, account.address]);
 
   const all = holdings(account);
-  // Live on BNB testnet, the main account can claim test tokens (Buy opens the faucet); a sub-wallet is funded from it.
+  // Live on BNB testnet, the main account can claim test tokens (Buy opens the faucet); an account is funded from it,
+  // on the Accounts page.
   const faucet = coreMode() === "live" && sourceOf(account)?.kind === "main";
+  const accountIndex = sourceOf(account)?.kind === "sub-wallet" ? sourceOf(account)?.subWallet : undefined;
   const present = groups.filter((g) => all.some((t) => category(t.group) === g));
   const list = all
     .filter((t) => (filter === "All" || category(t.group) === filter) && (!hideSmall || t.value >= 1))
@@ -166,6 +169,13 @@ export default function Holdings({
             <p style={{ margin: "0 0 10px" }}>No assets yet. Get free test tokens to try private sends, swaps and apps. They take about 30 s.</p>
             <button type="button" className="asSmallButton dark" onClick={() => open("Buy")}>
               Get free test tokens
+            </button>
+          </div>
+        ) : accountIndex !== undefined ? (
+          <div className="assetEmpty">
+            <p style={{ margin: "0 0 10px" }}>No assets in this account yet. Add funds from your private balance through the relay.</p>
+            <button type="button" className="asSmallButton dark" onClick={() => openAccounts({ account: accountIndex, fund: [{ asset: "USDC" }] })}>
+              Add funds
             </button>
           </div>
         ) : (

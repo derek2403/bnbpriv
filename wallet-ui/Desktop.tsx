@@ -1,5 +1,5 @@
 "use client";
-// The desktop wallet: a sidebar (Home, Apps, Activity, Profile) and one page at a time beside it, in the style of
+// The desktop wallet: a sidebar (Home, Accounts, Apps, Activity, Profile) and one page at a time beside it, in the style of
 // a full-screen web wallet. Phones and the extension get the same pages with a top bar and bottom tabs.
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
@@ -19,10 +19,15 @@ import {
   Plus,
   Settings,
   UserRound,
+  WalletCards,
 } from "lucide-react";
 import type { Position } from "@snap/utils/mock";
 
 import AccountSettingsDialog, { OwnRpcSetting } from "./AccountSettings";
+import AccountsPage from "./AccountsPage";
+import { onOpenAccounts, openAccounts, type AccountsRequest } from "./accountsNav";
+import { useAccountList } from "./accountStore";
+import { usedInText } from "./AccountPicker";
 import FirstRunChecklist, { FIRST_RUN_KEY, useFirstRunDismissed } from "./FirstRunChecklist";
 import LoadingNote from "./LoadingNote";
 import ProtocolPositions, { type HomePositionError } from "./ProtocolPositions";
@@ -73,9 +78,10 @@ const PayPage = lazy(() => import("./PayPage"));
 type FullPage = "Send" | "Receive" | "Shield" | "Pay";
 const fullPages: readonly string[] = ["Send", "Receive", "Shield", "Pay"] satisfies FullPage[];
 
-export type DesktopPage = "Home" | "Apps" | "Activity" | "Profile";
+export type DesktopPage = "Home" | "Accounts" | "Apps" | "Activity" | "Profile";
 const pages: { name: DesktopPage; icon: typeof House }[] = [
   { name: "Home", icon: House },
+  { name: "Accounts", icon: WalletCards },
   { name: "Apps", icon: LayoutGrid },
   { name: "Activity", icon: History },
   { name: "Profile", icon: UserRound },
@@ -395,6 +401,65 @@ function NativePositions({
   );
 }
 
+/**
+ * Home's accounts card: each account's total, a row opening it on the Accounts page. From the one balance source
+ * (accountStore.ts), seeded by the wallet's own read. Without accounts, a link to create one.
+ */
+function AccountsCard({ hidden }: { hidden: boolean }) {
+  const { accounts } = useAccountList();
+  if (!accounts) return null;
+  if (!accounts.length)
+    return (
+      <section className="dkCard dkAccountsCard" aria-label="Accounts">
+        <div className="dkCardHead">
+          <div>
+            <span className="dkLabel">Accounts</span>
+            <small>Separate addresses for using apps, funded privately.</small>
+          </div>
+          <button type="button" className="asSmallButton" onClick={() => openAccounts({ create: {} })}>
+            Create account
+          </button>
+        </div>
+      </section>
+    );
+  const total = accounts.reduce((t, a) => t + a.totalUsd, 0);
+  return (
+    <section className="dkCard dkAccountsCard" aria-label="Accounts">
+      <div className="dkCardHead">
+        <div>
+          <span className="dkLabel">Accounts</span>
+          <small>
+            {accounts.length} {accounts.length === 1 ? "account" : "accounts"} · {mask(hidden, usd(total))}
+          </small>
+        </div>
+        <button type="button" className="asSmallButton" onClick={() => openAccounts()}>
+          See all
+        </button>
+      </div>
+      <ul className="dkAccountsList">
+        {accounts.map((a) => {
+          const used = usedInText(a);
+          const unknown = !!a.balancesError && a.balancesAt === undefined && a.balances.length === 0;
+          return (
+            <li key={a.index}>
+              <button type="button" className="dkAccountRow" aria-label={`Open ${a.label}`} onClick={() => openAccounts({ account: a.index })}>
+                <span className="dkAvatar" aria-hidden>
+                  {a.label[0]?.toUpperCase() ?? "A"}
+                </span>
+                <span className="dkAccText">
+                  <strong>{a.label}</strong>
+                  <small>{used || "Not used in an app yet"}</small>
+                </span>
+                <span className="dkAccValue">{unknown ? "Unavailable" : mask(hidden, usd(a.totalUsd))}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function Home({
   accounts,
   account,
@@ -473,7 +538,7 @@ function Home({
   });
   // Test money (the platforms' own faucets) shows but stays out of the total, as the core's countedTotals does.
   const platformUsd = platform.reduce((t, p) => t + (p.testOnly ? 0 : (p.valueUsd ?? 0)), 0);
-  const hasPlatformWallet = accounts.some((a) => !!sourceOf(a)?.protocol);
+  const hasPlatformWallet = accounts.some((a) => !!sourceOf(a)?.protocol || !!sourceOf(a)?.apps?.length);
   const openPlatform = (venue: string) => launch(venueApp[venue] ?? venue);
 
   // First run: three steps, ticked from what the wallet already knows.
@@ -593,6 +658,8 @@ function Home({
         )}
       </div>
 
+      <AccountsCard hidden={hidden} />
+
       {positions.length > 0 && (
         <NativePositions
           positions={positions}
@@ -611,7 +678,7 @@ function Home({
         errors={platformErrors}
         loading={!positionsLoaded && hasPlatformWallet}
         open={(venue) => openPlatform(venue)}
-        subWalletName={(p) => p.accountName ?? `Sub-wallet ${Number(p.subWallet) + 1}`}
+        subWalletName={(p) => p.accountName ?? `Account ${Number(p.subWallet) + 1}`}
       />
     </div>
   );
@@ -644,7 +711,6 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
   const { hidden } = useHideBalances();
   const source = sourceOf(account);
   const sub = source?.kind === "sub-wallet";
-  const protocolApp = source?.protocol ? apps.find((a) => a.id === source.protocol) : undefined;
   // Set by the core's list when this sub-wallet's balances couldn't be read (and none was read before): unknown, not 0.
   const unread = !!(account as Account & { unread?: boolean }).unread;
   return (
@@ -657,9 +723,9 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
         )}
         <span className="dkAccText">
           <strong>{account.name}</strong>
-          <small>{sub ? `Sub-wallet${protocolApp ? ` for ${protocolApp.name}` : ""} · not linked to you` : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
+          <small>{sub ? "Account · not linked to you" : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
         </span>
-        <span className="dkAccValue" title={unread ? "This sub-wallet's balance couldn't be read just now; it is read again on the next refresh" : undefined}>
+        <span className="dkAccValue" title={unread ? "This account's balance couldn't be read just now; it is read again on the next refresh" : undefined}>
           {unread ? "Unavailable" : mask(hidden, usd(account.values.reduce((t, v) => t + v, 0)))}
         </span>
         {active && <Check size={18} className="dkCheck" aria-label="Active" />}
@@ -677,7 +743,6 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
  */
 function PendingNode({ wallet }: { wallet: QuickWallet }) {
   const { hidden } = useHideBalances();
-  const protocolApp = wallet.protocol ? apps.find((a) => a.id === wallet.protocol) : undefined;
   const known = wallet.balancesAt !== undefined;
   const value = wallet.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
   return (
@@ -691,8 +756,7 @@ function PendingNode({ wallet }: { wallet: QuickWallet }) {
         <span className="dkAccText">
           <strong>{wallet.label}</strong>
           <small>
-            {wallet.recovered && !wallet.protocol ? "Found again from your recovery phrase" : `Sub-wallet${protocolApp ? ` for ${protocolApp.name}` : ""}`} · reading its
-            balance…
+            {wallet.recovered && !wallet.protocol ? "Found again from your recovery phrase" : "Account"} · reading its balance…
           </small>
         </span>
         <span className="dkAccValue">{known ? mask(hidden, usd(value)) : "…"}</span>
@@ -701,49 +765,13 @@ function PendingNode({ wallet }: { wallet: QuickWallet }) {
   );
 }
 
-/** Derive another sub-wallet from the recovery phrase. Nothing goes on-chain until it is funded. */
-function NewSubWallet({ changed }: { changed: () => void }) {
-  const [naming, setNaming] = useState(false);
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  if (!naming)
-    return (
-      <button className="acNew" onClick={() => setNaming(true)}>
-        <Plus size={18} />
-        New sub-wallet
-      </button>
-    );
+/** Accounts are made on the Accounts page (named, then funded there): Profile's tree links to it. */
+function CreateAccountLink() {
   return (
-    <form
-      className="acNewForm"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!name.trim()) return;
-        setBusy(true);
-        setError("");
-        try {
-          const snap = await getSnap();
-          await snap.subWallets.create(name.trim());
-          setName("");
-          setNaming(false);
-          changed();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : "Couldn't create it. Try again.");
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <input autoFocus placeholder="Name, e.g. Venus savings" value={name} onChange={(e) => setName(e.target.value)} aria-label="Sub-wallet name" />
-      <button type="submit" className="asSmallButton dark" disabled={busy || !name.trim()}>
-        {busy ? "Creating…" : "Create"}
-      </button>
-      <button type="button" className="asSmallButton" onClick={() => setNaming(false)}>
-        Cancel
-      </button>
-      {error && <p className="asError">{error}</p>}
-    </form>
+    <button className="acNew" onClick={() => openAccounts({ create: {} })}>
+      <Plus size={18} />
+      Create account
+    </button>
   );
 }
 
@@ -756,7 +784,7 @@ function Profile({
   refresh,
 }: {
   accounts: Account[];
-  /** The sub-wallets in the local records (live), some perhaps not in `accounts` yet. */
+  /** The accounts (sub-wallets) in the local records (live), some perhaps not in `accounts` yet. */
   records: QuickWallet[];
   active: number;
   select: (i: number) => void;
@@ -798,7 +826,7 @@ function Profile({
                 </li>
               ))}
               <li>
-                <NewSubWallet changed={changed} />
+                <CreateAccountLink />
               </li>
             </ul>
           </li>
@@ -883,6 +911,30 @@ export default function Desktop({
   };
   const [launchApp, setLaunchApp] = useState<string | undefined>();
   const [refresh, setRefresh] = useState(0);
+  // What the Accounts page was opened for (accountsNav.ts): an account, its prefilled "Add funds", "Create account".
+  const [accountsReq, setAccountsReq] = useState<AccountsRequest | null>(null);
+  const pageNow = useRef(page);
+  pageNow.current = page;
+  useEffect(
+    () =>
+      onOpenAccounts((req) => {
+        setAccountsReq(req);
+        setPage("Accounts");
+        setTab((n) => n + 1);
+        // Back (the gesture, and "Back to <app>") reopens the app that asked.
+        const from = req.from;
+        if (from)
+          pushBack(() => {
+            setLaunchApp(from.appId);
+            setPage("Apps");
+          });
+        else {
+          const was = pageNow.current;
+          pushBack(() => setPage(was === "Accounts" ? "Home" : was));
+        }
+      }),
+    [],
+  );
   const account = accounts[active]!;
   const reload = () => {
     changed();
@@ -894,6 +946,7 @@ export default function Desktop({
     clearBack();
     setPage(name);
     setLaunchApp(undefined);
+    setAccountsReq(null);
     setTab((n) => n + 1);
   };
   const narrow = layout === "narrow";
@@ -992,6 +1045,15 @@ export default function Desktop({
               <Workspace key={`${launchApp ?? "gallery"}-${tab}`} launch={launchApp} changed={reload} />
             </Suspense>
           </section>
+        )}
+        {page === "Accounts" && (
+          <AccountsPage
+            key={tab}
+            request={accountsReq}
+            changed={reload}
+            refresh={refresh}
+            back={accountsReq?.from ? () => void goBack() : undefined}
+          />
         )}
         {page === "Activity" && (
           <div className="dkPage">

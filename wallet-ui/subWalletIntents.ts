@@ -1,6 +1,6 @@
-// What moving money between the main account and a sub-wallet does, for the confirmation sheet (clear signing).
-// Shared by the shielded apps (apps/ProtocolApp.tsx), on-demand top-ups (apps/protocols/shared.tsx) and a
-// sub-wallet's settings (AccountSettings.tsx).
+// What moving money between the main account and an account (a sub-wallet in the core) does, for the confirmation
+// sheet (clear signing). Used by the Accounts page (AccountsPage.tsx): several tokens under one sheet, fundManyIntent
+// and returnManyIntent.
 //
 // Facts behind the words (utils/src/live/relay.ts, contracts SnapRelay): funding deposits an encrypted amount from
 // the main account into the relay, locked to the sub-wallet; once the batch is full, holds enough people and a
@@ -13,66 +13,25 @@
 // On testnet few people use the relay: the SNAP! server fills a quiet batch with cover deposits (backend
 // jobs/cover.ts) and the app continues with a small crowd, so a transfer takes minutes, not forever. The cover
 // deposits come from SNAP!'s own address, so they hide little: the sheet says so.
-import { ASSETS, formatAmount, parseAmount, relayOf, type AssetSymbol, type SignIntent } from "@snap/utils/mock";
+import { ASSETS, formatAmount, fundManySteps, returnManySteps, type AssetSymbol, type FundQuote, type SignIntent } from "@snap/utils/mock";
 
 import { ON_TESTNET } from "./SmallCrowd";
 import { coreMode } from "./snap";
-import { mainFeePayer } from "./gas";
+import { gasCoveredFor, mainFeePayer } from "./gas";
 
 /**
  * How long a relay transfer usually takes, from the deposit to the money arriving: on testnet about 1 to 3 minutes
  * for cover to fill the batch (backend COVER_AFTER_MS, then the fill), a random 30 to 120 s, then the withdrawal and
- * release. The demo's simulated relay takes about a minute.
+ * release. The demo's simulated relay takes about 10 seconds.
  */
-export const relayEta = () => (coreMode() === "demo" ? "about a minute" : "4 to 8 minutes");
+export const relayEta = () => (coreMode() === "demo" ? "about 10 seconds" : "4 to 8 minutes");
 
-/** "Sub-wallet name · 0x…": the full address, so it can be checked against the app. */
+/** "Account name · 0x…": the full address, so it can be checked against the app. */
 const who = (w: { label: string; address: string }) => `${w.label} · ${w.address}`;
-
-/** What a transfer of `amount` through `asset`'s relay costs and pays out, in the asset's units. */
-export interface RelayQuote {
-  /** The relay fee taken from the payout (0 in the demo, whose relay takes none). */
-  fee: bigint;
-  /** What arrives: the amount less the fee (0 if the fee is more). */
-  receive: bigint;
-  /** The least the relay accepts for this transfer: the fee plus, for a new sub-wallet, the minimum that brings it gas. */
-  least: bigint;
-  /** The payout also brings a little BNB for gas (a new sub-wallet's first payout, at least the minimum). */
-  gas: boolean;
-}
-
-/**
- * The relay's terms for `amount` of `asset`, from the deployed relay list (utils/src/generated/relays-97.json, the
- * same numbers the core checks on-chain before sending). `newWallet`: the sub-wallet has never had its gas payout
- * (it holds no BNB), so its first payout must reach the relay's minimum.
- */
-export function relayQuote(asset: AssetSymbol, amount: bigint, newWallet = false): RelayQuote {
-  const r = relayOf(asset);
-  const live = coreMode() === "live";
-  const fee = live ? (r?.fee ?? 0n) : 0n;
-  const minGas = live ? (r?.minDeposit ?? 0n) : 0n;
-  const receive = amount > fee ? amount - fee : 0n;
-  const needsGas = newWallet && minGas > 0n;
-  return { fee, receive, least: fee + (needsGas ? minGas : 1n), gas: needsGas && receive >= minGas };
-}
 
 /** An amount of `asset` as the sheet and the fund card show it: 2 decimals for USDC, up to 6 for the others. */
 export function relayAmount(amount: bigint, asset: AssetSymbol): string {
   return formatAmount(amount, ASSETS[asset]?.decimals ?? 6, asset === "USDC" ? 2 : 6);
-}
-
-/** "9 USDC, plus a little BNB for gas": what arrives at the sub-wallet. */
-export function receiveText(q: RelayQuote, asset: AssetSymbol): string {
-  return `${relayAmount(q.receive, asset)} ${asset}${q.gas ? ", plus a little BNB for gas" : ""}`;
-}
-
-/** The amount typed, or null when it isn't a number yet. */
-function parsed(amount: string, asset: AssetSymbol): bigint | null {
-  try {
-    return parseAmount(amount, ASSETS[asset]?.decimals ?? 6);
-  } catch {
-    return null;
-  }
 }
 
 /** When the money arrives, in plain words. */
@@ -84,60 +43,70 @@ const arrives = () =>
 /** What the sheet admits about the crowd on testnet, where the rest of the batch is mostly SNAP!'s own cover. */
 const SMALL_CROWD = "Likely, that it's yours: on testnet few others use the relay, so the rest of the batch is mostly SNAP!'s cover deposits";
 
+// ------------------------------------------------------------------ several tokens under one sheet (Accounts page)
+
+/** "50 USDC", "50 USDC and 0.1 BNB", "50 USDC, 0.1 BNB and 2 NVDA". */
+export function itemList(items: { asset: AssetSymbol; amount: string }[]): string {
+  const parts = items.map((x) => `${x.amount} ${x.asset}`);
+  if (parts.length <= 1) return parts[0] ?? "";
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** What one row of a funding sheet says arrives. */
+function fundRow(x: { asset: AssetSymbol; amount: string; quote: FundQuote }): string {
+  const fee = x.quote.fee > 0n ? `${relayAmount(x.quote.fee, x.asset)} ${x.asset}` : "none";
+  return `${x.amount} ${x.asset} · relay fee ${fee} · ${relayAmount(x.quote.receive, x.asset)} ${x.asset} arrives${x.quote.bringsGas ? ", plus a little BNB for gas" : ""}`;
+}
+
 /**
- * Funding sub-wallet `w` with `amount` of `asset` (as shown, e.g. "25.5") from the private balance, through its relay.
- * Pass `w.gas` (the sub-wallet's BNB, when known) so the sheet can say whether this payout brings it gas.
+ * Adding several tokens to an account from the private balance, one relay deposit each, under ONE sheet: pass the same
+ * object to snap.subWallets.fundMany (its steps cover every deposit). `amount` as shown, e.g. "50".
  */
-export function fundIntent(w: { label: string; address: string; gas?: bigint }, amount: string, asset: AssetSymbol = "USDC"): SignIntent {
-  const what = `${amount} ${asset}`;
-  const token = ASSETS[asset] ?? ASSETS.USDC;
-  const value = parsed(amount, asset);
-  const q = value === null ? null : relayQuote(asset, value, w.gas === 0n);
+export function fundManyIntent(
+  account: { label: string; address: string },
+  items: { asset: AssetSymbol; amount: string; quote: FundQuote }[],
+): SignIntent {
+  const label = account.label;
+  const n = items.length;
   return {
-    title: `Fund ${w.label} with ${what}`,
+    title: `Add ${itemList(items)} to ${label}`,
     rows: [
-      { label: "To", value: who(w) },
-      { label: "Amount", value: what },
-      ...(q
-        ? [
-            { label: "Relay fee", value: q.fee > 0n ? `${relayAmount(q.fee, asset)} ${asset}, taken from the amount` : "None" },
-            { label: "You'll receive", value: `${relayAmount(q.receive, asset)} ${asset} in ${w.label}${q.gas ? ", plus a little BNB for gas" : ""}` },
-          ]
-        : []),
+      { label: "To", value: who(account) },
+      ...items.map((x) => ({ label: x.asset, value: fundRow(x) })),
       { label: "From", value: "Your private balance" },
       { label: "Arrives", value: arrives() },
     ],
     private: [
-      ...(ON_TESTNET ? [] : ["That this money came from you: the relay pays the sub-wallet out of a batch of other people's deposits"]),
-      "The amount, at your main address: the deposit is encrypted",
+      `The amounts, at your main address: ${n === 1 ? "the deposit is" : "each deposit is"} encrypted`,
+      ...(ON_TESTNET ? [] : [`That this money came from you: the relay pays ${label} out of a batch of other people's deposits`]),
     ],
     public: [
-      "That your main address put money into the relay, and when",
-      "The amount the sub-wallet receives (yours less the relay fee), at the sub-wallet's address",
-      ...(ON_TESTNET ? [`${SMALL_CROWD}. Someone watching the chain could link the sub-wallet to you`] : []),
-      "Everything the sub-wallet does with it afterwards",
+      `That your main address put money into ${n === 1 ? "the relay" : `${n} relays`}, and when`,
+      `What ${label} receives of each token, at its address`,
+      ...(ON_TESTNET ? [`${SMALL_CROWD}. Someone watching the chain could link ${label} to you`] : []),
+      `Everything ${label} does with it afterwards`,
     ],
     feePayer: mainFeePayer(),
-    steps: [
-      // The first time only: lets the relay take the deposit from your private balance of the token.
-      { label: "Allow the relay", functionName: "setOperator", contract: token.confidential, optional: true },
-      { label: "Deposit into the relay", functionName: "deposit" },
-    ],
+    steps: fundManySteps(items),
   };
 }
 
-/** Returning all of sub-wallet `w`'s `asset` (`amount` as shown, null if unknown) to the private balance, through its relay. */
-export function returnIntent(w: { label: string; address: string }, amount: string | null, asset: AssetSymbol = "USDC"): SignIntent {
-  const what = amount ? `${amount} ${asset}` : `All its ${asset}`;
-  const token = ASSETS[asset] ?? ASSETS.USDC;
+/**
+ * Moving several tokens from an account back to the private balance, under ONE sheet: pass the same object to
+ * snap.subWallets.returnMany. `amount` as shown.
+ */
+export function returnManyIntent(
+  account: { label: string; address: string; index?: number; gas?: bigint },
+  items: { asset: AssetSymbol; amount: string }[],
+): SignIntent {
+  const label = account.label;
+  const covered = gasCoveredFor(account.index !== undefined ? { index: account.index, gas: account.gas ?? 0n } : undefined);
   return {
-    title: `Return ${amount ? what : asset} from ${w.label}`,
+    title: `Move ${itemList(items)} from ${label} to your private balance`,
     rows: [
-      { label: "From", value: who(w) },
-      { label: "Amount", value: amount ? `${what}, all it holds` : what },
-      // The main account takes a return out of the relay itself (SnapRelay.withdraw): no relay fee, the whole amount.
-      { label: "Relay fee", value: "None" },
-      { label: "You'll receive", value: `${amount ? what : `All its ${asset}`}, in your private balance` },
+      { label: "From", value: who(account) },
+      ...items.map((x) => ({ label: x.asset, value: `${x.amount} ${x.asset} · no relay fee` })),
+      { label: "To", value: "Your private balance" },
       { label: "Arrives", value: arrives() },
     ],
     private: [
@@ -146,17 +115,14 @@ export function returnIntent(w: { label: string; address: string }, amount: stri
         : "That the money went to you: your main account takes it out of the relay encrypted, from a batch of other people's deposits",
     ],
     public: [
-      `The amount: it is the sub-wallet's public ${asset}, shown when it is shielded`,
-      "That the sub-wallet put it into the relay, and when",
+      `The amounts: they are ${label}'s public tokens`,
+      `That ${label} put them into the relay, and when`,
       "Later, that your main address took something out of the relay, and when",
       ...(ON_TESTNET ? [`${SMALL_CROWD}. Someone watching the chain could link the two`] : []),
     ],
-    feePayer: "Paid by the sub-wallet, in BNB. Your main account pays a small fee for the withdrawal later.",
-    steps: [
-      { label: "Allow", functionName: "approve", contract: token.underlying, optional: true },
-      { label: `Shield its ${asset}`, functionName: "wrap", contract: token.confidential },
-      { label: "Allow the relay", functionName: "setOperator", contract: token.confidential, optional: true },
-      { label: "Deposit into the relay", functionName: "deposit" },
-    ],
+    feePayer: covered
+      ? `Your gas account pays ${label}'s network fees. Your main account pays a small fee for each withdrawal later.`
+      : `Paid by ${label}, in BNB. Your main account pays a small fee for each withdrawal later.`,
+    steps: returnManySteps(items),
   };
 }

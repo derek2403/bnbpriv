@@ -114,7 +114,7 @@ function GasSources({ bnb, credit, available }: { bnb: bigint | undefined; credi
       <p className="gasHint">
         <Info size={13} aria-hidden />
         <span>
-          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. When any of your accounts (main, sub-wallets,
+          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. When any of your accounts (main, accounts,
           one-time addresses) has too little BNB for a fee, the SNAP! gas station sends it the BNB and takes the cost from this credit.
         </span>
       </p>

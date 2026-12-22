@@ -25,7 +25,7 @@ const STEPS: Record<Exclude<LoadingStep, "custom" | "app">, { title: string; hin
   },
   positions: {
     title: "Reading your positions…",
-    hint: "Each platform is read from its own sub-wallet, through the mixnet.",
+    hint: "Each platform is read from the accounts you used in it, through the mixnet.",
   },
   activity: {
     title: "Reading your activity…",
@@ -104,8 +104,8 @@ export default function LoadingNote({
         ? "Taking longer than usual. Some gateways are slow; it keeps trying and never falls back to a direct connection."
         : "Your requests hop through several relays so no server sees your IP address. Only the first connection is slow.";
   } else if (step === "app") {
-    line = title ?? `Opening ${appName ?? "the app"}: reading its sub-wallet…`;
-    sub = hint ?? "Each app has its own sub-wallet, funded privately through the relay. Its balances are read through the mixnet.";
+    line = title ?? `Opening ${appName ?? "the app"}: reading your account…`;
+    sub = hint ?? "Accounts are funded privately through the relay. Their balances are read through the mixnet.";
   } else if (step === "custom") {
     line = title ?? "Loading…";
     sub = hint;

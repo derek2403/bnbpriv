@@ -573,7 +573,7 @@ export default function SendPage({
           </p>
         )}
         {!canSend && sourceOf(account) && (
-          <p className="sndNote">Sub-wallets can’t send yet. Switch to your main account above.</p>
+          <p className="sndNote">Accounts can’t send from here yet. Switch to your main account above.</p>
         )}
         {canSend && (
           <p className="sndPrivate">

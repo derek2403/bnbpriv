@@ -59,7 +59,7 @@ export type PageReply = { id: string; result?: unknown; error?: RpcError } | { e
 export type PanelInbound = { type: "request"; id: string; origin: string; method: string; params: unknown[] } | { type: "cancel"; id: string };
 export type PanelOutbound =
   | { type: "response"; id: string; result?: unknown; error?: RpcError }
-  /** Every connected website and its sub-wallet address: the background answers eth_accounts from it. */
+  /** Every connected website and its account's address: the background answers eth_accounts from it. */
   | { type: "connections"; list: { origin: string; address: string }[] }
   /** Keeps the service worker awake while the panel is open. */
   | { type: "ping" };

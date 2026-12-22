@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertTriangle, Globe, Link2, LoaderCircle, X } from "lucide-react";
 import { contractName, type DappConnection, type DappFeeEstimate } from "@snap/utils/mock";
 
+import { useAccountList } from "../accountStore";
 import { getSnap } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
 
@@ -66,12 +67,15 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+/** The site's account: its name (when the core gives one) and short address. */
+const accountText = (c: DappConnection) => (c.label ? `${c.label} · ${short(c.address)}` : short(c.address));
+
 function SubWalletRow({ connection }: { connection?: DappConnection }) {
   return (
-    <Row label="Sub-wallet">
+    <Row label="Account">
       {connection ? (
         <span className="cnMono" title={connection.address}>
-          {short(connection.address)}
+          {accountText(connection)}
         </span>
       ) : (
         "A new one, made for this site"
@@ -80,15 +84,44 @@ function SubWalletRow({ connection }: { connection?: DappConnection }) {
   );
 }
 
-function ConnectBody({ ask }: { ask: Ask }) {
+/** "new": a new account for the site; a number: that account (SubWallet.index). */
+export type AccountChoice = "new" | number;
+
+/**
+ * Which account the site sees: the one it had before (if any), a new one made for it (the default for a new site),
+ * or any of the user's accounts.
+ */
+function AccountSelect({ connection, choice, choose }: { connection?: DappConnection; choice: AccountChoice; choose: (c: AccountChoice) => void }) {
+  const { accounts } = useAccountList();
+  const others = (accounts ?? []).filter((a) => a.index !== connection?.subWallet);
   return (
     <>
-      <SubWalletRow connection={ask.connection} />
+      <div className="cnRow">
+        <label htmlFor="cn-account">Account</label>
+        <select id="cn-account" className="cnSelect" value={String(choice)} onChange={(e) => choose(e.target.value === "new" ? "new" : Number(e.target.value))}>
+          {connection && <option value={connection.subWallet}>{accountText(connection)}</option>}
+          <option value="new">A new account for this site</option>
+          {others.map((a) => (
+            <option key={a.index} value={a.index}>
+              {a.label} · {short(a.address)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="cnNote">Using the same account here and in other apps links that activity together.</p>
+    </>
+  );
+}
+
+function ConnectBody({ ask, choice, choose }: { ask: Ask; choice: AccountChoice; choose: (c: AccountChoice) => void }) {
+  return (
+    <>
+      <AccountSelect connection={ask.connection} choice={choice} choose={choose} />
       <ul className="cnPoints">
-        <li>The site sees only this sub-wallet&apos;s address, never your main account or your private balance.</li>
-        <li>It can ask to sign or send from the sub-wallet. You approve each request here.</li>
+        <li>The site sees only this account&apos;s address, never your main account or your private balance.</li>
+        <li>It can ask to sign or send from the account. You approve each request here.</li>
         <li>
-          Money reaches the sub-wallet through the relay, so the chain shows no direct transfer from your main account. What
+          Money reaches the account through the relay, so the chain shows no direct transfer from your main account. What
           the site does with it is public on the chain, like any address.
         </li>
         <li>The site itself loads as usual and sees your IP address. Only the wallet&apos;s own requests go through the private network.</li>
@@ -105,17 +138,17 @@ function SignBody({ ask }: { ask: Ask }) {
       <span className="cnLabel">Message</span>
       <pre className="cnText">{text}</pre>
       {!readable && <p className="cnNote">This message isn&apos;t readable text.</p>}
-      <p className="cnNote">Signing sends nothing, but it proves you control this sub-wallet. Sign only messages you expect.</p>
+      <p className="cnNote">Signing sends nothing, but it proves you control this account. Sign only messages you expect.</p>
     </>
   );
 }
 
 /**
- * An address in full (a shortened one is easy to fake with a look-alike), named when SNAP! knows it. The sub-wallet
+ * An address in full (a shortened one is easy to fake with a look-alike), named when SNAP! knows it. The account
  * itself is called out: it runs SNAP!'s own account code once delegated, so a site's request to it can move its money.
  */
 function ContractName({ address, self }: { address: string; self?: string }) {
-  const name = self && address.toLowerCase() === self.toLowerCase() ? "this sub-wallet itself" : contractName(address);
+  const name = self && address.toLowerCase() === self.toLowerCase() ? "this account itself" : contractName(address);
   return (
     <>
       {address}
@@ -153,7 +186,7 @@ function TypedBody({ ask }: { ask: Ask }) {
       <span className="cnLabel">Data</span>
       <pre className="cnText">{JSON.stringify(parsed.message ?? ask.message, null, 2)}</pre>
       <p className="cnNote cnWarn">
-        <AlertTriangle size={16} aria-hidden /> Signed data like this can let a contract spend the sub-wallet&apos;s tokens. Sign only if
+        <AlertTriangle size={16} aria-hidden /> Signed data like this can let a contract spend the account&apos;s tokens. Sign only if
         you trust this site.
       </p>
     </>
@@ -199,7 +232,7 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
           `about ${formatBnb(est!.fee)} BNB`
         )}
       </Row>
-      {est && <Row label="Sub-wallet has">{formatBnb(est.balance)} BNB</Row>}
+      {est && <Row label="Account has">{formatBnb(est.balance)} BNB</Row>}
       {est?.error && (
         <p className="cnNote cnWarn">
           <AlertTriangle size={16} aria-hidden /> The network says this would fail: {est.error}
@@ -207,8 +240,8 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
       )}
       {short_ && (
         <p className="cnNote cnWarn">
-          <AlertTriangle size={16} aria-hidden /> The sub-wallet doesn&apos;t have enough BNB for this and its fee. Fund it through the
-          relay first.
+          <AlertTriangle size={16} aria-hidden /> The account doesn&apos;t have enough BNB for this and its fee. Add BNB to it on the
+          Accounts page first.
         </p>
       )}
       <p className="cnNote">The transaction goes out through the private network, so it can take a little longer than usual.</p>
@@ -230,12 +263,14 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
   const ref = useRef<HTMLDialogElement>(null);
   const [estimate, setEstimate] = useState<DappFeeEstimate | null | Error>(null);
   const [armed, setArmed] = useState(false);
+  // Connect: the account the site will see (its earlier one, else a new one made for it).
+  const [choice, setChoice] = useState<AccountChoice>(() => ask.connection?.subWallet ?? "new");
   useEffect(() => {
     const t = setTimeout(() => setArmed(true), ARM_MS);
     ref.current?.showModal();
     return () => clearTimeout(t);
   }, []);
-  // The fee and the sub-wallet's BNB: one batched read through the mixnet, a few seconds.
+  // The fee and the account's BNB: one batched read through the mixnet, a few seconds.
   useEffect(() => {
     if (ask.kind !== "send" || !ask.connection || !ask.tx) return;
     let live = true;
@@ -268,7 +303,7 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
         </div>
         <Site origin={ask.origin} />
         <div className="cnBody">
-          {ask.kind === "connect" && <ConnectBody ask={ask} />}
+          {ask.kind === "connect" && <ConnectBody ask={ask} choice={choice} choose={setChoice} />}
           {ask.kind === "sign" && <SignBody ask={ask} />}
           {ask.kind === "typed" && <TypedBody ask={ask} />}
           {ask.kind === "send" && <SendBody ask={ask} estimate={estimate} />}
@@ -293,7 +328,7 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
               <button className="cnSecondary" onClick={() => reject(ask.id)} disabled={working}>
                 Reject
               </button>
-              <button className="cnPrimary" onClick={() => void approve(ask.id)} disabled={working || !armed}>
+              <button className="cnPrimary" onClick={() => void approve(ask.id, ask.kind === "connect" && choice !== "new" ? choice : undefined)} disabled={working || !armed}>
                 {APPROVE[ask.kind]}
               </button>
             </>
@@ -304,7 +339,7 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
   );
 }
 
-/** Every website connected to a sub-wallet, with Disconnect. Usable anywhere (e.g. in Profile). */
+/** Every website connected to an account, with Disconnect. Usable anywhere (e.g. in Profile). */
 export function ConnectedSites({ connections }: { connections: DappConnection[] }) {
   const [busy, setBusy] = useState("");
   if (!connections.length) return <p className="cnNote">No websites are connected.</p>;
@@ -315,7 +350,7 @@ export function ConnectedSites({ connections }: { connections: DappConnection[] 
           <span className="cnSiteText">
             <strong>{hostOf(c.origin)}</strong>
             <small>
-              Sub-wallet <span className="cnMono">{short(c.address)}</span>
+              Account <span className="cnMono">{accountText(c)}</span>
             </small>
           </span>
           <button
@@ -358,8 +393,8 @@ function SitesDialog({ connections, close }: { connections: DappConnection[]; cl
         </div>
         <ConnectedSites connections={connections} />
         <p className="cnNote">
-          Each site sees only its own sub-wallet. Disconnecting hides it from the site; the sub-wallet and its money stay in your
-          accounts.
+          Each site sees only the account it is connected to. Disconnecting hides it from the site; the account and its money stay
+          in your wallet.
         </p>
       </article>
     </dialog>
@@ -375,7 +410,7 @@ export function ConnectedSitesCard() {
   return (
     <section className="dkCard dkSettings">
       <span className="dkLabel">Connected websites</span>
-      <p className="cnNote">Each website gets its own sub-wallet, so it never sees your main account.</p>
+      <p className="cnNote">Each website sees only the account you connected it to, never your main account.</p>
       <ConnectedSites connections={connections} />
     </section>
   );

@@ -79,7 +79,7 @@ export default function FirstRunChecklist({
     {
       done: hasUsedApp,
       title: "Try an app",
-      hint: "Swap, lend or trade from a separate sub-wallet, funded privately through the relay.",
+      hint: "Create an account, add funds to it privately through the relay, then swap, lend or trade from it.",
       action: onOpenApps,
     },
   ];

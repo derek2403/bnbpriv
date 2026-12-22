@@ -48,7 +48,7 @@ function pnlText(pnl: number, value: number | null) {
   return `${pnl > 0 ? "+" : ""}${usd(pnl)}${pct}`;
 }
 
-const defaultName = (p: HomePosition) => (typeof p.subWallet === "string" ? p.subWallet : `Sub-wallet ${p.subWallet}`);
+const defaultName = (p: HomePosition) => (typeof p.subWallet === "string" ? p.subWallet : `Account ${p.subWallet + 1}`);
 
 export default function ProtocolPositions<P extends HomePosition>({
   positions,

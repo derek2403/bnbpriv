@@ -1,13 +1,12 @@
-// The gas account (a prepaid "gas station", like Rabby's) and on-demand funding, as the screens use them.
+// The gas account (a prepaid "gas station", like Rabby's), as the screens use it.
 //
 // Gas account (snap.gas, utils/src/api.ts): the user tops it up once with private USDC (a confidential transfer to the
 // SNAP! station), and the station then pays network fees in tBNB for any of the user's accounts: the main account,
-// any sub-wallet, any one-time address. The backend keeps the account, keyed by the main address. With "Cover network
-// fees automatically" on (this device's switch, passed to the core as SnapConfig.autoGas in snap.ts), the core asks the
-// station for BNB before a transaction whose account holds too little.
+// any of their accounts, any one-time address. The backend keeps the account, keyed by the main address. With "Cover
+// network fees automatically" on (this device's switch, passed to the core as SnapConfig.autoGas in snap.ts), the core
+// asks the station for BNB before a transaction whose account holds too little.
 //
-// On-demand funding: when a platform action needs more USDC than its sub-wallet holds, the screen tops the sub-wallet
-// up through the relay (privately) and runs the action once the money arrives (apps/protocols/shared.tsx, useTopUp).
+// Apps never top an account up with tokens: that happens on the Accounts page only (apps/protocols/shared.tsx NeedFunds).
 
 // ------------------------------------------------------------------ automatic gas (a device setting)
 
@@ -27,12 +26,22 @@ export function setAutoGas(on: boolean) {
   } catch {}
 }
 
+/**
+ * Whether this account's network fees are covered without its own BNB. Today: the gas station switch (autoGas, on by
+ * default). With it on, the screens never warn "Low on BNB" for an account: the station sends what a fee needs.
+ * 7702 seam: once sponsored execution (EIP-7702, contracts/ and backend/ /sponsor/*) is wired into the core, this is
+ * also true when the core reports the account sponsored. Not built here.
+ */
+export function gasCoveredFor(_account?: { index: number; gas: bigint }): boolean {
+  return autoGasEnabled();
+}
+
 // ------------------------------------------------------------------ BNB at the main address
 //
 // Two different things pay network fees, and the screens keep them apart:
 // - BNB at your address: public tBNB in the main account (the test-token faucet sends 0.01). The main account pays its
 //   own fees with it, like any wallet.
-// - Gas account credit: prepaid USDC at the SNAP! gas station. When an account (the main one, a sub-wallet, a one-time
+// - Gas account credit: prepaid USDC at the SNAP! gas station. When an account (the main one, one of your accounts, a one-time
 //   address) holds too little BNB for a fee, the station sends it what the fee needs and charges the credit.
 
 /** Below this much BNB the core asks the gas account first (1.5x its estimate for an encrypted call at ~1 gwei). */
@@ -54,12 +63,3 @@ export function mainFeePayer(): string {
   if (!autoGasEnabled()) return "Paid by your main account, in BNB";
   return "Paid by your main account in BNB, or by your gas account if that runs low";
 }
-
-// ------------------------------------------------------------------ on-demand funding
-
-/**
- * On-demand funding is the core's: snap.protocols.planFunding sizes the top-up (the shortfall, a small buffer and the
- * relay's fee, rounded) and snap.subWallets.fundAndWait moves it through the relay and resolves once the money is
- * there (the relay's batch, crowd and random wait included: minutes live). The page must stay open meanwhile: the
- * relay only moves while it is asked.
- */

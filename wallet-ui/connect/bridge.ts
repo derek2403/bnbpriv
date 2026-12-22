@@ -25,7 +25,7 @@ export interface Ask {
   origin: string;
   method: string;
   kind: AskKind;
-  /** The site's sub-wallet: for connect, the one it had before (if any). */
+  /** The site's account (a sub-wallet): for connect, the one it had before (if any). */
   connection?: DappConnection;
   /** sign: the message as the site sent it (hex or text). typed: the JSON. */
   message?: string;
@@ -131,7 +131,7 @@ async function onRequest(id: string, origin: string, method: string, params: unk
     case "eth_requestAccounts":
     case "wallet_requestPermissions":
       if (connection) return respond(id, method === "eth_requestAccounts" ? [connection.address] : permissions(origin));
-      // A site connected before gets its sub-wallet back: say which.
+      // A site connected before gets its account back unless the user picks another: say which.
       return ask("connect", { connection: await dapps.lookup(origin) });
     case "wallet_getPermissions":
       return respond(id, connection ? permissions(origin) : []);
@@ -193,8 +193,11 @@ function siteIntent(a: Ask): ActionOptions {
   return { intent: { title: `${site} asks you to ${what}`, preConfirmed: true, steps: [{ label: what, kind }] } };
 }
 
-/** The user approved request `id` in the sheet. */
-export async function approve(id: string) {
+/**
+ * The user approved request `id` in the sheet. `account`: for a connect, the account (SubWallet.index) the user picked
+ * for the site; omitted, the one it had before, else a new account labelled with the site.
+ */
+export async function approve(id: string, account?: number) {
   const a = state.asks.find((x) => x.id === id);
   if (!a || a.status === "working") return;
   patchAsk(id, { status: "working", error: undefined, progress: undefined });
@@ -202,11 +205,11 @@ export async function approve(id: string) {
     const dapps = (await getSnap()).dapps!;
     let result: unknown;
     if (a.kind === "connect") {
-      const c = await dapps.connect(a.origin);
+      const c = await dapps.connect(a.origin, account);
       await refreshConnections();
       result = a.method === "eth_requestAccounts" ? [c.address] : permissions(a.origin);
     } else {
-      // The site's sub-wallet as it is now: it may have been disconnected meanwhile.
+      // The site's account as it is now: it may have been disconnected meanwhile.
       const c = state.connections.find((x) => x.origin === a.origin);
       if (!c || c.address !== a.connection?.address) throw new Error("This site is no longer connected.");
       const signer = dapps.signer(c.subWallet);
