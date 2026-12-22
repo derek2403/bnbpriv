@@ -9,6 +9,7 @@ import { useFastMode, useRouteLog, useSelfTest, useTunnel } from "./nym/hooks";
 import type { Via } from "./nym/routeLog";
 import { latencyByKind, routingReport, runSelfTest, type Verdict } from "./nym/selfTest";
 import { ensureTunnel, reloadToReconnect, type TunnelState } from "./nym/tunnel";
+import { errorText } from "./errors";
 
 const secs = (ms?: number) => (ms === undefined ? "" : `${(ms / 1000).toFixed(1)} s`);
 const time = (ms?: number) => (ms === undefined ? "–" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
@@ -70,7 +71,7 @@ export default function NetworkPanel() {
     try {
       await runSelfTest();
     } catch (e) {
-      setTestError(e instanceof Error && e.message ? e.message : "The self-test couldn't run.");
+      setTestError(errorText(e, "The self-test couldn't run."));
     } finally {
       setTesting(false);
     }

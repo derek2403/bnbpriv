@@ -14,6 +14,7 @@ import { mask, useHideBalances } from "./privacy";
 import { arrivalHandled, onRelayArrival, pollRelay } from "./relayWatcher";
 import { coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
+import { errorText } from "./errors";
 
 type Status = ReceiveAddress["status"];
 type Polled = readonly [RelayTicket, RelayStatus];
@@ -37,7 +38,7 @@ const STEP: Record<Progress["step"], string> = {
 
 const final = (s: RelayStatus | undefined) => s?.state === "done" || s?.state === "failed";
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => errorText(e);
 const newestFirst = (list: ReceiveAddress[]) => [...list].sort((a, b) => b.createdAt - a.createdAt || b.index - a.index);
 const amountOf = (amount: bigint, asset: keyof typeof ASSETS) => formatAmount(amount, ASSETS[asset]?.decimals ?? 6);
 function timeLeft(ms: number) {

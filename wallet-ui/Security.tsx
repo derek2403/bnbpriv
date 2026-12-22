@@ -6,12 +6,13 @@ import { WrongPasscodeError } from "@snap/utils/mock";
 
 import Dialog from "./Dialog";
 import { AUTOLOCK_CHOICES, autoLockMinutes, forgetLocalData, getSnap, lockWallet, setAutoLock } from "./snap";
+import { errorText } from "./errors";
 
 const autoLockLabel = (m: number) =>
   m === 0 ? "Every time" : m < 60 ? `After ${m} minutes` : m === 60 ? "After 1 hour" : m < 1440 ? `After ${m / 60} hours` : "After 1 day";
 
 const plain = (e: unknown) =>
-  e instanceof WrongPasscodeError ? "That passcode isn't right." : e instanceof Error && e.message ? e.message : "Something went wrong. Try again.";
+  e instanceof WrongPasscodeError ? "That passcode isn't right." : errorText(e);
 
 function RevealPhrase({ close }: { close: () => void }) {
   const [passcode, setPasscode] = useState("");

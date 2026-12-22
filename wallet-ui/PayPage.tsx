@@ -12,8 +12,9 @@ import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
+import { errorText } from "./errors";
 
-const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const stepText = (p: { step: string; detail?: string }) => p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
 

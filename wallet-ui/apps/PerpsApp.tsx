@@ -12,6 +12,7 @@ import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { getSnap } from "../snap";
 import type { AppViewProps } from "./catalog";
+import { errorText } from "../errors";
 
 // ------------------------------------------------------------------ formatting
 
@@ -53,7 +54,7 @@ function checkRules(side: "long" | "short", ref: number, sl: number | undefined,
   return errors;
 }
 
-const errorText = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+
 
 // ------------------------------------------------------------------ what each action does (the confirmation sheet)
 //

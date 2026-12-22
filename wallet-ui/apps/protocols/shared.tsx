@@ -24,6 +24,7 @@ import { usd } from "../../data";
 import { mask } from "../../privacy";
 import { getSnap } from "../../snap";
 import type { AppEntry } from "../catalog";
+import { errorText } from "../../errors";
 
 /** What ProtocolApp passes every panel. */
 export interface PanelProps {
@@ -41,8 +42,8 @@ export interface PanelProps {
 /** Said calmly when the user cancels the confirmation sheet. */
 export const CANCELLED = "Cancelled. Nothing was sent.";
 
-/** An error in plain words. */
-export const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+/** An error in plain words (see wallet-ui/errors.ts). */
+export const plain = (e: unknown) => errorText(e);
 
 /** "12.34" from raw units, at most `max` decimals, with thousands separators. */
 export function fmtUnits(amount: bigint, decimals: number, max = 4): string {

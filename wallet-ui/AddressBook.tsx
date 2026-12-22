@@ -6,8 +6,9 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 
 // With the extension: on a case-insensitive disk "./addressBook" and "./AddressBook" could resolve to the same file.
 import { NAME_MAX, addressProblem, checkAddress, shortAddress, useAddressBook, type Contact } from "./addressBook.ts";
+import { errorText } from "./errors";
 
-const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const plain = (e: unknown) => errorText(e);
 
 function ContactRow({ contact, book }: { contact: Contact; book: ReturnType<typeof useAddressBook> }) {
   const [mode, setMode] = useState<"" | "edit" | "delete">("");

@@ -29,6 +29,7 @@ import { priceText, type Quotes } from "../quotes";
 import { displayName, STOCK_SYMBOLS } from "../stocks";
 import { useQuotes } from "../useQuotes";
 import { categoryOf, type AppViewProps } from "./catalog";
+import { errorText } from "../errors";
 
 /** The SNAP! stocks, from the core's asset list; each trades against USDC. */
 const STOCKS: readonly AssetSymbol[] = STOCK_SYMBOLS;
@@ -47,10 +48,7 @@ const STEP_LABEL: Record<Step, string> = {
 const FINISHED: SwapStatus["state"][] = ["claimed", "cancelled"];
 
 const colorOf = (symbol: string) => tokens.find((t) => t.symbol === symbol)?.color ?? "#686a6e";
-const plain = (e: unknown) => {
-  const text = e instanceof Error ? e.message : typeof e === "string" ? e : "";
-  return text || "Something went wrong. Try again.";
-};
+const plain = (e: unknown) => errorText(e);
 const fmt = (amount: bigint, digits = 6) => formatAmount(amount, 6, digits);
 const ago = (at: number, now: number) => {
   const s = Math.max(0, Math.round((now - at) / 1000));

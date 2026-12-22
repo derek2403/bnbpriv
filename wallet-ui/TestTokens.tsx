@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, X } from "lucide-react";
 
 import { BACKEND_URL, getSnap } from "./snap";
+import { errorText } from "./errors";
 
 interface FaucetStatus {
   state: "none" | "queued" | "sending" | "done" | "failed";
@@ -72,7 +73,7 @@ export default function TestTokens({ done }: { done: () => void }) {
       if (!r.ok && body.error) setError(body.error);
       setStatus(body as FaucetStatus);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't reach the faucet. Try again.");
+      setError(errorText(e, "Couldn't reach the faucet. Try again."));
     } finally {
       setAsking(false);
     }

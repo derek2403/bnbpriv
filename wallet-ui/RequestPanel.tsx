@@ -16,6 +16,7 @@ import { ShareButton, useCopy } from "./ReceivePage";
 import { coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS, displayName } from "./stocks";
+import { errorText } from "./errors";
 
 /** A normal request is a transaction from the main account (PaymentRequests.create): what it does, for the confirmation sheet. */
 function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIntent {
@@ -41,7 +42,7 @@ const PRIVATE_ASSET: AssetSymbol = "USDC";
 const MEMO_MAX = 60;
 
 const colorOf = (symbol: string) => tokens.find((t) => t.symbol === symbol)?.color;
-const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const plain = (e: unknown) => errorText(e);
 const stepText = (p: { step: string; detail?: string }) => p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
 const when = (ms: number) =>
   new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });

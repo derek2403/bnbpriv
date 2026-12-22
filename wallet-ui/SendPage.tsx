@@ -17,6 +17,7 @@ import { useQuotes } from "./useQuotes";
 import { SaveContact } from "./AddressBook.tsx";
 import { addressProblem, checkAddress, searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
 import { isCancel } from "./ConfirmSheet";
+import { errorText } from "./errors";
 
 interface Held {
   symbol: AssetSymbol;
@@ -337,7 +338,7 @@ export default function SendPage({
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
-      else setError(e instanceof Error ? e.message : String(e));
+      else setError(errorText(e));
     }
     setProgress("");
   }

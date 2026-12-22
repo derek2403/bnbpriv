@@ -11,6 +11,7 @@ import { getSnap } from "../snap";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { categoryOf, type AppViewProps } from "./catalog";
+import { errorText } from "../errors";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -117,7 +118,7 @@ function claimIntent(m: PredictionMarket): SignIntent {
   };
 }
 
-const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const plain = (e: unknown) => errorText(e);
 
 export default function MarketsApp({ app, changed }: AppViewProps) {
   const { hidden } = useHideBalances();

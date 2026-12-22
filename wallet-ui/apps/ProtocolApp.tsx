@@ -43,6 +43,7 @@ import { getSnap } from "../snap";
 import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
 import { Loading, type PanelProps } from "./protocols/shared";
+import { errorText } from "../errors";
 
 const ASSET: AssetSymbol = "USDC";
 const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "flap", "fourmeme"];
@@ -60,7 +61,7 @@ const PANELS: Record<ProtocolKey, LazyExoticComponent<ComponentType<PanelProps>>
 class PanelBoundary extends Component<{ children: ReactNode; name: string }, { error: string | null }> {
   override state = { error: null as string | null };
   static getDerivedStateFromError(e: unknown) {
-    return { error: e instanceof Error && e.message ? e.message : "Something went wrong" };
+    return { error: errorText(e, "Something went wrong") };
   }
   override render() {
     if (this.state.error)
@@ -75,7 +76,7 @@ class PanelBoundary extends Component<{ children: ReactNode; name: string }, { e
 const protocolOf = (id: string): Protocol => (PROTOCOLS.includes(id as Protocol) ? (id as Protocol) : "other");
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
-const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const plain = (e: unknown) => errorText(e);
 /** Said calmly when the user cancels the confirmation sheet. */
 const CANCELLED = "Cancelled. Nothing was sent.";
 

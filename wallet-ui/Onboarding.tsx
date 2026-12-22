@@ -6,10 +6,11 @@ import { ArrowLeft, Check, Copy, Eye, KeyRound, Plus } from "lucide-react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
 import { autoLockMinutes, coreMode, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
+import { errorText } from "./errors";
 
 const plain = (e: unknown) => {
   if (e instanceof WrongPasscodeError) return "That passcode isn't right.";
-  return e instanceof Error && e.message ? e.message : "Something went wrong. Try again.";
+  return errorText(e);
 };
 
 function Logo() {

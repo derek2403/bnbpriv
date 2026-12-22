@@ -14,6 +14,7 @@ import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS } from "./stocks";
+import { errorText } from "./errors";
 
 type Mode = "shield" | "unshield";
 /** Every asset the core knows (stocks included), from its asset list. */
@@ -278,7 +279,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
       // Chain errors carry a long technical dump in `message`; their `shortMessage` is the readable part.
-      else setError(e instanceof Error ? ((e as { shortMessage?: string }).shortMessage ?? e.message) : String(e));
+      else setError(errorText(e));
     }
     setProgress("");
   }

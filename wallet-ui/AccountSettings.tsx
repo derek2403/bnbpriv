@@ -31,8 +31,9 @@ import { mask, useHideBalances } from "./privacy";
 import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProtection } from "./protection";
 import { getSnap, sourceOf } from "./snap";
 import { returnIntent } from "./subWalletIntents";
+import { errorText } from "./errors";
 
-const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
+const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const date = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 const isAddress = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a.trim());
