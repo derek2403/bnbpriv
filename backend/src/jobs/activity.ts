@@ -34,6 +34,12 @@ export interface IndexedTransfer {
 const byAddress = new Map<Address, IndexedTransfer[]>();
 const blockTimes = new Map<bigint, number>();
 const MAX_PER_ADDRESS = 500;
+/**
+ * Most transfers held in all. Anyone can make transfers to fresh addresses, so without a bound the index would
+ * grow for as long as the backend runs; past it, the addresses that saw no transfer for longest are forgotten.
+ */
+const MAX_ITEMS = Number(process.env.ACTIVITY_MAX_ITEMS || 200_000);
+let items = 0;
 
 async function timeOf(block: bigint) {
   let t = blockTimes.get(block);
@@ -50,8 +56,19 @@ function add(address: Address, item: IndexedTransfer) {
   const list = byAddress.get(address) ?? [];
   if (list.some((x) => x.hash === item.hash && x.amountHandle === item.amountHandle)) return;
   list.unshift(item);
-  if (list.length > MAX_PER_ADDRESS) list.pop();
+  items++;
+  if (list.length > MAX_PER_ADDRESS) {
+    list.pop();
+    items--;
+  }
+  // Re-inserted, so the map's order is by latest transfer and the first key is the one to forget.
+  byAddress.delete(address);
   byAddress.set(address, list);
+  while (items > MAX_ITEMS && byAddress.size > 1) {
+    const [oldest, dropped] = byAddress.entries().next().value!;
+    byAddress.delete(oldest);
+    items -= dropped.length;
+  }
 }
 
 export async function runActivity() {

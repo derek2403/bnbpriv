@@ -7,7 +7,8 @@ import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
 
 import { account, publicClient, snapDeployment } from './config.ts';
 import { RequestError } from './errors.ts';
-import { log, neverSent, queuedTagged, send } from './tx.ts';
+import { Gate, giveBackCount, MAX_UINT64, parseUint } from './guards.ts';
+import { keepReserve, log, neverSent, queuedTagged, send } from './tx.ts';
 
 export interface SignedWithdrawal {
   token: string;
@@ -39,6 +40,12 @@ export function checkUserBacklog() {
   if (queuedTagged(USER_TAG) > MAX_USER_QUEUED) throw new RequestError('The backend is busy, try again in a minute', 429);
 }
 
+/**
+ * Sweeps and relayed withdrawals being checked (RPC reads and a simulation) at once. A refused request gives its
+ * rate-limit slot back, so this is what bounds the RPC load junk requests can cause.
+ */
+export const checking = new Gate(4);
+
 /** Removes one timestamp from a sliding-window list (a reservation given back). */
 export function unreserve(list: number[], at: number) {
   const i = list.lastIndexOf(at);
@@ -46,23 +53,27 @@ export function unreserve(list: number[], at: number) {
 }
 
 export async function submitWithdrawal(body: SignedWithdrawal): Promise<{ hash: Hex }> {
-  const relay = snapDeployment?.relay[body?.token];
-  if (!relay) throw new RequestError(`No relay for ${String(body?.token)}`);
+  const relays = snapDeployment?.relay ?? {};
+  const token = body?.token;
+  // Own keys only: "__proto__" or "constructor" must not count as a relay.
+  const relay = typeof token === 'string' && Object.hasOwn(relays, token) ? relays[token] : undefined;
+  if (!relay) throw new RequestError('No relay for that token');
   const w = body.withdrawal;
-  if (!w || !isAddress(w.recipient) || !isHex(w.secret) || !isHex(body.inputProof) || !isHex(body.signature)) {
+  if (!w || !isAddress(w.recipient) || !isHex(w.secret) || w.secret.length !== 66 || !isHex(body.inputProof) || !isHex(body.signature)) {
     throw new RequestError('Malformed withdrawal');
   }
   const recipient = getAddress(w.recipient);
   const withdrawal = {
     recipient,
-    bucket: BigInt(w.bucket),
+    bucket: parseUint(w.bucket, 'bucket'),
     secret: w.secret,
-    publicPayout: Boolean(w.publicPayout),
-    maxFee: BigInt(w.maxFee),
-    deadline: BigInt(w.deadline),
+    publicPayout: w.publicPayout === true,
+    maxFee: parseUint(w.maxFee, 'fee cap', MAX_UINT64),
+    deadline: parseUint(w.deadline, 'deadline'),
   };
   if (withdrawal.deadline < BigInt(Math.floor(Date.now() / 1000)) + 60n) throw new RequestError('Deadline too soon');
   checkUserBacklog();
+  await keepReserve('urgent');
   if (inFlight.has(recipient)) throw new RequestError('A withdrawal for this address is already in flight', 429);
   const now = Date.now();
   while (recent.length && now - recent[0]! > 3_600_000) recent.shift();
@@ -71,6 +82,7 @@ export async function submitWithdrawal(body: SignedWithdrawal): Promise<{ hash: 
   if ((perBucket.get(bucketKey) ?? 0) >= relay.bucketSize) throw new RequestError('This bucket has had all the relayed withdrawals it can', 429);
   // Reserve the slots now, before the first await: otherwise requests arriving together all pass the checks
   // above and blow through the limits. They are given back if the request is refused before anything is sent.
+  const leave = checking.enter();
   inFlight.add(recipient);
   recent.push(now);
   perBucket.set(bucketKey, (perBucket.get(bucketKey) ?? 0) + 1);
@@ -78,14 +90,16 @@ export async function submitWithdrawal(body: SignedWithdrawal): Promise<{ hash: 
   const call = { address: relay.address, abi: snapRelayAbi, functionName: 'withdrawFor', args: [withdrawal, body.inputProof, body.signature] } as const;
   const giveBack = () => {
     unreserve(recent, now);
-    perBucket.set(bucketKey, (perBucket.get(bucketKey) ?? 1) - 1);
+    giveBackCount(perBucket, bucketKey);
   };
   try {
     await publicClient.simulateContract({ ...call, account });
   } catch (error) {
     inFlight.delete(recipient);
     giveBack();
-    throw new RequestError(`The relay would refuse this withdrawal: ${(error as { shortMessage?: string }).shortMessage ?? String(error)}`);
+    throw new RequestError(`The relay would refuse this withdrawal: ${(error as { shortMessage?: string }).shortMessage ?? 'simulation failed'}`);
+  } finally {
+    leave();
   }
   try {
     const receipt = await send(call, 'urgent', USER_TAG);

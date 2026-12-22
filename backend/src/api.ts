@@ -16,7 +16,7 @@ import { faucetStatus, requestFaucet } from './faucet.ts';
 import { submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { submitSweep } from './sweep.ts';
 import { roundAge, STALE_MS } from './liveness.ts';
-import { log, queued } from './tx.ts';
+import { log, queued, reason } from './tx.ts';
 
 const MAX_BODY = 64 * 1024;
 
@@ -67,7 +67,8 @@ export function startApi() {
         const activity = /^\/activity\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname);
         if (req.method === 'GET' && activity) {
           if (!isAddress(activity[1]!, { strict: false })) throw new RequestError('Not an address');
-          return reply(res, 200, { items: activityOf(activity[1] as `0x${string}`, Number(url.searchParams.get('limit') ?? 50)) });
+          const limit = Number(url.searchParams.get('limit') ?? 50);
+          return reply(res, 200, { items: activityOf(activity[1] as `0x${string}`, Number.isSafeInteger(limit) && limit > 0 ? limit : 50) });
         }
         if (req.method === 'POST' && url.pathname === '/faucet') {
           const { status, body } = await requestFaucet(await readJson(req));
@@ -84,12 +85,17 @@ export function startApi() {
         reply(res, 404, { error: 'Not found' });
       } catch (error) {
         const status = error instanceof RequestError ? error.status : 500;
-        if (status === 500) log(`api error: ${error instanceof Error ? error.message : String(error)}`);
+        // The short message only: a full viem error carries the RPC URL (which may hold a key) and request bodies.
+        if (status === 500) log(`api error: ${reason(error)}`);
         const details = error instanceof RequestError ? error.details : undefined;
         reply(res, status, { ...details, error: status === 500 ? 'Internal error' : (error as Error).message });
       }
     })();
   });
+  // A request must arrive whole within these (Node's defaults are 60 s and 5 min): slow senders can't hold
+  // connections open for long. Answers may still take as long as a transaction does.
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
   server.listen(settings.port, () => log(`API on port ${settings.port}`));
   return server;
 }

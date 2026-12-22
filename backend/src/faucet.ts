@@ -20,7 +20,7 @@ import {
   type GrantId,
   type TokenGrant,
 } from './faucetBook.ts';
-import { log, neverSent, reason, Reverted, send, sendValue } from './tx.ts';
+import { keeperBalance, log, neverSent, reason, Reverted, send, sendValue } from './tx.ts';
 
 const enabled = process.env.FAUCET !== 'off';
 /** Test BNB each claim sends, for the user's own gas. */
@@ -34,8 +34,9 @@ const book = new FaucetBook({ perHour: Number(process.env.FAUCET_PER_HOUR || 30)
 const waiting: Claim[] = [];
 let working = false;
 
+/** Read at most every few seconds (keeperBalance), so requests refused while the faucet is low cost no RPC each. */
 async function checkKeeperBalance() {
-  const balance = await publicClient.getBalance({ address: account.address });
+  const balance = await keeperBalance();
   if (balance < MIN_KEEPER_BNB + BNB_GIFT) {
     throw new RequestError(`The faucet is low on test BNB (it keeps ${formatEther(MIN_KEEPER_BNB)} tBNB for the backend's own gas); try again later`, 503);
   }

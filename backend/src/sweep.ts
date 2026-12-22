@@ -21,8 +21,9 @@ import {
 import { recoverAuthorizationAddress } from 'viem/utils';
 
 import { account, publicClient, snapDeployment } from './config.ts';
-import { checkUserBacklog, RequestError, unreserve, USER_TAG } from './relay.ts';
-import { log, neverSent, send } from './tx.ts';
+import { giveBackCount, MAX_UINT64, parseUint } from './guards.ts';
+import { checking, checkUserBacklog, RequestError, unreserve, USER_TAG } from './relay.ts';
+import { keepReserve, log, neverSent, Reverted, send } from './tx.ts';
 
 const CHAIN_ID = 97;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}`;
@@ -88,15 +89,6 @@ export interface SignedSweep {
   signature: Hex;
 }
 
-const uint = (v: unknown, what: string) => {
-  try {
-    const n = BigInt(v as string);
-    if (n < 0n) throw new Error();
-    return n;
-  } catch {
-    throw new RequestError(`Malformed ${what}`);
-  }
-};
 const isBytes32 = (v: unknown): v is Hex => isHex(v) && v.length === 66;
 
 /** Underlying ERC-20 of each relay's token, and its wrap rate (underlying units per token unit), read once. */
@@ -134,12 +126,13 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
     relay: getAddress(s.relay),
     submitter: getAddress(s.submitter),
     wrap: s.wrap === true,
-    amount: uint(s.amount, 'amount'),
+    amount: parseUint(s.amount, 'amount'),
     encryptedAmount: s.encryptedAmount,
     encryptedLock: s.encryptedLock,
-    maxFee: uint(s.maxFee, 'fee cap'),
-    nonce: uint(s.nonce, 'nonce'),
-    deadline: uint(s.deadline, 'deadline'),
+    // A confidential sweep pays its fee as a 64-bit confidential amount: a larger cap could only revert.
+    maxFee: parseUint(s.maxFee, 'fee cap', s.wrap === true ? undefined : MAX_UINT64),
+    nonce: parseUint(s.nonce, 'nonce'),
+    deadline: parseUint(s.deadline, 'deadline'),
   };
 
   // The order: one of our relays, for us (or anyone) to send, not about to expire.
@@ -160,11 +153,13 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
   // anything is sent.
   if (refused.has(address)) throw new RequestError('This address is no longer served: an earlier sweep of it moved nothing or paid no fee', 403);
   checkUserBacklog();
+  await keepReserve('urgent');
   if (inFlight.has(address)) throw new RequestError('A sweep for this address is already in flight', 429);
   if ((perAddress.get(address) ?? 0) >= MAX_PER_ADDRESS) throw new RequestError('This address has had all the sweeps it can', 429);
   const now = Date.now();
   while (recent.length && now - recent[0]! > 3_600_000) recent.shift();
   if (recent.length >= MAX_PER_HOUR) throw new RequestError('Too many sweeps, try again later', 429);
+  const leave = checking.enter();
   inFlight.add(address);
   recent.push(now);
   perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
@@ -240,7 +235,7 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
       try {
         await publicClient.simulateContract({ ...call, account, stateOverride });
       } catch (error) {
-        throw new RequestError(`The sweep would fail: ${(error as { shortMessage?: string }).shortMessage ?? String(error)}`);
+        throw new RequestError(`The sweep would fail: ${(error as { shortMessage?: string }).shortMessage ?? 'simulation failed'}`);
       }
     } else {
       log(`sweep for ${address.slice(0, 8)}…: this RPC ignores state overrides, sending without a simulation`);
@@ -255,6 +250,7 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
       gas = padded < MAX_FIRST_GAS ? padded : MAX_FIRST_GAS;
     }
 
+    leave(); // the checks are done: sending waits in the queue, not here
     sent = true;
     const receipt = await send({ ...call, authorizationList: authorization ? [authorization] : undefined, gas }, 'urgent', USER_TAG);
     // A call to an address whose authorization did not apply (its nonce moved meanwhile) reaches no code and
@@ -275,10 +271,13 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
     // Refused before anything reached the network: it cost nothing, so it doesn't count against the limits.
     if (!sent || neverSent(error)) {
       unreserve(recent, now);
-      perAddress.set(address, (perAddress.get(address) ?? 1) - 1);
+      giveBackCount(perAddress, address);
     }
+    // Reverted on-chain (sent without a simulation, or the state moved): it cost gas, so never again.
+    if (error instanceof Reverted) refused.add(address);
     throw error;
   } finally {
+    leave();
     inFlight.delete(address);
   }
 }

@@ -146,6 +146,31 @@ check('old claims are forgotten', () => {
   assert.equal(book.get(ALICE), undefined);
 });
 
+check('failed claims that sent nothing are forgotten soon, so they cannot fill the book', () => {
+  let now = 0;
+  const book = new FaucetBook({ perHour: 1 }, () => now);
+  const addr = (i: number) => `0x${(i + 0x1000).toString(16).padStart(40, '0')}` as Address;
+  // One slot an hour, given back by every failure: many addresses can fail one after another.
+  for (let i = 0; i < 1_000; i++) {
+    const { claim } = book.admit(addr(i), stepsFor(1n));
+    book.fail(claim, 'refused before sending');
+    now += 1;
+  }
+  assert.equal(book.status(addr(999)).error, 'refused before sending'); // still shown for a while
+  now += 10 * 60_000;
+  book.prune();
+  assert.equal(book.get(addr(0)), undefined);
+  assert.equal(book.get(addr(999)), undefined);
+  // A failure part way (something was sent) is kept for the retry to carry over.
+  const { claim } = book.admit(ALICE, stepsFor(1n));
+  claim.steps[0]!.state = 'done';
+  claim.sent = true;
+  book.fail(claim, 'wrap reverted');
+  now += 11 * 60_000;
+  book.prune();
+  assert.equal(book.get(ALICE)?.state, 'failed');
+});
+
 check('builds mint, approve and wrap only as needed', () => {
   const usdc = TOKEN_GRANTS.find((g) => g.id === 'USDC')!;
   assert.deepEqual(

@@ -7,7 +7,9 @@ import { ASSETS, BATCHERS, CONTRACTS } from '@snap/utils';
 import { maxUint256, parseAbi, type Address } from 'viem';
 
 import { account, publicClient } from '../config.ts';
-import { log, reason, send, sendValue } from '../tx.ts';
+import { RollingBudget } from '../guards.ts';
+import { minOutAtOracle, planRepeg } from '../poolMath.ts';
+import { log, neverSent, reason, send, sendValue } from '../tx.ts';
 
 const EVERY_MS = Number(process.env.POOLS_EVERY_MS || 10 * 60_000);
 /** Re-peg a pool once it is this far from the oracle (the batchers allow 3%). */
@@ -15,6 +17,11 @@ const THRESHOLD = Number(process.env.POOLS_THRESHOLD || 0.01);
 /** At most this much tBNB is wrapped and sold per run, and never below the floor the faucet keeps. */
 const MAX_BNB = Number(process.env.POOLS_MAX_BNB || 0.05);
 const BNB_FLOOR = 0.35;
+/**
+ * At most this much tBNB is sold per rolling day. USDC mints freely, so anyone can buy the pool's WBNB with it
+ * and leave the pool dear: each re-peg then refills the pool from the keeper's own tBNB. The cap bounds that.
+ */
+const bnbPerDay = new RollingBudget(24 * 3_600_000, Number(process.env.POOLS_MAX_BNB_PER_DAY || 0.2));
 
 const routerAbi = parseAbi([
   'function factory() view returns (address)',
@@ -66,38 +73,44 @@ async function repeg(symbol: keyof typeof ASSETS, batcher: Address) {
   if (!fresh) return; // no trusted price to aim at
   const [ru, rt] = token0.toLowerCase() === usdc.toLowerCase() ? [r0, r1] : [r1, r0];
   const oracle = Number(fairOne) / 10 ** du; // USDC per token
-  const U = Number(ru) / 10 ** du;
-  const T = Number(rt) / 10 ** dt;
-  const pool = U / T;
-  const gap = pool / oracle - 1;
-  if (Math.abs(gap) < THRESHOLD) return;
-
-  // Constant product: the reserves at the oracle price are U' = sqrt(k * oracle) and T' = sqrt(k / oracle). The
-  // extra 0.25% covers the pool's fee on the amount sold.
-  const k = U * T;
-  const sellToken = pool > oracle; // the token is dear in the pool: sell it for USDC
-  let amount = (sellToken ? Math.sqrt(k / oracle) - T : Math.sqrt(k * oracle) - U) * 1.0025;
+  const plan = planRepeg(Number(ru) / 10 ** du, Number(rt) / 10 ** dt, oracle, THRESHOLD);
+  if (!plan) return;
+  const { gap, sellToken } = plan;
+  let amount = plan.amountIn;
   const tokenIn = sellToken ? token : usdc;
   const decimalsIn = sellToken ? dt : du;
+  const decimalsOut = sellToken ? du : dt;
 
   // Get what is sold: mint test tokens, or wrap a capped amount of tBNB.
   const have = await publicClient.readContract({ address: tokenIn, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
   if (symbol === 'BNB' && sellToken) {
     const bnb = Number(await publicClient.getBalance({ address: account.address })) / 1e18;
-    amount = Math.min(amount, MAX_BNB, Math.max(0, bnb - BNB_FLOOR));
-    if (amount <= 0) return log(`pools BNB: ${(gap * 100).toFixed(1)}% off the oracle, but the keeper's tBNB is low`);
+    amount = Math.min(amount, MAX_BNB, Math.max(0, bnb - BNB_FLOOR), bnbPerDay.room());
+    if (amount <= 0) return log(`pools BNB: ${(gap * 100).toFixed(1)}% off the oracle, but the keeper's tBNB is low or today's share is sold`);
   }
   const amountIn = units(amount, decimalsIn);
   if (have < amountIn) {
     const need = amountIn - have;
-    if (symbol === 'BNB' && sellToken) await sendValue(tokenIn, need, 'routine', 'pools'); // WBNB wraps what it's sent
-    else await send({ address: tokenIn, abi: erc20Abi, functionName: 'mint', args: [account.address, need] }, 'routine', 'pools');
+    if (symbol === 'BNB' && sellToken) {
+      // WBNB wraps what it's sent. Counted once sent, even if the swap then fails (the tBNB is wrapped anyway),
+      // or if its receipt is late (it may still land).
+      await sendValue(tokenIn, need, 'routine', 'pools').then(
+        () => bnbPerDay.spend(Number(need) / 1e18),
+        (error: unknown) => {
+          if (!neverSent(error)) bnbPerDay.spend(Number(need) / 1e18);
+          throw error;
+        },
+      );
+    } else await send({ address: tokenIn, abi: erc20Abi, functionName: 'mint', args: [account.address, need] }, 'routine', 'pools');
   }
   const allowance = await publicClient.readContract({ address: tokenIn, abi: erc20Abi, functionName: 'allowance', args: [account.address, router] });
   if (allowance < amountIn) await send({ address: tokenIn, abi: erc20Abi, functionName: 'approve', args: [router, maxUint256] }, 'routine', 'pools');
 
   const path = sellToken ? [token, usdc] : [usdc, token];
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 600);
-  await send({ address: router, abi: routerAbi, functionName: 'swapExactTokensForTokens', args: [amountIn, 0n, path, account.address, deadline] }, 'routine', 'pools');
+  // Never below the oracle price (less the fee): see ORACLE_SLACK. The swap is simulated right before it is sent,
+  // so a pool that moved meanwhile costs nothing; one moved by a sandwich in the mempool reverts.
+  const minOut = units(minOutAtOracle(amount, sellToken, oracle), decimalsOut);
+  await send({ address: router, abi: routerAbi, functionName: 'swapExactTokensForTokens', args: [amountIn, minOut, path, account.address, deadline] }, 'routine', 'pools');
   log(`pools ${symbol}: was ${(gap * 100).toFixed(1)}% off the oracle, sold ${amount.toFixed(6)} ${sellToken ? symbol : 'USDC'}`);
 }

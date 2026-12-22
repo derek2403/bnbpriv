@@ -221,14 +221,20 @@ export class FaucetBook {
 
   /**
    * Forgets the hour-old part of the window, and claims whose address may claim again anyway (a failed one is
-   * kept a day longer, for the steps a retry carries over).
+   * kept a day longer, for the steps a retry carries over). A failed one with nothing to carry over is kept only
+   * while its error is worth showing: such claims give their slot back, so without this anyone could fill the
+   * book with them (a claim to a contract that refuses tBNB fails before sending anything).
    */
   prune() {
     const now = this.now();
     while (this.recent.length && now - this.recent[0]! >= HOUR) this.recent.shift();
     for (const [address, c] of this.claims) {
       if (this.inFlight(address) || this.nextAllowedAt(address) !== null) continue;
-      if (c.state === 'done' || now - c.updatedAt >= this.limits.perAddressMs) this.claims.delete(address);
+      const idle = now - c.updatedAt;
+      const nothingDone = c.state === 'failed' && !c.sent && !c.steps.some((s) => s.state === 'done');
+      if (c.state === 'done' || idle >= this.limits.perAddressMs || (nothingDone && idle >= this.limits.retryAfterFailureMs)) {
+        this.claims.delete(address);
+      }
     }
   }
 }
