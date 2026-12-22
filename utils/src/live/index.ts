@@ -158,7 +158,22 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     return { handle: handles[0]!, inputProof };
   }
 
-  async function prices(): Promise<Record<AssetSymbol, number>> {
+  /**
+   * One read in flight per key, shared by everyone who asks while it runs (Home, the allocation chart and the
+   * public-balance row all read balances and prices at once; through the mixnet each duplicate costs seconds).
+   * Nothing is kept once it settles, so a read after a transaction is always fresh.
+   */
+  const inFlight = new Map<string, Promise<unknown>>();
+  function once<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const running = inFlight.get(key) as Promise<T> | undefined;
+    if (running) return running;
+    const p = read().finally(() => inFlight.delete(key));
+    inFlight.set(key, p);
+    return p;
+  }
+
+  const prices = () => once('prices', readPrices);
+  async function readPrices(): Promise<Record<AssetSymbol, number>> {
     const out = Object.fromEntries(Object.values(ASSETS).map((a) => [a.symbol, a.symbol === 'USDC' ? 1 : 0])) as Record<AssetSymbol, number>;
     // One eth_call (multicall) for every market. A market with no price posted yet (a stock just added) reverts:
     // it stays at 0 rather than failing the others.
@@ -175,7 +190,16 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   }
 
   const balances: Pick<BalancesApi, 'private' | 'public' | 'prices'> = {
-    async private() {
+    private() {
+      return once(`private:${session().main.address}`, readPrivate);
+    },
+    public(address) {
+      const who = address ?? session().main.address;
+      return once(`public:${who}`, () => readPublic(who));
+    },
+    prices,
+  };
+  async function readPrivate(): Promise<Balance[]> {
       const s = session();
       const assets = Object.values(ASSETS);
       // Every balance handle in one eth_call, then one decryption request per permit group (zero balances skip it).
@@ -189,9 +213,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       ]);
       const amounts = await zama.decryptMany(s.main, assets.map((a, i) => ({ contract: a.confidential, handle: handles[i]! })));
       return assets.map((a, i): Balance => ({ asset: a.symbol, amount: amounts[i]!, usd: (Number(amounts[i]!) / 10 ** a.decimals) * (p[a.symbol] ?? 0) }));
-    },
-    async public(address) {
-      const who = address ?? session().main.address;
+  }
+  async function readPublic(who: Address): Promise<Balance[]> {
       const client = clientFor(who);
       const assets = Object.values(ASSETS);
       // One eth_call for every token balance (a sub-wallet's own, unbatched client still sends just this one), and
@@ -212,9 +235,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
         const amount = raw / rate(a.symbol);
         return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * (p[a.symbol] ?? 0) };
       });
-    },
-    prices,
-  };
+  }
 
   const payments: Pick<PaymentsApi, 'shield' | 'unshield' | 'send'> = {
     async shield(asset, amount, opts) {
