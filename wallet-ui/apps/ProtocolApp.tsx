@@ -42,7 +42,7 @@ import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
 import { getSnap } from "../snap";
 import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
-import type { PanelProps } from "./protocols/shared";
+import { Loading, type PanelProps } from "./protocols/shared";
 
 const ASSET: AssetSymbol = "USDC";
 const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "flap", "fourmeme"];
@@ -376,7 +376,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   return (
     <div className="pr">
       {inApp && (
-        <div className="ppTabs" role="tablist" aria-label={`${app.name} in SNAP!`}>
+        <>
+        <p className="protocolVisibility">{app.name} sees this sub-wallet’s activity.</p>
+        <div className="rcvTabs ppTabs" role="tablist" aria-label={`${app.name} in SNAP!`}>
           <button type="button" role="tab" id="pp-tab-use" aria-controls="pp-use" aria-selected={tab === "use"} onClick={() => setTab("use")}>
             {meta.tab}
           </button>
@@ -384,19 +386,19 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             Sub-wallets
           </button>
         </div>
+        </>
       )}
 
       {inApp && tab === "use" && (
         <div className="ppHost" role="tabpanel" id="pp-use" aria-labelledby="pp-tab-use">
-          {meta.summary && (
-            <p className="ppSummary">
-              <AppWindow size={14} /> {meta.summary.replace(/\.$/, "")}. {app.name} sees this sub-wallet only, never your main account.
-            </p>
+          {error?.where === "list" && (
+            <div className="prError" role="alert">
+              {error.text}
+              <button type="button" className="prGhost" onClick={() => { setError(null); void load(); }}>Retry</button>
+            </div>
           )}
           {wallets === null ? (
-            <div className="prEmpty">
-              <LoaderCircle size={18} className="prSpin" /> Loading sub-wallets…
-            </div>
+            error?.where === "list" ? null : <Loading text="Loading sub-wallets…" />
           ) : !current ? (
             <div className="prEmpty column">
               <span>No sub-wallet for {app.name} yet. Create one, then fund it through the relay.</span>
@@ -408,24 +410,20 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           ) : (
             <>
               <div className="ppWalletBar">
-                <div>
-                  <b>{current.label}</b>
-                  <code title={current.address}>{short(current.address)}</code>
-                </div>
-                <small>
-                  {money(usdcOf(current))}
-                  <Fuel size={12} aria-label="Gas" />
-                  {mask(hidden, `${formatAmount(current.gas, 18, 4)} BNB`)}
-                </small>
-                {wallets.length > 1 && (
+                {wallets.length > 1 ? (
                   <Dropdown className="prDropdown" ariaLabel={`Sub-wallet to use ${app.name} with`} value={String(current.index)} options={options} onChange={(v) => setSelected(Number(v))} />
-                )}
+                ) : <b>{current.label}</b>}
+                <small>
+                  <code title={current.address}>{short(current.address)}</code>
+                  <span>{money(usdcOf(current))}</span>
+                  <span>{mask(hidden, `${formatAmount(current.gas, 18, 4)} BNB`)}</span>
+                </small>
                 <button type="button" className="prGhost" onClick={() => setTab("funds")}>
                   Fund or return
                 </button>
               </div>
               <PanelBoundary key={`${app.id}:${current.index}`} name={app.name}>
-                <Suspense fallback={<div className="prEmpty"><LoaderCircle size={18} className="prSpin" /> Loading {app.name}…</div>}>
+                <Suspense fallback={<Loading text={`Loading ${app.name}…`} />}>
                   {(() => {
                     const Panel = PANELS[meta.id];
                     return (
@@ -487,7 +485,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           {inApp ? (
             <div>
               <b>3. Use {app.name} here</b>
-              <span>In the {meta.tab} tab, as that sub-wallet. {app.name} only sees the sub-wallet.</span>
+              <span>In the {meta.tab} tab, as that sub-wallet.</span>
             </div>
           ) : (
             <div>
@@ -526,9 +524,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           )}
 
           {wallets === null ? (
-            <div className="prEmpty">
-              <LoaderCircle size={18} className="prSpin" /> Loading sub-wallets…
-            </div>
+            error?.where === "list" ? null : <Loading text="Loading sub-wallets…" />
           ) : wallets.length === 0 ? (
             <div className="prEmpty column">
               <span>No sub-wallet for {app.name} yet.</span>
