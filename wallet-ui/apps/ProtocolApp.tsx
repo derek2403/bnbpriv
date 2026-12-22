@@ -39,13 +39,15 @@ import Dropdown from "../Dropdown";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { checkIncoming, checkOutgoing, recordSpend } from "../limits";
-import { getSnap } from "../snap";
+import { cachedBalances, getSnap } from "../snap";
 import { fundIntent, returnIntent } from "../subWalletIntents";
 import type { AppViewProps } from "./catalog";
 import { Loading, type PanelProps } from "./protocols/shared";
 import { errorText } from "../errors";
 
 const ASSET: AssetSymbol = "USDC";
+/** Each app's sub-wallets as last loaded in this tab, so reopening an app shows them at once while they refresh. */
+const listCache = new Map<string, SubWallet[]>();
 const PROTOCOLS: Protocol[] = ["pancakeswap", "aster", "venus", "predictfun", "flap", "fourmeme"];
 
 /** Each integrated protocol's panel, loaded only when its tab opens. */
@@ -188,31 +190,37 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   const load = useCallback(async () => {
     try {
       const snap = await getSnap();
-      const [all, balances, prices, transfers] = await Promise.all([
-        snap.subWallets.list(),
-        snap.balances.private(),
-        snap.balances.prices(),
-        snap.subWallets.transfers(),
-      ]);
-      const list = all.filter(mine);
+      // The sub-wallets first: the in-app tab needs only them. The private balance (a slow decrypt through the
+      // mixnet), prices and relay transfers follow without holding the screen up.
+      const rest = Promise.all([snap.balances.private(), snap.balances.prices(), snap.subWallets.transfers()]);
+      const list = (await snap.subWallets.list()).filter(mine);
       const indexes = new Set(list.map((w) => w.index));
+      listCache.set(app.id, list);
       setWallets(list);
+      setSelected((s) => (s !== null && indexes.has(s) ? s : (list[0]?.index ?? null)));
+      // A failure here (often the slow decrypt) leaves the screen usable; the next reload tries again.
+      const extra = await rest.catch(() => null);
+      if (!extra) return;
+      const [balances, prices, transfers] = extra;
       setPrivateUsdc(balances.find((b) => b.asset === ASSET)?.amount ?? 0n);
       setPrice(prices[ASSET] ?? 1);
       setTickets(transfers.filter((t) => t.subWallet !== undefined && indexes.has(t.subWallet)));
-      setSelected((s) => (s !== null && indexes.has(s) ? s : (list[0]?.index ?? null)));
     } catch (e) {
       setError({ where: "list", text: plain(e) });
     }
-  }, [mine]);
+  }, [mine, app.id]);
 
-  // A new app starts clean.
+  // A new app starts clean (from its sub-wallets as last loaded in this tab, if any, while they refresh).
   useEffect(() => {
-    setWallets(null);
+    const cached = listCache.get(app.id) ?? null;
+    setWallets(cached);
+    const home = cachedBalances({ kind: "main" } as Parameters<typeof cachedBalances>[0]);
+    const usdc = home?.find((b) => b.asset === ASSET)?.amount;
+    if (usdc !== undefined) setPrivateUsdc(usdc);
     setTickets([]);
     setStatuses({});
     statusesRef.current = {};
-    setSelected(null);
+    setSelected(cached?.[0]?.index ?? null);
     setAmount("");
     setError(null);
     setNotice("");
