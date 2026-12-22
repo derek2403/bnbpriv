@@ -11,7 +11,7 @@ The original split:
 | Architecture | A§8 Apps, A§9 Nym routing, UI side of A§1 | A§2–A§7, A§10 contract and backend tests |
 | Tracks | Nym (all of it) | Zama (the core of it) |
 
-In practice, Person 2 has since also built the Nym routing, onboarding, live mode and most of the UI work. Person 1 built the shared wallet UI it started from (`wallet-ui/`, from the `hansen` branch): the design system, home, holdings, portfolio with the allocation chart, accounts and apps, with live quotes. The checklists below say who did what where it differs from the split.
+In practice, Person 2 has since also built the Nym routing, onboarding, live mode and most of the UI work, including the Receive (address with QR, private receive, payment requests), Pay and Shield pages. Person 1 built the shared wallet UI it started from (`wallet-ui/`, from the `hansen` branch): the design system, home, holdings, portfolio with the allocation chart, accounts and apps, with live quotes. The checklists below say who did what where it differs from the split.
 
 ## Progress (22 December 2026)
 
@@ -21,11 +21,14 @@ In practice, Person 2 has since also built the Nym routing, onboarding, live mod
 | Testnet | Everything deployed (addresses in `contracts/deployments/snap-97.json` and `utils/src/generated/deployment-97.json`). EIP-7702 confirmed working with sponsored gas |
 | Backend | Live at `https://api.snapwallet.xyz` on the home server: prices, swap batches, relay withdrawals, cover deposits, unwraps, activity index, perps keeper, rule checks, prediction market settlement, sponsored private-receive sweeps, the test-token faucet and the pool keeper |
 | Wallet core, live | Keys, balances, shield, unshield, send, swaps, sub-wallets and relay, payment requests, private-receive links, activity, perps, prediction markets, sub-wallet rules, portfolio: tested end to end on testnet. Reads batched (JSON-RPC batches and Multicall3), 90 s routed RPC timeout with one retry |
-| Web app | Live at `https://snapwallet.xyz` (Next.js standalone in Docker, Traefik, Cloudflare Tunnel). Live mode by default, demo mode in Profile |
-| Nym routing | Live in web, mobile and the extension: no clearnet fallback, meta CSP, Zama key mirror, warm-up, fast mode, reconnect by reload, Network panel, self-test and routing report. Measured on the public site ([ROUTING-REPORT.md](ROUTING-REPORT.md)) |
+| Web app | Live at `https://snapwallet.xyz` (Next.js standalone in Docker, Traefik, Cloudflare Tunnel). Live mode by default, demo mode in Profile. Screens for Receive (address with QR, private receive, payment requests as links and QR codes), Pay and Shield |
+| Mobile app | Live at `https://m.snapwallet.xyz`: the same wallet UI as an installable PWA, its own Docker service behind the same Traefik and Cloudflare Tunnel, with its own Zama key mirror |
+| Nym routing | Live in web, mobile and the extension: no clearnet fallback, meta CSP, Zama key mirror (web and mobile), warm-up, fast mode, reconnect by reload, Network panel, self-test and routing report. Measured on the public site ([ROUTING-REPORT.md](ROUTING-REPORT.md)) |
 | Extension | Chrome MV3 side panel with the same UI and routing. No injected website provider yet |
 | Final security review | Done for the backend and the wallet core, and every confirmed finding fixed. A last pass over the UI, faucet and pool keeper is still worth doing |
 | Not live yet | Accountant read access, sub-wallet approvals and revoke, manual swap claim (the backend claims for users), public view: hidden in live mode. Protocol adapters beyond PancakeSwap (mainnet-only protocols) |
+| Not built yet | A separate confirmation sheet for every transaction, the address book, the extension's injected website provider |
+| Known limits | Private receive is USDC only and keeps 0.3 USDC per move (two moves if both public and private USDC arrived); a moving payment advances only while a wallet is open; the extension downloads Zama's key through the mixnet; demo-mode requests live in memory only |
 
 ## What's left
 
@@ -33,11 +36,10 @@ In rough order:
 
 1. Turn off Cloudflare's injected analytics beacon (`static.cloudflareinsights.com`) for snapwallet.xyz, then re-capture the routing report so its latency table shows the numbers after batching and the hosts list is clean.
 2. Record the 3-minute video and post the X thread (script and draft in [SUBMISSION.md](SUBMISSION.md)); fill in the submission form for both tracks.
-3. Build the screens for payment requests, private receive (one-time address and QR; the addresses are only listed in account settings today), and shield and unshield. The core functions work and were tested on testnet. Then the confirmation sheet and the address book.
+3. The confirmation sheet and the address book. (The payment request, private receive and shield screens are built.)
 4. Playwright journeys for the main flows, including the Nym self-test.
 5. A last security pass over the UI, the faucet and the pool keeper.
 6. If time: accountant access, approvals list and revoke, and public view in the live core; the extension's injected provider; a Zama key mirror in the extension; an offline page for the mobile PWA.
-7. Bring [SPEC.md](SPEC.md) section 10 (status) up to date.
 
 ## How the two halves meet
 
@@ -67,7 +69,7 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 - [x] `wallet-ui/nym`: start the mix-fetch tunnel (browser only, dynamic import), probe it after setup, reconnect (by reloading the page) if the probe fails.
 - [x] Routed `window.fetch` for the Zama SDK and a viem transport (`fetchFn`) for BNB testnet RPC; no fallback to clearnet.
 - [x] Route Zama's relayer, Ethereum Sepolia RPC (Zama key check) and the backend API through the mixnet. Web prices come from the app's own `/api/quotes`; the extension fetches that route through the mixnet.
-- [x] Serve Zama's public key and CRS from our own origin (mirrored at build time), checked against the on-chain digests. Web app only so far: the extension and the mobile app download them through the mixnet.
+- [x] Serve Zama's public key and CRS from our own origin (mirrored at build time), checked against the on-chain digests. Web and mobile apps, each with its own mirror; the extension downloads them through the mixnet.
 - [x] Content Security Policy that blocks direct connections (meta `connect-src 'self' data: blob: https://validator.nymtech.net wss:`), plus COOP `same-origin` and COEP `credentialless` for Zama's encryption.
 - [x] "Fast mode" setting: only the encryption proof upload goes direct, and only when the user turns it on.
 - [x] Network panel (S§4.8): IP seen by an echo service with and without the mixnet, tunnel state, latency per kind of request, route log.
@@ -84,9 +86,10 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 - [x] Lock screen, passcode, auto-lock setting, show phrase, reveal one account's private key, remove wallet.
 - [x] Live mode on BNB testnet by default; demo mode in Profile.
 - [x] Buy, then Get test tokens (backend faucet).
-- [x] Send, and Receive (shows the address).
-- [ ] Private receive (one-time address and QR) and payment request screens: not built yet; the core works (S§4.1, S§4.5).
-- [ ] Shield and unshield screens: not built yet; the core works.
+- [x] Send, and Receive: the address with a QR code, Copy, and Share where the system share sheet exists.
+- [x] Private receive (S§4.5): one-time addresses with QR, status and "Move to private balance" through the relay (USDC only, 0.3 USDC per move), with relay progress and a warned "Move anyway". Moving payments are followed every 30 s while the wallet is open.
+- [x] Payment requests (S§4.1): create (private by default for USDC), link as a web address and QR code, "Your requests" with Check payment; a Pay page for links opened in the address bar or pasted into Send.
+- [x] Shield and unshield page, and a Home row for public tokens worth shielding.
 - [x] Swap screen with batch progress (S§4.3).
 - [x] Perps screen: open, close, hidden stop-loss and take-profit (S§4.3, S§4.7).
 - [x] Prediction markets screen (S§4.3).
@@ -104,7 +107,7 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 ### Mobile app (`apps/mobile`, A§8)
 - [x] The same screens in a mobile layout, installable as a PWA.
 - [ ] Offline page.
-- [ ] Hosting (only the web app is deployed) and the Zama key mirror.
+- [x] Hosting at `https://m.snapwallet.xyz` (its own Docker service) with its own Zama key mirror.
 
 ### Extension (`apps/ext`, A§8)
 - [x] Chrome MV3 side panel running the wallet UI, with mixnet routing ('wasm-unsafe-eval', meta CSP, quotes through the mixnet).
@@ -114,6 +117,7 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 
 ### Tests (A§10)
 - [x] Headless Chromium runs of the main flows through Nym on the public site (the measurements in ROUTING-REPORT.md).
+- [x] Browser run of request, link, pay, one-time address and shield in demo mode, at desktop and phone widths, light and dark.
 - [ ] Playwright journeys for every screen, including the Nym routing self-test.
 
 ### Submission
@@ -154,6 +158,7 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 - [x] Batched reads (JSON-RPC batches and Multicall3); 90 s timeout and one retry for routed RPC.
 - [ ] Protocol adapters that read sub-wallet balances and positions (PancakeSwap first). Sub-wallet USDC and gas balances are read already.
 - [x] Portfolio maths: profit and loss, margin, liquidation price.
+- [x] Public BNB includes WBNB (unshielded BNB comes back as WBNB, and shielding BNB uses WBNB first); relay tickets record which one-time address a sweep came from.
 - [ ] Accountant read access, approvals list and revoke, public view in the live core.
 
 ### Tests and security (A§10)
@@ -172,8 +177,8 @@ Everything the UI shows comes from functions in `utils/`. The agreed approach, w
 | Dates | Plan | State |
 |---|---|---|
 | 22–27 Dec | Design system, onboarding, home, send and receive; Nym tunnel; prototypes moved; `SnapRelay` | Done, ahead of plan |
-| 28 Dec–1 Jan | Swap, shield, activity, payment requests; RPC and Zama relayer through Nym; backend core jobs; testnet deploy | Done except the shield and payment request screens, still to build |
-| 2–6 Jan | Sub-wallets, private receive, portfolio, perps | Done in the core and UI, except the private receive screen, still to build |
+| 28 Dec–1 Jan | Swap, shield, activity, payment requests; RPC and Zama relayer through Nym; backend core jobs; testnet deploy | Done |
+| 2–6 Jan | Sub-wallets, private receive, portfolio, perps | Done |
 | 7–10 Jan | Network panel, routing report, mobile layout; `SnapRules`, `SnapSubAccount` | Done |
 | 10–12 Jan | Prediction markets; extension (if time) | Markets done; extension side panel done, injected provider not built |
 | 12–14 Jan | Playwright tests, polish; security review and fixes; docs | Open |
