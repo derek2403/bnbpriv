@@ -1,81 +1,336 @@
-import { erc20Abi, maxUint256 } from 'viem';
+import { encodeFunctionData, erc20Abi, maxUint256, zeroAddress } from 'viem';
 
-import type { ActionOptions, Address, Hex, SignIntent } from '../api.ts';
-import { pancakeRouterAbi, wethAbi } from './abis.ts';
-import { quote as routerQuote, ROUTER, SWAP_TOKENS, swapCall, swapIntent, WBNB, type RouterQuote, type SwapToken } from './pancake-router.ts';
-import { approveStep, fmt, minOut, plainError, readTokens } from './shared.ts';
-import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, ProtocolPosition, ProtocolState, TokenAmount } from './types.ts';
+import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '../api.ts';
+import {
+  PANCAKE_TESTNET_TOKENS,
+  PCS,
+  USDC,
+  V2_FARMS,
+  V3_FARMS,
+  V3_FEES,
+  WBNB,
+  asAddress,
+  atLeast,
+  displayPrice,
+  erc20MetaAbi,
+  listedTokens,
+  lpMinted,
+  masterChefV2Abi,
+  masterChefV3Abi,
+  poolAddress,
+  positionManagerAbi,
+  priceText,
+  quoterV2Abi,
+  rangeAround,
+  sqrtAt,
+  sqrtFromX96,
+  v2FactoryAbi,
+  v2PairAbi,
+  v2Quote,
+  v2RouterAbi,
+  v3Amounts,
+  v3FactoryAbi,
+  v3Pair,
+  v3PoolAbi,
+  v3RouterAbi,
+  wethAbi,
+  type PcsToken,
+  type V3Fee,
+} from './pancakeswap-data.ts';
+import { approveStep, fmt, plainError } from './shared.ts';
+import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 
 /**
- * PancakeSwap v2 inside SNAP!: a sub-wallet swaps among USDC, BNB, WBNB, NVDA and TSLA on the v2 router. Testnet has
- * v2 pools USDC/WBNB, USDC/NVDA and USDC/TSLA only (no v3 pool for these tokens, no hosted routing on chain 97), so
- * routes go through USDC. No PancakeSwap server is involved: every read and send is RPC through ctx (Nym, unbatched).
+ * PancakeSwap inside SNAP!, on BNB testnet: everything PancakeSwap's contracts offer there, used from a sub-wallet.
+ *
+ * - Swaps among SNAP!'s assets (read from ASSETS), PancakeSwap's testnet tokens and any pasted token address: the best
+ *   v2 route through WBNB or USDC, or a v3 pool when it pays more; a price-impact limit, slippage and a deadline.
+ * - v2 liquidity: add, remove, import a pool; LP positions with pool share and value.
+ * - v3 positions: add (full range or around the price), remove, collect fees.
+ * - Farms: v2 LP in MasterChef v2, v3 positions in MasterChef v3 (stake, harvest, unstake). The CAKE pool is not
+ *   here: PancakeSwap deprecated it, and testnet's CakePool reverts every deposit inside its own reward hooks.
+ * - Approvals: list and revoke; "swap everything to USDC" before returning funds through the relay.
+ *
+ * No PancakeSwap server is involved (its routing API refuses chain 97): every read and send is RPC through ctx, on the
+ * unbatched client over Nym. Testnet prices mean nothing, so the panel calls them test prices.
  */
 
-export type { SwapToken } from './pancake-router.ts';
-export const PANCAKE_TOKENS: readonly SwapToken[] = ['USDC', 'BNB', 'WBNB', 'NVDA', 'TSLA'];
+export { PANCAKE_TESTNET_TOKENS, PCS, type PcsToken } from './pancakeswap-data.ts';
 
-/** The default slippage (1%) and the most the adapter accepts (50%). */
+/** A token id: a listed token's symbol ("USDC", "CAKE") or a pasted token's address. */
+export type TokenId = string;
+
+/** Default slippage (1%) and the most the adapter accepts (50%). */
 export const DEFAULT_SLIPPAGE_BPS = 100;
 export const MAX_SLIPPAGE_BPS = 5_000;
-/** Above this the panel warns (our USDC/WBNB pool is shallow: about 1.5% impact moves its price 3%, past the private-swap batchers' guard). */
+/** Default and allowed transaction deadline, in minutes. */
+export const DEFAULT_DEADLINE_MIN = 10;
+export const MAX_DEADLINE_MIN = 60;
+/** Above this the panel warns about price impact. */
 export const WARN_IMPACT_BPS = 100;
 /** Above this a swap is refused unless the caller raises `maxImpactBps`. */
 export const MAX_IMPACT_BPS = 300;
-/** BNB kept back for gas when swapping native BNB (about 10 more swaps, and the return-funds transactions). */
+/** BNB kept back for gas whenever native BNB is spent. */
 export const GAS_RESERVE_WEI = 300_000_000_000_000n; // 0.0003 BNB
 /** Below this the state warns that gas is low. */
 export const LOW_GAS_WEI = 200_000_000_000_000n; // 0.0002 BNB
 
+export interface PancakeSettings {
+  slippageBps: number;
+  deadlineMin: number;
+}
+export const DEFAULT_SETTINGS: PancakeSettings = { slippageBps: DEFAULT_SLIPPAGE_BPS, deadlineMin: DEFAULT_DEADLINE_MIN };
+
 export interface PancakeQuoteParams {
-  from: SwapToken;
-  to: SwapToken;
+  from: TokenId;
+  to: TokenId;
   /** In `from`'s own units. */
   amountIn: bigint;
   /** Default 100 (1%). */
   slippageBps?: number;
 }
 
-export interface PancakeQuote extends RouterQuote {
-  from: SwapToken;
-  to: SwapToken;
+export interface PancakeQuote {
+  from: TokenId;
+  to: TokenId;
+  fromToken: PcsToken;
+  toToken: PcsToken;
+  amountIn: bigint;
+  amountOut: bigint;
+  /** Where the swap goes: the v2 router over `path`, one v3 pool (`fee`), or WBNB itself. */
+  kind: 'v2' | 'v3' | 'wrap' | 'unwrap';
+  path?: Address[];
+  fee?: number;
+  /** Price impact in basis points, against a quote 1/1000 the size (the pool fee is not in it). */
+  impactBps: number;
   slippageBps: number;
-  /** The least the swap accepts (amountOut less slippage). */
+  /** The least the swap accepts. */
   minOut: bigint;
   /** `to` per one `from`, as display numbers (after fee and impact). */
   price: number;
-  /** Route symbols, e.g. ["NVDA", "USDC", "TSLA"]; ["BNB", "WBNB"] for a wrap. */
-  route: SwapToken[];
-  /** The router (or nothing, for wrap/unwrap) needs an approval first. */
+  /** Symbols along the route, e.g. ["USDC", "WBNB", "CAKE"]. */
+  route: string[];
+  /** The contract to approve (none for native BNB in, wrap and unwrap). */
+  spender?: Address;
   needsApproval: boolean;
-  /** The sub-wallet's balance of `from`, and whether it covers amountIn. */
   balance: bigint;
   enough: boolean;
-  /** Plain-language warnings (high impact, gas reserve). */
   warnings: string[];
 }
 
 export interface PancakeSwapParams extends PancakeQuoteParams {
-  /** Approve the router for every future swap of this token (unlimited) instead of this amount only. Default false. */
+  /** Approve the router for every future swap of this token (unlimited) instead of this amount only. */
   approveUnlimited?: boolean;
   /** Refuse above this price impact, in bps. Default MAX_IMPACT_BPS. */
   maxImpactBps?: number;
-  /** The sub-wallet's label, for the confirmation sheet's From row. */
+  /** Default DEFAULT_DEADLINE_MIN. */
+  deadlineMin?: number;
+  /** The sub-wallet's label, for the sheet's From row. */
   walletLabel?: string;
 }
 
+/** What a pasted address turned out to be. */
+export interface TokenLookup {
+  token: PcsToken;
+  /** A v2 pool against WBNB or USDC exists. */
+  hasPool: boolean;
+  warnings: string[];
+}
+
+export interface PairInfo {
+  pair: Address | null;
+  tokenA: PcsToken;
+  tokenB: PcsToken;
+  /** Reserves in A's and B's order (0 when there is no pair yet). */
+  reserveA: bigint;
+  reserveB: bigint;
+  totalSupply: bigint;
+  /** The sub-wallet's LP tokens (in the wallet, not staked). */
+  lp: bigint;
+  balanceA: bigint;
+  balanceB: bigint;
+  /** B per one A at the pool's price (0 without a pair). */
+  price: number;
+}
+
+export interface LiquidityParams {
+  a: TokenId;
+  b: TokenId;
+  amountA: bigint;
+  /** Needed only for a new pool; otherwise the pool's ratio sets it. */
+  amountB?: bigint;
+  slippageBps?: number;
+  deadlineMin?: number;
+  walletLabel?: string;
+}
+
+export interface RemoveLiquidityParams {
+  a: TokenId;
+  b: TokenId;
+  /** 1 to 100: the share of the sub-wallet's (unstaked) LP tokens to remove. */
+  percent: number;
+  slippageBps?: number;
+  deadlineMin?: number;
+  walletLabel?: string;
+}
+
+export interface LpPosition {
+  pair: Address;
+  tokenA: PcsToken;
+  tokenB: PcsToken;
+  /** In the wallet. */
+  lp: bigint;
+  /** In the MasterChef v2 farm. */
+  staked: bigint;
+  totalSupply: bigint;
+  /** What wallet + staked LP is worth now, in each token. */
+  amountA: bigint;
+  amountB: bigint;
+  /** 0 to 1. */
+  share: number;
+  valueUsd: number | null;
+  farmPid?: number;
+}
+
+export interface V2FarmState {
+  pid: number;
+  pair: Address;
+  tokenA: PcsToken;
+  tokenB: PcsToken;
+  reward: PcsToken;
+  lp: bigint;
+  staked: bigint;
+  pending: bigint;
+  totalStaked: bigint;
+  /** The farm's whole emission per day, in the reward token. */
+  rewardPerDay: bigint;
+}
+
+export interface V3Position {
+  tokenId: bigint;
+  token0: PcsToken;
+  token1: PcsToken;
+  fee: number;
+  tickLower: number;
+  tickUpper: number;
+  liquidity: bigint;
+  amount0: bigint;
+  amount1: bigint;
+  /** Fees earned and not collected (0 while staked: MasterChef holds the position). */
+  fees0: bigint;
+  fees1: bigint;
+  inRange: boolean;
+  /** token1 per token0, display units. */
+  price: number;
+  priceLower: number;
+  priceUpper: number;
+  staked: boolean;
+  /** The MasterChef v3 pid of its pool, 0 when the pool has no farm. */
+  farmPid: number;
+  pendingCake: bigint;
+}
+
+export interface PancakeOverview {
+  lp: LpPosition[];
+  farms: V2FarmState[];
+  v3: V3Position[];
+}
+
+export interface V3AddParams {
+  a: TokenId;
+  b: TokenId;
+  fee: V3Fee;
+  amountA: bigint;
+  /** 0 = full range, else ± this percent around the price. */
+  rangePct: number;
+  slippageBps?: number;
+  deadlineMin?: number;
+  walletLabel?: string;
+}
+
+export interface V3AddQuote {
+  pool: Address;
+  tokenA: PcsToken;
+  tokenB: PcsToken;
+  fee: V3Fee;
+  amountA: bigint;
+  amountB: bigint;
+  tickLower: number;
+  tickUpper: number;
+  /** B per A now, and the range's bounds as B per A. */
+  price: number;
+  priceLower: number;
+  priceUpper: number;
+  balanceA: bigint;
+  balanceB: bigint;
+  enough: boolean;
+  /** A farm pays CAKE for positions in this pool. */
+  farmPid: number;
+  warnings: string[];
+}
+
+export interface ApprovalRow {
+  token: PcsToken;
+  spender: Address;
+  spenderName: string;
+  amount: bigint;
+  unlimited: boolean;
+}
+
 export interface PancakeSwapActions {
-  /** The tokens a sub-wallet can swap between, with their decimals and test-only flags. */
-  tokens(): { symbol: SwapToken; decimals: number; address?: Address; testOnly?: boolean }[];
-  /** A quote for the sub-wallet (unbatched reads): output, minimum out, price impact, approval and balance. */
+  /** Every token the panel offers: SNAP!'s (from ASSETS), PancakeSwap's testnet list, and pasted ones saved here. */
+  tokens(): Promise<PcsToken[]>;
+  /** Reads a pasted address on chain: symbol, decimals, whether a pool exists, and warnings. */
+  findToken(address: string): Promise<TokenLookup>;
+  /** Saves a pasted token to the list (local, encrypted). */
+  saveToken(token: PcsToken): Promise<void>;
+  forgetToken(id: TokenId): Promise<void>;
+  settings(): Promise<PancakeSettings>;
+  saveSettings(s: Partial<PancakeSettings>): Promise<PancakeSettings>;
+  /** A quote for the sub-wallet: the best route, output, minimum, price impact, approval and balance. */
   quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote>;
   /** Quotes again, approves if needed and swaps, with one confirmation sheet. */
   swap(subWallet: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }>;
-  /** The most of `from` the sub-wallet can swap: its balance, less a gas reserve for native BNB. */
-  maxIn(subWallet: number, from: SwapToken): Promise<bigint>;
-  /** Removes the router's allowance for a token (back to zero). */
-  revoke(subWallet: number, token: Exclude<SwapToken, 'BNB'>, opts?: ActionOptions): Promise<ActionResult>;
+  /** The most of `from` the sub-wallet can swap (less a gas reserve for native BNB). */
+  maxIn(subWallet: number, from: TokenId): Promise<bigint>;
+  /** Swaps every other token the sub-wallet holds to USDC (one sheet), so the relay can return it. */
+  toUsdc(subWallet: number, p?: { slippageBps?: number; deadlineMin?: number; walletLabel?: string }, opts?: ActionOptions): Promise<ActionResult & { skipped: string[] }>;
+  /** The v2 pool of two tokens and the sub-wallet's share of it. */
+  pair(subWallet: number, a: TokenId, b: TokenId): Promise<PairInfo>;
+  addLiquidity(subWallet: number, p: LiquidityParams, opts?: ActionOptions): Promise<ActionResult>;
+  removeLiquidity(subWallet: number, p: RemoveLiquidityParams, opts?: ActionOptions): Promise<ActionResult>;
+  /** Adds a pool to the sub-wallet's tracked LP positions (PancakeSwap's "Import pool"). */
+  importPool(subWallet: number, a: TokenId, b: TokenId): Promise<PairInfo>;
+  /** LP positions, farms and v3 positions, for the panel. */
+  overview(subWallet: number): Promise<PancakeOverview>;
+  /** Pools of two tokens at each v3 fee tier that has one, with its price (B per A). */
+  v3Pools(a: TokenId, b: TokenId): Promise<{ fee: V3Fee; pool: Address; price: number; farmPid: number }[]>;
+  v3Quote(subWallet: number, p: V3AddParams): Promise<V3AddQuote>;
+  addV3(subWallet: number, p: V3AddParams, opts?: ActionOptions): Promise<ActionResult>;
+  /** Removes `percent` of a v3 position (unstaking it first when it is farmed) and collects; at 100% burns the NFT. */
+  removeV3(subWallet: number, p: { tokenId: bigint; percent: number; slippageBps?: number; deadlineMin?: number; walletLabel?: string }, opts?: ActionOptions): Promise<ActionResult>;
+  collectV3(subWallet: number, tokenId: bigint, opts?: ActionOptions): Promise<ActionResult>;
+  stakeV3(subWallet: number, tokenId: bigint, opts?: ActionOptions): Promise<ActionResult>;
+  unstakeV3(subWallet: number, tokenId: bigint, opts?: ActionOptions): Promise<ActionResult>;
+  harvestV3(subWallet: number, tokenId: bigint, opts?: ActionOptions): Promise<ActionResult>;
+  stakeLp(subWallet: number, pid: number, amount: bigint, opts?: ActionOptions): Promise<ActionResult>;
+  unstakeLp(subWallet: number, pid: number, amount: bigint, opts?: ActionOptions): Promise<ActionResult>;
+  harvestLp(subWallet: number, pid: number, opts?: ActionOptions): Promise<ActionResult>;
+  /** Allowances this sub-wallet gave PancakeSwap's contracts (the ones above zero). */
+  approvals(subWallet: number): Promise<ApprovalRow[]>;
+  /** Sets one allowance back to zero. `token` is a token id or a token/LP address. */
+  revoke(subWallet: number, token: TokenId | Address, spender?: Address, opts?: ActionOptions): Promise<ActionResult>;
 }
+
+export const SPENDER_NAMES: Record<string, string> = {
+  [PCS.v2Router]: 'PancakeSwap v2 router',
+  [PCS.v3Router]: 'PancakeSwap v3 router',
+  [PCS.positions]: 'PancakeSwap v3 positions',
+  [PCS.masterChefV2]: 'PancakeSwap farms (MasterChef v2)',
+  [PCS.masterChefV3]: 'PancakeSwap v3 farms (MasterChef v3)',
+  [PCS.cakePool]: 'PancakeSwap CAKE pool',
+};
+export const spenderName = (s: Address) => SPENDER_NAMES[s] ?? s;
 
 export const PANCAKE_META: ProtocolMeta = {
   id: 'pancakeswap',
@@ -83,212 +338,1222 @@ export const PANCAKE_META: ProtocolMeta = {
   category: 'swap',
   tab: 'Swap',
   network: 'BNB testnet',
-  summary: 'Swap on PancakeSwap v2 from this sub-wallet',
+  summary: 'Swap, provide liquidity and farm on PancakeSwap from this sub-wallet',
   notes: [
-    'Testnet pools: USDC/WBNB, USDC/NVDA and USDC/TSLA. Other pairs route through USDC.',
-    'The USDC/WBNB pool is shallow (about 1,000 USDC): swaps above about 30 USDC (3% price impact) are refused, and above about 10 USDC show a warning.',
-    'NVDA and TSLA here are test tokens with no real value.',
-    'Only USDC goes back through the relay: swap other tokens to USDC before returning funds.',
+    'Testnet tokens and prices mean nothing: prices here are test prices from thin testnet pools.',
+    "SNAP!'s USDC trades through one shallow USDC/WBNB pool (about 1,000 USDC): swaps above about 30 USDC are refused for price impact.",
+    'PancakeSwap tokens (CAKE, BUSD, USDT, DAI, BTCB, ETH) are free testnet tokens. A pasted token can be anything: check its address.',
+    'Testnet farm rewards are tiny: the mechanics are real, the yield is not.',
+    'Only USDC goes back through the relay: use "Swap all to USDC" before returning funds.',
   ],
   contracts: [
-    { address: ROUTER, name: 'PancakeSwap router', abi: pancakeRouterAbi },
+    { address: PCS.v2Router, name: 'PancakeSwap v2 router', abi: v2RouterAbi },
+    { address: PCS.v3Router, name: 'PancakeSwap v3 router', abi: v3RouterAbi },
+    { address: PCS.positions, name: 'PancakeSwap v3 positions', abi: positionManagerAbi },
+    { address: PCS.masterChefV2, name: 'PancakeSwap farms (MasterChef v2)', abi: masterChefV2Abi },
+    { address: PCS.masterChefV3, name: 'PancakeSwap v3 farms (MasterChef v3)', abi: masterChefV3Abi },
     { address: WBNB, name: 'WBNB', abi: wethAbi },
   ],
 };
 
-const tokenList = () => PANCAKE_TOKENS.map((s) => ({ symbol: s, decimals: SWAP_TOKENS[s].decimals, address: SWAP_TOKENS[s].address, testOnly: SWAP_TOKENS[s].testOnly }));
+// ------------------------------------------------------------------ helpers shared with the demo
 
-function checkSlippage(bps: number) {
+export function checkSlippage(bps: number) {
   if (!Number.isFinite(bps) || bps < 0 || bps > MAX_SLIPPAGE_BPS) throw new Error(`Slippage must be between 0% and ${MAX_SLIPPAGE_BPS / 100}%`);
 }
 
-function checkPair(from: SwapToken, to: SwapToken) {
-  if (!PANCAKE_TOKENS.includes(from) || !PANCAKE_TOKENS.includes(to)) throw new Error('PancakeSwap here swaps USDC, BNB, WBNB, NVDA and TSLA');
-  if (from === to) throw new Error('Pick two different tokens');
+export function checkSettings(s: PancakeSettings): PancakeSettings {
+  checkSlippage(s.slippageBps);
+  if (!Number.isFinite(s.deadlineMin) || s.deadlineMin < 1 || s.deadlineMin > MAX_DEADLINE_MIN) throw new Error(`The deadline must be between 1 and ${MAX_DEADLINE_MIN} minutes`);
+  return { slippageBps: Math.round(s.slippageBps), deadlineMin: Math.round(s.deadlineMin) };
 }
+
+/** A unix deadline `minutes` from now. */
+export const deadlineIn = (minutes = DEFAULT_DEADLINE_MIN) => BigInt(Math.floor(Date.now() / 1000) + Math.round(minutes * 60));
 
 /** `to` per `from` as a display number. */
-export function priceOf(amountIn: bigint, amountOut: bigint, from: SwapToken, to: SwapToken): number {
+export function priceOf(amountIn: bigint, amountOut: bigint, from: PcsToken, to: PcsToken): number {
   if (amountIn === 0n) return 0;
-  return Number(amountOut) / 10 ** SWAP_TOKENS[to].decimals / (Number(amountIn) / 10 ** SWAP_TOKENS[from].decimals);
+  return Number(amountOut) / 10 ** to.decimals / (Number(amountIn) / 10 ** from.decimals);
 }
 
-export function routeOf(q: { path: Address[] | undefined }, from: SwapToken, to: SwapToken): SwapToken[] {
-  if (!q.path) return [from, to];
-  return q.path.map((a, i) => (i === 0 ? from : i === q.path!.length - 1 ? to : 'USDC'));
+/** Every v2 path from A to B with at most two hubs among WBNB and USDC. */
+export function candidatePaths(a: Address, b: Address): Address[][] {
+  const hubs: Address[][] = [[], [WBNB], [USDC], [WBNB, USDC], [USDC, WBNB]];
+  const seen = new Set<string>();
+  const out: Address[][] = [];
+  for (const h of hubs) {
+    const path = [a, ...h, b];
+    if (new Set(path).size !== path.length) continue;
+    const k = path.join();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(path);
+    }
+  }
+  return out;
 }
 
-/** A plain-words version of the router's revert reasons. */
+/** v3 is tried only between tokens that have v3 pools on testnet (PancakeSwap's tokens, pasted ones and WBNB). */
+export const v3Candidate = (from: PcsToken, to: PcsToken) =>
+  !!from.address && !!to.address && (from.source !== 'snap' || from.id === 'WBNB') && (to.source !== 'snap' || to.id === 'WBNB');
+
+/** A plain-words version of the routers' and pools' revert reasons. */
 export function swapError(e: unknown): string {
   const raw = plainError(e);
-  if (/INSUFFICIENT_OUTPUT_AMOUNT/.test(raw)) return 'The price moved past your slippage setting. Quote again or allow more slippage.';
-  if (/EXPIRED/.test(raw)) return 'The swap took too long and expired. Try again.';
-  if (/TRANSFER_FROM_FAILED|transfer amount exceeds balance|insufficient balance/i.test(raw)) return 'This sub-wallet does not hold enough of that token.';
+  if (/INSUFFICIENT_OUTPUT_AMOUNT|Too little received/.test(raw)) return 'The price moved past your slippage setting. Quote again or allow more slippage.';
+  if (/EXPIRED|Transaction too old/.test(raw)) return 'The transaction took longer than your deadline and expired. Try again.';
+  if (/TRANSFER_FROM_FAILED|transfer amount exceeds balance|insufficient balance|\bSTF\b/i.test(raw)) return 'This sub-wallet does not hold enough of that token.';
   if (/insufficient funds/i.test(raw)) return 'This sub-wallet does not have enough BNB for the network fee.';
-  if (/INSUFFICIENT_LIQUIDITY/.test(raw)) return 'The pool does not have enough liquidity for this swap.';
+  if (/INSUFFICIENT_LIQUIDITY|INSUFFICIENT_A_AMOUNT|INSUFFICIENT_B_AMOUNT|Price slippage check/.test(raw)) return 'The pool moved or is too thin for these amounts. Try again or allow more slippage.';
+  if (/INSUFFICIENT_LIQUIDITY_BURNED/.test(raw)) return 'That is too little liquidity to remove.';
+  if (/withdraw: not good|Withdraw amount exceeds/.test(raw)) return 'That is more than this sub-wallet has staked.';
   return raw;
 }
 
+/** A reward amount in words: testnet farms pay dust, so say so rather than "0". */
+export const rewardText = (x: bigint, symbol: string) => (x === 0n ? `no ${symbol} yet` : fmt(x, 18, 8) === '0' ? `a tiny amount of ${symbol}` : `about ${fmt(x, 18, 8)} ${symbol}`);
+
+const who = (wallet: { label?: string; address: Address }) => (wallet.label ? `${wallet.label} · ${wallet.address}` : wallet.address);
+const tok = (t: PcsToken) => (t.address ? `${t.symbol} · ${t.address}` : t.symbol);
+const PRIVATE = ['That this sub-wallet is yours: the relay funded it with no on-chain link to you'];
+const FEE = 'Paid by the sub-wallet, in BNB';
+const testNote = (ts: PcsToken[]) => (ts.some((t) => t.testOnly || t.source === 'custom') ? [{ label: 'Note', value: ts.some((t) => t.source === 'custom') ? 'Includes a pasted token: anyone can deploy a token with any name' : 'Test tokens with no real value' }] : []);
+
 /** The sheet for a swap, with an unlimited approval named when the user chose it. */
-export function pancakeIntent(q: PancakeQuote, wallet: { label?: string; address: Address }, approveUnlimited = false): SignIntent {
-  const base = swapIntent(q.from, q.to, q, q.slippageBps, wallet);
-  const rows = [...(base.rows ?? [])];
-  if (q.path) rows.splice(rows.length - 1, 0, { label: 'Route', value: q.route.join(' → ') + ' on PancakeSwap v2' });
-  if (q.needsApproval) rows.push({ label: 'Allowance', value: approveUnlimited ? `Unlimited ${q.from} for the PancakeSwap router (you can revoke it)` : `Exactly ${fmt(q.amountIn, SWAP_TOKENS[q.from].decimals)} ${q.from} for the PancakeSwap router` });
-  if (SWAP_TOKENS[q.to].testOnly || SWAP_TOKENS[q.from].testOnly) rows.push({ label: 'Note', value: 'NVDA and TSLA here are test tokens with no real value' });
-  return { ...base, rows, public: [...(base.public ?? []), ...(q.needsApproval ? ["The router's allowance for this token"] : [])] };
+export function pancakeIntent(q: PancakeQuote, wallet: { label?: string; address: Address }, approveUnlimited = false, deadlineMin = DEFAULT_DEADLINE_MIN): SignIntent {
+  const f = q.fromToken;
+  const t = q.toToken;
+  const wrap = q.kind === 'wrap' || q.kind === 'unwrap';
+  const rows = [
+    { label: 'Pay', value: `${fmt(q.amountIn, f.decimals, 6)} ${f.symbol}` },
+    { label: wrap ? 'Receive' : 'Receive about', value: `${fmt(q.amountOut, t.decimals, 6)} ${t.symbol}` },
+    ...(wrap
+      ? []
+      : [
+          { label: 'At least', value: `${fmt(q.minOut, t.decimals, 6)} ${t.symbol} (${q.slippageBps / 100}% slippage)` },
+          { label: 'Price impact', value: `${(q.impactBps / 100).toFixed(2)}%, plus the pool fee` },
+          { label: 'Route', value: `${q.route.join(' → ')} on PancakeSwap ${q.kind === 'v3' ? `v3 (${(q.fee ?? 0) / 10_000}% pool)` : 'v2'}` },
+          { label: 'Deadline', value: `${deadlineMin} minutes` },
+        ]),
+    { label: 'From', value: who(wallet) },
+    ...(q.needsApproval ? [{ label: 'Allowance', value: approveUnlimited ? `Unlimited ${f.symbol} for the ${spenderName(q.spender!)} (you can revoke it)` : `Exactly ${fmt(q.amountIn, f.decimals, 6)} ${f.symbol} for the ${spenderName(q.spender!)}` }] : []),
+    ...testNote([f, t]),
+  ];
+  const call = swapCallFor(q, wallet.address, 0n);
+  return {
+    title: wrap ? `${q.kind === 'wrap' ? 'Wrap' : 'Unwrap'} ${fmt(q.amountIn, 18, 6)} ${f.symbol}` : `Swap ${fmt(q.amountIn, f.decimals, 6)} ${f.symbol} for ${t.symbol}`,
+    rows,
+    private: PRIVATE,
+    public: ["The swap's tokens, amounts and route, at the sub-wallet's address", "The sub-wallet's balances afterwards", ...(q.needsApproval ? ["The router's allowance for this token"] : [])],
+    feePayer: FEE,
+    steps: [...(q.spender ? [approveStep(f.address!)] : []), { label: wrap ? (q.kind === 'wrap' ? 'Wrap' : 'Unwrap') : 'Swap', functionName: call.functionName, contract: call.address }],
+  };
+}
+
+/** The call a quote describes, paying out to `recipient`. */
+export function swapCallFor(q: PancakeQuote, recipient: Address, until: bigint): SubWalletCall {
+  if (q.kind === 'wrap') return { address: WBNB, abi: wethAbi, functionName: 'deposit', value: q.amountIn };
+  if (q.kind === 'unwrap') return { address: WBNB, abi: wethAbi, functionName: 'withdraw', args: [q.amountIn] };
+  if (q.kind === 'v3') {
+    return {
+      address: PCS.v3Router,
+      abi: v3RouterAbi,
+      functionName: 'exactInputSingle',
+      args: [{ tokenIn: q.fromToken.address!, tokenOut: q.toToken.address!, fee: q.fee!, recipient, deadline: until, amountIn: q.amountIn, amountOutMinimum: q.minOut, sqrtPriceLimitX96: 0n }],
+    };
+  }
+  if (!q.fromToken.address) return { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'swapExactETHForTokens', args: [q.minOut, q.path!, recipient, until], value: q.amountIn };
+  const fn = q.toToken.address ? 'swapExactTokensForTokens' : 'swapExactTokensForETH';
+  return { address: PCS.v2Router, abi: v2RouterAbi, functionName: fn, args: [q.amountIn, q.minOut, q.path!, recipient, until] };
+}
+
+export function impactWarnings(impactBps: number): string[] {
+  if (impactBps >= MAX_IMPACT_BPS) return [`Price impact is ${(impactBps / 100).toFixed(1)}%: this pool is too shallow for that amount. Swap less.`];
+  if (impactBps >= WARN_IMPACT_BPS) return [`Price impact is ${(impactBps / 100).toFixed(1)}%: you get noticeably less than the pool price.`];
+  return [];
+}
+
+export function addLiquidityIntent(p: { tokenA: PcsToken; tokenB: PcsToken; amountA: bigint; amountB: bigint; lp: bigint; share: number; newPool: boolean; slippageBps: number }, wallet: { label?: string; address: Address }): SignIntent {
+  const { tokenA: A, tokenB: B } = p;
+  return {
+    title: `Add ${A.symbol} and ${B.symbol} liquidity on PancakeSwap`,
+    rows: [
+      { label: 'Deposit', value: `${fmt(p.amountA, A.decimals, 6)} ${A.symbol} and ${fmt(p.amountB, B.decimals, 6)} ${B.symbol}` },
+      { label: 'Receive about', value: `${fmt(p.lp, 18, 8)} ${A.symbol}-${B.symbol} LP (${(p.share * 100).toFixed(4)}% of the pool)` },
+      ...(p.newPool ? [{ label: 'New pool', value: 'You are the first: your amounts set its price' }] : [{ label: 'Slippage', value: `${p.slippageBps / 100}%` }]),
+      { label: 'From', value: who(wallet) },
+      ...testNote([A, B]),
+    ],
+    private: PRIVATE,
+    public: ['The deposit and the LP tokens, at the sub-wallet address', 'The pool share it holds from now on'],
+    feePayer: FEE,
+    steps: [...[A, B].filter((t) => t.address).map((t) => approveStep(t.address!, `Allow ${t.symbol}`)), { label: 'Add liquidity', contract: PCS.v2Router }],
+  };
+}
+
+export function removeLiquidityIntent(p: { tokenA: PcsToken; tokenB: PcsToken; pair: Address; lp: bigint; amountA: bigint; amountB: bigint; percent: number; slippageBps: number }, wallet: { label?: string; address: Address }): SignIntent {
+  const { tokenA: A, tokenB: B } = p;
+  return {
+    title: `Remove ${p.percent}% of your ${A.symbol}-${B.symbol} liquidity`,
+    rows: [
+      { label: 'Burn', value: `${fmt(p.lp, 18, 8)} ${A.symbol}-${B.symbol} LP` },
+      { label: 'Receive about', value: `${fmt(p.amountA, A.decimals, 6)} ${A.symbol} and ${fmt(p.amountB, B.decimals, 6)} ${B.symbol}` },
+      { label: 'Slippage', value: `${p.slippageBps / 100}%` },
+      { label: 'From', value: who(wallet) },
+    ],
+    private: PRIVATE,
+    public: ['The withdrawal and the tokens received, at the sub-wallet address'],
+    feePayer: FEE,
+    steps: [approveStep(p.pair, 'Allow LP'), { label: 'Remove liquidity', contract: PCS.v2Router }],
+  };
+}
+
+export function simpleIntent(title: string, rows: { label: string; value: string }[], wallet: { label?: string; address: Address }, steps: PlannedSignature[], publicText: string[]): SignIntent {
+  return { title, rows: [...rows, { label: 'From', value: who(wallet) }], private: PRIVATE, public: publicText, feePayer: FEE, steps };
+}
+
+export function revokeIntent(token: { symbol: string; address: Address }, spender: Address, wallet: { label?: string; address: Address }): SignIntent {
+  return simpleIntent(
+    `Remove ${spenderName(spender)}'s ${token.symbol} allowance`,
+    [
+      { label: 'Token', value: `${token.symbol} · ${token.address}` },
+      { label: 'Spender', value: `${spenderName(spender)} · ${spender}` },
+      { label: 'New allowance', value: '0' },
+    ],
+    wallet,
+    [approveStep(token.address, 'Remove allowance')],
+    ['That this sub-wallet removed the allowance'],
+  );
+}
+
+/** LP value in USD when either side has a USD price (both sides are worth the same in a v2 pool). */
+export function lpUsd(amountA: bigint, amountB: bigint, a: PcsToken, b: PcsToken, usd: (t: PcsToken) => number | null): number | null {
+  const pa = usd(a);
+  if (pa != null) return 2 * (Number(amountA) / 10 ** a.decimals) * pa;
+  const pb = usd(b);
+  if (pb != null) return 2 * (Number(amountB) / 10 ** b.decimals) * pb;
+  return null;
+}
+
+/** The state shared by both modes: balances (USD only for SNAP!'s assets), holdings and positions as rows, and alerts. */
+export function pancakeState(
+  subWallet: number,
+  address: Address,
+  held: { token: PcsToken; amount: bigint; price: number | null }[],
+  o: PancakeOverview,
+): ProtocolState {
+  const usdOf = (t: PcsToken, amount: bigint, price: number | null) => (t.source === 'snap' && price != null ? (Number(amount) / 10 ** t.decimals) * price : null);
+  const balances: TokenAmount[] = held
+    .filter((h) => h.token.source === 'snap' || h.amount > 0n)
+    .map((h) => ({ symbol: h.token.symbol, token: h.token.address, decimals: h.token.decimals, amount: h.amount, usd: usdOf(h.token, h.amount, h.price), testOnly: h.token.testOnly }));
+  const positions: ProtocolPosition[] = held
+    .filter((h) => h.amount > 0n)
+    .map((h) => ({
+      id: `token:${h.token.id}`,
+      label: h.token.id === 'BNB' ? 'BNB (also pays network fees)' : h.token.symbol,
+      kind: 'swap' as const,
+      rows: [
+        { label: 'Amount', value: `${fmt(h.amount, h.token.decimals, 6)} ${h.token.symbol}` },
+        ...(h.price != null && h.token.id !== 'USDC' ? [{ label: 'Test price', value: `${priceText(h.price)} USDC` }] : []),
+      ],
+      valueUsd: usdOf(h.token, h.amount, h.price),
+      note: h.token.source === 'custom' ? 'A pasted token: no price shown' : h.token.testOnly ? 'A test token with no real value' : h.token.id !== 'USDC' && h.token.id !== 'BNB' ? 'Swap back to USDC before returning funds' : undefined,
+    }));
+  for (const l of o.lp) {
+    positions.push({
+      id: `lp:${l.pair}`,
+      label: `${l.tokenA.symbol}-${l.tokenB.symbol} liquidity (v2)`,
+      kind: 'other',
+      rows: [
+        { label: 'Pooled', value: `${fmt(l.amountA, l.tokenA.decimals, 6)} ${l.tokenA.symbol} + ${fmt(l.amountB, l.tokenB.decimals, 6)} ${l.tokenB.symbol}` },
+        { label: 'Pool share', value: `${(l.share * 100).toFixed(l.share < 0.0001 ? 6 : 4)}%` },
+        ...(l.staked > 0n ? [{ label: 'In the farm', value: `${fmt(l.staked, 18, 8)} of ${fmt(l.lp + l.staked, 18, 8)} LP` }] : []),
+      ],
+      valueUsd: l.valueUsd,
+    });
+  }
+  for (const f of o.farms) {
+    if (f.staked === 0n && f.pending === 0n) continue;
+    positions.push({
+      id: `farm:${f.pid}`,
+      label: `${f.tokenA.symbol}-${f.tokenB.symbol} farm`,
+      kind: 'staking',
+      rows: [
+        { label: 'Staked', value: `${fmt(f.staked, 18, 8)} LP` },
+        { label: 'Earned', value: rewardText(f.pending, f.reward.symbol) },
+      ],
+      note: 'Testnet farm rewards are tiny',
+    });
+  }
+  for (const v of o.v3) {
+    positions.push({
+      id: `v3:${v.tokenId}`,
+      label: `${v.token0.symbol}-${v.token1.symbol} ${v.fee / 10_000}% (v3 #${v.tokenId})`,
+      kind: v.staked ? 'staking' : 'other',
+      rows: [
+        { label: 'Pooled', value: `${fmt(v.amount0, v.token0.decimals, 6)} ${v.token0.symbol} + ${fmt(v.amount1, v.token1.decimals, 6)} ${v.token1.symbol}` },
+        { label: 'Range', value: `${priceText(v.priceLower)} – ${priceText(v.priceUpper)} ${v.token1.symbol} per ${v.token0.symbol}${v.inRange ? '' : ' (out of range: earning nothing)'}` },
+        ...(v.fees0 > 0n || v.fees1 > 0n ? [{ label: 'Fees to collect', value: `${fmt(v.fees0, v.token0.decimals, 8)} ${v.token0.symbol} + ${fmt(v.fees1, v.token1.decimals, 8)} ${v.token1.symbol}` }] : []),
+        ...(v.staked ? [{ label: 'Farm', value: `Staked, ${rewardText(v.pendingCake, 'CAKE')} earned` }] : []),
+      ],
+    });
+  }
+  const alerts: string[] = [];
+  const gas = held.find((h) => h.token.id === 'BNB')?.amount ?? 0n;
+  if (gas < LOW_GAS_WEI) alerts.push(`Low on BNB for network fees (${fmt(gas, 18, 6)} BNB). Swap a little USDC to BNB.`);
+  const stuck = held.filter((h) => h.amount > 0n && h.token.id !== 'USDC' && h.token.id !== 'BNB').map((h) => h.token.symbol);
+  if (stuck.length) alerts.push(`Only USDC goes back through the relay: swap ${stuck.join(', ')} to USDC before returning funds.`);
+  if (o.lp.length || o.v3.length) alerts.push('Liquidity and staked tokens stay at PancakeSwap: remove them before returning funds.');
+  return { subWallet, address, balances, positions, alerts, at: Date.now() };
+}
+
+// ------------------------------------------------------------------ the live adapter
+
+interface Stored {
+  tokens: PcsToken[];
+  /** Per sub-wallet: v2 pairs it added to or imported. */
+  pairs: Record<string, Address[]>;
+  /** Per sub-wallet: token/spender allowances it gave through SNAP!. */
+  approvals: Record<string, [Address, Address][]>;
 }
 
 export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<PancakeSwapActions> {
-  async function balanceOf(subWallet: number, t: SwapToken): Promise<bigint> {
-    const owner = ctx.address(subWallet);
-    const a = SWAP_TOKENS[t].address;
-    return a ? ctx.client.readContract({ address: a, abi: erc20Abi, functionName: 'balanceOf', args: [owner] }) : ctx.client.getBalance({ address: owner });
+  const c = ctx.client;
+  const read = <T>(address: Address, abi: readonly unknown[], functionName: string, args: readonly unknown[] = []) =>
+    c.readContract({ address, abi: abi as never, functionName, args } as never) as Promise<T>;
+
+  // ---------------- tokens and settings
+
+  let customCache: PcsToken[] | null = null;
+  async function custom(): Promise<PcsToken[]> {
+    if (!customCache) customCache = await ctx.store.load<PcsToken[]>('tokens', []);
+    return customCache;
+  }
+  async function tokens(): Promise<PcsToken[]> {
+    const listed = listedTokens();
+    const known = new Set(listed.map((t) => t.address));
+    return [...listed, ...(await custom()).filter((t) => !known.has(t.address))];
+  }
+  const metaCache = new Map<string, PcsToken>();
+  async function resolve(id: TokenId): Promise<PcsToken> {
+    const listed = listedTokens().find((t) => t.id === id);
+    if (listed) return listed;
+    const address = asAddress(id);
+    if (!address) throw new Error(`Unknown token ${id}`);
+    const byAddress = (await tokens()).find((t) => t.address === address);
+    if (byAddress) return byAddress;
+    return (await findToken(address)).token;
+  }
+  /** A token by its pool address (WBNB shows as WBNB), from the lists or read on chain. */
+  async function byAddress(address: Address): Promise<PcsToken> {
+    const t = (await tokens()).find((x) => x.address === address);
+    if (t) return t;
+    return (await findToken(address)).token;
   }
 
-  async function allowance(subWallet: number, token: Address): Promise<bigint> {
-    return ctx.client.readContract({ address: token, abi: erc20Abi, functionName: 'allowance', args: [ctx.address(subWallet), ROUTER] });
+  async function findToken(text: string): Promise<TokenLookup> {
+    const address = asAddress(text);
+    if (!address) throw new Error('Paste a token contract address (0x followed by 40 characters)');
+    const listed = (await tokens()).find((t) => t.address === address);
+    let token = listed ?? metaCache.get(address);
+    if (!token) {
+      const code = await c.getCode({ address });
+      if (!code || code === '0x') throw new Error('No contract at that address on BNB testnet');
+      const [symbol, name, decimals] = await Promise.all([
+        read<string>(address, erc20MetaAbi, 'symbol').catch(() => ''),
+        read<string>(address, erc20MetaAbi, 'name').catch(() => ''),
+        read<number>(address, erc20MetaAbi, 'decimals').catch(() => -1),
+      ]);
+      if (decimals < 0 || decimals > 36 || !symbol) throw new Error('That contract is not an ERC-20 token');
+      token = { id: address, symbol: symbol.slice(0, 16), name: name.slice(0, 48) || symbol, address, decimals: Number(decimals), source: 'custom' };
+      metaCache.set(address, token);
+    }
+    const [pw, pu] = await Promise.all([
+      address === WBNB ? zeroAddress : read<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [address, WBNB]),
+      address === USDC ? zeroAddress : read<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [address, USDC]),
+    ]);
+    const hasPool = pw !== zeroAddress || pu !== zeroAddress || !!listed;
+    const warnings: string[] = [];
+    if (token.source === 'custom') warnings.push('Anyone can deploy a token with any name and symbol. Check the address is the one you mean.');
+    if (!hasPool) warnings.push('No PancakeSwap v2 pool with WBNB or USDC: swaps may not be possible (a v3 pool may still work).');
+    return { token, hasPool, warnings };
+  }
+
+  async function saveToken(t: PcsToken) {
+    if (t.source !== 'custom' || !t.address) return;
+    customCache = await ctx.store.update<PcsToken[]>('tokens', [], (list) => [...list.filter((x) => x.address !== t.address), t]);
+  }
+  async function forgetToken(id: TokenId) {
+    customCache = await ctx.store.update<PcsToken[]>('tokens', [], (list) => list.filter((x) => x.id !== id));
+  }
+  async function settings(): Promise<PancakeSettings> {
+    return { ...DEFAULT_SETTINGS, ...(await ctx.store.load<Partial<PancakeSettings>>('settings', {})) };
+  }
+  async function saveSettings(s: Partial<PancakeSettings>): Promise<PancakeSettings> {
+    const next = checkSettings({ ...(await settings()), ...s });
+    await ctx.store.update('settings', DEFAULT_SETTINGS, () => next);
+    return next;
+  }
+  async function remember<K extends 'pairs' | 'approvals'>(kind: K, subWallet: number, item: Stored[K][string][number]) {
+    await ctx.store.update<Stored[K]>(kind, {} as Stored[K], (all) => {
+      const list = (all[String(subWallet)] ?? []) as unknown[];
+      const key = JSON.stringify(item);
+      if (list.some((x) => JSON.stringify(x) === key)) return all;
+      return { ...all, [String(subWallet)]: [...list, item] };
+    });
+  }
+
+  // ---------------- balances and allowances (unbatched: they name the sub-wallet)
+
+  async function balanceOf(subWallet: number, t: PcsToken): Promise<bigint> {
+    const owner = ctx.address(subWallet);
+    return t.address ? read<bigint>(t.address, erc20Abi, 'balanceOf', [owner]) : c.getBalance({ address: owner });
+  }
+  const allowance = (subWallet: number, token: Address, spender: Address) => read<bigint>(token, erc20Abi, 'allowance', [ctx.address(subWallet), spender]);
+
+  /** Sends an exact (or unlimited) approval when the allowance is short, and records it for the approvals list. */
+  async function approveIfShort(subWallet: number, token: Address, spender: Address, amount: bigint, o: ActionOptions, unlimited = false): Promise<Hex | undefined> {
+    if ((await allowance(subWallet, token, spender)) >= amount) return undefined;
+    const { hash } = await ctx.send(subWallet, { address: token, abi: erc20Abi, functionName: 'approve', args: [spender, unlimited ? maxUint256 : amount] }, o);
+    await remember('approvals', subWallet, [token, spender]);
+    return hash;
+  }
+
+  /** Runs an action's sends, turning reverts into plain words (keeping the hashes already sent). */
+  async function run(fn: (hashes: Hex[]) => Promise<void>): Promise<Hex[]> {
+    const hashes: Hex[] = [];
+    try {
+      await fn(hashes);
+    } catch (e) {
+      if (e instanceof Error && (e.name === 'UserRejectedError' || e.name === 'AbortError')) throw e;
+      throw Object.assign(new Error(swapError(e), { cause: e }), { hashes });
+    }
+    return hashes;
+  }
+
+  // ---------------- swaps
+
+  async function bestV2(from: PcsToken, to: PcsToken, amountIn: bigint): Promise<{ path: Address[]; out: bigint } | null> {
+    const paths = candidatePaths(poolAddress(from), poolAddress(to));
+    const outs = await Promise.all(paths.map((path) => read<readonly bigint[]>(PCS.v2Router, v2RouterAbi, 'getAmountsOut', [amountIn, path]).then((o) => o[o.length - 1]!, () => null)));
+    let best = -1;
+    outs.forEach((o, i) => {
+      if (o !== null && (best < 0 || o > outs[best]!)) best = i;
+    });
+    return best < 0 ? null : { path: paths[best]!, out: outs[best]! };
+  }
+
+  async function v3Out(from: Address, to: Address, fee: number, amountIn: bigint): Promise<bigint> {
+    try {
+      const { result } = await c.simulateContract({ address: PCS.quoterV2, abi: quoterV2Abi, functionName: 'quoteExactInputSingle', args: [{ tokenIn: from, tokenOut: to, amountIn, fee, sqrtPriceLimitX96: 0n }] });
+      return result[0];
+    } catch {
+      return 0n;
+    }
+  }
+
+  async function bestV3(from: PcsToken, to: PcsToken, amountIn: bigint): Promise<{ fee: number; out: bigint } | null> {
+    if (!v3Candidate(from, to)) return null;
+    const outs = await Promise.all(V3_FEES.map((fee) => v3Out(from.address!, to.address!, fee, amountIn)));
+    let best = -1;
+    outs.forEach((o, i) => {
+      if (o > 0n && (best < 0 || o > outs[best]!)) best = i;
+    });
+    return best < 0 ? null : { fee: V3_FEES[best]!, out: outs[best]! };
+  }
+
+  async function routeSymbols(path: Address[], from: PcsToken, to: PcsToken): Promise<string[]> {
+    return Promise.all(path.map(async (a, i) => (i === 0 ? from.symbol : i === path.length - 1 ? to.symbol : (await byAddress(a)).symbol)));
   }
 
   async function quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote> {
-    checkPair(p.from, p.to);
+    if (p.from === p.to) throw new Error('Pick two different tokens');
+    if (p.amountIn <= 0n) throw new Error('Enter an amount above zero');
     const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
     checkSlippage(slippageBps);
-    const { approve } = swapCall(p.from, p.to, 1n, 0n, ROUTER);
-    let q: RouterQuote;
-    try {
-      q = await routerQuote(ctx.client, p.from, p.to, p.amountIn);
-    } catch (e) {
-      throw new Error(swapError(e));
+    const [from, to] = await Promise.all([resolve(p.from), resolve(p.to)]);
+    if (from.address === to.address || poolAddress(from) === poolAddress(to)) {
+      if (!((from.id === 'BNB' && to.id === 'WBNB') || (from.id === 'WBNB' && to.id === 'BNB'))) throw new Error('Pick two different tokens');
     }
     signal?.throwIfAborted();
-    const [balance, allowed] = await Promise.all([balanceOf(subWallet, p.from), approve ? allowance(subWallet, approve) : Promise.resolve(maxUint256)]);
+    const base = { from: p.from, to: p.to, fromToken: from, toToken: to, amountIn: p.amountIn, slippageBps };
+    let q: Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings'>;
+    if (poolAddress(from) === poolAddress(to)) {
+      const kind = from.id === 'BNB' ? 'wrap' : 'unwrap';
+      q = { ...base, amountOut: p.amountIn, kind, impactBps: 0, minOut: p.amountIn, price: 1, route: [from.symbol, to.symbol] };
+    } else {
+      let v2: Awaited<ReturnType<typeof bestV2>>;
+      let v3: Awaited<ReturnType<typeof bestV3>>;
+      try {
+        [v2, v3] = await Promise.all([bestV2(from, to, p.amountIn), bestV3(from, to, p.amountIn)]);
+      } catch (e) {
+        throw new Error(swapError(e));
+      }
+      signal?.throwIfAborted();
+      if (!v2 && !v3) throw new Error(`No PancakeSwap pool route from ${from.symbol} to ${to.symbol} on testnet`);
+      if ((v2?.out ?? 0n) === 0n && (v3?.out ?? 0n) === 0n) throw new Error('That amount is too small to swap');
+      const useV3 = !!v3 && (!v2 || v3.out > v2.out);
+      const amountOut = useV3 ? v3!.out : v2!.out;
+      const small = p.amountIn / 1000n;
+      let refOut = 0n;
+      if (small > 0n) {
+        refOut = useV3 ? await v3Out(from.address!, to.address!, v3!.fee, small) : await read<readonly bigint[]>(PCS.v2Router, v2RouterAbi, 'getAmountsOut', [small, v2!.path]).then((o) => o[o.length - 1]!, () => 0n);
+      }
+      const ref = refOut * 1000n;
+      const impactBps = ref > 0n ? Math.max(0, Number(((ref - amountOut) * 10_000n) / ref)) : 0;
+      q = {
+        ...base,
+        amountOut,
+        kind: useV3 ? 'v3' : 'v2',
+        path: useV3 ? undefined : v2!.path,
+        fee: useV3 ? v3!.fee : undefined,
+        impactBps,
+        minOut: atLeast(amountOut, slippageBps),
+        price: priceOf(p.amountIn, amountOut, from, to),
+        route: useV3 ? [from.symbol, to.symbol] : await routeSymbols(v2!.path, from, to),
+        spender: from.address ? (useV3 ? PCS.v3Router : PCS.v2Router) : undefined,
+      };
+    }
+    if (q.kind === 'unwrap' || q.kind === 'wrap') q.spender = undefined;
+    const [balance, allowed] = await Promise.all([balanceOf(subWallet, from), q.spender ? allowance(subWallet, from.address!, q.spender) : Promise.resolve(maxUint256)]);
     signal?.throwIfAborted();
-    const warnings: string[] = [];
-    if (q.impactBps >= MAX_IMPACT_BPS) warnings.push(`Price impact is ${(q.impactBps / 100).toFixed(1)}%: this pool is too shallow for that amount. Swap less.`);
-    else if (q.impactBps >= WARN_IMPACT_BPS) warnings.push(`Price impact is ${(q.impactBps / 100).toFixed(1)}%: you get noticeably less than the market price.`);
-    const enough = p.from === 'BNB' ? balance >= p.amountIn + GAS_RESERVE_WEI : balance >= p.amountIn;
-    if (p.from === 'BNB' && balance >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees.`);
-    return {
-      ...q,
-      from: p.from,
-      to: p.to,
-      slippageBps,
-      minOut: q.path ? minOut(q.amountOut, slippageBps) : q.amountOut,
-      price: priceOf(q.amountIn, q.amountOut, p.from, p.to),
-      route: routeOf(q, p.from, p.to),
-      needsApproval: approve ? allowed < p.amountIn : false,
-      balance,
-      enough,
-      warnings,
-    };
+    const warnings = impactWarnings(q.impactBps);
+    const enough = from.address ? balance >= p.amountIn : balance >= p.amountIn + GAS_RESERVE_WEI;
+    if (!from.address && balance >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees.`);
+    if (to.source === 'custom') warnings.push(`${to.symbol} is a pasted token: check its address before buying.`);
+    return { ...q, needsApproval: !!q.spender && allowed < p.amountIn, balance, enough, warnings };
   }
 
   async function swap(subWallet: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }> {
     const me = ctx.address(subWallet);
     const q = await quote(subWallet, p, opts?.signal);
-    if (!q.enough) throw new Error(p.from === 'BNB' ? `Not enough BNB: keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees` : `This sub-wallet holds only ${fmt(q.balance, SWAP_TOKENS[p.from].decimals)} ${p.from}`);
+    if (!q.enough) throw new Error(!q.fromToken.address ? `Not enough BNB: keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees` : `This sub-wallet holds only ${fmt(q.balance, q.fromToken.decimals)} ${q.fromToken.symbol}`);
     if (q.impactBps >= (p.maxImpactBps ?? MAX_IMPACT_BPS)) throw new Error(`Price impact ${(q.impactBps / 100).toFixed(1)}% is too high for this pool. Swap less.`);
-    const o: ActionOptions = { ...opts, intent: opts?.intent ?? pancakeIntent(q, { label: p.walletLabel, address: me }, p.approveUnlimited) };
-    const { call, approve } = swapCall(p.from, p.to, p.amountIn, q.minOut, me);
-    const hashes: Hex[] = [];
-    try {
-      if (approve && q.needsApproval) {
-        const amount = p.approveUnlimited ? maxUint256 : p.amountIn;
-        hashes.push((await ctx.send(subWallet, { address: approve, abi: erc20Abi, functionName: 'approve', args: [ROUTER, amount] }, o)).hash);
+    const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? pancakeIntent(q, { label: p.walletLabel, address: me }, p.approveUnlimited, deadlineMin) };
+    const hashes = await run(async (h) => {
+      if (q.spender && q.needsApproval) {
+        const x = await approveIfShort(subWallet, q.fromToken.address!, q.spender, p.amountIn, o, p.approveUnlimited);
+        if (x) h.push(x);
       }
-      hashes.push((await ctx.send(subWallet, call, o)).hash);
-    } catch (e) {
-      if (e instanceof Error && e.name === 'UserRejectedError') throw e;
-      if (e instanceof Error && e.name === 'AbortError') throw e;
-      const err = new Error(swapError(e), { cause: e });
-      throw Object.assign(err, { hashes });
-    }
-    const fi = SWAP_TOKENS[p.from];
-    const ti = SWAP_TOKENS[p.to];
-    const verb = q.path ? 'Swapped' : p.from === 'BNB' ? 'Wrapped' : 'Unwrapped';
-    return { hashes, quote: q, detail: `${verb} ${fmt(p.amountIn, fi.decimals)} ${fi.symbol} for ${q.path ? 'about ' : ''}${fmt(q.amountOut, ti.decimals)} ${ti.symbol}` };
+      h.push((await ctx.send(subWallet, swapCallFor(q, me, deadlineIn(deadlineMin)), o)).hash);
+    });
+    const verb = q.kind === 'wrap' ? 'Wrapped' : q.kind === 'unwrap' ? 'Unwrapped' : 'Swapped';
+    const approx = q.kind === 'v2' || q.kind === 'v3' ? 'about ' : '';
+    return { hashes, quote: q, detail: `${verb} ${fmt(p.amountIn, q.fromToken.decimals, 6)} ${q.fromToken.symbol} for ${approx}${fmt(q.amountOut, q.toToken.decimals, 6)} ${q.toToken.symbol}` };
   }
 
-  async function maxIn(subWallet: number, from: SwapToken): Promise<bigint> {
-    const b = await balanceOf(subWallet, from);
-    if (from !== 'BNB') return b;
+  async function maxIn(subWallet: number, from: TokenId): Promise<bigint> {
+    const t = await resolve(from);
+    const b = await balanceOf(subWallet, t);
+    if (t.address) return b;
     return b > GAS_RESERVE_WEI ? b - GAS_RESERVE_WEI : 0n;
   }
 
-  async function revoke(subWallet: number, token: Exclude<SwapToken, 'BNB'>, opts?: ActionOptions): Promise<ActionResult> {
-    const a = SWAP_TOKENS[token].address!;
+  async function toUsdc(subWallet: number, p: { slippageBps?: number; deadlineMin?: number; walletLabel?: string } = {}, opts?: ActionOptions): Promise<ActionResult & { skipped: string[] }> {
     const me = ctx.address(subWallet);
+    const all = (await tokens()).filter((t) => t.address && t.id !== 'USDC');
+    const bals = await Promise.all(all.map((t) => balanceOf(subWallet, t)));
+    const skipped: string[] = [];
+    const quotes: PancakeQuote[] = [];
+    for (let i = 0; i < all.length; i++) {
+      if (bals[i]! === 0n) continue;
+      try {
+        const q = await quote(subWallet, { from: all[i]!.id, to: 'USDC', amountIn: bals[i]!, slippageBps: p.slippageBps }, opts?.signal);
+        if (q.impactBps >= MAX_IMPACT_BPS) skipped.push(`${all[i]!.symbol} (price impact ${(q.impactBps / 100).toFixed(1)}%)`);
+        else if (q.amountOut === 0n) skipped.push(`${all[i]!.symbol} (worth nothing in USDC)`);
+        else quotes.push(q);
+      } catch {
+        skipped.push(`${all[i]!.symbol} (no route to USDC)`);
+      }
+    }
+    if (!quotes.length) throw new Error(skipped.length ? `Nothing can be swapped to USDC: ${skipped.join(', ')}` : 'Nothing to swap: this sub-wallet holds only USDC and BNB');
+    const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
+    const total = quotes.reduce((s, q) => s + q.amountOut, 0n);
     const intent: SignIntent = {
-      title: `Remove PancakeSwap's ${token} allowance`,
+      title: `Swap ${quotes.length} token${quotes.length > 1 ? 's' : ''} to USDC`,
       rows: [
-        { label: 'Token', value: `${token} · ${a}` },
-        { label: 'Spender', value: `PancakeSwap router · ${ROUTER}` },
-        { label: 'New allowance', value: '0' },
-        { label: 'From', value: me },
+        ...quotes.map((q) => ({ label: q.fromToken.symbol, value: `${fmt(q.amountIn, q.fromToken.decimals, 6)} → about ${fmt(q.amountOut, 6, 2)} USDC (${q.route.join(' → ')})` })),
+        { label: 'Receive about', value: `${fmt(total, 6, 2)} USDC in all (${quotes[0]!.slippageBps / 100}% slippage each)` },
+        ...(skipped.length ? [{ label: 'Left as they are', value: skipped.join(', ') }] : []),
+        { label: 'From', value: who({ label: p.walletLabel, address: me }) },
       ],
-      private: ['That this sub-wallet is yours'],
-      public: ['That this sub-wallet removed the allowance'],
-      feePayer: 'Paid by the sub-wallet, in BNB',
-      steps: [approveStep(a, 'Remove allowance')],
+      private: PRIVATE,
+      public: ['Each swap, at the sub-wallet address'],
+      feePayer: FEE,
+      steps: quotes.flatMap((q) => [approveStep(q.fromToken.address!), { label: `Swap ${q.fromToken.symbol}`, contract: q.spender }]),
     };
-    const { hash } = await ctx.send(subWallet, { address: a, abi: erc20Abi, functionName: 'approve', args: [ROUTER, 0n] }, { ...opts, intent: opts?.intent ?? intent });
-    return { hashes: [hash], detail: `Removed the router's ${token} allowance` };
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? intent };
+    const hashes = await run(async (h) => {
+      for (const q of quotes) {
+        const x = await approveIfShort(subWallet, q.fromToken.address!, q.spender!, q.amountIn, o);
+        if (x) h.push(x);
+        h.push((await ctx.send(subWallet, swapCallFor(q, me, deadlineIn(deadlineMin)), o)).hash);
+      }
+    });
+    return { hashes, skipped, detail: `Swapped ${quotes.map((q) => q.fromToken.symbol).join(', ')} for about ${fmt(total, 6, 2)} USDC` };
   }
 
-  /** USD per whole token from the pools (USDC = 1), one unbatched read each. Null when a pool can't quote. */
-  async function prices(): Promise<Record<SwapToken, number | null>> {
-    const usdc = SWAP_TOKENS.USDC.address!;
-    const one = async (t: SwapToken): Promise<number | null> => {
-      const a = SWAP_TOKENS[t].address ?? WBNB;
-      const unit = 10n ** BigInt(SWAP_TOKENS[t].decimals) / 100n; // 0.01 token: small enough to ignore impact
-      try {
-        const out = await ctx.client.readContract({ address: ROUTER, abi: pancakeRouterAbi, functionName: 'getAmountsOut', args: [unit, [a, usdc]] });
-        return (Number(out[1]) / 10 ** SWAP_TOKENS.USDC.decimals) * 100;
-      } catch {
-        return null;
-      }
-    };
-    const [bnb, nvda, tsla] = await Promise.all([one('WBNB'), one('NVDA'), one('TSLA')]);
-    return { USDC: 1, BNB: bnb, WBNB: bnb, NVDA: nvda, TSLA: tsla };
+  // ---------------- v2 liquidity
+
+  async function pairAddress(a: PcsToken, b: PcsToken): Promise<Address | null> {
+    const p = await read<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [poolAddress(a), poolAddress(b)]);
+    return p === zeroAddress ? null : p;
   }
+
+  async function pairOf(subWallet: number, a: PcsToken, b: PcsToken): Promise<PairInfo> {
+    if (poolAddress(a) === poolAddress(b)) throw new Error('Pick two different tokens (BNB and WBNB are the same in a pool)');
+    const pair = await pairAddress(a, b);
+    const me = ctx.address(subWallet);
+    const [balanceA, balanceB] = await Promise.all([balanceOf(subWallet, a), balanceOf(subWallet, b)]);
+    if (!pair) return { pair: null, tokenA: a, tokenB: b, reserveA: 0n, reserveB: 0n, totalSupply: 0n, lp: 0n, balanceA, balanceB, price: 0 };
+    const [reserves, token0, totalSupply, lp] = await Promise.all([
+      read<readonly [bigint, bigint, number]>(pair, v2PairAbi, 'getReserves'),
+      read<Address>(pair, v2PairAbi, 'token0'),
+      read<bigint>(pair, v2PairAbi, 'totalSupply'),
+      read<bigint>(pair, v2PairAbi, 'balanceOf', [me]),
+    ]);
+    const aFirst = token0 === poolAddress(a);
+    const reserveA = aFirst ? reserves[0] : reserves[1];
+    const reserveB = aFirst ? reserves[1] : reserves[0];
+    const price = reserveA > 0n ? Number(reserveB) / 10 ** b.decimals / (Number(reserveA) / 10 ** a.decimals) : 0;
+    return { pair, tokenA: a, tokenB: b, reserveA, reserveB, totalSupply, lp, balanceA, balanceB, price };
+  }
+
+  async function addLiquidity(subWallet: number, p: LiquidityParams, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
+    checkSlippage(slippageBps);
+    const [A, B] = await Promise.all([resolve(p.a), resolve(p.b)]);
+    if (!A.address && !B.address) throw new Error('Pick two different tokens');
+    const info = await pairOf(subWallet, A, B);
+    const newPool = !info.pair || info.reserveA === 0n;
+    if (p.amountA <= 0n) throw new Error('Enter an amount above zero');
+    const amountB = newPool ? (p.amountB ?? 0n) : v2Quote(p.amountA, info.reserveA, info.reserveB);
+    if (amountB <= 0n) throw new Error(newPool ? `This is a new pool: enter how much ${B.symbol} to add too` : 'That amount is too small for this pool');
+    const needA = A.address ? p.amountA : p.amountA + GAS_RESERVE_WEI;
+    const needB = B.address ? amountB : amountB + GAS_RESERVE_WEI;
+    if (info.balanceA < needA) throw new Error(`Not enough ${A.symbol}: this sub-wallet holds ${fmt(info.balanceA, A.decimals, 6)}${A.address ? '' : ' (and keeps some BNB for fees)'}`);
+    if (info.balanceB < needB) throw new Error(`Not enough ${B.symbol}: you need ${fmt(amountB, B.decimals, 6)} and hold ${fmt(info.balanceB, B.decimals, 6)}${B.address ? '' : ' (and keeps some BNB for fees)'}`);
+    const lp = lpMinted(p.amountA, amountB, info.reserveA, info.reserveB, info.totalSupply);
+    const share = newPool ? 1 : Number(lp) / Number(info.totalSupply + lp);
+    const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? addLiquidityIntent({ tokenA: A, tokenB: B, amountA: p.amountA, amountB, lp, share, newPool, slippageBps }, { label: p.walletLabel, address: me }) };
+    const minA = newPool ? p.amountA : atLeast(p.amountA, slippageBps);
+    const minB = newPool ? amountB : atLeast(amountB, slippageBps);
+    const until = deadlineIn(deadlineMin);
+    const hashes = await run(async (h) => {
+      for (const [t, amt] of [[A, p.amountA], [B, amountB]] as const) {
+        if (!t.address) continue;
+        const x = await approveIfShort(subWallet, t.address, PCS.v2Router, amt, o);
+        if (x) h.push(x);
+      }
+      let call: SubWalletCall;
+      if (!A.address || !B.address) {
+        const [T, amtT, minT, amtE, minE] = A.address ? [A, p.amountA, minA, amountB, minB] : [B, amountB, minB, p.amountA, minA];
+        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidityETH', args: [T.address!, amtT, minT, minE, me, until], value: amtE };
+      } else {
+        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidity', args: [A.address, B.address, p.amountA, amountB, minA, minB, me, until] };
+      }
+      h.push((await ctx.send(subWallet, call, o)).hash);
+    });
+    const pair = info.pair ?? (await pairAddress(A, B));
+    if (pair) await remember('pairs', subWallet, pair);
+    return { hashes, detail: `Added ${fmt(p.amountA, A.decimals, 6)} ${A.symbol} and ${fmt(amountB, B.decimals, 6)} ${B.symbol} to the pool` };
+  }
+
+  async function removeLiquidity(subWallet: number, p: RemoveLiquidityParams, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    if (!(p.percent > 0 && p.percent <= 100)) throw new Error('Pick how much to remove, from 1% to 100%');
+    const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
+    checkSlippage(slippageBps);
+    const [A, B] = await Promise.all([resolve(p.a), resolve(p.b)]);
+    const info = await pairOf(subWallet, A, B);
+    if (!info.pair || info.lp === 0n) throw new Error(`This sub-wallet has no ${A.symbol}-${B.symbol} liquidity in its wallet${V2_FARMS.some((f) => f.pair === info.pair) ? ' (unstake it from the farm first)' : ''}`);
+    const lp = p.percent >= 100 ? info.lp : (info.lp * BigInt(Math.round(p.percent * 100))) / 10_000n;
+    if (lp === 0n) throw new Error('That is too little liquidity to remove');
+    const amountA = (lp * info.reserveA) / info.totalSupply;
+    const amountB = (lp * info.reserveB) / info.totalSupply;
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? removeLiquidityIntent({ tokenA: A, tokenB: B, pair: info.pair, lp, amountA, amountB, percent: p.percent, slippageBps }, { label: p.walletLabel, address: me }) };
+    const until = deadlineIn(p.deadlineMin ?? DEFAULT_DEADLINE_MIN);
+    const hashes = await run(async (h) => {
+      const x = await approveIfShort(subWallet, info.pair!, PCS.v2Router, lp, o);
+      if (x) h.push(x);
+      let call: SubWalletCall;
+      if (!A.address || !B.address) {
+        const [T, amtT, amtE] = A.address ? [A, amountA, amountB] : [B, amountB, amountA];
+        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'removeLiquidityETH', args: [T.address!, lp, atLeast(amtT, slippageBps), atLeast(amtE, slippageBps), me, until] };
+      } else {
+        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'removeLiquidity', args: [A.address, B.address, lp, atLeast(amountA, slippageBps), atLeast(amountB, slippageBps), me, until] };
+      }
+      h.push((await ctx.send(subWallet, call, o)).hash);
+    });
+    return { hashes, detail: `Removed ${p.percent}% of your ${A.symbol}-${B.symbol} liquidity: about ${fmt(amountA, A.decimals, 6)} ${A.symbol} and ${fmt(amountB, B.decimals, 6)} ${B.symbol}` };
+  }
+
+  async function importPool(subWallet: number, a: TokenId, b: TokenId): Promise<PairInfo> {
+    const [A, B] = await Promise.all([resolve(a), resolve(b)]);
+    const info = await pairOf(subWallet, A, B);
+    if (!info.pair) throw new Error(`There is no ${A.symbol}-${B.symbol} pool on PancakeSwap v2`);
+    await remember('pairs', subWallet, info.pair);
+    return info;
+  }
+
+  // ---------------- prices (test prices: what the testnet pools say)
+
+  const priceCache = new Map<string, { at: number; price: number | null }>();
+  /** USDC per whole token on the pools, small enough to ignore impact. Null when no route. */
+  async function testPrice(t: PcsToken): Promise<number | null> {
+    if (t.id === 'USDC') return 1;
+    const key = poolAddress(t);
+    const hit = priceCache.get(key);
+    if (hit && Date.now() - hit.at < 60_000) return hit.price;
+    const unit = 10n ** BigInt(t.decimals) / 1000n || 1n;
+    const usdc = listedTokens().find((x) => x.id === 'USDC')!;
+    const best = await bestV2(t, usdc, unit).catch(() => null);
+    const price = best ? (Number(best.out) / 1e6) * (10 ** t.decimals / Number(unit)) : null;
+    priceCache.set(key, { at: Date.now(), price });
+    return price;
+  }
+
+  // ---------------- overview: LP, farms, v3
+
+  async function lpPositions(subWallet: number, stakedBy: Map<Address, { pid: number; staked: bigint }>): Promise<LpPosition[]> {
+    const stored = (await ctx.store.load<Stored['pairs']>('pairs', {}))[String(subWallet)] ?? [];
+    const pairs = [...new Set([...stored, ...V2_FARMS.map((f) => f.pair)])];
+    const me = ctx.address(subWallet);
+    const out = await Promise.all(
+      pairs.map(async (pair): Promise<LpPosition | null> => {
+        const lp = await read<bigint>(pair, v2PairAbi, 'balanceOf', [me]);
+        const staked = stakedBy.get(pair)?.staked ?? 0n;
+        if (lp === 0n && staked === 0n) return null;
+        const [reserves, t0, t1, totalSupply] = await Promise.all([
+          read<readonly [bigint, bigint, number]>(pair, v2PairAbi, 'getReserves'),
+          read<Address>(pair, v2PairAbi, 'token0'),
+          read<Address>(pair, v2PairAbi, 'token1'),
+          read<bigint>(pair, v2PairAbi, 'totalSupply'),
+        ]);
+        const [A, B] = await Promise.all([byAddress(t0), byAddress(t1)]);
+        const mine = lp + staked;
+        const amountA = totalSupply > 0n ? (mine * reserves[0]) / totalSupply : 0n;
+        const amountB = totalSupply > 0n ? (mine * reserves[1]) / totalSupply : 0n;
+        const prices = new Map<string, number | null>();
+        for (const t of [A, B]) if (t.source === 'snap') prices.set(t.id, await testPrice(t));
+        return { pair, tokenA: A, tokenB: B, lp, staked, totalSupply, amountA, amountB, share: totalSupply > 0n ? Number(mine) / Number(totalSupply) : 0, valueUsd: lpUsd(amountA, amountB, A, B, (t) => prices.get(t.id) ?? null), farmPid: stakedBy.get(pair)?.pid };
+      }),
+    );
+    return out.filter((x): x is LpPosition => !!x);
+  }
+
+  async function farmsOf(subWallet: number): Promise<V2FarmState[]> {
+    const me = ctx.address(subWallet);
+    const reward = PANCAKE_TESTNET_TOKENS.find((t) => t.id === 'CAKE.old')!;
+    const [perBlock, totalAlloc] = await Promise.all([read<bigint>(PCS.masterChefV2, masterChefV2Abi, 'cakePerBlock', [true]), read<bigint>(PCS.masterChefV2, masterChefV2Abi, 'totalRegularAllocPoint')]);
+    return Promise.all(
+      V2_FARMS.map(async (f) => {
+        const [info, user, pending, lp, totalStaked, A, B] = await Promise.all([
+          read<readonly [bigint, bigint, bigint, bigint, boolean]>(PCS.masterChefV2, masterChefV2Abi, 'poolInfo', [BigInt(f.pid)]),
+          read<readonly [bigint, bigint, bigint]>(PCS.masterChefV2, masterChefV2Abi, 'userInfo', [BigInt(f.pid), me]),
+          read<bigint>(PCS.masterChefV2, masterChefV2Abi, 'pendingCake', [BigInt(f.pid), me]),
+          read<bigint>(f.pair, v2PairAbi, 'balanceOf', [me]),
+          read<bigint>(f.pair, v2PairAbi, 'balanceOf', [PCS.masterChefV2]),
+          resolve(f.tokens[0]),
+          resolve(f.tokens[1]),
+        ]);
+        const rewardPerDay = totalAlloc > 0n ? (perBlock * info[2] * 28_800n) / totalAlloc : 0n; // about 28,800 blocks a day at 3 s
+        return { pid: f.pid, pair: f.pair, tokenA: A, tokenB: B, reward, lp, staked: user[0], pending, totalStaked, rewardPerDay };
+      }),
+    );
+  }
+
+  async function v3Positions(subWallet: number): Promise<V3Position[]> {
+    const me = ctx.address(subWallet);
+    const [nOwn, nStaked] = await Promise.all([read<bigint>(PCS.positions, positionManagerAbi, 'balanceOf', [me]), read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'balanceOf', [me])]);
+    const ids: { id: bigint; staked: boolean }[] = [];
+    const own = await Promise.all(Array.from({ length: Math.min(Number(nOwn), 20) }, (_, i) => read<bigint>(PCS.positions, positionManagerAbi, 'tokenOfOwnerByIndex', [me, BigInt(i)])));
+    const staked = await Promise.all(Array.from({ length: Math.min(Number(nStaked), 20) }, (_, i) => read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'tokenOfOwnerByIndex', [me, BigInt(i)])));
+    own.forEach((id) => ids.push({ id, staked: false }));
+    staked.forEach((id) => ids.push({ id, staked: true }));
+    const pools = new Map<string, Promise<{ pool: Address; sqrt: number; tick: number; pid: number }>>();
+    const poolOf = (t0: Address, t1: Address, fee: number) => {
+      const k = `${t0}:${t1}:${fee}`;
+      if (!pools.has(k)) {
+        pools.set(
+          k,
+          (async () => {
+            const pool = await read<Address>(PCS.v3Factory, v3FactoryAbi, 'getPool', [t0, t1, fee]);
+            const [slot0, pid] = await Promise.all([read<readonly [bigint, number]>(pool, v3PoolAbi, 'slot0'), read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'v3PoolAddressPid', [pool]).catch(() => 0n)]);
+            return { pool, sqrt: sqrtFromX96(slot0[0]), tick: Number(slot0[1]), pid: Number(pid) };
+          })(),
+        );
+      }
+      return pools.get(k)!;
+    };
+    const out = await Promise.all(
+      ids.map(async ({ id, staked }): Promise<V3Position | null> => {
+        const pos = await read<readonly [bigint, Address, Address, Address, number, number, number, bigint, bigint, bigint, bigint, bigint]>(PCS.positions, positionManagerAbi, 'positions', [id]);
+        const [, , t0, t1, fee, tl, tu, liquidity, , , owed0, owed1] = pos;
+        if (liquidity === 0n && owed0 === 0n && owed1 === 0n && !staked) return null;
+        const [T0, T1, pool] = await Promise.all([byAddress(t0), byAddress(t1), poolOf(t0, t1, fee)]);
+        const [x, y] = v3Amounts(Number(liquidity), pool.sqrt, tl, tu);
+        let fees0 = owed0;
+        let fees1 = owed1;
+        let pendingCake = 0n;
+        if (staked) {
+          pendingCake = await read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'pendingCake', [id]).catch(() => 0n);
+        } else {
+          try {
+            const max = 2n ** 128n - 1n;
+            const { result } = await c.simulateContract({ account: me, address: PCS.positions, abi: positionManagerAbi, functionName: 'collect', args: [{ tokenId: id, recipient: me, amount0Max: max, amount1Max: max }] });
+            fees0 = result[0];
+            fees1 = result[1];
+          } catch {}
+        }
+        const d = (tick: number) => displayPrice(sqrtAt(tick), T0.decimals, T1.decimals, true);
+        return {
+          tokenId: id,
+          token0: T0,
+          token1: T1,
+          fee,
+          tickLower: tl,
+          tickUpper: tu,
+          liquidity,
+          amount0: BigInt(Math.floor(x)),
+          amount1: BigInt(Math.floor(y)),
+          fees0,
+          fees1,
+          inRange: pool.tick >= tl && pool.tick < tu,
+          price: displayPrice(pool.sqrt, T0.decimals, T1.decimals, true),
+          priceLower: d(tl),
+          priceUpper: d(tu),
+          staked,
+          farmPid: pool.pid,
+          pendingCake,
+        };
+      }),
+    );
+    return out.filter((x): x is V3Position => !!x);
+  }
+
+  async function overview(subWallet: number): Promise<PancakeOverview> {
+    const [farms, v3] = await Promise.all([farmsOf(subWallet), v3Positions(subWallet)]);
+    const stakedBy = new Map(farms.map((f) => [f.pair, { pid: f.pid, staked: f.staked }] as const));
+    const lp = await lpPositions(subWallet, stakedBy);
+    return { lp, farms, v3 };
+  }
+
+  // ---------------- v3 positions
+
+  async function v3Pools(a: TokenId, b: TokenId) {
+    const [A, B] = await Promise.all([resolve(a), resolve(b)]);
+    if (poolAddress(A) === poolAddress(B)) throw new Error('Pick two different tokens');
+    const aIs0 = poolAddress(A).toLowerCase() < poolAddress(B).toLowerCase();
+    const [d0, d1] = aIs0 ? [A.decimals, B.decimals] : [B.decimals, A.decimals];
+    const found = await Promise.all(
+      V3_FEES.map(async (fee) => {
+        const pool = await read<Address>(PCS.v3Factory, v3FactoryAbi, 'getPool', [poolAddress(A), poolAddress(B), fee]);
+        if (pool === zeroAddress) return null;
+        const [slot0, liq, pid] = await Promise.all([read<readonly [bigint]>(pool, v3PoolAbi, 'slot0'), read<bigint>(pool, v3PoolAbi, 'liquidity'), read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'v3PoolAddressPid', [pool]).catch(() => 0n)]);
+        if (liq === 0n || slot0[0] === 0n) return null;
+        return { fee, pool, price: displayPrice(sqrtFromX96(slot0[0]), d0, d1, aIs0), farmPid: Number(pid) };
+      }),
+    );
+    return found.filter((x): x is NonNullable<typeof x> => !!x);
+  }
+
+  async function v3Quote(subWallet: number, p: V3AddParams): Promise<V3AddQuote> {
+    const [A, B] = await Promise.all([resolve(p.a), resolve(p.b)]);
+    if (poolAddress(A) === poolAddress(B)) throw new Error('Pick two different tokens');
+    if (p.amountA <= 0n) throw new Error('Enter an amount above zero');
+    if (!(p.rangePct >= 0 && p.rangePct < 100)) throw new Error('Pick a price range');
+    const pool = await read<Address>(PCS.v3Factory, v3FactoryAbi, 'getPool', [poolAddress(A), poolAddress(B), p.fee]);
+    if (pool === zeroAddress) throw new Error(`There is no ${A.symbol}-${B.symbol} v3 pool at ${p.fee / 10_000}%`);
+    const [slot0, pid, balanceA, balanceB] = await Promise.all([
+      read<readonly [bigint]>(pool, v3PoolAbi, 'slot0'),
+      read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'v3PoolAddressPid', [pool]).catch(() => 0n),
+      balanceOf(subWallet, A),
+      balanceOf(subWallet, B),
+    ]);
+    return v3AddQuoteFrom({ pool, A, B, fee: p.fee, amountA: p.amountA, rangePct: p.rangePct, sqrt: sqrtFromX96(slot0[0]), farmPid: Number(pid), balanceA, balanceB });
+  }
+
+  async function addV3(subWallet: number, p: V3AddParams, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
+    checkSlippage(slippageBps);
+    const q = await v3Quote(subWallet, p);
+    if (!q.enough) throw new Error(`Not enough ${q.balanceA < (q.tokenA.address ? q.amountA : q.amountA + GAS_RESERVE_WEI) ? q.tokenA.symbol : q.tokenB.symbol} for this position${!q.tokenA.address || !q.tokenB.address ? ' (BNB keeps a reserve for fees)' : ''}`);
+    const aIs0 = poolAddress(q.tokenA).toLowerCase() < poolAddress(q.tokenB).toLowerCase();
+    const [T0, T1, amt0, amt1] = aIs0 ? [q.tokenA, q.tokenB, q.amountA, q.amountB] : [q.tokenB, q.tokenA, q.amountB, q.amountA];
+    const native = !T0.address ? amt0 : !T1.address ? amt1 : 0n;
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? v3AddIntent(q, slippageBps, { label: p.walletLabel, address: me }) };
+    const mint = encodeFunctionData({
+      abi: positionManagerAbi,
+      functionName: 'mint',
+      args: [{ token0: poolAddress(T0), token1: poolAddress(T1), fee: q.fee, tickLower: q.tickLower, tickUpper: q.tickUpper, amount0Desired: amt0, amount1Desired: amt1, amount0Min: atLeast(amt0, slippageBps), amount1Min: atLeast(amt1, slippageBps), recipient: me, deadline: deadlineIn(p.deadlineMin) }],
+    });
+    const hashes = await run(async (h) => {
+      for (const [t, amt] of [[T0, amt0], [T1, amt1]] as const) {
+        if (!t.address || amt === 0n) continue;
+        const x = await approveIfShort(subWallet, t.address, PCS.positions, amt, o);
+        if (x) h.push(x);
+      }
+      const data = native > 0n ? [mint, encodeFunctionData({ abi: positionManagerAbi, functionName: 'refundETH' })] : [mint];
+      h.push((await ctx.send(subWallet, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [data], value: native }, o)).hash);
+    });
+    return { hashes, detail: `Added ${fmt(q.amountA, q.tokenA.decimals, 6)} ${q.tokenA.symbol} and about ${fmt(q.amountB, q.tokenB.decimals, 6)} ${q.tokenB.symbol} to a v3 position` };
+  }
+
+  async function positionOf(subWallet: number, tokenId: bigint): Promise<V3Position> {
+    const p = (await v3Positions(subWallet)).find((x) => x.tokenId === tokenId);
+    if (!p) throw new Error(`Position #${tokenId} is not this sub-wallet's`);
+    return p;
+  }
+
+  async function removeV3(subWallet: number, p: { tokenId: bigint; percent: number; slippageBps?: number; deadlineMin?: number; walletLabel?: string }, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    if (!(p.percent > 0 && p.percent <= 100)) throw new Error('Pick how much to remove, from 1% to 100%');
+    const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
+    const pos = await positionOf(subWallet, p.tokenId);
+    const liquidity = p.percent >= 100 ? pos.liquidity : (pos.liquidity * BigInt(Math.round(p.percent * 100))) / 10_000n;
+    const share = (x: bigint) => (pos.liquidity > 0n ? (x * liquidity) / pos.liquidity : 0n);
+    const out0 = share(pos.amount0);
+    const out1 = share(pos.amount1);
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? v3RemoveIntent(pos, p.percent, out0, out1, slippageBps, { label: p.walletLabel, address: me }) };
+    const until = deadlineIn(p.deadlineMin);
+    const max = 2n ** 128n - 1n;
+    const nativeSide = !pos.token0.address || pos.token0.address === WBNB ? 0 : !pos.token1.address || pos.token1.address === WBNB ? 1 : -1;
+    const data: Hex[] = [];
+    if (liquidity > 0n) data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'decreaseLiquidity', args: [{ tokenId: p.tokenId, liquidity, amount0Min: atLeast(out0, slippageBps), amount1Min: atLeast(out1, slippageBps), deadline: until }] }));
+    // Collect to the manager, then pay WBNB out as BNB and the other token as is.
+    data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'collect', args: [{ tokenId: p.tokenId, recipient: nativeSide >= 0 ? zeroAddress : me, amount0Max: max, amount1Max: max }] }));
+    if (nativeSide >= 0) {
+      const other = nativeSide === 0 ? pos.token1 : pos.token0;
+      data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'unwrapWETH9', args: [0n, me] }));
+      data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'sweepToken', args: [other.address!, 0n, me] }));
+    }
+    if (p.percent >= 100) data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'burn', args: [p.tokenId] }));
+    const hashes = await run(async (h) => {
+      if (pos.staked) h.push((await ctx.send(subWallet, { address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: 'withdraw', args: [p.tokenId, me] }, o)).hash);
+      h.push((await ctx.send(subWallet, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [data] }, o)).hash);
+    });
+    const sym = (t: PcsToken) => (t.address === WBNB ? 'BNB' : t.symbol);
+    return { hashes, detail: `Removed ${p.percent}% of position #${p.tokenId}: about ${fmt(out0, pos.token0.decimals, 6)} ${sym(pos.token0)} and ${fmt(out1, pos.token1.decimals, 6)} ${sym(pos.token1)}, plus fees` };
+  }
+
+  async function collectV3(subWallet: number, tokenId: bigint, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const pos = await positionOf(subWallet, tokenId);
+    const max = 2n ** 128n - 1n;
+    const target = pos.staked ? PCS.masterChefV3 : PCS.positions;
+    const abi = pos.staked ? masterChefV3Abi : positionManagerAbi;
+    const o: ActionOptions = {
+      ...opts,
+      intent:
+        opts?.intent ??
+        simpleIntent(
+          `Collect the fees of v3 position #${tokenId}`,
+          [
+            { label: 'Position', value: `${pos.token0.symbol}-${pos.token1.symbol} ${pos.fee / 10_000}%` },
+            { label: 'Fees', value: pos.staked ? 'Whatever it earned (the farm holds it)' : `${fmt(pos.fees0, pos.token0.decimals, 8)} ${pos.token0.symbol} + ${fmt(pos.fees1, pos.token1.decimals, 8)} ${pos.token1.symbol}` },
+          ],
+          { address: me },
+          [{ label: 'Collect', functionName: 'collect', contract: target }],
+          ['The fees collected, at the sub-wallet address'],
+        ),
+    };
+    const hashes = await run(async (h) => {
+      h.push((await ctx.send(subWallet, { address: target, abi, functionName: 'collect', args: [{ tokenId, recipient: me, amount0Max: max, amount1Max: max }] }, o)).hash);
+    });
+    return { hashes, detail: `Collected the fees of position #${tokenId}` };
+  }
+
+  async function stakeV3(subWallet: number, tokenId: bigint, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const pos = await positionOf(subWallet, tokenId);
+    if (pos.staked) throw new Error('This position is already in the farm');
+    if (!pos.farmPid) throw new Error('No PancakeSwap farm pays for this pool');
+    if (pos.liquidity === 0n) throw new Error('This position is empty');
+    const o: ActionOptions = {
+      ...opts,
+      intent:
+        opts?.intent ??
+        simpleIntent(
+          `Stake v3 position #${tokenId} in the farm`,
+          [
+            { label: 'Position', value: `${pos.token0.symbol}-${pos.token1.symbol} ${pos.fee / 10_000}%` },
+            { label: 'Farm', value: `MasterChef v3, pool ${pos.farmPid}: earns CAKE while in range` },
+            { label: 'Note', value: 'MasterChef holds the position NFT until you unstake' },
+          ],
+          { address: me },
+          [{ label: 'Stake', functionName: 'safeTransferFrom', contract: PCS.positions }],
+          ['That this sub-wallet farms this position'],
+        ),
+    };
+    const hashes = await run(async (h) => {
+      h.push((await ctx.send(subWallet, { address: PCS.positions, abi: positionManagerAbi, functionName: 'safeTransferFrom', args: [me, PCS.masterChefV3, tokenId] }, o)).hash);
+    });
+    return { hashes, detail: `Staked position #${tokenId} in the farm` };
+  }
+
+  async function chefV3(subWallet: number, tokenId: bigint, fn: 'withdraw' | 'harvest', opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const pos = await positionOf(subWallet, tokenId);
+    if (!pos.staked) throw new Error('This position is not in the farm');
+    const title = fn === 'withdraw' ? `Unstake v3 position #${tokenId}` : `Harvest the CAKE of position #${tokenId}`;
+    const o: ActionOptions = {
+      ...opts,
+      intent:
+        opts?.intent ??
+        simpleIntent(title, [{ label: 'Earned', value: `${rewardText(pos.pendingCake, 'CAKE')} (paid ${fn === 'withdraw' ? 'with the position' : 'now'})` }], { address: me }, [{ label: fn === 'withdraw' ? 'Unstake' : 'Harvest', functionName: fn, contract: PCS.masterChefV3 }], ['The CAKE paid, at the sub-wallet address']),
+    };
+    const hashes = await run(async (h) => {
+      h.push((await ctx.send(subWallet, { address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: fn, args: [tokenId, me] }, o)).hash);
+    });
+    return { hashes, detail: fn === 'withdraw' ? `Unstaked position #${tokenId} and got ${rewardText(pos.pendingCake, 'CAKE')}` : `Harvested ${rewardText(pos.pendingCake, 'CAKE')}` };
+  }
+
+  // ---------------- v2 farms
+
+  async function farmOf(subWallet: number, pid: number) {
+    const f = (await farmsOf(subWallet)).find((x) => x.pid === pid);
+    if (!f) throw new Error('No such farm');
+    return f;
+  }
+
+  async function stakeLp(subWallet: number, pid: number, amount: bigint, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const f = await farmOf(subWallet, pid);
+    if (amount <= 0n) throw new Error('Enter an amount above zero');
+    if (amount > f.lp) throw new Error(`This sub-wallet holds only ${fmt(f.lp, 18, 8)} ${f.tokenA.symbol}-${f.tokenB.symbol} LP. Add liquidity first.`);
+    const o: ActionOptions = {
+      ...opts,
+      intent:
+        opts?.intent ??
+        simpleIntent(
+          `Stake ${f.tokenA.symbol}-${f.tokenB.symbol} LP in the farm`,
+          [
+            { label: 'Stake', value: `${fmt(amount, 18, 8)} LP` },
+            { label: 'Earns', value: `${f.reward.symbol} (${f.reward.name}); pending rewards are paid now` },
+          ],
+          { address: me },
+          [approveStep(f.pair, 'Allow LP'), { label: 'Stake', functionName: 'deposit', contract: PCS.masterChefV2 }],
+          ['The stake, at the sub-wallet address'],
+        ),
+    };
+    const hashes = await run(async (h) => {
+      const x = await approveIfShort(subWallet, f.pair, PCS.masterChefV2, amount, o);
+      if (x) h.push(x);
+      h.push((await ctx.send(subWallet, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'deposit', args: [BigInt(pid), amount] }, o)).hash);
+    });
+    await remember('pairs', subWallet, f.pair);
+    return { hashes, detail: `Staked ${fmt(amount, 18, 8)} ${f.tokenA.symbol}-${f.tokenB.symbol} LP` };
+  }
+
+  async function unstakeLp(subWallet: number, pid: number, amount: bigint, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const f = await farmOf(subWallet, pid);
+    if (amount <= 0n || amount > f.staked) throw new Error(`Enter up to ${fmt(f.staked, 18, 8)} LP (what is staked)`);
+    const o: ActionOptions = {
+      ...opts,
+      intent:
+        opts?.intent ??
+        simpleIntent(
+          `Unstake ${f.tokenA.symbol}-${f.tokenB.symbol} LP from the farm`,
+          [
+            { label: 'Unstake', value: `${fmt(amount, 18, 8)} LP` },
+            { label: 'Also pays', value: rewardText(f.pending, f.reward.symbol) },
+          ],
+          { address: me },
+          [{ label: 'Unstake', functionName: 'withdraw', contract: PCS.masterChefV2 }],
+          ['The withdrawal, at the sub-wallet address'],
+        ),
+    };
+    const hashes = await run(async (h) => {
+      h.push((await ctx.send(subWallet, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'withdraw', args: [BigInt(pid), amount] }, o)).hash);
+    });
+    return { hashes, detail: `Unstaked ${fmt(amount, 18, 8)} LP and got ${rewardText(f.pending, f.reward.symbol)}` };
+  }
+
+  async function harvestLp(subWallet: number, pid: number, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const f = await farmOf(subWallet, pid);
+    if (f.staked === 0n) throw new Error('Nothing staked in this farm');
+    const o: ActionOptions = {
+      ...opts,
+      intent: opts?.intent ?? simpleIntent(`Harvest ${f.reward.symbol} from the ${f.tokenA.symbol}-${f.tokenB.symbol} farm`, [{ label: 'Earned', value: rewardText(f.pending, f.reward.symbol) }], { address: me }, [{ label: 'Harvest', functionName: 'deposit', contract: PCS.masterChefV2 }], ['The reward paid, at the sub-wallet address']),
+    };
+    const hashes = await run(async (h) => {
+      h.push((await ctx.send(subWallet, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'deposit', args: [BigInt(pid), 0n] }, o)).hash);
+    });
+    return { hashes, detail: `Harvested ${rewardText(f.pending, f.reward.symbol)}` };
+  }
+
+
+  // ---------------- approvals
+
+  async function approvals(subWallet: number): Promise<ApprovalRow[]> {
+    const stored = (await ctx.store.load<Stored['approvals']>('approvals', {}))[String(subWallet)] ?? [];
+    const base: [Address, Address][] = listedTokens()
+      .filter((t) => t.source === 'snap' && t.address)
+      .map((t) => [t.address!, PCS.v2Router]);
+    const seen = new Set<string>();
+    const pairs = [...stored, ...base].filter(([t, s]) => {
+      const k = `${t}:${s}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const rows = await Promise.all(
+      pairs.map(async ([token, spender]): Promise<ApprovalRow | null> => {
+        const amount = await allowance(subWallet, token, spender).catch(() => 0n);
+        if (amount === 0n) return null;
+        const known = (await tokens()).find((t) => t.address === token);
+        const t: PcsToken = known ?? (await lpOrToken(token));
+        return { token: t, spender, spenderName: spenderName(spender), amount, unlimited: amount >= maxUint256 / 2n };
+      }),
+    );
+    return rows.filter((x): x is ApprovalRow => !!x);
+  }
+
+  /** A token address that may be a v2 LP token: named "A-B LP" then. */
+  async function lpOrToken(address: Address): Promise<PcsToken> {
+    const [t0, t1] = await Promise.all([read<Address>(address, v2PairAbi, 'token0').catch(() => null), read<Address>(address, v2PairAbi, 'token1').catch(() => null)]);
+    if (t0 && t1) {
+      const [A, B] = await Promise.all([byAddress(t0), byAddress(t1)]);
+      return { id: address, symbol: `${A.symbol}-${B.symbol} LP`, name: 'PancakeSwap v2 LP token', address, decimals: 18, source: 'custom' };
+    }
+    return byAddress(address);
+  }
+
+  async function revoke(subWallet: number, token: TokenId | Address, spender: Address = PCS.v2Router, opts?: ActionOptions): Promise<ActionResult> {
+    const me = ctx.address(subWallet);
+    const address = asAddress(token) ?? (await resolve(token)).address;
+    if (!address) throw new Error('Native BNB has no allowance');
+    const t = (await tokens()).find((x) => x.address === address) ?? (await lpOrToken(address));
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? revokeIntent({ symbol: t.symbol, address }, spender, { address: me }) };
+    const hashes = await run(async (h) => {
+      h.push((await ctx.send(subWallet, { address, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] }, o)).hash);
+    });
+    return { hashes, detail: `Removed the ${spenderName(spender)}'s ${t.symbol} allowance` };
+  }
+
+  // ---------------- state
 
   async function state(subWallet: number): Promise<ProtocolState> {
-    const list = PANCAKE_TOKENS.map((s) => SWAP_TOKENS[s]);
-    const [raw, px] = await Promise.all([readTokens(ctx, subWallet, list), prices()]);
-    return pancakeState(subWallet, ctx.address(subWallet), raw, px);
+    const all = await tokens();
+    const [amounts, o] = await Promise.all([Promise.all(all.map((t) => balanceOf(subWallet, t))), overview(subWallet)]);
+    const held = await Promise.all(all.map(async (token, i) => ({ token, amount: amounts[i]!, price: amounts[i]! > 0n || token.id === 'BNB' ? await testPrice(token).catch(() => null) : null })));
+    return pancakeState(subWallet, ctx.address(subWallet), held.map((h) => ({ ...h, price: h.token.source === 'custom' ? null : h.price })), o);
   }
 
-  return { meta: PANCAKE_META, state, actions: { tokens: tokenList, quote, swap, maxIn, revoke } };
+  return {
+    meta: PANCAKE_META,
+    state,
+    actions: {
+      tokens,
+      findToken,
+      saveToken,
+      forgetToken,
+      settings,
+      saveSettings,
+      quote,
+      swap,
+      maxIn,
+      toUsdc,
+      pair: async (i, a, b) => pairOf(i, await resolve(a), await resolve(b)),
+      addLiquidity,
+      removeLiquidity,
+      importPool,
+      overview,
+      v3Pools,
+      v3Quote,
+      addV3,
+      removeV3,
+      collectV3,
+      stakeV3,
+      unstakeV3: (i, id, o) => chefV3(i, id, 'withdraw', o),
+      harvestV3: (i, id, o) => chefV3(i, id, 'harvest', o),
+      stakeLp,
+      unstakeLp,
+      harvestLp,
+      approvals,
+      revoke,
+    },
+  };
 }
 
-/** Balances with USD values, positions (one per held token) and alerts. Shared with the demo adapter. */
-export function pancakeState(subWallet: number, address: Address, raw: TokenAmount[], px: Record<SwapToken, number | null>): ProtocolState {
-  const balances = raw.map((b) => {
-    const p = px[b.symbol as SwapToken];
-    return { ...b, usd: p == null ? null : (Number(b.amount) / 10 ** b.decimals) * p };
-  });
-  const positions: ProtocolPosition[] = balances
-    .filter((b) => b.amount > 0n)
-    .map((b) => {
-      const p = px[b.symbol as SwapToken];
-      return {
-        id: `token:${b.symbol}`,
-        label: b.symbol === 'BNB' ? 'BNB (also pays network fees)' : b.symbol,
-        kind: 'swap',
-        rows: [
-          { label: 'Amount', value: `${fmt(b.amount, b.decimals, 6)} ${b.symbol}` },
-          ...(p != null ? [{ label: 'Pool price', value: `${p.toLocaleString('en-US', { maximumFractionDigits: p >= 100 ? 2 : 4 })} USDC` }] : []),
-          ...(b.usd != null ? [{ label: 'Value', value: `$${b.usd.toLocaleString('en-US', { maximumFractionDigits: 2 })}` }] : []),
-        ],
-        valueUsd: b.usd ?? null,
-        note: b.testOnly ? 'A test token with no real value' : b.symbol !== 'USDC' && b.symbol !== 'BNB' ? 'Swap back to USDC before returning funds' : undefined,
-      };
-    });
-  const alerts: string[] = [];
-  const gas = balances.find((b) => b.symbol === 'BNB')?.amount ?? 0n;
-  if (gas < LOW_GAS_WEI) alerts.push(`Low on BNB for network fees (${fmt(gas, 18, 6)} BNB). Swap a little USDC to BNB.`);
-  const stuck = balances.filter((b) => b.amount > 0n && (b.symbol === 'WBNB' || b.symbol === 'NVDA' || b.symbol === 'TSLA')).map((b) => b.symbol);
-  if (stuck.length) alerts.push(`Only USDC goes back through the relay: swap ${stuck.join(', ')} to USDC before returning funds.`);
-  return { subWallet, address, balances, positions, alerts, at: Date.now() };
+// ------------------------------------------------------------------ v3 helpers shared with the demo
+
+export function v3AddQuoteFrom(x: { pool: Address; A: PcsToken; B: PcsToken; fee: V3Fee; amountA: bigint; rangePct: number; sqrt: number; farmPid: number; balanceA: bigint; balanceB: bigint }): V3AddQuote {
+  const aIs0 = poolAddress(x.A).toLowerCase() < poolAddress(x.B).toLowerCase();
+  const [d0, d1] = aIs0 ? [x.A.decimals, x.B.decimals] : [x.B.decimals, x.A.decimals];
+  const [tickLower, tickUpper] = rangeAround(x.sqrt, x.fee, x.rangePct);
+  const [a0, a1] = v3Pair(x.amountA, aIs0 ? 0 : 1, x.sqrt, tickLower, tickUpper);
+  const amountB = aIs0 ? a1 : a0;
+  const needA = x.A.address ? x.amountA : x.amountA + GAS_RESERVE_WEI;
+  const needB = x.B.address ? amountB : amountB + GAS_RESERVE_WEI;
+  const bound = (t: number) => displayPrice(sqrtAt(t), d0, d1, aIs0);
+  const [pl, pu] = [bound(tickLower), bound(tickUpper)];
+  const warnings: string[] = [];
+  if (amountB === 0n) warnings.push(`The price is outside this range: only ${x.A.symbol} would go in, and it would earn nothing until the price moves into the range.`);
+  if (!x.farmPid) warnings.push('No farm pays CAKE for this pool: the position earns trading fees only.');
+  return {
+    pool: x.pool,
+    tokenA: x.A,
+    tokenB: x.B,
+    fee: x.fee,
+    amountA: x.amountA,
+    amountB,
+    tickLower,
+    tickUpper,
+    price: displayPrice(x.sqrt, d0, d1, aIs0),
+    priceLower: Math.min(pl, pu),
+    priceUpper: Math.max(pl, pu),
+    balanceA: x.balanceA,
+    balanceB: x.balanceB,
+    enough: x.balanceA >= needA && x.balanceB >= needB,
+    farmPid: x.farmPid,
+    warnings,
+  };
+}
+
+export function v3AddIntent(q: V3AddQuote, slippageBps: number, wallet: { label?: string; address: Address }): SignIntent {
+  const { tokenA: A, tokenB: B } = q;
+  const full = q.priceUpper > 1e30 || q.priceLower < 1e-30;
+  return {
+    title: `Add a ${A.symbol}-${B.symbol} v3 position`,
+    rows: [
+      { label: 'Deposit', value: `${fmt(q.amountA, A.decimals, 6)} ${A.symbol} and up to ${fmt(q.amountB, B.decimals, 6)} ${B.symbol}` },
+      { label: 'Pool', value: `${q.fee / 10_000}% fee tier` },
+      { label: 'Price range', value: full ? 'Full range' : `${priceText(q.priceLower)} – ${priceText(q.priceUpper)} ${B.symbol} per ${A.symbol} (now ${priceText(q.price)})` },
+      { label: 'Slippage', value: `${slippageBps / 100}%` },
+      { label: 'From', value: who(wallet) },
+      ...testNote([A, B]),
+    ],
+    private: PRIVATE,
+    public: ['The position (an NFT), its range and amounts, at the sub-wallet address'],
+    feePayer: FEE,
+    steps: [...[A, B].filter((t) => t.address).map((t) => approveStep(t.address!, `Allow ${t.symbol}`)), { label: 'Add position', functionName: 'multicall', contract: PCS.positions }],
+  };
+}
+
+export function v3RemoveIntent(pos: V3Position, percent: number, out0: bigint, out1: bigint, slippageBps: number, wallet: { label?: string; address: Address }): SignIntent {
+  const sym = (t: PcsToken) => (t.address === WBNB ? 'BNB' : t.symbol);
+  return {
+    title: `Remove ${percent}% of v3 position #${pos.tokenId}`,
+    rows: [
+      { label: 'Position', value: `${pos.token0.symbol}-${pos.token1.symbol} ${pos.fee / 10_000}%` },
+      { label: 'Receive about', value: `${fmt(out0, pos.token0.decimals, 6)} ${sym(pos.token0)} and ${fmt(out1, pos.token1.decimals, 6)} ${sym(pos.token1)}, plus uncollected fees` },
+      ...(pos.staked ? [{ label: 'First', value: `Unstake it from the farm (pays ${rewardText(pos.pendingCake, 'CAKE')})` }] : []),
+      ...(percent >= 100 ? [{ label: 'Then', value: 'Burn the empty position NFT' }] : []),
+      { label: 'Slippage', value: `${slippageBps / 100}%` },
+      { label: 'From', value: who(wallet) },
+    ],
+    private: PRIVATE,
+    public: ['The withdrawal, at the sub-wallet address'],
+    feePayer: FEE,
+    steps: [...(pos.staked ? [{ label: 'Unstake', functionName: 'withdraw', contract: PCS.masterChefV3 }] : []), { label: 'Remove', functionName: 'multicall', contract: PCS.positions }],
+  };
 }

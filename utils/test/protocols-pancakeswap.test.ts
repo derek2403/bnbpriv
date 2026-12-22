@@ -1,50 +1,111 @@
-// PancakeSwap inside SNAP!: the live adapter against a fake router and client (no network), and the demo adapter
+// PancakeSwap inside SNAP!: the live adapter against a fake chain (no network), the shared math, and the demo adapter
 // through the mock core with its confirmation sheet.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { getAddress, maxUint256, type PublicClient } from 'viem';
+import { getAddress, maxUint256, zeroAddress, type Address, type PublicClient } from 'viem';
 
 import { UserRejectedError, type SignRequest } from '../src/api.ts';
+import { ASSETS } from '../src/chain.ts';
 import { createMockSnap } from '../src/mock-entry.ts';
-import { ROUTER, SWAP_TOKENS, WBNB } from '../src/protocols/pancake-router.ts';
-import { createPancakeSwap, GAS_RESERVE_WEI, swapError } from '../src/protocols/pancakeswap.ts';
+import { PANCAKE_TESTNET_TOKENS, PCS, USDC, V2_FARMS, WBNB, fullRange, lpMinted, rangeAround, snapTokens, v2Out, v3Amounts, v3Pair } from '../src/protocols/pancakeswap-data.ts';
+import { GAS_RESERVE_WEI, candidatePaths, checkSettings, createPancakeSwap, rewardText, swapError } from '../src/protocols/pancakeswap.ts';
 import type { ProtocolContext, SubWalletCall } from '../src/protocols/types.ts';
 
 const ME = getAddress('0x00000000000000000000000000000000000000a1');
-const USDC = SWAP_TOKENS.USDC.address!;
-const NVDA = SWAP_TOKENS.NVDA.address!;
-const TSLA = SWAP_TOKENS.TSLA.address!;
+const tokenOf = (id: string) => PANCAKE_TESTNET_TOKENS.find((t) => t.id === id)!.address!;
+const CAKE = tokenOf('CAKE');
+const OLDCAKE = tokenOf('CAKE.old');
+const NVDA = getAddress(ASSETS.NVDA!.underlying);
+const PAIR_CAKE_WBNB = getAddress('0x00000000000000000000000000000000000000c1');
+const FARM_PAIR = V2_FARMS[0]!.pair;
 
-/** A fake chain: balances and allowances per token, and a router that pays 1:1 less 0.25% per hop. */
-function fake(opts: { balances?: Record<string, bigint>; allowances?: Record<string, bigint>; impact?: boolean } = {}) {
+const sorted = (a: string, b: string) => (a.toLowerCase() < b.toLowerCase() ? [a, b] : [b, a]);
+
+/**
+ * A fake chain: balances and allowances per token, v2 pairs USDC/WBNB, USDC/NVDA, CAKE/WBNB and the farm's
+ * CAKE.old/WBNB (1:1 less 0.25% per hop, or shallow with `impact`), a v3 quoter that beats v2 by `v3Better`.
+ */
+function fake(opts: { balances?: Record<string, bigint>; allowances?: Record<string, bigint>; impact?: boolean; v3Better?: boolean; lp?: bigint } = {}) {
   const balances: Record<string, bigint> = { native: 10n ** 16n, [USDC]: 100_000_000n, ...opts.balances };
   const allowances: Record<string, bigint> = { ...opts.allowances };
+  const pairs: Record<string, Address> = {
+    [sorted(USDC, WBNB).join()]: getAddress('0x00000000000000000000000000000000000000b1'),
+    [sorted(USDC, NVDA).join()]: getAddress('0x00000000000000000000000000000000000000b2'),
+    [sorted(CAKE, WBNB).join()]: PAIR_CAKE_WBNB,
+    [sorted(OLDCAKE, WBNB).join()]: FARM_PAIR,
+  };
+  const hasPair = (a: string, b: string) => !!pairs[sorted(a, b).join()];
+  const pairTokens = Object.fromEntries(Object.entries(pairs).map(([k, v]) => [v, k.split(',')]));
+  const staked: Record<number, bigint> = {};
   const sent: SubWalletCall[] = [];
   const reads: string[] = [];
   const client = {
     async readContract(a: { address: string; functionName: string; args?: readonly unknown[] }) {
       reads.push(a.functionName);
-      if (a.functionName === 'balanceOf') return balances[a.address] ?? 0n;
-      if (a.functionName === 'allowance') return allowances[a.address] ?? 0n;
-      if (a.functionName === 'getAmountsOut') {
-        const [amountIn, path] = a.args as [bigint, string[]];
-        const out = [amountIn];
-        for (let i = 1; i < path.length; i++) {
-          const prev = out[i - 1]!;
-          // A shallow pool when `impact` (1,000 units a side): big trades get less per unit.
-          const depth = 10n ** 9n;
-          out.push(((opts.impact ? (prev * depth) / (depth + prev) : prev) * 9975n) / 10_000n);
+      const args = (a.args ?? []) as unknown[];
+      switch (a.functionName) {
+        case 'balanceOf':
+          if (a.address === PCS.positions || a.address === PCS.masterChefV3) return 0n;
+          if (pairTokens[a.address]) return a.address === FARM_PAIR && args[0] === PCS.masterChefV2 ? 10n ** 20n : (balances[a.address] ?? 0n);
+          return balances[a.address] ?? 0n;
+        case 'allowance':
+          return allowances[`${a.address}:${args[1]}`] ?? 0n;
+        case 'getAmountsOut': {
+          const [amountIn, path] = args as [bigint, string[]];
+          const out = [amountIn];
+          for (let i = 1; i < path.length; i++) {
+            if (!hasPair(path[i - 1]!, path[i]!)) throw new Error('PancakeLibrary: INVALID_PATH');
+            const prev = out[i - 1]!;
+            const depth = 10n ** 9n;
+            out.push(((opts.impact ? (prev * depth) / (depth + prev) : prev) * 9975n) / 10_000n);
+          }
+          return out;
         }
-        return out;
+        case 'getPair':
+          return pairs[sorted(args[0] as string, args[1] as string).join()] ?? zeroAddress;
+        case 'getReserves':
+          return [10n ** 21n, 2n * 10n ** 21n, 0];
+        case 'token0':
+          return getAddress(pairTokens[a.address]![0]!);
+        case 'token1':
+          return getAddress(pairTokens[a.address]![1]!);
+        case 'totalSupply':
+          return 10n ** 21n;
+        case 'symbol':
+          return 'PASTE';
+        case 'name':
+          return 'Pasted token';
+        case 'decimals':
+          return 9;
+        case 'cakePerBlock':
+          return 4n * 10n ** 18n;
+        case 'totalRegularAllocPoint':
+          return 1000n;
+        case 'poolInfo':
+          return [0n, 0n, 1n, 0n, true];
+        case 'userInfo':
+          return [staked[Number(args[0])] ?? 0n, 0n, 0n];
+        case 'pendingCake':
+          return 258n;
+        default:
+          throw new Error(`unexpected read ${a.functionName}`);
       }
-      throw new Error(`unexpected read ${a.functionName}`);
+    },
+    async simulateContract(a: { functionName: string; args: [{ amountIn: bigint }] }) {
+      reads.push(a.functionName);
+      if (!opts.v3Better) throw new Error('no pool');
+      return { result: [a.args[0].amountIn * 2n, 0n, 0, 0n] };
     },
     async getBalance() {
       reads.push('getBalance');
       return balances.native!;
     },
+    async getCode() {
+      return '0x6080';
+    },
   } as unknown as PublicClient;
+  const store = new Map<string, unknown>();
   const ctx = {
     key: 'pancakeswap',
     client,
@@ -52,89 +113,208 @@ function fake(opts: { balances?: Record<string, bigint>; allowances?: Record<str
     address: () => ME,
     async send(_i: number, call: SubWalletCall) {
       sent.push(call);
-      if (call.functionName === 'approve') allowances[call.address] = (call.args as [string, bigint])[1];
+      if (call.functionName === 'approve') allowances[`${call.address}:${(call.args as [string, bigint])[0]}`] = (call.args as [string, bigint])[1];
+      if (call.functionName === 'deposit' && call.address === PCS.masterChefV2) staked[Number((call.args as [bigint])[0])] = (staked[Number((call.args as [bigint])[0])] ?? 0n) + (call.args as [bigint, bigint])[1];
       return { hash: `0x${String(sent.length).padStart(64, '0')}` as const };
     },
+    store: {
+      load: async <T,>(n: string, f: T) => (store.has(n) ? (store.get(n) as T) : f),
+      update: async <T,>(n: string, f: T, c: (v: T) => T) => {
+        const v = c(store.has(n) ? (store.get(n) as T) : f);
+        store.set(n, v);
+        return v;
+      },
+    },
   } as unknown as ProtocolContext;
-  return { ctx, sent, reads, balances, allowances };
+  return { ctx, sent, reads, balances, allowances, staked };
 }
 
+describe('PancakeSwap shared math', () => {
+  it('lists our assets from ASSETS (USDC, BNB, WBNB first) and PancakeSwap testnet tokens', () => {
+    const ids = snapTokens().map((t) => t.id);
+    assert.deepEqual(ids.slice(0, 3), ['USDC', 'BNB', 'WBNB']);
+    for (const s of Object.keys(ASSETS)) if (s !== 'BNB') assert.ok(ids.includes(s), `${s} is listed`);
+    assert.ok(PANCAKE_TESTNET_TOKENS.every((t) => t.testOnly && t.address));
+  });
+
+  it('routes through WBNB and USDC hubs without repeating a token', () => {
+    const paths = candidatePaths(CAKE, NVDA);
+    assert.deepEqual(paths[0], [CAKE, NVDA]);
+    assert.ok(paths.some((p) => p.join() === [CAKE, WBNB, USDC, NVDA].join()));
+    assert.ok(paths.every((p) => new Set(p).size === p.length));
+    assert.equal(candidatePaths(USDC, WBNB).length, 1, 'USDC to WBNB has one path: direct');
+  });
+
+  it('computes v2 and v3 amounts the way the contracts do', () => {
+    assert.equal(v2Out(1000n, 10_000n, 10_000n), 907n);
+    assert.equal(lpMinted(10n ** 18n, 10n ** 18n, 0n, 0n, 0n), 10n ** 18n - 1000n);
+    assert.equal(lpMinted(100n, 200n, 1000n, 2000n, 500n), 50n);
+    const [lo, hi] = fullRange(2500);
+    assert.equal(Math.abs(lo % 50), 0);
+    assert.equal(hi, 887_250);
+    const [tl, tu] = rangeAround(1, 2500, 20);
+    assert.ok(tl < 0 && tu > 0);
+    const [a0, a1] = v3Pair(10n ** 18n, 0, 1, tl, tu);
+    assert.equal(a0, 10n ** 18n);
+    assert.ok(a1 > 10n ** 18n && a1 < 13n * 10n ** 17n, 'a bit more token1: ±20% in price is wider above than below');
+    const [x, y] = v3Amounts(1e18, 1, tl, tu);
+    assert.ok(x > 0 && y > 0);
+    assert.ok(v3Amounts(1e18, 10, tl, tu)[0] === 0, 'above the range: all token1');
+  });
+
+  it('checks settings and words dust rewards', () => {
+    assert.deepEqual(checkSettings({ slippageBps: 50, deadlineMin: 20 }), { slippageBps: 50, deadlineMin: 20 });
+    assert.throws(() => checkSettings({ slippageBps: 6_000, deadlineMin: 20 }), /Slippage/);
+    assert.throws(() => checkSettings({ slippageBps: 50, deadlineMin: 0 }), /deadline/);
+    assert.equal(rewardText(258n, 'CAKE'), 'a tiny amount of CAKE');
+    assert.equal(rewardText(0n, 'CAKE'), 'no CAKE yet');
+  });
+});
+
 describe('PancakeSwap live adapter', () => {
-  it('approves the exact amount, then swaps with the minimum out from the slippage', async () => {
+  it('swaps USDC to CAKE through WBNB: exact approval, minimum out from slippage, unbatched reads', async () => {
     const f = fake();
     const pcs = createPancakeSwap(f.ctx);
-    const r = await pcs.actions.swap(0, { from: 'USDC', to: 'NVDA', amountIn: 10_000_000n, slippageBps: 100 });
-    assert.equal(f.sent.length, 2);
-    assert.equal(f.sent[0]!.functionName, 'approve');
-    assert.deepEqual(f.sent[0]!.args, [ROUTER, 10_000_000n]);
-    assert.equal(f.sent[1]!.functionName, 'swapExactTokensForTokens');
-    const [amountIn, min, path, to] = f.sent[1]!.args as [bigint, bigint, string[], string];
+    const q = await pcs.actions.quote(0, { from: 'USDC', to: 'CAKE', amountIn: 10_000_000n });
+    assert.equal(q.kind, 'v2');
+    assert.deepEqual(q.route, ['USDC', 'WBNB', 'CAKE']);
+    const r = await pcs.actions.swap(0, { from: 'USDC', to: 'CAKE', amountIn: 10_000_000n, slippageBps: 100, deadlineMin: 5 });
+    assert.deepEqual(f.sent.map((c) => c.functionName), ['approve', 'swapExactTokensForTokens']);
+    assert.deepEqual(f.sent[0]!.args, [PCS.v2Router, 10_000_000n]);
+    const [amountIn, min, path, to, until] = f.sent[1]!.args as [bigint, bigint, string[], string, bigint];
     assert.equal(amountIn, 10_000_000n);
-    assert.deepEqual(path, [USDC, NVDA]);
+    assert.deepEqual(path, [USDC, WBNB, CAKE]);
     assert.equal(to, ME);
     assert.equal(min, (r.quote.amountOut * 9900n) / 10_000n);
-    assert.equal(r.hashes.length, 2);
-    // Nothing touched the batched client.
-    assert.ok(f.reads.includes('allowance'));
+    const left = Number(until) - Date.now() / 1000;
+    assert.ok(left > 290 && left <= 300, `deadline ${left}s`);
+    assert.match(r.detail!, /^Swapped 10 USDC for about [\d.]+ CAKE$/);
   });
 
-  it('skips the approval when the allowance covers it, and approves unlimited when asked', async () => {
-    const f = fake({ allowances: { [USDC]: 50_000_000n } });
+  it('picks a v3 pool when it pays more, and approves the v3 router', async () => {
+    const f = fake({ v3Better: true, balances: { [CAKE]: 10n ** 18n } });
     const pcs = createPancakeSwap(f.ctx);
-    await pcs.actions.swap(0, { from: 'USDC', to: 'TSLA', amountIn: 5_000_000n });
-    assert.deepEqual(f.sent.map((c) => c.functionName), ['swapExactTokensForTokens']);
-    const g = fake({ balances: { [NVDA]: 10n ** 18n } });
-    await createPancakeSwap(g.ctx).actions.swap(0, { from: 'NVDA', to: 'TSLA', amountIn: 10n ** 17n, approveUnlimited: true });
-    assert.deepEqual(g.sent[0]!.args, [ROUTER, maxUint256]);
-    assert.deepEqual((g.sent[1]!.args as unknown[])[2], [NVDA, USDC, TSLA], 'NVDA to TSLA routes through USDC');
+    const q = await pcs.actions.quote(0, { from: 'CAKE', to: 'WBNB', amountIn: 10n ** 17n });
+    assert.equal(q.kind, 'v3');
+    assert.equal(q.spender, PCS.v3Router);
+    await pcs.actions.swap(0, { from: 'CAKE', to: 'WBNB', amountIn: 10n ** 17n });
+    assert.deepEqual(f.sent.map((c) => c.functionName), ['approve', 'exactInputSingle']);
+    assert.equal(f.sent[0]!.address, CAKE);
+    assert.deepEqual((f.sent[0]!.args as unknown[])[0], PCS.v3Router);
+    // SNAP!'s USDC has no v3 pools: never quoted there.
+    f.reads.length = 0;
+    await pcs.actions.quote(0, { from: 'USDC', to: 'CAKE', amountIn: 1_000_000n });
+    assert.ok(!f.reads.includes('quoteExactInputSingle'));
   });
 
-  it('wraps and unwraps on WBNB, and keeps a gas reserve when paying with BNB', async () => {
-    const f = fake({ balances: { native: 10n ** 16n, [WBNB]: 10n ** 16n } });
+  it('wraps, unwraps, keeps a gas reserve for BNB and approves unlimited when asked', async () => {
+    const f = fake({ balances: { native: 10n ** 16n, [WBNB]: 10n ** 16n, [NVDA]: 10n ** 18n } });
     const pcs = createPancakeSwap(f.ctx);
-    const q = await pcs.actions.quote(0, { from: 'BNB', to: 'WBNB', amountIn: 10n ** 15n });
-    assert.equal(q.path, undefined);
-    assert.equal(q.amountOut, 10n ** 15n);
+    const w = await pcs.actions.quote(0, { from: 'BNB', to: 'WBNB', amountIn: 10n ** 15n });
+    assert.equal(w.kind, 'wrap');
     await pcs.actions.swap(0, { from: 'BNB', to: 'WBNB', amountIn: 10n ** 15n });
     await pcs.actions.swap(0, { from: 'WBNB', to: 'BNB', amountIn: 10n ** 15n });
     assert.deepEqual(f.sent.map((c) => c.functionName), ['deposit', 'withdraw']);
-    assert.equal(f.sent[0]!.value, 10n ** 15n);
     assert.equal(await pcs.actions.maxIn(0, 'BNB'), 10n ** 16n - GAS_RESERVE_WEI);
     await assert.rejects(pcs.actions.swap(0, { from: 'BNB', to: 'USDC', amountIn: 10n ** 16n }), /network fees/);
-    const all = await pcs.actions.quote(0, { from: 'BNB', to: 'USDC', amountIn: 10n ** 16n });
-    assert.equal(all.enough, false);
-    assert.ok(all.warnings.some((w) => /network fees/.test(w)));
+    await pcs.actions.swap(0, { from: 'NVDA', to: 'USDC', amountIn: 10n ** 17n, approveUnlimited: true });
+    assert.deepEqual(f.sent.at(-2)!.args, [PCS.v2Router, maxUint256]);
   });
 
   it('refuses more than the balance and too much price impact', async () => {
     const f = fake({ impact: true, balances: { [USDC]: 10_000_000_000n } });
     const pcs = createPancakeSwap(f.ctx);
-    await assert.rejects(pcs.actions.swap(0, { from: 'NVDA', to: 'USDC', amountIn: 1n }), /holds only 0 NVDA/);
-    const q = await pcs.actions.quote(0, { from: 'USDC', to: 'WBNB', amountIn: 2_000_000_000n });
-    assert.ok(q.impactBps >= 300, `impact ${q.impactBps}`);
+    await assert.rejects(pcs.actions.swap(0, { from: 'NVDA', to: 'USDC', amountIn: 10n ** 15n }), /holds only 0 NVDA/);
+    await assert.rejects(pcs.actions.quote(0, { from: 'NVDA', to: 'USDC', amountIn: 1n }), /too small/);
     await assert.rejects(pcs.actions.swap(0, { from: 'USDC', to: 'WBNB', amountIn: 2_000_000_000n }), /too high/);
     assert.equal(f.sent.length, 0);
     await assert.rejects(pcs.actions.quote(0, { from: 'USDC', to: 'USDC', amountIn: 1n }), /two different/);
     await assert.rejects(pcs.actions.quote(0, { from: 'USDC', to: 'BNB', amountIn: 1n, slippageBps: 9_000 }), /Slippage/);
   });
 
-  it('reads state on the unbatched client, with holdings as positions and a return-funds alert', async () => {
-    const f = fake({ balances: { [TSLA]: 2n * 10n ** 18n } });
-    const s = await createPancakeSwap(f.ctx).state(0);
-    assert.deepEqual(s.balances.map((b) => b.symbol), ['USDC', 'BNB', 'WBNB', 'NVDA', 'TSLA']);
-    assert.deepEqual(s.positions.map((p) => p.id), ['token:USDC', 'token:BNB', 'token:TSLA']);
-    assert.ok(s.alerts!.some((a) => /swap TSLA to USDC/.test(a)));
+  it('reads a pasted token on chain, warns, and saves it to the list', async () => {
+    const f = fake();
+    const pcs = createPancakeSwap(f.ctx);
+    const paste = '0x00000000000000000000000000000000000000ee';
+    const r = await pcs.actions.findToken(paste);
+    assert.equal(r.token.symbol, 'PASTE');
+    assert.equal(r.token.decimals, 9);
+    assert.equal(r.hasPool, false);
+    assert.ok(r.warnings.some((w) => /Anyone can deploy/.test(w)));
+    await pcs.actions.saveToken(r.token);
+    assert.ok((await pcs.actions.tokens()).some((t) => t.id === getAddress(paste)));
+    await assert.rejects(pcs.actions.findToken('nope'), /Paste a token/);
   });
 
-  it("puts the router's revert reasons in plain words", () => {
+  it('adds liquidity with BNB at the pool ratio, then removes it with minimums', async () => {
+    const f = fake({ balances: { [CAKE]: 10n ** 19n, [PAIR_CAKE_WBNB]: 0n } });
+    const pcs = createPancakeSwap(f.ctx);
+    const info = await pcs.actions.pair(0, 'BNB', 'CAKE');
+    assert.equal(info.pair, PAIR_CAKE_WBNB);
+    await pcs.actions.addLiquidity(0, { a: 'CAKE', b: 'BNB', amountA: 10n ** 15n, slippageBps: 100 });
+    const add = f.sent.at(-1)!;
+    assert.equal(add.functionName, 'addLiquidityETH');
+    const [token, amt, minT, minE] = add.args as [string, bigint, bigint, bigint];
+    assert.equal(token, CAKE);
+    assert.equal(amt, 10n ** 15n);
+    assert.equal(minT, (10n ** 15n * 9900n) / 10_000n);
+    assert.ok(add.value! > 0n && minE === (add.value! * 9900n) / 10_000n);
+    f.balances[PAIR_CAKE_WBNB] = 10n ** 18n;
+    await pcs.actions.removeLiquidity(0, { a: 'CAKE', b: 'BNB', percent: 50 });
+    assert.deepEqual(f.sent.slice(-2).map((c) => c.functionName), ['approve', 'removeLiquidityETH']);
+    assert.equal((f.sent.at(-1)!.args as [string, bigint])[1], 5n * 10n ** 17n);
+    const o = await pcs.actions.overview(0);
+    assert.ok(o.lp.some((l) => l.pair === PAIR_CAKE_WBNB), 'the pair is tracked after adding');
+  });
+
+  it('stakes LP in the MasterChef v2 farm, harvests and unstakes', async () => {
+    const f = fake({ balances: { [FARM_PAIR]: 10n ** 18n } });
+    const pcs = createPancakeSwap(f.ctx);
+    await pcs.actions.stakeLp(0, 4, 10n ** 18n);
+    assert.deepEqual(f.sent.map((c) => [c.functionName, c.address]), [['approve', FARM_PAIR], ['deposit', PCS.masterChefV2]]);
+    await pcs.actions.harvestLp(0, 4);
+    assert.deepEqual(f.sent.at(-1)!.args, [4n, 0n]);
+    const r = await pcs.actions.unstakeLp(0, 4, 10n ** 18n);
+    assert.equal(f.sent.at(-1)!.functionName, 'withdraw');
+    assert.match(r.detail!, /tiny amount of CAKE\.old/);
+    await assert.rejects(pcs.actions.unstakeLp(0, 4, 10n ** 30n), /Enter up to/);
+  });
+
+  it('lists the allowances it gave and revokes one', async () => {
+    const f = fake({ allowances: { [`${USDC}:${PCS.v2Router}`]: 5n } });
+    const pcs = createPancakeSwap(f.ctx);
+    const rows = await pcs.actions.approvals(0);
+    assert.deepEqual(rows.map((r) => [r.token.symbol, r.spenderName]), [['USDC', 'PancakeSwap v2 router']]);
+    await pcs.actions.revoke(0, 'USDC', PCS.v2Router);
+    assert.deepEqual(f.sent[0]!.args, [PCS.v2Router, 0n]);
+  });
+
+  it('swaps every other token to USDC in one action', async () => {
+    const f = fake({ balances: { [CAKE]: 10n ** 17n, [NVDA]: 10n ** 17n } });
+    const pcs = createPancakeSwap(f.ctx);
+    const r = await pcs.actions.toUsdc(0);
+    assert.deepEqual(f.sent.map((c) => c.functionName), ['approve', 'swapExactTokensForTokens', 'approve', 'swapExactTokensForTokens']);
+    assert.match(r.detail!, /^Swapped .*CAKE.* for about [\d.,]+ USDC$/);
+  });
+
+  it('reads state on the unbatched client with test prices, holdings and a return-funds alert', async () => {
+    const f = fake({ balances: { [NVDA]: 2n * 10n ** 18n, [CAKE]: 10n ** 18n } });
+    const s = await createPancakeSwap(f.ctx).state(0);
+    assert.ok(s.balances.some((b) => b.symbol === 'CAKE' && b.usd == null), 'no USD for PancakeSwap test tokens');
+    assert.ok(s.positions.find((p) => p.id === 'token:CAKE')!.rows.some((r) => r.label === 'Test price'));
+    assert.ok(s.alerts!.some((a) => /swap .*NVDA.* to USDC/.test(a)));
+  });
+
+  it("puts the routers' revert reasons in plain words", () => {
     assert.match(swapError(new Error('PancakeRouter: INSUFFICIENT_OUTPUT_AMOUNT')), /slippage/);
+    assert.match(swapError(new Error('Too little received')), /slippage/);
     assert.match(swapError(new Error('PancakeRouter: EXPIRED')), /expired/);
     assert.match(swapError(new Error('TransferHelper: TRANSFER_FROM_FAILED')), /enough of that token/);
   });
 });
 
 describe('PancakeSwap demo adapter', () => {
-  it('swaps through the confirmation sheet and moves the demo balances', async () => {
+  it('swaps through one confirmation sheet and moves the demo balances', async () => {
     const asked: SignRequest[] = [];
     let answer = true;
     const snap = createMockSnap({ mockSpeed: 0, confirm: async (r) => (asked.push(r), answer) });
@@ -150,27 +330,59 @@ describe('PancakeSwap demo adapter', () => {
     assert.match(asked[0]!.intent?.title ?? '', /^Swap 5 USDC for NVDA/);
 
     answer = true;
+    asked.length = 0;
     const r = await pcs.actions.swap(0, { from: 'USDC', to: 'NVDA', amountIn: 5_000_000n });
     assert.equal(r.hashes.length, 2, 'approve and swap');
+    assert.equal(new Set(asked.filter((a) => !a.planned || a.step === 1).map((a) => a.intent?.title)).size, 1, 'one sheet');
     const after = await pcs.state(0);
     assert.equal(after.balances.find((b) => b.symbol === 'USDC')!.amount, usdc0 - 5_000_000n);
-    const nvda = after.balances.find((b) => b.symbol === 'NVDA')!.amount;
-    assert.ok(nvda > 0n);
-    assert.ok(after.positions.some((p) => p.id === 'token:NVDA'));
 
     // The shallow BNB pool: a small swap has some impact, a large one is refused.
     const small = await pcs.actions.quote(0, { from: 'USDC', to: 'BNB', amountIn: 10_000_000n });
     assert.ok(small.impactBps > 50 && small.impactBps < 100, `impact ${small.impactBps}`);
     await assert.rejects(pcs.actions.swap(0, { from: 'USDC', to: 'BNB', amountIn: 100_000_000n }), /too high/);
+  });
 
-    // Buy BNB, wrap some, sell it back.
-    const gas0 = (await pcs.state(0)).balances.find((b) => b.symbol === 'BNB')!.amount;
+  it('runs the whole PancakeSwap flow: CAKE, v2 liquidity and farm, v3 position and farm, approvals, back to USDC', async () => {
+    const snap = createMockSnap({ mockSpeed: 0, confirm: async () => true });
+    await snap.keys.create('correct horse');
+    const pcs = snap.protocols.get('pancakeswap');
+    const q = await pcs.actions.quote(0, { from: 'USDC', to: 'CAKE', amountIn: 4_000_000n });
+    assert.deepEqual(q.route, ['USDC', 'WBNB', 'CAKE']);
+    await pcs.actions.swap(0, { from: 'USDC', to: 'CAKE', amountIn: 4_000_000n });
     await pcs.actions.swap(0, { from: 'USDC', to: 'BNB', amountIn: 2_000_000n });
-    const gas1 = (await pcs.state(0)).balances.find((b) => b.symbol === 'BNB')!.amount;
-    assert.ok(gas1 > gas0);
-    await pcs.actions.swap(0, { from: 'BNB', to: 'WBNB', amountIn: 10n ** 15n });
-    assert.equal((await pcs.state(0)).balances.find((b) => b.symbol === 'WBNB')!.amount, 10n ** 15n);
-    await pcs.actions.swap(0, { from: 'NVDA', to: 'USDC', amountIn: nvda });
-    assert.equal((await pcs.state(0)).balances.find((b) => b.symbol === 'NVDA')!.amount, 0n);
+    await pcs.actions.swap(0, { from: 'BNB', to: 'CAKE.old', amountIn: 10n ** 14n });
+    const old = (await pcs.state(0)).balances.find((b) => b.symbol === 'CAKE.old')!.amount;
+
+    await pcs.actions.addLiquidity(0, { a: 'CAKE.old', b: 'BNB', amountA: old / 2n });
+    let o = await pcs.actions.overview(0);
+    const lp = o.farms[0]!.lp;
+    assert.ok(lp > 0n);
+    await pcs.actions.stakeLp(0, 4, lp);
+    o = await pcs.actions.overview(0);
+    assert.equal(o.farms[0]!.staked, lp);
+    await pcs.actions.unstakeLp(0, 4, lp);
+    await pcs.actions.removeLiquidity(0, { a: 'CAKE.old', b: 'BNB', percent: 100 });
+
+    const pools = await pcs.actions.v3Pools('CAKE', 'BNB');
+    assert.ok(pools.some((p) => p.fee === 2500 && p.farmPid === 2));
+    await pcs.actions.addV3(0, { a: 'CAKE', b: 'BNB', fee: 2500, amountA: 10n ** 17n, rangePct: 20 });
+    o = await pcs.actions.overview(0);
+    const id = o.v3[0]!.tokenId;
+    assert.ok(o.v3[0]!.inRange);
+    await pcs.actions.stakeV3(0, id);
+    await pcs.actions.harvestV3(0, id);
+    await pcs.actions.removeV3(0, { tokenId: id, percent: 100 });
+    assert.equal((await pcs.actions.overview(0)).v3.length, 0);
+
+    assert.equal((await pcs.actions.approvals(0)).length, 0, 'exact approvals are used up');
+    await pcs.actions.swap(0, { from: 'USDC', to: 'CAKE', amountIn: 1_000_000n, approveUnlimited: true });
+    const rows = await pcs.actions.approvals(0);
+    assert.deepEqual(rows.map((r) => [r.token.symbol, r.spenderName, r.unlimited]), [['USDC', 'PancakeSwap v2 router', true]]);
+    await pcs.actions.revoke(0, rows[0]!.token.address!, rows[0]!.spender);
+    const r = await pcs.actions.toUsdc(0);
+    assert.match(r.detail!, /USDC$/);
+    const end = await pcs.state(0);
+    assert.ok(!end.balances.some((b) => b.amount > 0n && !['USDC', 'BNB'].includes(b.symbol) && b.symbol !== 'CAKE.old'), 'only USDC and BNB left (dust CAKE.old may stay)');
   });
 });
