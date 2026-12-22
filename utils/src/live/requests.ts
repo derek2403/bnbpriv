@@ -2,7 +2,6 @@ import { erc20Abi, getAddress, isAddress, parseAbi, parseEventLogs, type HDAccou
 
 import type {
   ActivityApi,
-  ActivityItem,
   Address,
   AssetSymbol,
   Hex,
@@ -13,6 +12,7 @@ import type {
 import { ASSETS } from '../chain.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, paymentRequestsAbi } from '../generated/abis.ts';
+import { activityRows, decryptAmounts, fetchActivity } from './activity.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import { SWEEP_FEE } from './receive.ts';
 import type { StoredTicket } from './relay.ts';
@@ -224,47 +224,13 @@ export function createRequests(d: RequestsDeps) {
   const activity: ActivityApi = {
     async list(options) {
       const address = options?.address ?? main().address;
-      const res = await d.fetch(`${d.backendUrl}/activity/${address}?limit=${options?.limit ?? 50}`);
-      if (!res.ok) throw new Error(`The activity service answered ${res.status}`);
-      const { items } = (await res.json()) as { items: { hash: Hex; at: number; token: AssetSymbol; tokenAddress: Address; from: Address; to: Address; amountHandle: Hex; kind: ActivityItem['kind'] | 'send' | 'receive' }[] };
+      const items = await fetchActivity(d, address, options?.limit ?? 50);
       // Decrypt the amounts this wallet may read (its own transfers); others stay hidden.
-      const mine = address === main().address;
-      const amounts = new Map<Hex, bigint | null>();
-      if (mine) {
-        const byToken = new Map<Address, Hex[]>();
-        for (const i of items) byToken.set(i.tokenAddress, [...(byToken.get(i.tokenAddress) ?? []), i.amountHandle]);
-        for (const [token, handles] of byToken) {
-          try {
-            const values = await d.zama.decrypt(main(), token, handles);
-            handles.forEach((h, k) => amounts.set(h, values[k] ?? null));
-          } catch {
-            for (const h of handles) amounts.set(h, null);
-          }
-        }
-      }
-      const rows: ActivityItem[] = [];
-      items.forEach((i, n) => {
-        const outgoing = i.from === address;
-        const amount = amounts.get(i.amountHandle) ?? null;
-        // A token's transfer-and-call returns any refused part with a second transfer; when it is zero there
-        // is nothing to show.
-        if (!outgoing && amount === 0n && (i.kind === 'request' || i.kind === 'swap' || i.kind === 'relay')) return;
-        const describe: Record<string, string> = {
-          shield: `Shielded ${i.token}`,
-          unshield: `Unshielded ${i.token}`,
-          send: `Sent ${i.token}`,
-          receive: `Received ${i.token}`,
-          relay: outgoing ? `Moved ${i.token} into the relay` : `${i.token} from the relay`,
-          swap: outgoing ? `Swapped ${i.token}` : `Swap output in ${i.token}`,
-          request: outgoing ? `Paid a request in ${i.token}` : `Payment received for a request, in ${i.token}`,
-        };
-        const kind = i.kind ?? 'send';
-        rows.push({
-          id: `${i.hash}-${n}`, kind, at: i.at, hash: i.hash, counterparty: outgoing ? i.to : i.from, asset: i.token,
-          amount, description: describe[kind] ?? 'Transfer',
-        });
-      });
-      return rows;
+      const mine = address.toLowerCase() === main().address.toLowerCase();
+      const amounts = mine ? await decryptAmounts(items, (token, handles) => d.zama.decrypt(main(), token, handles)) : new Map<Hex, bigint | null>();
+      // A token's transfer-and-call returns any refused part with a second transfer; when it is zero there is
+      // nothing to show.
+      return activityRows(items, address, amounts, true);
     },
   };
 

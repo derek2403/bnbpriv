@@ -1,6 +1,7 @@
 import type { KeysApi, Snap, SnapConfig } from './api.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createLive } from './live/index.ts';
+import { createDapps } from './live/dapp.ts';
 import { createMock } from './mock.ts';
 import { createMockSnap } from './mock-entry.ts';
 
@@ -58,10 +59,12 @@ export function createSnap(config: SnapConfig): Snap {
     swaps: { ...pending.swaps, ...live.swaps },
     subWallets: { ...pending.subWallets, ...live.subWallets },
     activity: live.activity,
+    access: live.access,
     perps: live.perps,
     markets: live.markets,
     portfolio: live.portfolio,
     prewarm: () => live.zama.prewarm(),
+    dapps: createDapps({ publicClient: live.publicClient, session, store, subWallets: live.subWallets }),
   };
 }
 

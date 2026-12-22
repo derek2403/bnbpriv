@@ -1,0 +1,181 @@
+import { getAddress, isAddress, isHex, type HDAccount, type PublicClient, type TypedDataDefinition } from 'viem';
+
+import {
+  DAPP_READ_METHODS,
+  type Address,
+  type DappConnection,
+  type DappFeeEstimate,
+  type DappsApi,
+  type DappSigner,
+  type DappTransaction,
+  type Hex,
+  type KeyValueStore,
+  type SubWalletsApi,
+} from '../api.ts';
+import { CHAIN_ID } from '../chain.ts';
+import type { Session } from '../keys.ts';
+import { createRecords } from './records.ts';
+
+/**
+ * Websites connected through the browser extension (DappsApi), live on BNB testnet. Each origin gets its own
+ * sub-wallet, so a site sees only that address and never the main account. Every request goes through the core's
+ * public client, i.e. `config.fetch` (the Nym mixnet in the apps): the site's reads included.
+ */
+
+interface StoredDapp {
+  origin: string;
+  subWallet: number;
+  connectedAt: number;
+  /** False once disconnected: the origin keeps its sub-wallet for the next time it connects. */
+  connected: boolean;
+}
+
+/** `https://host[:port]` (or http, e.g. localhost while testing), exactly as `URL.origin` writes it. */
+export function checkOrigin(origin: string): string {
+  let url: URL | undefined;
+  try {
+    url = new URL(origin);
+  } catch {
+    url = undefined;
+  }
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.origin !== origin) throw new Error(`Not a website origin: ${origin}`);
+  return origin;
+}
+
+/** The checks a site's transaction must pass before anything is signed. */
+export function checkTransaction(tx: DappTransaction): { to?: Address; value: bigint; data?: Hex; gas?: bigint } {
+  if (!tx || typeof tx !== 'object') throw new Error('No transaction');
+  if (tx.to !== undefined && tx.to !== null && !isAddress(tx.to, { strict: false })) throw new Error('The transaction has no valid recipient');
+  if (tx.value !== undefined && !isHex(tx.value)) throw new Error('The transaction value is not a hex number');
+  if (tx.data !== undefined && !isHex(tx.data)) throw new Error('The transaction data is not hex');
+  if (tx.gas !== undefined && !isHex(tx.gas)) throw new Error('The gas limit is not a hex number');
+  return {
+    to: tx.to ? getAddress(tx.to) : undefined,
+    value: tx.value ? BigInt(tx.value) : 0n,
+    data: tx.data && tx.data !== '0x' ? tx.data : undefined,
+    gas: tx.gas ? BigInt(tx.gas) : undefined,
+  };
+}
+
+/** Parses eth_signTypedData_v4's JSON and refuses data meant for another chain. */
+export function parseTypedData(json: string): TypedDataDefinition {
+  let data: { domain?: { chainId?: unknown }; types?: unknown; primaryType?: unknown; message?: unknown };
+  try {
+    data = typeof json === 'string' ? JSON.parse(json) : json;
+  } catch {
+    throw new Error('The data to sign is not valid JSON');
+  }
+  if (!data || typeof data !== 'object' || !data.types || typeof data.primaryType !== 'string' || !data.message) {
+    throw new Error('The data to sign is missing its types, primary type or message');
+  }
+  const chainId = data.domain?.chainId;
+  if (chainId !== undefined && chainId !== null && Number(chainId) !== CHAIN_ID) {
+    throw new Error(`The data to sign is for chain ${String(chainId)}, not BNB Smart Chain testnet (97)`);
+  }
+  return data as unknown as TypedDataDefinition;
+}
+
+export function signerFor(account: HDAccount, publicClient: PublicClient): DappSigner {
+  const address = account.address;
+  /** Twice the quoted price, as every transaction the core sends (testnet nodes refuse the floor). */
+  const gasPrice = async () => (await publicClient.getGasPrice()) * 2n;
+  return {
+    address,
+    async estimate(tx) {
+      const t = checkTransaction(tx);
+      // One round trip: viem folds requests made together into one JSON-RPC batch.
+      const [gas, price, balance] = await Promise.all([
+        t.gas ?? publicClient.estimateGas({ account: address, to: t.to, value: t.value, data: t.data }).catch((e: unknown) => e as Error),
+        gasPrice(),
+        publicClient.getBalance({ address }),
+      ]);
+      if (gas instanceof Error) {
+        const reason = (gas as { shortMessage?: string }).shortMessage ?? gas.message;
+        return { gas: 0n, gasPrice: price, fee: 0n, balance, error: reason } satisfies DappFeeEstimate;
+      }
+      return { gas, gasPrice: price, fee: gas * price, balance };
+    },
+    async sendTransaction(tx, opts) {
+      const t = checkTransaction(tx);
+      opts?.onProgress?.({ step: 'signing' });
+      const [nonce, price, gas] = await Promise.all([
+        publicClient.getTransactionCount({ address, blockTag: 'pending' }),
+        gasPrice(),
+        t.gas ?? publicClient.estimateGas({ account: address, to: t.to, value: t.value, data: t.data }),
+      ]);
+      const serializedTransaction = await account.signTransaction({
+        type: 'legacy', chainId: CHAIN_ID, nonce, gas, gasPrice: price, to: t.to ?? null, value: t.value, data: t.data,
+      });
+      opts?.onProgress?.({ step: 'sending' });
+      const hash = await publicClient.sendRawTransaction({ serializedTransaction });
+      return { hash };
+    },
+    async signMessage(message) {
+      if (typeof message !== 'string') throw new Error('The message to sign must be text or hex');
+      // As other wallets do, 0x… (whole bytes) is the bytes it spells; anything else is signed as text, as the sheet
+      // shows it (wallet-ui/connect/ConnectRequests.tsx readableMessage).
+      return account.signMessage({ message: isHex(message) && message.length % 2 === 0 ? { raw: message } : message });
+    },
+    async signTypedData(json) {
+      return account.signTypedData(parseTypedData(json));
+    },
+  };
+}
+
+export interface DappDeps {
+  publicClient: PublicClient;
+  session: () => Session;
+  /** The store the wallet's records use; the connections are one more record in it (encrypted at rest). */
+  store: KeyValueStore;
+  subWallets: Pick<SubWalletsApi, 'create'>;
+}
+
+export function createDapps({ publicClient, session, store, subWallets }: DappDeps): DappsApi {
+  const records = createRecords(store, session);
+  const load = () => records.load<StoredDapp[]>('dapps', []);
+  /** Addresses derived so far, per wallet and index: deriving one takes a moment. */
+  const addresses = new Map<string, Address>();
+  const addressOf = (index: number) => {
+    const s = session();
+    const key = `${s.main.address}:${index}`;
+    let a = addresses.get(key);
+    if (!a) addresses.set(key, (a = s.subWallet(index).address));
+    return a;
+  };
+  const toConnection = (d: StoredDapp): DappConnection => ({ origin: d.origin, subWallet: d.subWallet, address: addressOf(d.subWallet), connectedAt: d.connectedAt });
+  /** Connecting runs one at a time, so two requests from one site can't make it two sub-wallets. */
+  let queue: Promise<unknown> = Promise.resolve();
+
+  return {
+    async connections() {
+      return (await load()).filter((d) => d.connected).sort((a, b) => b.connectedAt - a.connectedAt).map(toConnection);
+    },
+    connect(origin) {
+      checkOrigin(origin);
+      const run = queue.then(async () => {
+        const known = (await load()).find((d) => d.origin === origin);
+        const subWallet = known?.subWallet ?? (await subWallets.create(origin, 'other')).index;
+        const entry: StoredDapp = { origin, subWallet, connectedAt: Date.now(), connected: true };
+        await records.update<StoredDapp[]>('dapps', [], (list) => [entry, ...list.filter((d) => d.origin !== origin)]);
+        return toConnection(entry);
+      });
+      queue = run.catch(() => undefined);
+      return run;
+    },
+    async disconnect(origin) {
+      await records.update<StoredDapp[]>('dapps', [], (list) => list.map((d) => (d.origin === origin ? { ...d, connected: false } : d)));
+    },
+    async lookup(origin) {
+      const d = (await load()).find((x) => x.origin === origin);
+      return d && toConnection(d);
+    },
+    signer(index) {
+      if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');
+      return signerFor(session().subWallet(index), publicClient);
+    },
+    async rpc(method, params) {
+      if (!DAPP_READ_METHODS.includes(method)) throw new Error(`${method} is not a read the wallet makes for websites`);
+      return publicClient.request({ method, params } as never);
+    },
+  };
+}

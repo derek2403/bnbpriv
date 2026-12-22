@@ -510,6 +510,18 @@ export function createMock({ session, speed }: MockDeps) {
       await sleep(150);
       return grants.filter((g) => g.until > Date.now());
     },
+    // Demo: any other address reads as a sample account shared for 30 days.
+    async readAs(owner, opts) {
+      if (owner.toLowerCase() === session().main.address.toLowerCase()) throw new Error('That is your own account');
+      opts?.onProgress?.({ step: 'decrypting', detail: 'Reading the shared balances' });
+      await sleep(600);
+      return {
+        owner,
+        until: Date.now() + 30 * DAY,
+        balances: toBalances(privateBal),
+        transactions: activity.slice(0, 20).map((a) => ({ ...a })),
+      };
+    },
   };
 
   return { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access };

@@ -496,10 +496,29 @@ export interface AccessGrant {
 }
 
 export interface AccessApi {
-  /** Lets an accountant read balances and activity until `until` (whole days from now). */
+  /**
+   * Lets an accountant read balances and activity until `until` (whole days from now). Live: one transaction from
+   * the main account giving `viewer` read access in Zama's ACL for every confidential token (private balances and
+   * transfer amounts; not perps or market positions). The grant itself is public on-chain.
+   */
   grant(viewer: Address, days: number, label?: string, opts?: ActionOptions): Promise<TxResult>;
+  /** Live: one transaction ending every token's access for `viewer`. */
   revoke(viewer: Address, opts?: ActionOptions): Promise<TxResult>;
+  /** Grants still active. Live: those this device gave, as the chain reports them now. */
   list(): Promise<AccessGrant[]>;
+  /** Reads an account whose owner gave this wallet's main account read access, with this wallet's own key. */
+  readAs(owner: Address, opts?: ActionOptions): Promise<SharedAccount>;
+}
+
+/** What an accountant sees of an account shared with them. */
+export interface SharedAccount {
+  owner: Address;
+  /** When the access ends (ms since epoch): the earliest end among the tokens shared. */
+  until: number;
+  /** Private balances of the tokens shared. */
+  balances: Balance[];
+  /** Transfers, with amounts where the access covers them (`null` where it doesn't). */
+  transactions: ActivityItem[];
 }
 
 // ------------------------------------------------------------------ the whole wallet
@@ -518,6 +537,8 @@ export interface Snap {
   access: AccessApi;
   /** Live only: start fetching Zama's encryption key and parameters now, so the first private action doesn't wait. */
   prewarm?(): void;
+  /** Websites connected through the browser extension, each to its own sub-wallet (see DappsApi below). */
+  dapps?: DappsApi;
 }
 
 export class LockedError extends Error {
@@ -540,3 +561,83 @@ export class NoWalletError extends Error {
     this.name = 'NoWalletError';
   }
 }
+
+// ------------------------------------------------------------------ websites (the browser extension)
+
+/**
+ * A website connected through the browser extension. Each website (origin) gets its own sub-wallet, made for it the
+ * first time it connects and reused on later visits, so the site never sees the main account. Like every
+ * sub-wallet it is funded through the relay.
+ */
+export interface DappConnection {
+  /** e.g. "https://app.example.com". */
+  origin: string;
+  subWallet: number;
+  address: Address;
+  connectedAt: number;
+}
+
+/** A transaction a website asks to send (eth_sendTransaction): hex quantities, as the site sent them. */
+export interface DappTransaction {
+  to?: Address;
+  value?: Hex;
+  data?: Hex;
+  gas?: Hex;
+}
+
+export interface DappFeeEstimate {
+  gas: bigint;
+  /** In wei: what the wallet will offer (twice the quoted price, as for every transaction). */
+  gasPrice: bigint;
+  /** gas × gasPrice, in wei. */
+  fee: bigint;
+  /** The sub-wallet's BNB, in wei. */
+  balance: bigint;
+  /** Set when the network says the transaction would fail. */
+  error?: string;
+}
+
+/** Signs as one sub-wallet, for a website. Throws `LockedError` while the wallet is locked. */
+export interface DappSigner {
+  address: Address;
+  estimate(tx: DappTransaction): Promise<DappFeeEstimate>;
+  /** Signs and sends from the sub-wallet. Resolves with the hash once the network accepted it, before it is confirmed. */
+  sendTransaction(tx: DappTransaction, opts?: ActionOptions): Promise<TxResult>;
+  /** personal_sign: `message` is hex bytes (0x…) or text. */
+  signMessage(message: string): Promise<Hex>;
+  /** eth_signTypedData_v4: the JSON the site sent. Refuses data for another chain. */
+  signTypedData(json: string): Promise<Hex>;
+}
+
+export interface DappsApi {
+  /** Websites connected now. Live: kept with the wallet's other local records, encrypted at rest. */
+  connections(): Promise<DappConnection[]>;
+  /** Connects `origin` to its own sub-wallet: the one made for it before, else a new one labelled with the origin. */
+  connect(origin: string): Promise<DappConnection>;
+  /** The site no longer sees the sub-wallet. The sub-wallet and its funds stay in the wallet. */
+  disconnect(origin: string): Promise<void>;
+  /** The sub-wallet `origin` has, connected or not (it gets the same one back when it connects again). */
+  lookup(origin: string): Promise<DappConnection | undefined>;
+  signer(subWallet: number): DappSigner;
+  /** A read-only JSON-RPC call (DAPP_READ_METHODS) for a website, through the wallet's own routed RPC. */
+  rpc(method: string, params: unknown[]): Promise<unknown>;
+}
+
+/** JSON-RPC reads a website may make through the wallet (they go through the mixnet like every wallet request). */
+export const DAPP_READ_METHODS: readonly string[] = [
+  'eth_blockNumber',
+  'eth_call',
+  'eth_estimateGas',
+  'eth_feeHistory',
+  'eth_gasPrice',
+  'eth_getBalance',
+  'eth_getBlockByHash',
+  'eth_getBlockByNumber',
+  'eth_getCode',
+  'eth_getLogs',
+  'eth_getStorageAt',
+  'eth_getTransactionByHash',
+  'eth_getTransactionCount',
+  'eth_getTransactionReceipt',
+  'eth_maxPriorityFeePerGas',
+];

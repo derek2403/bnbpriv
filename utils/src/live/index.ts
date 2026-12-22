@@ -28,7 +28,10 @@ import { ASSETS, BATCHERS, CONTRACTS } from '../chain.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore } from '../keys.ts';
 import type { Session } from '../keys.ts';
+import { createAccess } from './access.ts';
+import { createApprovals } from './approvals.ts';
 import type { LiveModuleDeps, Write } from './deps.ts';
+import { createPublicView } from './publicView.ts';
 import { createMarkets, MARKETS } from './markets.ts';
 import { createPerps, PERPS } from './perps.ts';
 import { createPortfolio } from './portfolio.ts';
@@ -266,6 +269,9 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const markets = createMarkets(deps);
   const receive = createReceive(deps);
   const subRules = createSubWalletRules(deps);
+  const access = createAccess({ ...deps, prices });
+  const approvals = createApprovals({ ...deps, known: async () => (await records.load<{ index: number }[]>('subwallets', [])).map((r) => r.index) });
+  const publicView = createPublicView({ ...deps, publicBalances: balances.public });
   const portfolio = createPortfolio({
     privateBalances: balances.private,
     subWalletBalances: async () => (await subWallets.list()).flatMap((w) => w.balances),
@@ -279,7 +285,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     afterRestore: recovery.afterRestore,
     /** Deletes wallet `main`'s local records (keys.forget). */
     forgetRecords: (main: Address) => records.forget(main),
-    balances,
+    balances: { ...balances, publicView },
+    access,
     payments: {
       ...payments,
       ...requests.payments,
@@ -291,7 +298,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       },
     },
     swaps,
-    subWallets: { ...subWallets, setStopLoss: subRules.setStopLoss, rules: subRules.listRules, cancelRule: subRules.cancelRule },
+    subWallets: { ...subWallets, ...approvals, setStopLoss: subRules.setStopLoss, rules: subRules.listRules, cancelRule: subRules.cancelRule },
     activity: requests.activity,
     perps,
     markets,
