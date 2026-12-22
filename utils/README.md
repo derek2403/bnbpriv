@@ -49,6 +49,20 @@ Names, requests, swaps and relay tickets are not on-chain and don't come back. *
 - `fund` checks the amount first: at least the relay fee plus the smallest payout that earns the sub-wallet its BNB for gas, and no more than the private balance.
 - Private receive works with USDC only (the one asset with a relay): `createRequest` refuses another asset with `privateReceive`, and a sweep leaves other assets where they are. To pay a private-receive request, open its link with `parseRequestLink` first; the link says which asset to send.
 
+## Gas account (both modes)
+
+`snap.gas` is a prepaid gas account, like Rabby's gas top-up, kept by the SNAP! backend and keyed by the main address (wire format and EIP-712 types in [src/gas.ts](src/gas.ts)).
+- `topUp(amount)`: a confidential cUSDC transfer from the main account to the station (`info().station`), then `POST /gas/topup`. If the credit fails after the transfer is mined, the hash is kept and `account()` asks again.
+- `account()`: balance and history, read with a `GasAccount` signature by the main account (no sheet: it moves nothing). History items name this wallet's accounts (`account: { kind, index, label }`) from local records.
+- `ensureGas(account, wantWei)`: brings an account's BNB up to `wantWei` (capped at `maxDripWei`) with a `GasDrip` signed by the main account. Alone it shows a sheet, "Network fee from your gas account"; a planned `DRIP_STEP` in an action's intent covers it. Throws `GasAccountEmptyError` ("Top up your gas account or add BNB").
+- `SnapConfig.autoGas` (a boolean, or a function read before each transaction): in the shared write path (`live/index.ts`, so every module and `ProtocolContext.send`), an account holding less than 1.5× the estimated fee plus the BNB it sends gets one drip up to 3× the fee, after its sheet (which sets `SignRequest.gasAccount` and says so in `notes`) and before the transaction. A transaction that holds the fee itself (only not the 1.5× margin) still goes ahead if the station can't help. A sheet asked ahead of the encryption (`Gate.ahead`: send, unshield, relay deposits) gets the same note when the account holds less than 1.5× a typical encrypted call's fee. Off by default in the core.
+
+## On-demand funding
+
+- `subWallets.fundAndWait(index, asset, amount, opts)`: `fund`, then follows `relayStatus` until `done`, with `opts.onStatus` and plain `onProgress` details (`relayDetail`). When the full bucket holds too few people, `opts.onSmallCrowd` is asked once; without a yes it rejects with `RelayHeldError` (the transfer stays held). The page must stay open. In demo mode the timeline runs in about 11 s.
+- `snap.protocols.planFunding(subWallet, 'USDC', need)` says what a top-up would move (shortfall, a 2% or 0.5 USDC buffer, the relay fee, rounded up to whole USDC, at least the relay's minimum); `ensureFunds` does it and resolves when the funds have arrived (also on `ProtocolContext`, for adapters).
+- Main-account mode: `MAIN_ACCOUNT` (-1) in place of a sub-wallet index makes a platform's adapter act from the main account, publicly (`protocols/types.ts`); its sheets carry `SigningAccount.public` (`{ kind: 'main', public: true }`), so the UI names the signer "Main account (public)".
+
 ## Status
 
 | Area | Mock | Live |
