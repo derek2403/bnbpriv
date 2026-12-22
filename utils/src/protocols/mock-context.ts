@@ -29,6 +29,8 @@ export interface MockContextDeps {
   /** The demo gas station, for automatic gas (SnapConfig.autoGas). */
   gas?: Pick<GasApi, 'ensureGas'>;
   autoGas?: () => boolean;
+  /** An app signed something as account `i` (as live's context `used`): the core records it in SubWallet.apps. */
+  onUse?: (key: ProtocolKey, i: number) => void;
 }
 
 /** The demo's stand-in network fee, as mock.ts: 100,000 gas at 2 gwei. */
@@ -54,6 +56,11 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
     return d.session().subWallet(i);
   };
   const memories = new Map<number, unknown>();
+  const mark = async <T>(i: number, p: Promise<T>): Promise<T> => {
+    const v = await p;
+    if (i >= 0) d.onUse?.(key, i);
+    return v;
+  };
   /** Main-account mode: the sheet marks the main account public (SigningAccount.public). */
   const as = (i: number, opts?: ActionOptions) => (i === MAIN_ACCOUNT ? inPublic(opts) : opts);
   const refOf = (i: number): AccountRef => (i === MAIN_ACCOUNT ? { kind: 'main' } : { kind: 'subWallet', index: i });
@@ -89,6 +96,7 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
         d.ledger.spendGas(i, MOCK_FEE / 4n);
         out.push({ hash: fakeHash() });
       }
+      if (calls.length) await mark(i, Promise.resolve());
       return out;
     },
     async signTypedData(i, def, opts, extra) {
@@ -96,15 +104,15 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
       await d.gate.typedData(a, def, as(i, opts), extra);
       opts?.onProgress?.({ step: 'signing' });
       await sleep(200, opts?.signal);
-      return a.signTypedData(def);
+      return mark(i, a.signTypedData(def));
     },
     async signMessage(i, message, opts) {
       const a = account(i);
       await d.gate.message(a, message, as(i, opts));
       await sleep(200, opts?.signal);
-      return a.signMessage({ message });
+      return mark(i, a.signMessage({ message }));
     },
-    confirm: (i, draft, opts) => d.gate.check(account(i), draft, as(i, opts)),
+    confirm: (i, draft, opts) => mark(i, d.gate.check(account(i), draft, as(i, opts))),
     wallet: d.ledger,
     ...createFunding(d.funding),
     memory<T>(i: number, init: () => T): T {

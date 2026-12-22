@@ -8,13 +8,17 @@ import { createProtocolsApi } from './registry.ts';
 import type { ProtocolKey, ProtocolsApi } from './types.ts';
 import { createVenusMock } from './venus.mock.ts';
 
-/** `onMainUse(key)`: an adapter was used for the main account (registry.ts watchMainUse). */
+/**
+ * `onMainUse(key)`: an adapter was used for the main account (registry.ts watchMainUse). `d.onUse(key, i)`: an adapter
+ * signed something as account `i` (recorded in its apps, as live).
+ */
 export function createMockProtocols(d: MockContextDeps, onMainUse?: (key: ProtocolKey) => void): ProtocolsApi {
+  const ctx = (key: ProtocolKey, used: (i: number) => void) => createMockProtocolContext({ ...d, onUse: (_k, i) => used(i) }, key);
   return createProtocolsApi({
-    pancakeswap: () => createPancakeSwapMock(createMockProtocolContext(d, 'pancakeswap')),
-    aster: () => createAsterMock(createMockProtocolContext(d, 'aster')),
-    venus: () => createVenusMock(createMockProtocolContext(d, 'venus')),
-    predictfun: () => createPredictFunMock(createMockProtocolContext(d, 'predictfun')),
-    flap: () => createFlapMock(createMockProtocolContext(d, 'flap')),
-  }, d.funding, onMainUse);
+    pancakeswap: (used) => createPancakeSwapMock(ctx('pancakeswap', used)),
+    aster: (used) => createAsterMock(ctx('aster', used)),
+    venus: (used) => createVenusMock(ctx('venus', used)),
+    predictfun: (used) => createPredictFunMock(ctx('predictfun', used)),
+    flap: (used) => createFlapMock(ctx('flap', used)),
+  }, d.funding, onMainUse, d.onUse);
 }

@@ -32,7 +32,14 @@ interface StoredDapp {
   connectedAt: number;
   /** False once disconnected: the origin keeps its sub-wallet for the next time it connects. */
   connected: boolean;
+  /** The user picked one of their own accounts for the site (connect(origin, account)), rather than one made for it. */
+  existing?: boolean;
+  /** The account made for this site earlier (named after its host), kept while one of the user's own is connected. */
+  own?: number;
 }
+
+/** A website's own account is named after its host ("app.example.com"). */
+const hostOf = (origin: string) => new URL(origin).host;
 
 /** `https://host[:port]` (or http, e.g. localhost while testing), exactly as `URL.origin` writes it. */
 export function checkOrigin(origin: string): string {
@@ -161,22 +168,43 @@ export function createDapps({ publicClient, session, store, subWallets, gate }: 
     if (!a) addresses.set(key, (a = s.subWallet(index).address));
     return a;
   };
-  const toConnection = (d: StoredDapp): DappConnection => ({ origin: d.origin, subWallet: d.subWallet, address: addressOf(d.subWallet), connectedAt: d.connectedAt });
+  const accounts = () => records.load<{ index: number; label: string }[]>('subwallets', []);
+  const toConnection = (d: StoredDapp, list: readonly { index: number; label: string }[]): DappConnection => ({
+    origin: d.origin,
+    subWallet: d.subWallet,
+    label: list.find((r) => r.index === d.subWallet)?.label ?? hostOf(d.origin),
+    address: addressOf(d.subWallet),
+    connectedAt: d.connectedAt,
+  });
   /** Connecting runs one at a time, so two requests from one site can't make it two sub-wallets. */
   let queue: Promise<unknown> = Promise.resolve();
 
   return {
     async connections() {
-      return (await load()).filter((d) => d.connected).sort((a, b) => b.connectedAt - a.connectedAt).map(toConnection);
+      const [list, names] = await Promise.all([load(), accounts()]);
+      return list.filter((d) => d.connected).sort((a, b) => b.connectedAt - a.connectedAt).map((d) => toConnection(d, names));
     },
-    connect(origin) {
+    connect(origin, account) {
       checkOrigin(origin);
       const run = queue.then(async () => {
+        let entry: StoredDapp;
         const known = (await load()).find((d) => d.origin === origin);
-        const subWallet = known?.subWallet ?? (await subWallets.create(origin, 'other')).index;
-        const entry: StoredDapp = { origin, subWallet, connectedAt: Date.now(), connected: true };
+        // The account made for this site earlier, if any (kept while one of the user's own accounts is connected).
+        const siteOwn = known && !known.existing ? known.subWallet : known?.own;
+        if (account !== undefined) {
+          // One of the user's own accounts, picked for this site: remembered for the origin.
+          if (!Number.isInteger(account) || account < 0 || !(await accounts()).some((r) => r.index === account)) throw new Error(`No account ${account}`);
+          entry =
+            account === siteOwn
+              ? { origin, subWallet: account, connectedAt: Date.now(), connected: true }
+              : { origin, subWallet: account, connectedAt: Date.now(), connected: true, existing: true, ...(siteOwn !== undefined ? { own: siteOwn } : {}) };
+        } else {
+          // The site's own account: the one made for it earlier, else a new one. Never an account of the user's picked
+          // for it before (the sheet's "A new account for this site" must not keep linking it).
+          entry = { origin, subWallet: siteOwn ?? (await subWallets.create(hostOf(origin), 'other')).index, connectedAt: Date.now(), connected: true };
+        }
         await records.update<StoredDapp[]>('dapps', [], (list) => [entry, ...list.filter((d) => d.origin !== origin)]);
-        return toConnection(entry);
+        return toConnection(entry, await accounts());
       });
       queue = run.catch(() => undefined);
       return run;
@@ -186,7 +214,7 @@ export function createDapps({ publicClient, session, store, subWallets, gate }: 
     },
     async lookup(origin) {
       const d = (await load()).find((x) => x.origin === origin);
-      return d && toConnection(d);
+      return d && toConnection(d, await accounts());
     },
     signer(index) {
       if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');

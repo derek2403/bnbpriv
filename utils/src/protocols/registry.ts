@@ -41,11 +41,23 @@ export function watchMainUse<A>(adapter: ProtocolAdapter<A>, mark: () => void): 
 /**
  * Builds snap.protocols from one adapter per key (live or demo). Each adapter's contracts are named on the sheet.
  * `onMainUse(key)` runs each time an adapter is used for the main account (see watchMainUse).
+ *
+ * `onUse(key, i)`: an adapter signed something as account `i` >= 0. Each `make` gets its key's `used(i)` and hands it
+ * to its context (protocols/context.ts, mock-context.ts), which calls it after a send, a signature or a confirmed API
+ * action: an account's apps (SubWallet.apps) come from what was signed, not from the arguments, since some actions
+ * take numbers that aren't accounts (a market id) and reads don't count.
  */
-export function createProtocolsApi(make: { [K in ProtocolKey]: () => ProtocolAdapters[K] }, funding: FundingDeps, onMainUse?: (key: ProtocolKey) => void): ProtocolsApi {
+export function createProtocolsApi(
+  make: { [K in ProtocolKey]: (used: (i: number) => void) => ProtocolAdapters[K] },
+  funding: FundingDeps,
+  onMainUse?: (key: ProtocolKey) => void,
+  onUse?: (key: ProtocolKey, i: number) => void,
+): ProtocolsApi {
   const adapters = {} as ProtocolAdapters;
   for (const key of PROTOCOL_KEYS) {
-    const made = make[key]();
+    const made = make[key]((i) => {
+      if (Number.isInteger(i) && i >= 0) onUse?.(key, i);
+    });
     const adapter = onMainUse ? watchMainUse(made as ProtocolAdapter<unknown>, () => onMainUse(key)) : made;
     if (adapter.meta.contracts?.length) registerContracts(adapter.meta.contracts);
     (adapters as unknown as Record<ProtocolKey, unknown>)[key] = adapter;

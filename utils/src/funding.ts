@@ -1,7 +1,185 @@
-import type { AssetSymbol, FundAndWaitOptions, FundAndWaitResult, RelayStatus, SubWalletsApi } from './api.ts';
-import { RelayHeldError } from './api.ts';
+import type {
+  ActionOptions,
+  AssetSymbol,
+  Balance,
+  FundAndWaitOptions,
+  FundAndWaitResult,
+  FundQuote,
+  MultiOptions,
+  MultiResult,
+  PlannedSignature,
+  Protocol,
+  RelayStatus,
+  RelayTicket,
+  SignIntent,
+  SubWallet,
+  SubWalletsApi,
+} from './api.ts';
+import { ACCOUNT_NAME_MAX, RelayHeldError, UserRejectedError } from './api.ts';
 import { formatAmount } from './amounts.ts';
-import { assetOf, relayOf } from './chain.ts';
+import { ASSETS, assetOf, relayOf } from './chain.ts';
+import { DRIP_STEP } from './gas.ts';
+
+// ------------------------------------------------------------------ accounts (shared by the live and demo cores)
+
+/** An account name as stored: trimmed, at most ACCOUNT_NAME_MAX characters. Throws for an empty one. */
+export function accountName(label: string): string {
+  const name = String(label ?? '').trim().slice(0, ACCOUNT_NAME_MAX).trim();
+  if (!name) throw new Error('Name the account');
+  return name;
+}
+
+/** SubWallet.apps from a record: the legacy protocol first, then each app it acted in, once; never 'other'. */
+export function appsOf(r: { protocol?: Protocol; apps?: readonly Protocol[] }): Protocol[] {
+  const out: Protocol[] = [];
+  for (const p of [r.protocol, ...(r.apps ?? [])]) if (p && p !== 'other' && !out.includes(p)) out.push(p);
+  return out;
+}
+
+/** The entry with totalUsd: the sum of its balances' usd (null counts 0). BNB already includes the native BNB. */
+export function withTotal<T extends Pick<SubWallet, 'balances'>>(w: T): T & { totalUsd: number } {
+  return { ...w, totalUsd: w.balances.reduce((t, b) => t + (b.usd ?? 0), 0) };
+}
+
+/** Values every balance without a usd at `prices` (USDC at 1); unknown prices stay null. */
+export function priced(balances: readonly Balance[], prices: Partial<Record<AssetSymbol, number>> | null | undefined): Balance[] {
+  return balances.map((b) => {
+    if (b.usd !== null && b.usd !== undefined) return b;
+    const a = ASSETS[b.asset];
+    const p = b.asset === 'USDC' ? 1 : prices?.[b.asset];
+    if (!a || p === undefined) return b;
+    return { ...b, usd: (Number(b.amount) / 10 ** a.decimals) * p };
+  });
+}
+
+/** An amount for a plain message: "6 USDC", "4.20 USDC", "0.0133 BNB" (USDC: whole, else 2 decimals; others trimmed). */
+export function plainAmount(asset: AssetSymbol, amount: bigint): string {
+  const { decimals } = assetOf(asset);
+  if (asset !== 'USDC') return formatAmount(amount, decimals);
+  const one = 10n ** BigInt(decimals);
+  if (amount % one === 0n) return formatAmount(amount, decimals, 0);
+  const cents = (amount * 100n) / one;
+  return `${(cents / 100n).toLocaleString('en-US')}.${(cents % 100n).toString().padStart(2, '0')}`;
+}
+
+/** A fresh id for the tickets of one fundMany / returnMany call. */
+export const newBatch = () => `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+/**
+ * Every signature fundMany may make, for SignIntent.steps. Per item: setOperator on its confidential token (optional,
+ * once per relay), deposit on its relay; plus the gas station's drips (optional, up to 2 per item).
+ */
+export function fundManySteps(items: readonly { asset: AssetSymbol }[]): PlannedSignature[] {
+  const steps: PlannedSignature[] = [];
+  for (const { asset } of items) {
+    const relay = relayOf(asset)?.address;
+    steps.push(
+      { label: `Allow the ${asset} relay`, functionName: 'setOperator', contract: assetOf(asset).confidential, optional: true },
+      { label: `Deposit ${asset} into the relay`, functionName: 'deposit', ...(relay ? { contract: relay } : {}) },
+    );
+  }
+  steps.push({ ...DRIP_STEP, optional: true, repeat: 2 * Math.max(1, items.length) });
+  return steps;
+}
+
+/**
+ * Every signature returnMany may make from the account. Per item: approve on the public token (optional), BNB only:
+ * deposit on WBNB (native BNB into WBNB, optional), wrap, setOperator (optional), deposit on its relay; plus the gas
+ * station's drips (optional, up to 4 per item).
+ */
+export function returnManySteps(items: readonly { asset: AssetSymbol }[]): PlannedSignature[] {
+  const steps: PlannedSignature[] = [];
+  for (const { asset } of items) {
+    const a = assetOf(asset);
+    const relay = relayOf(asset)?.address;
+    steps.push({ label: `Allow wrapping ${asset}`, functionName: 'approve', contract: a.underlying, optional: true });
+    if (asset === 'BNB') steps.push({ label: 'Turn BNB into WBNB', functionName: 'deposit', contract: a.underlying, optional: true });
+    steps.push(
+      { label: `Make ${asset} private`, functionName: 'wrap', contract: a.confidential },
+      { label: `Allow the ${asset} relay`, functionName: 'setOperator', contract: a.confidential, optional: true },
+      { label: `Deposit ${asset} into the relay`, functionName: 'deposit', ...(relay ? { contract: relay } : {}) },
+    );
+  }
+  steps.push({ ...DRIP_STEP, optional: true, repeat: 4 * Math.max(1, items.length) });
+  return steps;
+}
+
+/** "50 USDC and 0.1 BNB" (amounts as given, plain). */
+function listText(items: readonly { asset: AssetSymbol; amount?: bigint }[]): string {
+  const parts = items.map((x) => (x.amount === undefined ? x.asset : `${formatAmount(x.amount, assetOf(x.asset).decimals)} ${x.asset}`));
+  return parts.length <= 1 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+}
+
+/** The sheet fundMany shows when the screen gives no intent (the UI passes its own, with the same steps). */
+export function defaultFundIntent(label: string, items: readonly { asset: AssetSymbol; amount: bigint }[]): SignIntent {
+  return { title: `Add ${listText(items)} to ${label}`, rows: [{ label: 'From', value: 'Your private balance' }], steps: fundManySteps(items) };
+}
+
+/** The sheet returnMany shows when the screen gives no intent. */
+export function defaultReturnIntent(label: string, items: readonly { asset: AssetSymbol; amount?: bigint }[]): SignIntent {
+  return { title: `Move ${listText(items)} from ${label} to your private balance`, rows: [{ label: 'To', value: 'Your private balance' }], steps: returnManySteps(items) };
+}
+
+/**
+ * An error from a relay deposit that was already sent (its answer was lost, or reading it failed): the transfer is
+ * stored and relayStatus finishes it or says it failed, so callers must follow `sentTicket` rather than call it unsent.
+ */
+export function withSentTicket(error: unknown, ticket: RelayTicket): Error & { sentTicket: RelayTicket } {
+  const e = (error instanceof Error ? error : new Error(String(error))) as Error & { sentTicket: RelayTicket };
+  e.sentTicket = ticket;
+  return e;
+}
+const sentTicketOf = (error: unknown): RelayTicket | undefined =>
+  error && typeof error === 'object' && 'sentTicket' in error ? ((error as { sentTicket?: RelayTicket }).sentTicket ?? undefined) : undefined;
+
+/**
+ * Runs one relay transfer per item, in order (fundMany / returnMany, both cores). A deposit sent whose answer was lost
+ * (withSentTicket) counts as sent. The first item's failure (or a cancelled sheet) rejects, nothing sent; a later
+ * item's goes to `failed` and the rest continue; a later cancelled sheet (an unplanned step) or an aborted signal
+ * stops the rest.
+ */
+export async function runMany<T extends { asset: AssetSymbol }>(
+  items: readonly T[],
+  batch: string,
+  opts: MultiOptions | undefined,
+  one: (item: T, i: number, o: ActionOptions) => Promise<RelayTicket>,
+): Promise<MultiResult> {
+  const { onItemProgress, ...base } = opts ?? {};
+  const tickets: RelayTicket[] = [];
+  const failed: MultiResult['failed'] = [];
+  for (const [i, item] of items.entries()) {
+    const o: ActionOptions = {
+      ...base,
+      onProgress: (p) => {
+        base.onProgress?.(p);
+        onItemProgress?.(i, p);
+      },
+    };
+    try {
+      if (base.signal?.aborted) throw new UserRejectedError();
+      tickets.push(await one(item, i, o));
+    } catch (error) {
+      // Sent, but its answer was lost: it is under way (relayStatus follows it), never "not sent".
+      const sent = sentTicketOf(error);
+      if (sent) {
+        tickets.push(sent);
+        continue;
+      }
+      if (tickets.length === 0) throw error;
+      if (error instanceof UserRejectedError || base.signal?.aborted) {
+        for (let j = i; j < items.length; j++) failed.push({ i: j, asset: items[j]!.asset, error: 'Not sent: cancelled' });
+        break;
+      }
+      failed.push({ i, asset: item.asset, error: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
+    }
+  }
+  return { batch, tickets, failed };
+}
+
+/** The first problem among quotes (fundMany refuses before any sheet). */
+export function firstProblem(quotes: readonly FundQuote[]): string | undefined {
+  return quotes.find((q) => q.problem)?.problem;
+}
 
 /**
  * On-demand funding, shared by the live and demo cores: fund a sub-wallet through the relay and follow the transfer
@@ -22,9 +200,9 @@ export function relayDetail(s: RelayStatus): string {
       return `Waiting a random delay so the timing doesn't link you${secs !== undefined ? ` (about ${secs} s)` : ''}`;
     }
     case 'withdrawing':
-      return s.detail ?? 'The sub-wallet is withdrawing from the relay';
+      return s.detail ?? 'The account is withdrawing from the relay';
     case 'unwrapping':
-      return 'Releasing the funds to the sub-wallet';
+      return s.detail ?? 'Releasing the funds to the account';
     case 'done':
       return 'Arrived';
     case 'failed':

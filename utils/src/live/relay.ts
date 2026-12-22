@@ -11,13 +11,43 @@ import {
   type Log,
 } from 'viem';
 
-import type { ActionOptions, Address, AssetSymbol, Hex, RelayStatus, RelayTicket, SubWallet, SubWalletsApi } from '../api.ts';
+import type {
+  ActionOptions,
+  Address,
+  AssetSymbol,
+  Balance,
+  FundItem,
+  FundQuote,
+  Hex,
+  Protocol,
+  RelayStatus,
+  RelayTicket,
+  ReturnItem,
+  SubWallet,
+  SubWalletsApi,
+} from '../api.ts';
+import { BNB_GAS_KEEP } from '../api.ts';
 import { ASSETS, CHAIN_ID, assetOf, relayAt, relayOf, type RelayDeployment } from '../chain.ts';
 import { followUp, PLACEHOLDER_HANDLE } from '../confirm.ts';
-import { fundingDeposit, type FundingPlan } from '../funding.ts';
+import {
+  accountName,
+  appsOf,
+  withSentTicket,
+  defaultFundIntent,
+  defaultReturnIntent,
+  firstProblem,
+  fundingAmountText,
+  fundingDeposit,
+  newBatch,
+  plainAmount,
+  runMany,
+  withTotal,
+  type FundingPlan,
+} from '../funding.ts';
+import { DRIP_STEP } from '../gas.ts';
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
-import { readBalancesOnce } from './quickList.ts';
+import { accountBalances, readBalancesOnce } from './quickList.ts';
 
 /**
  * What a relay deposit sets going, for the confirmation sheet (SignRequest.later). The withdrawal that finishes a
@@ -28,8 +58,9 @@ import { readBalancesOnce } from './quickList.ts';
 export function relayLater(direction: RelayTicket['direction']): string[] {
   return direction === 'to-sub-wallet'
     ? [
-        "Once the relay batch is full and a random wait has passed, the sub-wallet signs its withdrawal and the SNAP! server sends it. You won't be asked again.",
-        "The amount the sub-wallet receives becomes public at its address. The relay keeps its fee.",
+        "Once the relay batch is full and a random wait has passed, the account signs its withdrawal and the SNAP! server sends it. You won't be asked again.",
+        'The amount the account receives becomes public at its address. The relay keeps its fee.',
+        'BNB arrives as WBNB and the account turns it into BNB right away.',
       ]
     : [
         "Once the relay batch is full and a random wait has passed, your main account takes it out of the relay into your private balance. You won't be asked again.",
@@ -68,6 +99,9 @@ const WITHDRAW_GRACE_MS = 2 * 60_000;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const wrapAbi = parseAbi(['function wrap(address to, uint256 amount) returns (bytes32)']);
+const wbnbAbi = parseAbi(['function deposit() payable', 'function withdraw(uint256 wad)']);
+/** BNB_GAS_KEEP in wei. */
+const GAS_KEEP_WEI = BNB_GAS_KEEP * 10n ** 12n;
 
 /**
  * A relay transfer as stored (encrypted) on the device. Sub-wallet transfers and private-receive sweeps
@@ -75,6 +109,8 @@ const wrapAbi = parseAbi(['function wrap(address to, uint256 amount) returns (by
  */
 export interface StoredTicket {
   id: string;
+  /** The fundMany / returnMany call it belongs to (RelayTicket.batch). */
+  batch?: string;
   direction: RelayTicket['direction'];
   subWallet?: number;
   /** The one-time receive address swept (private receive). */
@@ -108,25 +144,33 @@ export interface StoredTicket {
   withdrawSentAt?: number;
   withdrawHash?: Hex;
   unwrapRequestId?: Hex;
+  /**
+   * A BNB payout: the account's WBNB.withdraw that turned it into native BNB, once sent; 'failed' (it stays WBNB) or
+   * 'skipped' (no WBNB left to turn).
+   */
+  nativeHash?: Hex | 'failed' | 'skipped';
   done?: boolean;
   error?: string;
 }
 
-interface StoredSubWallet {
+export interface StoredSubWallet {
   index: number;
   label: string;
-  protocol?: SubWallet['protocol'];
+  /** Legacy: the app an old per-app sub-wallet was made for. */
+  protocol?: Protocol;
+  /** The apps it acted in, oldest first (recordUse). */
+  apps?: Protocol[];
   createdAt: number;
-  /** Added by the recovery scan after a restore (recover.ts), not yet given to an app. */
+  /** Added by the recovery scan after a restore (recover.ts). */
   recovered?: boolean;
 }
 
 /**
- * A sub-wallet as list() returns it. `balancesError`: this time its balances couldn't be read, so `balances` and
- * `gas` are its last read in this session (from `balancesAt`) or, without one, empty and 0, which the UI must show
- * as unknown rather than as an empty sub-wallet.
+ * A sub-wallet as list() returns it (now the same as SubWallet). `balancesError`: this time its balances couldn't be
+ * read, so `balances` and `gas` are its last read in this session (from `balancesAt`) or, without one, empty and 0,
+ * which the UI must show as unknown rather than as an empty account.
  */
-export type ListedSubWallet = SubWallet & { balancesError?: string; balancesAt?: number };
+export type ListedSubWallet = SubWallet;
 
 /** A sub-wallet's balance read in list() gives up after this long (the others don't wait on it beyond that). */
 const LIST_READ_TIMEOUT_MS = 60_000;
@@ -145,6 +189,8 @@ export interface RelayDeps extends LiveModuleDeps {
   delayMs?: { min: number; max: number };
   /** SnapConfig.relayMinCrowd. */
   minCrowd?: number;
+  /** The main account's private balances (balances.private: one read, the decryption cache), for quoteFund. */
+  privateBalances?: () => Promise<Balance[]>;
 }
 
 const infoOf = (r: RelayDeployment) => ({ address: getAddress(r.address), bucketSize: r.bucketSize, submitter: getAddress(r.submitter), token: getAddress(r.token) });
@@ -217,11 +263,14 @@ export function relayTickets(d: Pick<LiveModuleDeps, 'records' | 'ready'>) {
   };
 }
 
-export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & {
-  /** Every sub-wallet in the records with its balances; one that can't be read carries `balancesError`. */
-  list(): Promise<ListedSubWallet[]>;
+export function createRelay(d: RelayDeps): Pick<
+  SubWalletsApi,
+  'list' | 'balancesOf' | 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers' | 'quoteFund' | 'fundMany' | 'returnMany'
+> & {
   acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']>;
   planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
+  /** An in-app platform acted as account `index` (protocols/context.ts): adds it to the account's apps, once. */
+  recordUse(index: number, app: Protocol): Promise<void>;
 } {
   const main = () => d.session().main;
   /** Batched reads for the main account only (deps.ts): a sub-wallet's go one request at a time. */
@@ -231,7 +280,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
   const fmt = (asset: AssetSymbol, amount: bigint) => formatUnits(amount, assetOf(asset).decimals);
 
   const toTicket = (t: StoredTicket): RelayTicket => ({
-    id: t.id, direction: t.direction, subWallet: t.subWallet, receive: t.receive, asset: t.asset, amount: BigInt(t.amount), createdAt: t.createdAt,
+    id: t.id, ...(t.batch ? { batch: t.batch } : {}), direction: t.direction, subWallet: t.subWallet, receive: t.receive, asset: t.asset, amount: BigInt(t.amount), createdAt: t.createdAt,
     // Tickets from before recovery existed used the deposit hash as their id.
     hash: t.hash ?? (t.id.startsWith('0x') ? (t.id as Hex) : undefined),
   });
@@ -251,7 +300,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
    */
   async function deposit(
     from: HDAccount,
-    base: Pick<StoredTicket, 'direction' | 'subWallet' | 'asset' | 'amount' | 'recipient'>,
+    base: Pick<StoredTicket, 'direction' | 'subWallet' | 'asset' | 'amount' | 'recipient' | 'batch'>,
     opts?: ActionOptions,
   ): Promise<StoredTicket> {
     const relay = relayInfo(base.asset);
@@ -288,14 +337,20 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
       ));
     } catch (error) {
       // Refused before sending (the simulation failed): nothing went out, so the ticket goes. Once sending
-      // started, the outcome is unknown and relayStatus finds out.
+      // started, the outcome is unknown and relayStatus finds out: the error carries the ticket (sentTicket).
       if (!sending) await tickets.remove(t.id);
+      else throw withSentTicket(error, toTicket(t));
       throw error;
     }
-    const receipt = await clientFor(from).getTransactionReceipt({ hash });
-    const ev = depositIn(receipt.logs, t);
-    if (!ev) throw new Error('The relay did not record the deposit');
-    return tickets.patch(t.id, { hash, depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
+    try {
+      const receipt = await clientFor(from).getTransactionReceipt({ hash });
+      const ev = depositIn(receipt.logs, t);
+      if (!ev) throw new Error('The relay did not record the deposit');
+      return await tickets.patch(t.id, { hash, depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
+    } catch (error) {
+      // Sent, but its answer couldn't be read: the ticket stays and relayStatus finds the deposit (or says it failed).
+      throw withSentTicket(error, toTicket({ ...t, hash }));
+    }
   }
 
   /** The relay's fee and the least a transfer to `recipient` may move (a first payout must reach minGasPayout to bring gas). */
@@ -311,6 +366,8 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
 
   /** One status check per ticket at a time: fundAndWait and the app's relay watcher may ask together, and each step must run once. */
   const statusInFlight = new Map<string, Promise<RelayStatus>>();
+  /** BNB payouts being turned into native BNB (by ticket id). */
+  const unwrapping = new Map<string, Promise<unknown>>();
 
   async function subWalletRecords() {
     await d.ready();
@@ -523,61 +580,141 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
   }
 
   /**
-   * One sub-wallet's BNB and every asset the relays can bring it, in one request naming it alone (unbatched client),
-   * so a token funded privately shows up like USDC does. Throws when the BNB or USDC read failed.
+   * One account's BNB and every asset the relays can bring it, in one request naming it alone (unbatched client), so
+   * a token funded privately shows up like USDC does. BNB is native + WBNB (quickList.ts accountBalances); only USDC
+   * is valued here (live/index.ts prices the rest). Throws when the BNB or USDC read failed.
    */
   async function readSubWallet(address: Address): Promise<Pick<SubWallet, 'balances' | 'gas'>> {
     const assets = Object.values(ASSETS);
     const tokens = [undefined, ...assets.map((a) => getAddress(a.underlying))];
     const multicall = d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined;
-    const raw = await withTimeout(readBalancesOnce(d.soloClient, address, tokens, multicall), LIST_READ_TIMEOUT_MS, "This sub-wallet's balances took too long to read");
-    const gas = raw[0];
-    if (gas === null || gas === undefined) throw new Error("Couldn't read this sub-wallet's BNB");
-    const balances: SubWallet['balances'] = [];
-    assets.forEach((a, i) => {
-      const units = raw[i + 1];
-      if (a.symbol === 'USDC' && (units === null || units === undefined)) throw new Error("Couldn't read this sub-wallet's USDC");
-      if (units === null || units === undefined || (units === 0n && a.symbol !== 'USDC')) return;
-      const amount = units / wrapRate(a.symbol);
-      balances.push({ asset: a.symbol, amount, usd: a.symbol === 'USDC' ? Number(amount) / 10 ** a.decimals : null });
-    });
-    return { balances, gas };
+    const raw = await withTimeout(readBalancesOnce(d.soloClient, address, tokens, multicall), LIST_READ_TIMEOUT_MS, "This account's balances took too long to read");
+    return accountBalances(raw, assets, { USDC: 1 });
   }
 
   /** Each sub-wallet's last successful read in this session (by wallet and index), shown when a later one fails. */
   const lastRead = new Map<string, Pick<SubWallet, 'balances' | 'gas'> & { at: number }>();
   /** The list being read now: everyone asking meanwhile (Home, protection, Profile) shares it. */
-  let listing: { owner: Address; p: Promise<ListedSubWallet[]> } | null = null;
+  let listing: { owner: Address; p: Promise<SubWallet[]> } | null = null;
 
-  async function readList(): Promise<ListedSubWallet[]> {
+  /** A list() entry: the record, its address and one read (or the last good one, with balancesError). */
+  function entryOf(r: StoredSubWallet, address: Address, read: Pick<SubWallet, 'balances' | 'gas'>, extra: Pick<SubWallet, 'balancesError' | 'balancesAt'> = {}): SubWallet {
+    const { apps: _apps, ...rest } = r;
+    return withTotal({ ...rest, apps: appsOf(r), address, ...read, ...extra });
+  }
+
+  /** One account read now. One that can't be read comes back with its last read in this session, or none, and `balancesError`. */
+  async function readOne(r: StoredSubWallet, owner: Address): Promise<SubWallet> {
+    const address = d.session().subWallet(r.index).address;
+    const key = `${owner}:${r.index}`;
+    try {
+      const read = await readSubWallet(address);
+      lastRead.set(key, { ...read, at: Date.now() });
+      return entryOf(r, address, read);
+    } catch (error) {
+      const kept = lastRead.get(key);
+      const balancesError = error instanceof Error && error.message ? error.message.split('\n')[0]! : "Couldn't read this account's balances";
+      return kept
+        ? entryOf(r, address, { balances: kept.balances, gas: kept.gas }, { balancesError, balancesAt: kept.at })
+        : entryOf(r, address, { balances: [], gas: 0n }, { balancesError });
+    }
+  }
+
+  async function readList(): Promise<SubWallet[]> {
     // Not waiting for a recovery scan after a restore (it can take minutes through the mixnet): the list shows the
     // sub-wallets known now and the rest once the scan has added them. Handing out a new one still waits for it.
     const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
     // A scan a restore left to do (or one that failed on a flaky connection) runs again in the background; the
     // next list shows what it found.
     void d.ready().catch(() => undefined);
-    const session = d.session();
-    const owner = session.main.address;
-    // Each sub-wallet on its own: one that can't be read (a provider refusing, a timeout) is listed with its last
-    // read in this session, or with no balances and `balancesError`, and never hides the others.
-    return Promise.all(
-      records.map(async (r): Promise<ListedSubWallet> => {
-        const address = session.subWallet(r.index).address;
-        const key = `${owner}:${r.index}`;
-        try {
-          const read = await readSubWallet(address);
-          lastRead.set(key, { ...read, at: Date.now() });
-          return { ...r, address, ...read };
-        } catch (error) {
-          const kept = lastRead.get(key);
-          const balancesError = error instanceof Error && error.message ? error.message.split('\n')[0]! : "Couldn't read this sub-wallet's balances";
-          return kept
-            ? { ...r, address, balances: kept.balances, gas: kept.gas, balancesError, balancesAt: kept.at }
-            : { ...r, address, balances: [], gas: 0n, balancesError };
-        }
-      }),
-    );
+    const owner = d.session().main.address;
+    // Each sub-wallet on its own: one that can't be read (a provider refusing, a timeout) never hides the others.
+    return Promise.all(records.map((r) => readOne(r, owner)));
   }
+
+  /** Account `index`'s record, or throws "No sub-wallet n". Doesn't wait for a recovery scan. */
+  async function recordOf(index: number): Promise<StoredSubWallet> {
+    const r = (await d.records.load<StoredSubWallet[]>('subwallets', [])).find((x) => x.index === index);
+    if (!r) throw new Error(`No sub-wallet ${index}`);
+    return r;
+  }
+
+  /** What's wrong with funding one item as is, in plain words (FundQuote.problem), or undefined. */
+  function fundProblem(q: FundQuote, terms: Awaited<ReturnType<typeof relayTerms>> | undefined, spent: bigint): string | undefined {
+    const { asset, amount } = q;
+    const u = (x: bigint) => `${plainAmount(asset, x)} ${asset}`;
+    if (!relayOf(asset)) return `${asset} can't move privately yet`;
+    if (amount <= 0n) return 'Enter an amount above zero';
+    if (terms && amount < terms.least) {
+      const gasPart = !terms.hasGas && terms.minGas > 0n ? `, and the first payout to an account must be at least ${u(terms.minGas)} to bring it BNB for gas` : '';
+      return `At least ${u(terms.least)}: the relay takes a ${u(terms.fee)} fee${gasPart}`;
+    }
+    if (q.available !== null && spent > q.available) return `More than your private ${asset} (${plainAmount(asset, q.available)})`;
+    return undefined;
+  }
+
+  async function quoteFund(index: number, items: readonly FundItem[]): Promise<FundQuote[]> {
+    await recordOf(index);
+    const recipient = d.session().subWallet(index).address;
+    const relays = [...new Set(items.map((x) => relayOf(x.asset)?.address).filter((a): a is Address => !!a).map((a) => getAddress(a)))];
+    const [terms, privateBalances] = await Promise.all([
+      Promise.all(relays.map(async (r) => [r, await relayTerms(r, recipient)] as const)).then((l) => new Map(l)),
+      d.privateBalances ? d.privateBalances().catch(() => null) : Promise.resolve(null),
+    ]);
+    // The same asset twice counts against one balance.
+    const spent = new Map<AssetSymbol, bigint>();
+    return items.map(({ asset, amount }): FundQuote => {
+      const relay = relayOf(asset);
+      const t = relay ? terms.get(getAddress(relay.address)) : undefined;
+      const fee = t?.fee ?? 0n;
+      const receive = amount > fee ? amount - fee : 0n;
+      const available = privateBalances ? (privateBalances.find((b) => b.asset === asset)?.amount ?? 0n) : null;
+      const total = (spent.get(asset) ?? 0n) + (amount > 0n ? amount : 0n);
+      spent.set(asset, total);
+      const q: FundQuote = { asset, amount, fee, receive, least: t?.least ?? 0n, bringsGas: !!t && !t.hasGas && t.minGas > 0n && receive >= t.minGas, available };
+      const problem = fundProblem(q, t, total);
+      return problem ? { ...q, problem } : q;
+    });
+  }
+
+  /**
+   * Moves `amount` (undefined: all it holds; BNB: native too, keeping BNB_GAS_KEEP) of the account's public `asset`
+   * into the relay, locked to the main account. `nativeToo` false (the legacy returnFunds) moves only WBNB for BNB.
+   */
+  async function returnOne(index: number, asset: AssetSymbol, amount: bigint | undefined, opts: ActionOptions | undefined, extra: { batch?: string; nativeToo: boolean }): Promise<RelayTicket> {
+    const relay = relayInfo(asset).address;
+    const sub = d.session().subWallet(index);
+    const a = assetOf(asset);
+    const rate = wrapRate(asset);
+    const bnb = asset === 'BNB' && extra.nativeToo;
+    const [held, native] = await Promise.all([
+      d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] }),
+      bnb ? d.soloClient.getBalance({ address: sub.address }) : Promise.resolve(0n),
+    ]);
+    // Native BNB beyond what the account keeps for fees can be wrapped into WBNB first.
+    const spareNative = native > GAS_KEEP_WEI ? native - GAS_KEEP_WEI : 0n;
+    const most = held + spareNative;
+    // Wrapping takes whole confidential units: dust below one (an 18-decimal token) stays in the account.
+    const want = amount === undefined ? (most / rate) * rate : amount * rate;
+    if (amount !== undefined && amount <= 0n) throw new Error('Enter an amount above zero');
+    if (want === 0n) throw new Error(held === 0n && native === 0n ? `This account holds no ${asset}` : `This account holds too little ${asset} to move`);
+    if (want > most) {
+      throw new Error(`This account holds ${plainAmount(asset, most / rate)} ${asset} it can move${bnb ? ` (it keeps ${plainAmount('BNB', BNB_GAS_KEEP)} BNB for network fees)` : ''}`);
+    }
+    // The first sheet is the deposit's, with what the transfer sets going; the approval and wrap before it are
+    // steps of the same action (the screen's intent plans them).
+    const depositCall = { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] } as const;
+    opts = d.gate.isAhead(opts, sub, depositCall) ? opts : await d.gate.ahead(sub, depositCall, opts, { later: relayLater('to-main') });
+    if (want > held) await d.write(sub, { address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: want - held }, opts);
+    const allowance = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] });
+    if (allowance < want) await d.write(sub, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, maxUint256] }, opts);
+    await d.write(sub, { address: a.confidential, abi: wrapAbi, functionName: 'wrap', args: [sub.address, want] }, opts);
+    const t = await deposit(sub, { direction: 'to-main', subWallet: index, asset, amount: (want / rate).toString(), recipient: main().address, batch: extra.batch }, opts);
+    return toTicket(t);
+  }
+
+  /** Records currently being written with an app, so one use writes once. */
+  const recorded = new Set<string>();
 
   return {
     list() {
@@ -589,23 +726,29 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
       listing = { owner, p };
       return p;
     },
+    async balancesOf(index) {
+      const r = await recordOf(index);
+      return readOne(r, main().address);
+    },
     async create(label, protocol) {
+      const name = accountName(label);
       await d.ready();
       let record: StoredSubWallet | undefined;
       await d.records.update<StoredSubWallet[]>('subwallets', [], (records) => {
         const index = records.length === 0 ? 0 : Math.max(...records.map((r) => r.index)) + 1;
-        record = { index, label, protocol, createdAt: Date.now() };
+        record = { index, label: name, ...(protocol ? { protocol } : {}), createdAt: Date.now() };
         return [...records, record];
       });
-      return { ...record!, address: d.session().subWallet(record!.index).address, balances: [], gas: 0n };
+      return entryOf(record!, d.session().subWallet(record!.index).address, { balances: [{ asset: 'USDC', amount: 0n, usd: 0 }], gas: 0n });
     },
     async rename(index, label) {
+      const name = accountName(label);
       let found = false;
       await d.records.update<StoredSubWallet[]>('subwallets', [], (records) =>
         records.map((r) => {
           if (r.index !== index) return r;
           found = true;
-          return { ...r, label };
+          return { ...r, label: name };
         }),
       );
       if (!found) throw new Error(`No sub-wallet ${index}`);
@@ -621,6 +764,60 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
         }),
       );
       if (!found) throw new Error(`No sub-wallet ${index}`);
+    },
+    async recordUse(index, app) {
+      if (app === 'other' || !Number.isInteger(index) || index < 0) return;
+      let owner: Address;
+      try {
+        owner = main().address;
+      } catch {
+        return; // locked
+      }
+      const key = `${owner}:${index}:${app}`;
+      if (recorded.has(key)) return;
+      recorded.add(key);
+      let found = false;
+      try {
+        await d.records.update<StoredSubWallet[]>('subwallets', [], (records) =>
+          records.map((r) => {
+            if (r.index !== index) return r;
+            found = true;
+            return appsOf(r).includes(app) ? r : { ...r, apps: [...(r.apps ?? []), app] };
+          }),
+        );
+      } catch {
+        found = false;
+      }
+      // Not recorded (no such record yet, or the write failed): tried again on the next use.
+      if (!found) recorded.delete(key);
+    },
+    quoteFund: (index, items) => quoteFund(index, items),
+    async fundMany(index, items, opts) {
+      const r = await recordOf(index);
+      if (!items.length) throw new Error('Add at least one token');
+      const quotes = await quoteFund(index, items);
+      const problem = firstProblem(quotes);
+      if (problem) throw new Error(problem);
+      // A deposit above the private balance would move zero: without a balance read, nothing goes.
+      if (quotes.some((q) => q.available === null)) throw new Error("Couldn't read your private balance. Try again.");
+      const batch = newBatch();
+      const recipient = d.session().subWallet(index).address;
+      const intent = opts?.intent ?? defaultFundIntent(r.label, items);
+      // One after the other (the main account's nonce); the first deposit asks the one sheet (Gate.ahead), the others
+      // find their planned slot in the same intent and go ahead.
+      return runMany(items, batch, { ...opts, intent }, async (item, _i, o) => {
+        const t = await deposit(main(), { direction: 'to-sub-wallet', subWallet: index, asset: item.asset, amount: item.amount.toString(), recipient, batch }, o);
+        o.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
+        return toTicket(t);
+      });
+    },
+    async returnMany(index, items, opts) {
+      const r = await recordOf(index);
+      if (!items.length) throw new Error('Add at least one token');
+      for (const x of items) relayInfo(x.asset);
+      const batch = newBatch();
+      const intent = opts?.intent ?? defaultReturnIntent(r.label, items);
+      return runMany(items as ReturnItem[], batch, { ...opts, intent }, (item, _i, o) => returnOne(index, item.asset, item.amount, o, { batch, nativeToo: true }));
     },
     async fund(index, asset, amount, opts) {
       if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No sub-wallet ${index}`);
@@ -649,24 +846,8 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
       return toTicket(t);
     },
     async returnFunds(index, asset, opts) {
-      if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No sub-wallet ${index}`);
-      const relay = relayInfo(asset).address;
-      const sub = d.session().subWallet(index);
-      const a = assetOf(asset);
-      const rate = wrapRate(asset);
-      const held = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] });
-      // Wrapping takes whole confidential units: dust below one (an 18-decimal token) stays in the sub-wallet.
-      const publicAmount = (held / rate) * rate;
-      if (publicAmount === 0n) throw new Error(held === 0n ? `This sub-wallet holds no ${asset}` : `This sub-wallet holds too little ${asset} to move`);
-      // The first sheet is the deposit's, with what the transfer sets going; the approval and wrap before it are
-      // steps of the same action (the screen's intent plans them).
-      opts = await d.gate.ahead(sub, { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] }, opts, { later: relayLater('to-main') });
-      const allowance = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] });
-      if (allowance < publicAmount) await d.write(sub, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, maxUint256] }, opts);
-      await d.write(sub, { address: a.confidential, abi: wrapAbi, functionName: 'wrap', args: [sub.address, publicAmount] }, opts);
-      const amount = publicAmount / rate;
-      const t = await deposit(sub, { direction: 'to-main', subWallet: index, asset, amount: amount.toString(), recipient: main().address }, opts);
-      return toTicket(t);
+      await recordOf(index);
+      return returnOne(index, asset, undefined, opts, { nativeToo: false });
     },
     /**
      * Reports where a transfer is, and takes its next step when it is due: finds a deposit whose answer was lost,
@@ -764,7 +945,43 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'renam
       });
       if (requester !== ZERO_ADDRESS) return { state: 'unwrapping' };
     }
+    // BNB is paid out as WBNB: the account turns it into BNB (in the background; the next check sees the result).
+    if (t.direction === 'to-sub-wallet' && t.asset === 'BNB' && !t.nativeHash) {
+      if (!unwrapping.has(t.id)) {
+        const job = toNative(t)
+          .catch(() => tickets.patch(t.id, { nativeHash: 'failed' }))
+          .finally(() => unwrapping.delete(t.id));
+        unwrapping.set(t.id, job);
+      }
+      return { state: 'unwrapping', detail: 'Turning WBNB into BNB' };
+    }
     await tickets.patch(t.id, { done: true });
-    return { state: 'done' };
+    return t.nativeHash === 'failed' ? { state: 'done', detail: 'Arrived as WBNB' } : { state: 'done' };
+  }
+
+  /**
+   * Sends WBNB.withdraw from the account for what a BNB payout brought (at most its WBNB), so it holds BNB. Confirmed
+   * with the transfer (relayLater): no sheet. The hash is recorded once sent, so a reload never sends it twice.
+   */
+  async function toNative(t: StoredTicket) {
+    const sub = d.session().subWallet(t.subWallet!);
+    const wbnb = getAddress(assetOf('BNB').underlying);
+    const [held, fee] = await Promise.all([
+      d.soloClient.readContract({ address: wbnb, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] }),
+      d.publicClient.readContract({ address: t.relay, abi: snapRelayAbi, functionName: 'relayFee' }).catch(() => 0n),
+    ]);
+    const amount = BigInt(t.amount);
+    const payout = (amount > (fee as bigint) ? amount - (fee as bigint) : 0n) * wrapRate('BNB');
+    const wei = held < payout ? held : payout;
+    if (wei === 0n) {
+      await tickets.patch(t.id, { nativeHash: 'skipped' });
+      return;
+    }
+    const intent = {
+      title: `Turn the ${fundingAmountText('BNB', wei / wrapRate('BNB'))} WBNB that arrived into BNB`,
+      preConfirmed: true,
+      steps: [{ label: 'Unwrap', functionName: 'withdraw', contract: wbnb }, { ...DRIP_STEP, optional: true }],
+    };
+    await d.write(sub, { address: wbnb, abi: wbnbAbi, functionName: 'withdraw', args: [wei] }, { intent }, (h) => tickets.patch(t.id, { nativeHash: h }));
   }
 }

@@ -182,7 +182,8 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
   function adjust(i: number, t: PcsToken, delta: bigint) {
     const m = mem(i);
     if (!t.address) {
-      if (delta >= 0n) m.bnb += delta;
+      // BNB received is the account's own BNB (native), the same balance every screen reads.
+      if (delta >= 0n) ctx.wallet.addGas(i, delta);
       else {
         const take = -delta;
         if (take > m.bnb + ctx.wallet.gas(i)) throw new Error('Not enough BNB');

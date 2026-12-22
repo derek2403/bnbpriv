@@ -439,24 +439,106 @@ export interface SwapsApi {
 
 export type Protocol = 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'flap' | 'fourmeme' | 'other';
 
+/**
+ * An account (the UI's word; the core keeps the name sub-wallet): a separate HD address the user names, funds from the
+ * private balance through the relays, and picks in any app. Nothing on-chain links it to the main account; using one
+ * account in several apps links that activity together.
+ */
 export interface SubWallet {
   index: number;
   address: Address;
+  /** The account's name ("Trading"). Old per-app sub-wallets keep theirs ("Aster perps"); restored ones read "Sub-wallet N". */
   label: string;
+  /** @deprecated Legacy: the one app an old sub-wallet was made for. Still read and returned; new accounts have none. Also listed in `apps`. */
   protocol?: Protocol;
-  createdAt: number;
-  balances: Balance[];
-  /** BNB for gas, in wei. */
-  gas: bigint;
   /**
-   * Found again by the scan after a restore (live): its name and app were only on the old device, so it is listed as
-   * "Sub-wallet N" with no app. Offer it to an app (setApp) or let the user rename it. Cleared once given an app.
+   * The in-app platforms this account has acted in, oldest first (the legacy `protocol` first when set). The core
+   * records an app the first time that app signs anything as this account (a transaction, a signature, an API
+   * action), not on state reads. Local only. 'other' (a website's account) is never listed.
+   * Always set by list(), balancesOf() and create() (optional only so hand-made SubWallets still type-check).
+   */
+  apps?: Protocol[];
+  createdAt: number;
+  /**
+   * Every public token it holds, valued: USDC always (even 0), every other asset when > 0. BNB = native BNB + WBNB,
+   * in BNB's 6-decimal units (so funded BNB shows as BNB, not WBNB). usd: amount x oracle price, null only when no price.
+   */
+  balances: Balance[];
+  /** Native BNB in wei (what pays fees). Already inside the BNB balance above: never add it to totals again. */
+  gas: bigint;
+  /** Sum of balances[].usd (null counts 0). Always set by list(), balancesOf() and create(). */
+  totalUsd?: number;
+  /**
+   * Found again by the scan after a restore (live): its name was only on the old device, so it is listed as
+   * "Sub-wallet N". Let the user rename it.
    */
   recovered?: boolean;
+  /** This read failed: balances/gas are the last good read in this session (balancesAt) or []/0n. UI: "Unavailable", never $0. */
+  balancesError?: string;
+  /** When the balances shown were read (ms since epoch); set when they are an earlier read (balancesError). */
+  balancesAt?: number;
 }
+
+/** One token to move into an account (subWallets.fundMany). */
+export interface FundItem {
+  asset: AssetSymbol;
+  /** In the asset's units (6 decimals). */
+  amount: bigint;
+}
+
+/** One token to move from an account back to the private balance (subWallets.returnMany). */
+export interface ReturnItem {
+  asset: AssetSymbol;
+  /** Omitted: all it holds (BNB: less BNB_GAS_KEEP, kept for network fees). */
+  amount?: bigint;
+}
+
+/** subWallets.quoteFund: what funding one item would take and bring, read now. Sends nothing. */
+export interface FundQuote {
+  asset: AssetSymbol;
+  amount: bigint;
+  /** Relay fee, taken from the amount (demo: 0). */
+  fee: bigint;
+  /** What arrives: amount - fee, or 0. */
+  receive: bigint;
+  /** Least this relay accepts for this account now: fee + (relay's first payout to it ? minGasPayout : 1). */
+  least: bigint;
+  /** This payout also brings a little BNB for gas (this relay's first payout to this account and receive >= minimum). */
+  bringsGas: boolean;
+  /** Private balance of the asset as read for the check; null when it couldn't be read. */
+  available: bigint | null;
+  /**
+   * Plain words when the item can't go as is ("At least 6 USDC: the relay takes a 1 USDC fee", "More than your private
+   * USDC (4.20)", "NVDA can't move privately yet"). fundMany refuses (before any sheet) while any item has one.
+   */
+  problem?: string;
+}
+
+export interface MultiOptions extends ActionOptions {
+  /** Progress of item i (order given). onProgress still gets every event. */
+  onItemProgress?: (i: number, progress: Progress) => void;
+}
+
+/** What fundMany and returnMany sent. */
+export interface MultiResult {
+  /** Shared by every ticket of this call (RelayTicket.batch). */
+  batch: string;
+  /** One per item sent, in the order given. */
+  tickets: RelayTicket[];
+  /** Items not sent and why (only after an earlier item was sent; nothing retries by itself). */
+  failed: { i: number; asset: AssetSymbol; error: string }[];
+}
+
+/** BNB an account keeps for fees when everything is moved back: 0.002 BNB in BNB's 6-decimal units. */
+export const BNB_GAS_KEEP = 2_000n;
+
+/** The longest account name; longer ones are cut (subWallets.create and rename). */
+export const ACCOUNT_NAME_MAX = 32;
 
 export interface RelayTicket {
   id: string;
+  /** Set on the tickets of one fundMany or returnMany call (MultiResult.batch), so the UI can group them. */
+  batch?: string;
   direction: 'to-sub-wallet' | 'to-main';
   subWallet?: number;
   /** Live: the one-time receive address a sweep came from (direction 'to-main'). */
@@ -528,21 +610,55 @@ export interface Approval {
 }
 
 export interface SubWalletsApi {
+  /** Every account with its balances; one that can't be read carries `balancesError` (the others still come back). */
   list(): Promise<SubWallet[]>;
-  /** Derives the next sub-wallet. Nothing goes on-chain. */
+  /**
+   * Account `index` alone, read now in ONE request naming only it (live: Multicall3 getEthBalance + every asset's
+   * balanceOf on the unbatched client). Same shape as a list() entry; a failed read comes back with `balancesError`
+   * (and the last good read of this session, if any) rather than rejecting. Rejects for an unknown index.
+   */
+  balancesOf(index: number): Promise<SubWallet>;
+  /**
+   * Derives the next account, named `label` (trimmed, at most ACCOUNT_NAME_MAX characters; an empty name is refused;
+   * duplicates are allowed). Nothing goes on-chain. `protocol` is legacy (the per-app sub-wallets); accounts have none.
+   */
   create(label: string, protocol?: Protocol): Promise<SubWallet>;
+  /** Same rules for the name as create. */
   rename(index: number, label: string): Promise<void>;
   /**
-   * Gives a sub-wallet to an app (its SubWallet.protocol), e.g. a recovered one, or takes it away (null). Local only:
-   * nothing goes on-chain. Clears SubWallet.recovered.
+   * @deprecated Accounts aren't given to apps any more (an app records itself in SubWallet.apps when it acts).
+   * Sets or clears the legacy SubWallet.protocol. Local only. Clears SubWallet.recovered.
    */
   setApp(index: number, protocol: Protocol | null): Promise<void>;
-  /** Moves `amount` from the private balance to the sub-wallet through the relay. */
+  /**
+   * Fees, minimums and what arrives, per item, for funding account `index`. Sends nothing, no sheet. One private
+   * balance read (live: from the decryption cache when fresh).
+   */
+  quoteFund(index: number, items: FundItem[]): Promise<FundQuote[]>;
+  /**
+   * Funds account `index` with several tokens from the private balance, one relay deposit per item, in order, under ONE
+   * confirmation sheet (opts.intent, whose steps must include fundManySteps(items); without an intent the core makes a
+   * plain one). Checks every item first (quoteFund): any `problem` throws before any sheet. Rejects (nothing sent) if
+   * the first item fails or the sheet is cancelled (UserRejectedError). A later item's failure goes to `failed` and
+   * the others continue; a cancelled unplanned sheet stops the rest ("Not sent: cancelled"). Resolves once every
+   * deposit is confirmed, not when funds arrive: follow each ticket with relayStatus(). Payouts arrive as public tokens
+   * (BNB: as WBNB, which relayStatus turns into BNB).
+   */
+  fundMany(index: number, items: FundItem[], opts?: MultiOptions): Promise<MultiResult>;
+  /**
+   * The reverse: for each item the account shields its public tokens (BNB: native BNB is wrapped into WBNB first,
+   * keeping BNB_GAS_KEEP) and deposits them into the relay locked to the main account, under ONE sheet (steps:
+   * returnManySteps(items)). Same failure rules as fundMany. No relay fee; the main account withdraws each later,
+   * still encrypted (relayStatus).
+   */
+  returnMany(index: number, items: ReturnItem[], opts?: MultiOptions): Promise<MultiResult>;
+  /** @deprecated Use fundMany. Moves `amount` from the private balance to the sub-wallet through the relay. */
   fund(index: number, asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<RelayTicket>;
-  /** Moves the sub-wallet's funds back into the private balance through the relay. */
+  /** @deprecated Use returnMany. Moves the sub-wallet's public `asset` (BNB: its WBNB only) back into the private balance through the relay. */
   returnFunds(index: number, asset: AssetSymbol, opts?: ActionOptions): Promise<RelayTicket>;
   relayStatus(ticket: RelayTicket): Promise<RelayStatus>;
   /**
+   * @deprecated Apps no longer top accounts up per action (fund them on the Accounts page with fundMany).
    * On-demand funding: `fund`, then follows `relayStatus` until the funds are at the sub-wallet, reporting each status
    * (opts.onStatus, and onProgress with plain detail). Resolves when done; rejects when the transfer fails, on
    * opts.signal, or with RelayHeldError when the bucket's crowd is too small and opts.onSmallCrowd doesn't accept it.
@@ -918,6 +1034,8 @@ export interface DappConnection {
   /** e.g. "https://app.example.com". */
   origin: string;
   subWallet: number;
+  /** The account's name (SubWallet.label): the host for one made for the site, else the user's own name for it. */
+  label: string;
   address: Address;
   connectedAt: number;
 }
@@ -957,8 +1075,12 @@ export interface DappSigner {
 export interface DappsApi {
   /** Websites connected now. Live: kept with the wallet's other local records, encrypted at rest. */
   connections(): Promise<DappConnection[]>;
-  /** Connects `origin` to its own sub-wallet: the one made for it before, else a new one labelled with the origin. */
-  connect(origin: string): Promise<DappConnection>;
+  /**
+   * Connects `origin` to an account. With `account` (an existing SubWallet.index), that one, remembered for the origin
+   * (rejects for an unknown index). Without: the site's own account (one made for it earlier), else a new one named
+   * after its host. An account of the user's picked for the site before is never reused without `account`.
+   */
+  connect(origin: string, account?: number): Promise<DappConnection>;
   /** The site no longer sees the sub-wallet. The sub-wallet and its funds stay in the wallet. */
   disconnect(origin: string): Promise<void>;
   /** The sub-wallet `origin` has, connected or not (it gets the same one back when it connects again). */

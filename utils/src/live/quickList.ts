@@ -2,6 +2,7 @@ import { erc20Abi, getAddress, multicall3Abi, type PublicClient } from 'viem';
 
 import type { Address, AssetSymbol, Balance, Protocol, SubWallet } from '../api.ts';
 import { ASSETS } from '../chain.ts';
+import { appsOf } from '../funding.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import type { StateCache, SubWalletBalances } from './stateCache.ts';
 
@@ -24,8 +25,38 @@ interface StoredSubWallet {
   index: number;
   label: string;
   protocol?: Protocol;
+  /** The apps it acted in (live/relay.ts recordUse). */
+  apps?: Protocol[];
   createdAt: number;
   recovered?: boolean;
+}
+
+/**
+ * An account's public balances from one read of [native BNB, ...every asset's public ERC-20 (WBNB for BNB)], in the
+ * order of `assets`: USDC always (even 0), every other asset when above 0. BNB is native BNB plus WBNB (a relay pays
+ * BNB out as WBNB; what pays fees is the native part, `gas`). `usd` from `prices` (USDC at 1), else null. Throws when
+ * the native BNB or the USDC read failed.
+ */
+export function accountBalances(
+  raw: readonly (bigint | null | undefined)[],
+  assets: readonly (typeof ASSETS)[AssetSymbol][],
+  prices?: Partial<Record<AssetSymbol, number>> | null,
+): { balances: Balance[]; gas: bigint } {
+  const gas = raw[0];
+  if (gas === null || gas === undefined) throw new Error("Couldn't read this account's BNB");
+  const balances: Balance[] = [];
+  assets.forEach((a, i) => {
+    const r = raw[i + 1];
+    if (a.symbol === 'USDC' && (r === null || r === undefined)) throw new Error("Couldn't read this account's USDC");
+    const units = (r ?? 0n) + (a.symbol === 'BNB' ? gas : 0n);
+    if ((r === null || r === undefined) && a.symbol !== 'BNB') return;
+    if (units === 0n && a.symbol !== 'USDC') return;
+    const amount = units / 10n ** BigInt(a.underlyingDecimals - a.decimals);
+    if (amount === 0n && a.symbol !== 'USDC') return;
+    const price = a.symbol === 'USDC' ? 1 : prices?.[a.symbol];
+    balances.push({ asset: a.symbol, amount, usd: price === undefined ? null : (Number(amount) / 10 ** a.decimals) * price });
+  });
+  return { balances, gas };
 }
 
 /** A sub-wallet from the records, with its last known balances (empty and 0 when never read on this device). */
@@ -37,9 +68,9 @@ export type QuickSubWallet = SubWallet & {
 /** Which sub-wallets belong to an app: by protocol, or by a label containing the app's name (as ProtocolApp's `mine`). */
 export type AppMatch = Protocol | { protocol?: Protocol; name?: string };
 
-export function matchesApp(w: { protocol?: Protocol; label: string }, match: AppMatch): boolean {
+export function matchesApp(w: { protocol?: Protocol; apps?: readonly Protocol[]; label: string }, match: AppMatch): boolean {
   const m = typeof match === 'string' ? { protocol: match } : match;
-  if (m.protocol && m.protocol !== 'other' && w.protocol === m.protocol) return true;
+  if (m.protocol && m.protocol !== 'other' && (w.protocol === m.protocol || !!w.apps?.includes(m.protocol))) return true;
   const name = m.name?.trim().toLowerCase();
   return !!name && w.label.toLowerCase().includes(name);
 }
@@ -97,7 +128,6 @@ export interface QuickList {
  * listing, never waited for, so the list answers at once from the records and a later one shows what the scan found.
  */
 export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'> & { ready?: (o?: { until?: 'subwallets' }) => Promise<void> }, cache?: StateCache): QuickList {
-  const rate = (a: (typeof ASSETS)[AssetSymbol]) => 10n ** BigInt(a.underlyingDecimals - a.decimals);
   const multicallAddress = (d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
 
   async function listed(keep: (r: StoredSubWallet) => boolean): Promise<QuickSubWallet[]> {
@@ -110,7 +140,7 @@ export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 
         const address = session.subWallet(r.index).address;
         const c = await cache?.getBalances(r.index);
         const hit = c && c.value.address === address ? c : undefined;
-        return { ...r, address, balances: hit?.value.balances ?? [], gas: hit?.value.gas ?? 0n, balancesAt: hit?.savedAt };
+        return { ...r, apps: appsOf(r), address, balances: hit?.value.balances ?? [], gas: hit?.value.gas ?? 0n, balancesAt: hit?.savedAt };
       }),
     );
   }
@@ -137,17 +167,8 @@ export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 
       const assets = Object.values(ASSETS);
       // [native, ...every asset's public ERC-20 (WBNB for BNB)]: the unbatched client, so this request names `address` alone.
       const raw = await readBalancesOnce(d.soloClient, address, [undefined, ...assets.map((a) => getAddress(a.underlying))], multicallAddress);
-      const gas = raw[0];
-      if (gas === null || gas === undefined) throw new Error("Couldn't read this sub-wallet's BNB");
-      const balances: Balance[] = [];
-      assets.forEach((a, i) => {
-        const r = raw[i + 1];
-        if (a.symbol === 'USDC' && (r === null || r === undefined)) throw new Error("Couldn't read this sub-wallet's USDC");
-        if (r === null || r === undefined || (r === 0n && a.symbol !== 'USDC')) return;
-        const amount = r / rate(a);
-        const price = a.symbol === 'USDC' ? 1 : prices?.[a.symbol];
-        balances.push({ asset: a.symbol, amount, usd: price === undefined ? null : (Number(amount) / 10 ** a.decimals) * price });
-      });
+      // BNB is native + WBNB, as subWallets.list() and balancesOf() read it.
+      const { balances, gas } = accountBalances(raw, assets, prices);
       const out: SubWalletBalances = { index, address, balances, gas, at: Date.now() };
       // Not awaited: the memory copy is updated at once, the sealed write follows (and never throws).
       // Saved for the wallet the read was for: if another was unlocked meanwhile, nothing is saved.

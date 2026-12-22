@@ -33,14 +33,14 @@ export {
 export { formatAmount, parseAmount } from './amounts.ts';
 export { ASSETS, RELAY_ASSETS, RELAY_LIST, STOCKS, STOCK_LIST, isAssetSymbol, relayAt, relayOf, type RelayDeployment, type StockDeployment } from './chain.ts';
 export { contractName } from './confirm.ts';
-export { fundingAmountText, relayDetail, type FundingPlan } from './funding.ts';
+export { fundManySteps, fundingAmountText, relayDetail, returnManySteps, type FundingPlan } from './funding.ts';
 export { DRIP_STEP } from './gas.ts';
 
 export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
   const keys = createKeys(config.storage ?? memoryStore());
-  const { gate, ledger, funding, areas } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
+  const { gate, ledger, funding, areas, markWebsite, recordUse, labelOf } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm });
   const { session: _session, storedAddress: _stored, ...publicKeys } = keys;
-  const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate });
+  const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate, labelOf, markWebsite });
   const autoGas = () => (typeof config.autoGas === 'function' ? config.autoGas() : !!config.autoGas);
   // The platforms each wallet's main account was used with (main-account mode), so Home lists those positions too.
   const usedByMain = new Map<string, Set<ProtocolKey>>();
@@ -57,7 +57,10 @@ export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
     if (!usedByMain.has(main)) usedByMain.set(main, new Set());
     usedByMain.get(main)!.add(key);
   };
-  const protocols = createMockProtocols({ session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger, funding, gas: areas.gas, autoGas }, onMainUse);
+  const protocols = createMockProtocols(
+    { session: () => keys.session(), speed: config.mockSpeed ?? 1, gate, ledger, funding, gas: areas.gas, autoGas, onUse: (key, i) => recordUse(i, key) },
+    onMainUse,
+  );
   // Platform positions (Aster, Venus, Predict.fun, PancakeSwap, Flap) join the sample ones, as in live mode; test money is
   // listed, never counted (protocols/positions.ts). Kept 5 s: the demo reads are local.
   const platformPositions = createProtocolPositionsReader(

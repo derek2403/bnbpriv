@@ -433,7 +433,8 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       c.reserve = s.newReserve;
       c.lastActive = now();
       if (p.receive === 'USDC') ctx.wallet.adjust(i, 'USDC', usdcOut!);
-      else m.bnb += bnbOut;
+      // BNB received is the account's own BNB (native), the same balance every screen reads.
+      else ctx.wallet.addGas(i, bnbOut);
       c.trades.push({ tx: results[1]!.hash, time: now(), side: 'sell', trader: me, bnb: fmt(bnbOut, 18, 6), amount: fmt(p.amount, 18, 2) });
       return {
         hashes: results.map((r) => r.hash),
@@ -539,7 +540,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       if (waiting === 0n) throw new Error(`No tax is waiting in ${c.symbol} right now`);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? distributeIntent(c, waiting, taxInfo(c), ctx.address(i)) };
       const results = await ctx.send(i, [{ address: fake(960 + coins.indexOf(c), '0bad'), abi: flapProcessorAbi, functionName: 'dispatch' }], o);
-      if (c.creator === ctx.address(i)) mem(i).bnb += (waiting * BigInt(c.split.creator)) / 10_000n;
+      if (c.creator === ctx.address(i)) ctx.wallet.addGas(i, (waiting * BigInt(c.split.creator)) / 10_000n);
       return { hashes: results.map((r) => r.hash), waiting, detail: `Passed on ${fmt(waiting, 18, 6)} BNB of ${c.symbol} tax` };
     },
 
@@ -553,7 +554,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       credit(i, c);
       m.claimed[`${c.address}:owed`] = 0;
       m.claimed[c.address] = (m.claimed[c.address] ?? 0) + num(d.pending);
-      m.bnb += d.pending;
+      ctx.wallet.addGas(i, d.pending);
       return { hashes: results.map((r) => r.hash), amount: d.pending, detail: `Claimed ${fmt(d.pending, 18, 6)} BNB of ${c.symbol} dividends` };
     },
 

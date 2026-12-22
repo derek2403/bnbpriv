@@ -1,6 +1,6 @@
 import type { DappConnection, DappsApi, Hex, SubWalletsApi } from './api.ts';
 import { contractName, createGate, describeRaw, type Gate } from './confirm.ts';
-import { checkTransaction, parseTypedData } from './live/dapp.ts';
+import { checkOrigin, checkTransaction, parseTypedData } from './live/dapp.ts';
 import type { Session } from './keys.ts';
 
 /**
@@ -17,18 +17,26 @@ export function createMockDapps({
   subWallets,
   speed = 1,
   gate = createGate({ accountOf: async (a) => ({ kind: 'other', address: a.address }) }),
+  labelOf = () => undefined,
+  markWebsite,
 }: {
   session: () => Session;
   subWallets: Pick<SubWalletsApi, 'create'>;
   speed?: number;
   /** The mock core's confirmation gate, so websites' requests ask the same way as live. */
   gate?: Gate;
+  /** An account's name, or undefined when there is no such account. */
+  labelOf?: (index: number) => string | undefined;
+  /** An account was made for `origin` (its sheets then say "Account for <host>"). */
+  markWebsite?: (index: number, origin: string) => void;
 }): DappsApi {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms * speed));
-  const known = new Map<string, { subWallet: number; connectedAt: number; connected: boolean }>();
+  /** `own`: the account made for the site (named after its host), kept while one of the user's own is connected. */
+  const known = new Map<string, { subWallet: number; connectedAt: number; connected: boolean; own?: number }>();
   const toConnection = (origin: string, d: { subWallet: number; connectedAt: number }): DappConnection => ({
     origin,
     subWallet: d.subWallet,
+    label: labelOf(d.subWallet) ?? new URL(origin).host,
     address: session().subWallet(d.subWallet).address,
     connectedAt: d.connectedAt,
   });
@@ -36,9 +44,21 @@ export function createMockDapps({
     async connections() {
       return [...known].filter(([, d]) => d.connected).sort(([, a], [, b]) => b.connectedAt - a.connectedAt).map(([o, d]) => toConnection(o, d));
     },
-    async connect(origin) {
-      const subWallet = known.get(origin)?.subWallet ?? (await subWallets.create(origin, 'other')).index;
-      const d = { subWallet, connectedAt: Date.now(), connected: true };
+    async connect(origin, account) {
+      checkOrigin(origin);
+      let subWallet: number;
+      const own = known.get(origin)?.own;
+      if (account !== undefined) {
+        if (!Number.isInteger(account) || account < 0 || labelOf(account) === undefined) throw new Error(`No account ${account}`);
+        subWallet = account;
+      } else if (own !== undefined) {
+        // The site's own account; never an account of the user's picked for it before.
+        subWallet = own;
+      } else {
+        subWallet = (await subWallets.create(new URL(origin).host, 'other')).index;
+        markWebsite?.(subWallet, origin);
+      }
+      const d = { subWallet, connectedAt: Date.now(), connected: true, own: account === undefined ? subWallet : own };
       known.set(origin, d);
       return toConnection(origin, d);
     },

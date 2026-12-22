@@ -52,7 +52,7 @@ export {
 } from './chain.ts';
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
 export { KNOWN_CONTRACTS, contractName } from './confirm.ts';
-export { fundingAmountText, relayDetail, type FundingPlan } from './funding.ts';
+export { fundManySteps, fundingAmountText, relayDetail, returnManySteps, type FundingPlan } from './funding.ts';
 export { DRIP_STEP, GAS_DOMAIN, GAS_TYPES } from './gas.ts';
 export { createZama, type DecryptItem, type Zama } from './live/zama.ts';
 export { bindingOf, relayInfo, ticketRelay } from './live/relay.ts';
@@ -176,7 +176,7 @@ function createFastOpen(store: KeyValueStore, session: () => Session, live: Retu
   const records = createRecords(cacheOnly, session);
   const cache = createStateCache({ records, session });
   const quick = createQuickList({ records, session, soloClient: live.siteClient, ready: live.ensureRecovery }, cache);
-  const subWalletRecords = () => records.load<{ index: number; protocol?: Protocol }[]>('subwallets', []);
+  const subWalletRecords = () => records.load<{ index: number; protocol?: Protocol; apps?: Protocol[] }[]>('subwallets', []);
   // The adapters as the positions reader sees them: each state read is kept in the cache too.
   const protocols: Pick<ProtocolsApi, 'has' | 'get'> = {
     has: (id: string): id is ProtocolKey => live.protocols.has(id),

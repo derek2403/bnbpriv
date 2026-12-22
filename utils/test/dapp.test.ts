@@ -5,6 +5,7 @@ import { parseTransaction, recoverMessageAddress, recoverTransactionAddress, rec
 
 import { createKeys, deriveAccount, memoryStore } from '../src/keys.ts';
 import { checkOrigin, checkTransaction, createDapps, parseTypedData, signerFor } from '../src/live/dapp.ts';
+import { createRecords } from '../src/live/records.ts';
 import { createMockSnap } from '../src/mock-entry.ts';
 import type { SubWallet } from '../src/api.ts';
 
@@ -103,7 +104,8 @@ void describe('websites (dapps)', () => {
     const dapps = createDapps({ publicClient: offline, session: () => keys.session(), store, subWallets });
     const [a, again] = await Promise.all([dapps.connect('https://a.example'), dapps.connect('https://a.example')]);
     const b = await dapps.connect('https://b.example');
-    assert.deepEqual(made, ['https://a.example', 'https://b.example']);
+    // A site's own account is named after its host.
+    assert.deepEqual(made, ['a.example', 'b.example']);
     assert.equal(a.address, again.address);
     assert.notEqual(a.address, b.address);
     assert.notEqual(a.address, keys.address());
@@ -121,6 +123,21 @@ void describe('websites (dapps)', () => {
       assert.ok(raw && !raw.includes(k));
     }
     await assert.rejects(dapps.rpc('eth_sendRawTransaction', ['0x']), /not a read/);
+    // One of the user's own accounts picked for the site; "a new account for this site" (no account) afterwards gets
+    // the site's own one back, never the user's.
+    await createRecords(store, () => keys.session()).update('subwallets', [], () => [
+      { index: 0, label: 'a.example', createdAt: 0 },
+      { index: 1, label: 'b.example', createdAt: 0 },
+      { index: 7, label: 'Trading', createdAt: 0 },
+    ]);
+    const picked = await dapps.connect('https://a.example', 7);
+    assert.equal(picked.subWallet, 7);
+    assert.equal(picked.label, 'Trading');
+    assert.equal((await dapps.connect('https://a.example')).subWallet, a.subWallet);
+    assert.equal(made.length, 2);
+    await dapps.connect('https://c.example', 7);
+    assert.equal((await dapps.connect('https://c.example')).label, 'c.example', 'a site first connected to an own account gets a new one');
+    assert.equal(made.length, 3);
   });
 
   void it('works in demo mode with fake signatures', async () => {

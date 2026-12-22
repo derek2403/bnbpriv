@@ -3,8 +3,8 @@ import { PANCAKE_TESTNET_TOKENS } from './pancakeswap-data.ts';
 import { MAIN_ACCOUNT, type ProtocolKey, type ProtocolPosition, type ProtocolState, type ProtocolsApi } from './types.ts';
 
 /**
- * Platform positions for Home and the portfolio (both modes): for every sub-wallet tagged with an integrated platform
- * (SubWallet.protocol), that platform's adapter reads the sub-wallet's state (adapter.state(i): live, on the unbatched
+ * Platform positions for Home and the portfolio (both modes): for every account and each integrated platform it acted
+ * in (SubWallet.apps, with the legacy SubWallet.protocol), that platform's adapter reads the account's state (adapter.state(i): live, on the unbatched
  * client and the routed fetch, one sub-wallet per request), and each ProtocolPosition becomes a portfolio Position.
  *
  * - The main account too, for each platform it was used with in main-account mode (deps.mainPlatforms, MAIN_ACCOUNT):
@@ -69,10 +69,10 @@ export interface ProtocolPositionsResult {
 /** What the reader needs from the core. */
 export interface ProtocolPositionsDeps {
   /**
-   * The sub-wallets and their platform tags. Cheap is better: live, the 'subwallets' records ({ index, protocol })
-   * rather than subWallets.list(), which also reads every balance.
+   * The accounts and the platforms each acted in (the legacy `protocol` tag and SubWallet.apps). Cheap is better:
+   * live, the 'subwallets' records ({ index, protocol, apps }) rather than subWallets.list(), which also reads every balance.
    */
-  subWallets(): Promise<readonly { index: number; protocol?: Protocol | string }[]>;
+  subWallets(): Promise<readonly { index: number; protocol?: Protocol | string; apps?: readonly (Protocol | string)[] }[]>;
   /** The platforms the main account was used with (main-account mode): their positions are read for it too. */
   mainPlatforms?(): Promise<readonly string[]>;
   protocols: Pick<ProtocolsApi, 'has' | 'get'>;
@@ -323,14 +323,16 @@ export async function allProtocolPositions(deps: ProtocolPositionsDeps, opts: Pr
     if (!deps.protocols.has(tag) || (only && !only.includes(tag))) continue;
     jobs.push({ venue: tag, subWallet: MAIN_ACCOUNT });
   }
-  const seen = new Set<number>();
+  // Each account once per platform it acted in: the legacy tag first, then SubWallet.apps.
+  const seen = new Set<string>();
   for (const w of [...wallets].sort((a, b) => a.index - b.index)) {
-    const tag = w.protocol;
-    if (!tag || !deps.protocols.has(tag) || seen.has(w.index)) continue;
     if (!Number.isInteger(w.index) || w.index < 0) continue;
-    if (only && !only.includes(tag)) continue;
-    seen.add(w.index);
-    jobs.push({ venue: tag, subWallet: w.index });
+    for (const tag of [w.protocol, ...(w.apps ?? [])]) {
+      if (!tag || !deps.protocols.has(tag) || seen.has(`${w.index}:${tag}`)) continue;
+      if (only && !only.includes(tag)) continue;
+      seen.add(`${w.index}:${tag}`);
+      jobs.push({ venue: tag, subWallet: w.index });
+    }
   }
 
   const positions: PlatformPosition[] = [];

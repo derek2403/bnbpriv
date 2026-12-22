@@ -338,7 +338,8 @@ describe('quick listing', () => {
       b.balances.map((x) => [x.asset, x.amount, x.usd]),
       [
         ['USDC', 25_500_000n, 25.5],
-        ['BNB', 2_000_000n, 1200], // WBNB, in BNB's 6-decimal units
+        // 2 WBNB + 0.003 native BNB, in BNB's 6-decimal units: an account's BNB is both.
+        ['BNB', 2_003_000n, 2.003 * 600],
         ['TSLA', 7_000_000n, 2800],
       ],
       'USDC always, zero and failed reads (NVDA) left out',

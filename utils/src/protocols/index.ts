@@ -13,7 +13,8 @@ import { createVenus } from './venus.ts';
 export { createMockProtocols } from './mock-index.ts';
 export * from './types.ts';
 
-export function createProtocols(d: LiveModuleDeps, funding: FundingDeps): ProtocolsApi {
+/** `onUse(key, i)`: the adapter for `key` signed something as account `i` (registry.ts), recorded in its apps. */
+export function createProtocols(d: LiveModuleDeps, funding: FundingDeps, onUse?: (key: ProtocolKey, i: number) => void): ProtocolsApi {
   // Which platforms the main account was used with, kept in the sealed 'protocols' record (per wallet), so Home reads
   // their positions for the main account too. Written once per wallet and platform.
   const marked = new Set<string>();
@@ -31,10 +32,10 @@ export function createProtocols(d: LiveModuleDeps, funding: FundingDeps): Protoc
       .catch(() => marked.delete(id));
   };
   return createProtocolsApi({
-    pancakeswap: () => createPancakeSwap(createProtocolContext(d, 'pancakeswap', funding)),
-    aster: () => createAster(createProtocolContext(d, 'aster', funding)),
-    venus: () => createVenus(createProtocolContext(d, 'venus', funding)),
-    predictfun: () => createPredictFun(createProtocolContext(d, 'predictfun', funding)),
-    flap: () => createFlap(createProtocolContext(d, 'flap', funding)),
-  }, funding, onMainUse);
+    pancakeswap: (used) => createPancakeSwap(createProtocolContext(d, 'pancakeswap', funding, used)),
+    aster: (used) => createAster(createProtocolContext(d, 'aster', funding, used)),
+    venus: (used) => createVenus(createProtocolContext(d, 'venus', funding, used)),
+    predictfun: (used) => createPredictFun(createProtocolContext(d, 'predictfun', funding, used)),
+    flap: (used) => createFlap(createProtocolContext(d, 'flap', funding, used)),
+  }, funding, onMainUse, onUse);
 }

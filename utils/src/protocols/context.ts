@@ -13,13 +13,22 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, ty
  * naming a sub-wallet through the unbatched client, every HTTP request through the routed fetch (Nym in the apps).
  * MAIN_ACCOUNT (-1) acts as the main account (main-account mode, types.ts): same sends and sheets, from the main key.
  */
-export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, funding: FundingDeps): ProtocolContext {
+/**
+ * `used(i)`: called once an action signed anything as account `i` (a transaction, a signature, an API action the user
+ * confirmed), so the core records the app in SubWallet.apps. Not called for reads, nor for the main account.
+ */
+export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, funding: FundingDeps, used?: (i: number) => void): ProtocolContext {
   const account = (i: number) => {
     if (i === MAIN_ACCOUNT) return d.session().main;
     if (!Number.isInteger(i) || i < 0) throw new Error('No such sub-wallet');
     return d.session().subWallet(i);
   };
   const { ensureFunds, planFunding } = createFunding(funding);
+  const mark = async <T>(i: number, p: Promise<T>): Promise<T> => {
+    const v = await p;
+    if (i >= 0) used?.(i);
+    return v;
+  };
   /** Main-account mode: the sheet marks the main account public (SigningAccount.public). */
   const as = (i: number, opts?: ActionOptions) => (i === MAIN_ACCOUNT ? inPublic(opts) : opts);
 
@@ -74,16 +83,16 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
     client: d.soloClient,
     sharedClient: d.publicClient,
     address: (i) => account(i).address,
-    send: (i, call, opts) => d.write(account(i), call, as(i, opts)),
+    send: (i, call, opts) => mark(i, d.write(account(i), call, as(i, opts))),
     async signTypedData(i, def, opts, extra) {
       const a = account(i);
       await d.gate.typedData(a, def, as(i, opts), extra);
-      return a.signTypedData(def);
+      return mark(i, a.signTypedData(def));
     },
     async signMessage(i, message, opts) {
       const a = account(i);
       await d.gate.message(a, message, as(i, opts));
-      return a.signMessage({ message });
+      return mark(i, a.signMessage({ message }));
     },
     agent,
     async signTypedDataAsAgent(i, def, opts, extra) {
@@ -91,9 +100,9 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
       // Shown as the sub-wallet's (or the main account's): the agent only ever acts for it.
       const whose = i === MAIN_ACCOUNT ? 'your main account' : 'this sub-wallet';
       await d.gate.typedData(account(i), def, as(i, opts), { ...extra, notes: [`Signed by ${whose}'s ${key} trading key ${a.address}, which holds no funds.`, ...(extra?.notes ?? [])] });
-      return a.signTypedData(def);
+      return mark(i, a.signTypedData(def));
     },
-    confirm: (i, draft, opts) => d.gate.check(account(i), draft, as(i, opts)),
+    confirm: (i, draft, opts) => mark(i, d.gate.check(account(i), draft, as(i, opts))),
     fetch: d.fetch,
     json,
     ensureFunds,

@@ -22,13 +22,14 @@ import type {
   PaymentsApi,
   SigningAccount,
   SnapConfig,
+  SubWallet,
   SwapsApi,
   SwapStatus,
   SwapTicket,
 } from '../api.ts';
 import { ASSETS, BATCHERS, CONTRACTS, assetOf } from '../chain.ts';
 import { createGate, followUp, PLACEHOLDER_HANDLE, type Gate } from '../confirm.ts';
-import { fundAndWaitWith } from '../funding.ts';
+import { fundAndWaitWith, priced, withTotal } from '../funding.ts';
 import { AUTO_GAS_TARGET, DRIP_STEP, gasNote, refOfAccount } from '../gas.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore, roleOf } from '../keys.ts';
@@ -136,9 +137,11 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     if (role?.branch === 'subWallet') {
       const [subs, sites] = await Promise.all([
         load<{ index: number; label: string }>('subwallets'),
-        load<{ origin: string; subWallet: number }>('dapps'),
+        load<{ origin: string; subWallet: number; existing?: boolean }>('dapps'),
       ]);
-      return { kind: 'sub-wallet', address, index: role.index, label: subs.find((r) => r.index === role.index)?.label, website: sites.find((d) => d.subWallet === role.index)?.origin };
+      // "Account for <site>" only for an account made for a website, not one of the user's own picked for it.
+      const website = sites.find((d) => d.subWallet === role.index && !d.existing)?.origin;
+      return { kind: 'sub-wallet', address, index: role.index, label: subs.find((r) => r.index === role.index)?.label, website };
     }
     if (role?.branch === 'receive') {
       const list = await load<{ index: number; label?: string }>('receive');
@@ -458,28 +461,26 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
 
   gas = createGas({ ...deps, send: payments.send });
-  const relay = createRelay({ ...deps, delayMs: config.relayDelayMs, minCrowd: config.relayMinCrowd });
+  const relay = createRelay({ ...deps, delayMs: config.relayDelayMs, minCrowd: config.relayMinCrowd, privateBalances: () => balances.private() });
   const waitFor = (ms: number, signal?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
       const t = setTimeout(resolve, ms);
       signal?.addEventListener('abort', () => (clearTimeout(t), reject(signal.reason)), { once: true });
     });
+  /** An account entry with every token valued at the oracle prices (the relay module values only USDC), and its total. */
+  const valued = (w: SubWallet, p: Record<AssetSymbol, number> | null): SubWallet => (p ? withTotal({ ...w, balances: priced(w.balances, p) }) : w);
   const subWallets = {
     ...relay,
-    // The relay module values only USDC (1:1); every other token a relay brought (NVDA, TSLA, BNB...) is valued here
-    // at the same oracle prices as the private balance, so Home's totals count it. Without prices it stays unvalued.
+    // Every token a relay brought (NVDA, TSLA, BNB...) is valued at the same oracle prices as the private balance, so
+    // Home's totals count it. Without prices it stays unvalued (usd null, counted 0).
     async list() {
       const [wallets, p] = await Promise.all([relay.list(), prices().catch(() => null)]);
-      if (!p) return wallets;
-      return wallets.map((w) => ({
-        ...w,
-        balances: w.balances.map((b) => {
-          const asset = ASSETS[b.asset];
-          if ((b.usd !== null && b.usd !== undefined) || !asset) return b;
-          return { ...b, usd: (Number(b.amount) / 10 ** asset.decimals) * (p[b.asset] ?? 0) };
-        }),
-      }));
+      return wallets.map((w) => valued(w, p));
+    },
+    async balancesOf(index: number) {
+      const [w, p] = await Promise.all([relay.balancesOf(index), prices().catch(() => null)]);
+      return valued(w, p);
     },
     fundAndWait: (index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => fundAndWaitWith(relay, waitFor, 15_000, index, asset, amount, opts),
   };
@@ -491,7 +492,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const access = createAccess({ ...deps, prices });
   const approvals = createApprovals({ ...deps, known: async () => (await records.load<{ index: number }[]>('subwallets', [])).map((r) => r.index) });
   const publicView = createPublicView({ ...deps, publicBalances: balances.public });
-  const protocols = createProtocols(deps, { planFunding: relay.planFunding, fundAndWait: subWallets.fundAndWait });
+  const protocols = createProtocols(deps, { planFunding: relay.planFunding, fundAndWait: subWallets.fundAndWait }, (key, index) => void relay.recordUse(index, key));
   const portfolio = createPortfolio({
     privateBalances: balances.private,
     subWalletBalances: async () => (await subWallets.list()).flatMap((w) => w.balances),
