@@ -7,6 +7,7 @@ import { getAddress, type Address, type Hex } from 'viem';
 
 import { contracts, publicClient, snapDeployment } from '../config.ts';
 import { follow } from '../events.ts';
+import { RELAYS } from '../relays.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 const tokenSymbol = new Map(contracts.tokens.map((t) => [t.address, t.symbol]));
@@ -15,7 +16,7 @@ const transfers = follow(contracts.tokens.map((t) => t.address), confidentialAss
 /** Contracts that give a transfer its meaning. */
 const roles = new Map<Address, 'relay' | 'swap' | 'request'>();
 for (const b of contracts.batchers) roles.set(b.batcher, 'swap');
-for (const r of Object.values(snapDeployment?.relay ?? {})) roles.set(getAddress(r.address), 'relay');
+for (const r of RELAYS) roles.set(r.address, 'relay');
 if (snapDeployment?.paymentRequests) roles.set(getAddress(snapDeployment.paymentRequests), 'request');
 
 export interface IndexedTransfer {

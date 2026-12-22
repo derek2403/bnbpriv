@@ -14,12 +14,16 @@ import { postPrices } from './jobs/prices.ts';
 import { runRules } from './jobs/rules.ts';
 import { runUnwraps } from './jobs/unwraps.ts';
 import { runPools } from './jobs/pools.ts';
+import { describeRelays, RELAYS, relayProblems } from './relays.ts';
 import { roundDone, startWatchdog } from './liveness.ts';
 import { log, reason } from './tx.ts';
 
 log(`SNAP! backend ${account.address} on chain ${walletClient.chain.id}`);
 startWatchdog();
 if (!snapDeployment) log('no SNAP! deployment yet (utils/src/generated/deployment-97.json): relay jobs are off');
+for (const line of describeRelays()) log(`relay ${line}`);
+for (const problem of relayProblems) log(`relay list: ${problem}`);
+if (snapDeployment && RELAYS.length === 0) log('no relays in the relay list: relay jobs are off');
 await fhevm.ready;
 const api = startApi();
 

@@ -1,18 +1,30 @@
 // Finalizes unwraps: unshields by users and public relay payouts to sub-wallets. An unwrap burns confidential
 // tokens and makes the burned amount publicly decryptable; finalizing sends the public tokens. Anyone may
 // finalize, so the backend does it for everyone. For relay payouts with a gas allowance, it then claims the gas
-// for the sub-wallet. Unwraps that belong to swap batches are left to the batch job.
+// for the sub-wallet. Unwraps that belong to swap batches are left to the batch job. There is one relay per token
+// (relays.ts): the unwraps followed are those of the assets and of every relay's token, and a gas claim is looked
+// for only at the relays of the unwrapped token.
 import { confidentialAssetAbi, snapRelayAbi } from '@snap/utils/generated/abis';
-import { getAddress, type Address, type Hex } from 'viem';
+import { getAddress, isAddressEqual, type Address, type Hex } from 'viem';
 
-import { contracts, fhevm, publicClient, snapDeployment } from '../config.ts';
+import { contracts, fhevm, publicClient } from '../config.ts';
 import { follow } from '../events.ts';
+import { relayTokens } from '../relays.ts';
 import { log, reason, send } from '../tx.ts';
 
-const tokens = contracts.tokens.map((t) => t.address);
-const requested = follow(tokens, confidentialAssetAbi, 'UnwrapRequested');
 const batchers = new Set(contracts.batchers.map((b) => b.batcher));
-const relays = Object.values(snapDeployment?.relay ?? {}).map((r) => getAddress(r.address));
+/** Each relay and its token, read when the job first runs (a relay whose token can't be read has none). */
+let relays: { address: Address; token: Address | null }[] | undefined;
+let requested: ReturnType<typeof follow> | undefined;
+
+async function start() {
+  const found = await relayTokens();
+  for (const { relay, token } of found) if (!token) log(`relay ${relay.symbol} ${relay.address.slice(0, 10)}…: its token can't be read; its gas claims are checked on every unwrap`);
+  relays = found.map(({ relay, token }) => ({ address: relay.address, token }));
+  const tokens = new Map<string, Address>();
+  for (const t of [...contracts.tokens.map((t) => t.address), ...found.flatMap((f) => (f.token ? [f.token] : []))]) tokens.set(t.toLowerCase(), getAddress(t));
+  return follow([...tokens.values()], confidentialAssetAbi, 'UnwrapRequested');
+}
 const ZERO = '0x0000000000000000000000000000000000000000';
 
 /**
@@ -33,6 +45,7 @@ const pending = new Map<Hex, { token: Address; receiver: Address; handle: Hex; f
 const busy = new Set<Hex>();
 
 export async function runUnwraps() {
+  requested ??= await start();
   for (const l of await requested.poll()) {
     const { receiver, unwrapRequestId, amount } = (l as unknown as { args: { receiver: Address; unwrapRequestId: Hex; amount: Hex } }).args;
     if (batchers.has(getAddress(receiver))) continue;
@@ -67,7 +80,8 @@ async function finalize(id: Hex, u: { token: Address; receiver: Address; handle:
     await send({ ...token, functionName: 'finalizeUnwrap', args: [id, amount, checkSignaturesArgs.decryptionProof] }, 'routine');
     log(`unwrap ${id.slice(0, 10)}: ${amount} sent to ${u.receiver.slice(0, 8)}…`);
   }
-  for (const relay of relays) await claimGas(relay, id);
+  // The relays paying out in this token (and any whose token is unknown).
+  for (const relay of relays ?? []) if (!relay.token || isAddressEqual(relay.token, u.token)) await claimGas(relay.address, id);
 }
 
 async function claimGas(relay: Address, id: Hex) {

@@ -3,7 +3,7 @@
 // backend sends both in one sponsored type-4 transaction calling `sweepToRelay`. The order moves the funds into a
 // SnapRelay as a new voucher locked to the owner's main account; the backend takes the fee the order capped. The
 // backend learns which receive addresses it swept, never whose they are or which relay withdrawal follows.
-import { confidentialAssetAbi, snapRelayAbi, snapSubAccountAbi } from '@snap/utils/generated/abis';
+import { confidentialAssetAbi, snapSubAccountAbi } from '@snap/utils/generated/abis';
 import {
   concat,
   erc20Abi,
@@ -23,12 +23,13 @@ import { recoverAuthorizationAddress } from 'viem/utils';
 import { account, publicClient, snapDeployment } from './config.ts';
 import { giveBackCount, MAX_UINT64, parseUint } from './guards.ts';
 import { checking, checkUserBacklog, RequestError, unreserve, USER_TAG } from './relay.ts';
+import { findRelay, minSweepFee, relayChain } from './relays.ts';
 import { keepReserve, log, neverSent, Reverted, send } from './tx.ts';
 
 const CHAIN_ID = 97;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}`;
-/** The least fee the backend sweeps for, in the relay token's units (0.2 USDC): its gas, with some margin. */
-const MIN_FEE = BigInt(process.env.SWEEP_MIN_FEE || 200_000);
+// The least fee the backend sweeps for is per relay, in that relay's token units (relays.ts, minSweepFee): its
+// gas, with some margin; 0.2 USDC for the USDC relay (SWEEP_MIN_FEE).
 /**
  * Gas limit of a first sweep (the one carrying the authorization), whose estimate can't always be trusted (see
  * below). Only gas used is paid, but a cap keeps a bad estimate from costing more than a real sweep could. A
@@ -44,10 +45,12 @@ const recent: number[] = [];
 const perAddress = new Map<Address, number>();
 const MAX_PER_HOUR = 60;
 /**
- * A one-time address needs a sweep or two. A sweep of confidential funds pays its fee as a confidential transfer,
- * which moves zero if the address is short, so the backend can't check it before paying gas: it caps them.
+ * A one-time address needs a sweep or two per token it received (public and private), and every token has a relay
+ * now: 8 by default covers a few tokens (SWEEP_PER_ADDRESS). A sweep of confidential funds pays its fee as a
+ * confidential transfer, which moves zero if the address is short, so the backend can't check it before paying gas:
+ * it caps them.
  */
-const MAX_PER_ADDRESS = 4;
+const MAX_PER_ADDRESS = Math.max(1, Math.min(40, Number(process.env.SWEEP_PER_ADDRESS) || 8));
 /**
  * Addresses not served again: a sweep of theirs ran without moving anything (no Swept event) or paid no fee. The
  * backend paid gas for nothing once; it doesn't twice.
@@ -91,22 +94,6 @@ export interface SignedSweep {
 
 const isBytes32 = (v: unknown): v is Hex => isHex(v) && v.length === 66;
 
-/** Underlying ERC-20 of each relay's token, and its wrap rate (underlying units per token unit), read once. */
-const underlyings = new Map<Address, { token: Address; underlying: Address; rate: bigint }>();
-async function relayTokens(relay: Address) {
-  let t = underlyings.get(relay);
-  if (!t) {
-    const token = getAddress(await publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'token' }));
-    const [underlying, rate] = await Promise.all([
-      publicClient.readContract({ address: token, abi: confidentialAssetAbi, functionName: 'underlying' }),
-      publicClient.readContract({ address: token, abi: confidentialAssetAbi, functionName: 'rate' }),
-    ]);
-    t = { token, underlying: getAddress(underlying), rate: BigInt(rate) };
-    underlyings.set(relay, t);
-  }
-  return t;
-}
-
 /** The delegate's runtime code, read once: used to simulate a sweep as if the address were already delegated. */
 let delegateCode: Hex | undefined;
 
@@ -136,9 +123,8 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
   };
 
   // The order: one of our relays, for us (or anyone) to send, not about to expire.
-  if (!Object.values(snapDeployment?.relay ?? {}).some((r) => isAddressEqual(r.address, order.relay))) {
-    throw new RequestError('Not a SNAP! relay');
-  }
+  const relay = findRelay(order.relay);
+  if (!relay) throw new RequestError('Not a SNAP! relay');
   if (order.submitter !== zeroAddress && !isAddressEqual(order.submitter, account.address)) {
     throw new RequestError('The order names another submitter');
   }
@@ -165,9 +151,11 @@ export async function submitSweep(body: unknown): Promise<{ hash: Hex }> {
   perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
   let sent = false;
   try {
-    // A fee worth the gas. MIN_FEE is in token units; a wrapping order caps its fee in underlying units.
-    const { token, underlying, rate } = await relayTokens(order.relay);
-    const minFee = order.wrap ? MIN_FEE * rate : MIN_FEE;
+    // A fee worth the gas. The minimum is in token units; a wrapping order caps its fee in underlying units.
+    const { token, underlying, rate } = await relayChain(order.relay);
+    const least = await minSweepFee(relay);
+    if (least === null) throw new RequestError(`The ${relay.symbol} relay takes no sponsored sweeps`, 503);
+    const minFee = order.wrap ? least * rate : least;
     if (fee < minFee) throw new RequestError(`The fee cap must be at least ${minFee} (${order.wrap ? 'underlying' : 'token'} units)`);
 
     const signer = await recoverTypedDataAddress({

@@ -13,9 +13,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 
 import { isAddress } from 'viem';
 
-import { account, settings, snapDeployment } from './config.ts';
+import { account, settings } from './config.ts';
 import { activityOf } from './jobs/activity.ts';
 import { RequestError } from './errors.ts';
+import { healthRelays } from './relays.ts';
 import { faucetStatus, requestFaucet } from './faucet.ts';
 import { gasAccount, gasDrip, gasInfo, gasTopUp } from './gas.ts';
 import { submitWithdrawal, type SignedWithdrawal } from './relay.ts';
@@ -65,7 +66,7 @@ export function startApi() {
             ok,
             lastRoundAgeMs: age,
             submitter: account.address,
-            relays: snapDeployment?.relay ?? {},
+            relays: healthRelays(),
             queued: { prices: queued('prices'), urgent: queued('urgent'), gas: queued('gas'), routine: queued('routine') },
           });
         }
