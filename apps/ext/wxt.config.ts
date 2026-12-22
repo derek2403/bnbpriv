@@ -4,7 +4,11 @@ import path from 'node:path';
 
 import { defineConfig } from 'wxt';
 
+import { syncSharedPublic } from '../shared/sync-public.mjs';
+
 const appDir = import.meta.dirname;
+// Logos and other files every app serves live once in apps/shared/public; copy them into public/ (git ignores the copies).
+syncSharedPublic(appDir);
 /** Zama's public key and CRS are refreshed at most this often (a key rotation shows up within a day). */
 const MIRROR_MAX_AGE_MS = 12 * 3_600_000;
 

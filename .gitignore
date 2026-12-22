@@ -27,3 +27,11 @@ contracts/types/
 apps/web/public/zama-keys/
 apps/mobile/public/zama-keys/
 apps/ext/public/zama-keys/
+
+# Shared public files (apps/shared/public), copied into each app by apps/shared/sync-public.mjs
+apps/web/public/logos/
+apps/mobile/public/logos/
+apps/ext/public/logos/
+apps/web/public/snap-logo.png
+apps/mobile/public/snap-logo.png
+apps/ext/public/snap-logo.png

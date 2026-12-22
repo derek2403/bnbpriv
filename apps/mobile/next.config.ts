@@ -1,5 +1,9 @@
 import path from "node:path";
 import type { NextConfig } from "next";
+import { syncSharedPublic } from "../shared/sync-public.mjs";
+
+// Logos and other files every app serves live once in apps/shared/public; copy them into public/ (git ignores the copies).
+syncSharedPublic(__dirname);
 
 const nextConfig: NextConfig = {
   devIndicators: false,

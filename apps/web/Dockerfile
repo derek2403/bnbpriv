@@ -15,6 +15,7 @@ RUN npm ci -w @snap/web -w @snap/utils --include-workspace-root --no-audit --no-
 COPY utils/src utils/src
 COPY wallet-ui wallet-ui
 COPY apps/web apps/web
+COPY apps/shared apps/shared
 # Zama's key and CRS, served from this origin (see the script).
 RUN node apps/web/scripts/mirror-zama-keys.mjs
 RUN npm run build -w @snap/web
