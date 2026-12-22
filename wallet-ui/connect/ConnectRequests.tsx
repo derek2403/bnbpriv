@@ -4,7 +4,7 @@
 // Mounted once inside the unlocked wallet (Wallet.tsx); renders nothing outside the extension.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertTriangle, Globe, Link2, LoaderCircle, X } from "lucide-react";
-import type { DappConnection, DappFeeEstimate } from "@snap/utils/mock";
+import { contractName, type DappConnection, type DappFeeEstimate } from "@snap/utils/mock";
 
 import { getSnap } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
@@ -110,6 +110,20 @@ function SignBody({ ask }: { ask: Ask }) {
   );
 }
 
+/**
+ * An address in full (a shortened one is easy to fake with a look-alike), named when SNAP! knows it. The sub-wallet
+ * itself is called out: it runs SNAP!'s own account code once delegated, so a site's request to it can move its money.
+ */
+function ContractName({ address, self }: { address: string; self?: string }) {
+  const name = self && address.toLowerCase() === self.toLowerCase() ? "this sub-wallet itself" : contractName(address);
+  return (
+    <>
+      {address}
+      {name ? ` (${name})` : ""}
+    </>
+  );
+}
+
 function TypedBody({ ask }: { ask: Ask }) {
   let parsed: { domain?: { name?: string; verifyingContract?: string }; primaryType?: string; message?: unknown } = {};
   try {
@@ -130,8 +144,8 @@ function TypedBody({ ask }: { ask: Ask }) {
       {parsed.domain?.name && <Row label="For">{parsed.domain.name}</Row>}
       {parsed.domain?.verifyingContract && (
         <Row label="Contract">
-          <span className="cnMono" title={parsed.domain.verifyingContract}>
-            {short(parsed.domain.verifyingContract)}
+          <span className="cnMono">
+            <ContractName address={parsed.domain.verifyingContract} self={ask.connection?.address} />
           </span>
         </Row>
       )}
@@ -164,8 +178,10 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
       <SubWalletRow connection={ask.connection} />
       <Row label="To">
         {tx.to ? (
-          // In full: a shortened recipient is easy to fake with a look-alike address.
-          <span className="cnMono">{tx.to}</span>
+          // In full: a shortened recipient is easy to fake with a look-alike address. A contract SNAP! knows is named.
+          <span className="cnMono">
+            <ContractName address={tx.to} self={ask.connection?.address} />
+          </span>
         ) : (
           "Creates a new contract"
         )}
@@ -200,6 +216,12 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
   );
 }
 
+/**
+ * How long a sheet's approve button stays off after the sheet appears. Requests come one after another in the same
+ * place: without the pause, the second click of a double click on "Sign" would approve whatever the site queued next.
+ */
+const ARM_MS = 800;
+
 const TITLE: Record<Ask["kind"], string> = { connect: "Connect to this site?", sign: "Sign a message", typed: "Sign data", send: "Send a transaction" };
 const APPROVE: Record<Ask["kind"], string> = { connect: "Connect", sign: "Sign", typed: "Sign", send: "Send" };
 const WORKING: Record<Ask["kind"], string> = { connect: "Connecting", sign: "Signing", typed: "Signing", send: "Preparing" };
@@ -207,8 +229,11 @@ const WORKING: Record<Ask["kind"], string> = { connect: "Connecting", sign: "Sig
 function Sheet({ ask, position, total }: { ask: Ask; position: number; total: number }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [estimate, setEstimate] = useState<DappFeeEstimate | null | Error>(null);
+  const [armed, setArmed] = useState(false);
   useEffect(() => {
+    const t = setTimeout(() => setArmed(true), ARM_MS);
     ref.current?.showModal();
+    return () => clearTimeout(t);
   }, []);
   // The fee and the sub-wallet's BNB: one batched read through the mixnet, a few seconds.
   useEffect(() => {
@@ -268,7 +293,7 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
               <button className="cnSecondary" onClick={() => reject(ask.id)} disabled={working}>
                 Reject
               </button>
-              <button className="cnPrimary" onClick={() => void approve(ask.id)} disabled={working}>
+              <button className="cnPrimary" onClick={() => void approve(ask.id)} disabled={working || !armed}>
                 {APPROVE[ask.kind]}
               </button>
             </>

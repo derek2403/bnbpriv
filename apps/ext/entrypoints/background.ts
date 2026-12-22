@@ -22,6 +22,15 @@ import {
 
 /** How long a connect or signing request waits for the wallet to be opened and unlocked. */
 const WAIT_FOR_PANEL_MS = 120_000;
+/**
+ * Requests one website may have open at once (waiting for the panel or with it), over all its tabs. Every read goes
+ * through the wallet's one Nym tunnel: without a cap a page could queue thousands and starve the wallet's own requests.
+ */
+const MAX_OPEN_PER_SITE = 32;
+/** Of those, requests waiting for the wallet to open (the request sheet takes 5 per site at a time anyway). */
+const MAX_WAITING_PER_SITE = 5;
+/** A request's params, as JSON: a site can't hand the panel a message too big to show. */
+const MAX_PARAMS_CHARS = 1_000_000;
 /** Origin → sub-wallet address, as the side panel last said; in storage.session (memory only, gone with the browser). */
 const CONNECTIONS_KEY = 'snap-dapp-connections';
 
@@ -104,9 +113,19 @@ export default defineBackground(() => {
         // Already connected: no need to ask, or even to have the wallet open.
         if (connected[page.origin]) return reply(page, id, accountsOf(page.origin));
     }
+    let size = 0;
+    try {
+      size = JSON.stringify(params).length;
+    } catch {}
+    if (size > MAX_PARAMS_CHARS) return fail(page, id, ERR.invalidParams, 'This request is too large for Snap Wallet.');
+    const waitingHere = waiting.filter((w) => w.page.origin === page.origin).length;
+    let open = waitingHere;
+    for (const f of forwarded.values()) if (f.page.origin === page.origin) open++;
+    if (open >= MAX_OPEN_PER_SITE) return fail(page, id, ERR.limit, 'This site has too many requests open in Snap Wallet. Try again in a moment.');
     const panel = panels.at(-1);
     if (panel) return forward(page, request, panel);
     if (!INTERACTIVE.has(method)) return fail(page, id, ERR.unauthorized, WALLET_CLOSED);
+    if (waitingHere >= MAX_WAITING_PER_SITE) return fail(page, id, ERR.pending, 'This site already has requests waiting for Snap Wallet. Open it and answer those first.');
     const entry = {
       page,
       request,

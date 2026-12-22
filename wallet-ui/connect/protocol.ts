@@ -30,6 +30,8 @@ export const ERR = {
   unknownChain: 4902,
   /** A request like it is already waiting for the user (MetaMask's code for the same). */
   pending: -32002,
+  /** Too many requests at once (EIP-1474 "limit exceeded"). */
+  limit: -32005,
   invalidParams: -32602,
   internal: -32603,
 } as const;

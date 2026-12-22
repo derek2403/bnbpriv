@@ -2,7 +2,7 @@
 // The side panel's end of website connections (see protocol.ts). While the wallet is unlocked it holds a port to
 // the extension's background, answers reads through the wallet core (so through the Nym mixnet), and queues what
 // the user must answer (connect, sign, send) for the request sheet (ConnectRequests.tsx). Only in the extension.
-import { DAPP_READ_METHODS, type DappConnection, type DappTransaction, type Hex, type Progress } from "@snap/utils/mock";
+import { DAPP_READ_METHODS, type ActionOptions, type DappConnection, type DappTransaction, type Hex, type Progress } from "@snap/utils/mock";
 
 import { getSnap } from "../snap";
 import { CHAIN_ID_HEX, ERR, PANEL_PORT, WRONG_CHAIN, type PanelInbound, type PanelOutbound, type RpcError } from "./protocol";
@@ -175,6 +175,24 @@ async function onRequest(id: string, origin: string, method: string, params: unk
 
 const STEP: Partial<Record<Progress["step"], string>> = { signing: "Signing", sending: "Sending through the private network" };
 
+/**
+ * The request sheet (ConnectRequests.tsx) is this request's confirmation: the core's confirmation sheet would only
+ * ask the same thing again. So its intent is marked pre-confirmed for exactly the one signature the site asked for;
+ * anything else the core would sign still opens the confirmation sheet.
+ */
+function siteIntent(a: Ask): ActionOptions {
+  const site = (() => {
+    try {
+      return new URL(a.origin).host;
+    } catch {
+      return a.origin;
+    }
+  })();
+  const kind = a.kind === "sign" ? "message" : a.kind === "typed" ? "typed-data" : "transaction";
+  const what = a.kind === "send" ? "send a transaction" : a.kind === "typed" ? "sign data" : "sign a message";
+  return { intent: { title: `${site} asks you to ${what}`, preConfirmed: true, steps: [{ label: what, kind }] } };
+}
+
 /** The user approved request `id` in the sheet. */
 export async function approve(id: string) {
   const a = state.asks.find((x) => x.id === id);
@@ -192,9 +210,10 @@ export async function approve(id: string) {
       const c = state.connections.find((x) => x.origin === a.origin);
       if (!c || c.address !== a.connection?.address) throw new Error("This site is no longer connected.");
       const signer = dapps.signer(c.subWallet);
-      if (a.kind === "sign") result = await signer.signMessage(a.message!);
-      else if (a.kind === "typed") result = await signer.signTypedData(a.message!);
-      else result = (await signer.sendTransaction(a.tx!, { onProgress: (p) => patchAsk(id, { progress: STEP[p.step] ?? p.detail }) })).hash;
+      const opts = siteIntent(a);
+      if (a.kind === "sign") result = await signer.signMessage(a.message!, opts);
+      else if (a.kind === "typed") result = await signer.signTypedData(a.message!, opts);
+      else result = (await signer.sendTransaction(a.tx!, { ...opts, onProgress: (p) => patchAsk(id, { progress: STEP[p.step] ?? p.detail }) })).hash;
     }
     respond(id, result);
     dropAsk(id);
