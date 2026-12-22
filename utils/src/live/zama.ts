@@ -1,15 +1,28 @@
 import { bscTestnet as fhevmBscTestnet, sepolia as fhevmSepolia } from '@fhevm/sdk/chains';
 import { createFhevmClient, createFhevmDecryptClient, setFhevmRuntimeConfig } from '@fhevm/sdk/viem';
-import { createPublicClient, http, type HDAccount, type PublicClient } from 'viem';
+import { createPublicClient, custom, http, toFunctionSelector, type HDAccount, type PublicClient } from 'viem';
+import { bscTestnet } from 'viem/chains';
 
-import type { Address, Hex } from '../api.ts';
+import type { Address, Hex, KeyValueStore } from '../api.ts';
 import { permitKey, valueKey, type DecryptCache } from './decryptCache.ts';
+import { createPublicReads, GET_VERSION_SELECTOR, type PublicReadRules, type PublicReads } from './zamaPublic.ts';
 
 /**
  * Zama's SDK for BNB testnet. Two clients:
  * - a decrypt client, ready in seconds, to read your own balances;
- * - an encrypt client, which first downloads Zama's public key (about 4.6 MB), to make encrypted inputs.
+ * - an encrypt client, which first downloads Zama's public key (about 4.6 MB) and checks it on Ethereum Sepolia, to
+ *   make encrypted inputs.
  * The SDK calls the global `fetch`; the apps replace it with the Nym-routed fetch before creating the core.
+ *
+ * Fast through the mixnet, where every round trip costs a second or more:
+ * - the SDK's public reads (contract versions, the KMS context, its signers and threshold, the Sepolia key check) are
+ *   kept on the device for a day (live/zamaPublic.ts), so only the first page on a device makes them;
+ * - the SDK makes its reads together (batchRpcCalls) rather than one after another, so they leave in one request:
+ *   the per-handle ACL checks (persistAllowed) become one multicall. For the main account they ride its batched
+ *   client; every other account gets a client of its own that folds only its own reads (so one request never names
+ *   two of the wallet's addresses);
+ * - prewarm() waits until the first decryption is done, so the key download and Sepolia check don't queue in front
+ *   of the balance.
  */
 export interface Zama {
   /** Encrypts values for (contract, user) in one input proof: bigints as euint64, booleans as ebool. */
@@ -110,7 +123,46 @@ export interface ZamaOptions {
   cache?: DecryptCache;
   /** Makes the decrypt client for a public client (tests pass a fake; default @fhevm/sdk's createFhevmDecryptClient). */
   makeReader?: (client: PublicClient) => Reader;
+  /**
+   * Where Zama's public chain data is kept between pages (live/zamaPublic.ts; unsealed, it names no user). Default:
+   * the page's localStorage when there is one, else memory only.
+   */
+  store?: KeyValueStore;
+  /** The public-read copy itself (tests pass one to watch it; default one over `store`). */
+  publicReads?: PublicReads;
+  /** Makes the encrypt client (tests pass a fake; default @fhevm/sdk's createFhevmClient with the Sepolia key check). */
+  makeEncryptor?: () => Encryptor;
 }
+
+/** The part of @fhevm/sdk's encrypt client Zama uses. */
+export type Encryptor = Pick<ReturnType<typeof createFhevmClient>, 'ready' | 'encryptValues'>;
+
+/** prewarm(): how long after the first decryption the key download starts, and the latest it starts without one. */
+export const PREWARM_AFTER_DECRYPT_MS = 2_000;
+export const PREWARM_LATEST_MS = 90_000;
+
+const SEPOLIA_RPC = 'https://ethereum-sepolia-rpc.publicnode.com';
+
+/** The FHEVM host contracts' public reads on BNB testnet: all of the verifiers and ProtocolConfig, the ACL's version. */
+const HOST_RULES: PublicReadRules = {
+  chainId: fhevmBscTestnet.id,
+  contracts: [
+    { address: fhevmBscTestnet.fhevm.contracts.acl.address, selectors: [GET_VERSION_SELECTOR] },
+    { address: fhevmBscTestnet.fhevm.contracts.inputVerifier.address },
+    { address: fhevmBscTestnet.fhevm.contracts.kmsVerifier.address },
+    ...(fhevmBscTestnet.fhevm.contracts.protocolConfig ? [{ address: fhevmBscTestnet.fhevm.contracts.protocolConfig.address }] : []),
+  ],
+  // The current KMS context, read right after the versions (protocol 0.14+): asked together with them.
+  prefetch: fhevmBscTestnet.fhevm.contracts.protocolConfig
+    ? [{ address: fhevmBscTestnet.fhevm.contracts.protocolConfig.address, data: toFunctionSelector('function getCurrentKmsContextAndEpoch()') }]
+    : [],
+};
+/** KMSGeneration on Ethereum Sepolia, where the encryption key is checked, and that the RPC is Sepolia's. */
+const SEPOLIA_RULES: PublicReadRules = {
+  chainId: fhevmSepolia.id,
+  contracts: fhevmSepolia.fhevm.contracts.kmsGeneration ? [{ address: fhevmSepolia.fhevm.contracts.kmsGeneration.address }] : [],
+  chainIdCheck: true,
+};
 
 type DecryptClient = ReturnType<typeof createFhevmDecryptClient>;
 /** The part of @fhevm/sdk's decrypt client Zama uses. */
@@ -132,12 +184,19 @@ type Permit = {
   restored?: boolean;
 };
 
+/** @fhevm/sdk's ACL check refused a handle (AclUserDecryptionError): this reader may not read it. */
+export function isAclRefusal(error: unknown): boolean {
+  const name = (error as { name?: unknown } | undefined)?.name;
+  return typeof name === 'string' && /^Acl/.test(name);
+}
+
 /** A permit is not used in its last 5 minutes (a request may take a while through the mixnet). */
 const PERMIT_MARGIN_MS = 300_000;
 
 /**
  * `solo`: decrypting reads the ACL with the reader's address (persistAllowed), so accounts other than the main one
- * decrypt through an unbatched client: one-time addresses and sub-wallets must not share a request with each other.
+ * decrypt through the unbatched client, each with a multicall of its own: one-time addresses and sub-wallets must not
+ * share a request with each other.
  */
 export function createZama(
   publicClient: PublicClient,
@@ -148,26 +207,71 @@ export function createZama(
 ): Zama {
   setFhevmRuntimeConfig({});
   const cache = options.cache;
-  let encryptor: ReturnType<typeof makeEncryptor> | undefined;
+  const publicReads = options.publicReads ?? createPublicReads({ store: options.store });
+  let encryptor: Encryptor | undefined;
   let reader: Reader | undefined;
-  let soloReader: Reader | undefined;
-  const makeEncryptor = () =>
+  /** Readers of the wallet's other accounts, one each: see accountClient. */
+  const soloReaders = new Map<string, Reader>();
+  /** The SDK reads through these: its public reads answered from the device's copy. */
+  let hostClient: PublicClient | undefined;
+  const host = () => (hostClient ??= publicReads.wrap(publicClient, HOST_RULES));
+  const makeEncryptor = options.makeEncryptor ?? ((): Encryptor =>
     createFhevmClient({
       chain: fhevmBscTestnet,
-      publicClient,
+      publicClient: host(),
       options: {
-        // Zama publishes the fingerprint of its key on Ethereum Sepolia, so the download is checked there.
+        batchRpcCalls: true,
+        // Zama publishes the fingerprint of its key on Ethereum Sepolia, so the download is checked there. Its reads
+        // (public, about Zama's key alone) go out together in one JSON-RPC batch.
         keyVerification: {
           chain: fhevmSepolia,
-          client: createPublicClient({ transport: http(sepoliaRpcUrl ?? 'https://ethereum-sepolia-rpc.publicnode.com') }) as PublicClient,
+          client: publicReads.wrap(createPublicClient({ transport: http(sepoliaRpcUrl ?? SEPOLIA_RPC, { batch: true, retryCount: 1 }) }) as PublicClient, SEPOLIA_RULES),
         },
       },
-    });
-  const makeReader = options.makeReader ?? ((client: PublicClient): Reader => createFhevmDecryptClient({ chain: fhevmBscTestnet, publicClient: client }));
+    }));
+  const makeReader =
+    options.makeReader ?? ((client: PublicClient): Reader => createFhevmDecryptClient({ chain: fhevmBscTestnet, publicClient: client, options: { batchRpcCalls: true } }));
   const getEncryptor = () => (encryptor ??= makeEncryptor());
-  const getReader = () => (reader ??= makeReader(publicClient));
+  const getReader = () => (reader ??= makeReader(host()));
+  /**
+   * A client for one of the wallet's other accounts: over the unbatched solo client, with multicall batching of its
+   * own, so the reads its decryption makes together (the ACL checks, one per handle and contract) leave in one eth_call
+   * naming this account alone. Another account's reads never join it (each client has its own batch).
+   */
+  const accountClient = (s: NonNullable<typeof solo>) =>
+    publicReads.wrap(
+      createPublicClient({
+        chain: bscTestnet,
+        transport: custom({ request: (args) => s.client.request(args as never) }, { retryCount: 0 }),
+        batch: { multicall: { wait: 0 } },
+      }) as PublicClient,
+      HOST_RULES,
+    );
   /** The reader for `account`'s own decryptions (and its permit). */
-  const readerFor = (account: Address) => (solo && !solo.isMain(account) ? (soloReader ??= makeReader(solo.client)) : getReader());
+  const readerFor = (account: Address): Reader => {
+    if (!solo || solo.isMain(account)) return getReader();
+    const key = account.toLowerCase();
+    let r = soloReaders.get(key);
+    if (!r) soloReaders.set(key, (r = makeReader(accountClient(solo))));
+    return r;
+  };
+  /**
+   * Something read on an earlier page may be stale (Zama rotated its KMS signers or key): forgets the device's copy,
+   * the readers (they keep what they read) and this page's permits (signed for the old context), once per failure.
+   */
+  let healing: Promise<void> | undefined;
+  /** Counts forgetPublic() calls: a request that began before one may have used what it forgot. */
+  let publicEpoch = 0;
+  const forgetPublic = () =>
+    (healing ??= (async () => {
+      publicEpoch++;
+      await publicReads.clear();
+      reader = undefined;
+      hostClient = undefined;
+      soloReaders.clear();
+      encryptor = undefined;
+      permits.clear();
+    })().finally(() => (healing = undefined)));
 
   const permits = new Map<string, { permit: Promise<Permit>; expires: number }>();
 
@@ -256,14 +360,25 @@ export function createZama(
             transportKeyPair: permit.keyPair,
             signedPermit: permit.signed,
           });
+        const epoch = publicEpoch;
         const pending = permitFor(account, group, owner);
-        const permit = await pending;
         let clear: Awaited<ReturnType<typeof ask>>;
         try {
-          clear = await ask(permit);
+          // The permit inside the try too: signing it reads the KMS context, which may be a stale copy as well.
+          clear = await ask(await pending);
         } catch (e) {
-          // A permit saved by an earlier page may no longer be accepted (e.g. Zama's signers changed): sign a new one, once.
-          if (!permit.restored) throw e;
+          // A permit saved by an earlier page may no longer be accepted, or Zama's public data read on an earlier page
+          // may be stale (e.g. Zama's signers changed): read it fresh and sign a new permit, once. Also when another
+          // request forgot the stale copy while this one was using it.
+          // Not when the ACL refused the handle: neither a new permit nor fresh public data changes that.
+          if (isAclRefusal(e)) throw e;
+          const restored = await pending.then(
+            (p) => !!p.restored,
+            () => false,
+          );
+          const stale = publicReads.fromDevice();
+          if (!restored && !stale && epoch === publicEpoch) throw e;
+          if (stale) await forgetPublic();
           await dropPermit(account, group, owner, pending);
           clear = await ask(await permitFor(account, group, owner));
         }
@@ -277,11 +392,52 @@ export function createZama(
   const inflight = new Map<string, Promise<bigint>>();
 
   /**
+   * prewarm() asked for the encryption key: it starts PREWARM_AFTER_DECRYPT_MS after the first decryption is done (or
+   * failed), at the latest PREWARM_LATEST_MS after prewarm(), at once on encrypt().
+   */
+  let warmWanted = false;
+  let warmStarted = false;
+  let decrypted = false;
+  let warmTimer: ReturnType<typeof setTimeout> | undefined;
+  const startWarm = () => {
+    if (warmStarted) return;
+    warmStarted = true;
+    if (warmTimer) clearTimeout(warmTimer);
+    // A failed start is retried by the next encrypt() (the SDK keeps no failed init).
+    const failed = () => {
+      warmStarted = false;
+    };
+    try {
+      getEncryptor().ready.catch(failed);
+    } catch {
+      failed();
+    }
+  };
+  const warmLater = (ms: number) => {
+    if (warmStarted) return;
+    if (warmTimer) clearTimeout(warmTimer);
+    warmTimer = setTimeout(startWarm, ms);
+    (warmTimer as { unref?: () => void }).unref?.();
+  };
+  const decryptDone = () => {
+    if (decrypted) return;
+    decrypted = true;
+    if (warmWanted) warmLater(PREWARM_AFTER_DECRYPT_MS);
+  };
+
+  /**
    * Decrypts `items` with permits over `groups` (each at most 10 contracts). Zero handles are 0, repeated ones are
    * asked once, values already decrypted (on this device, by this reader) come from the cache and values another
    * call is asking for are shared: only the rest go to the relayer.
    */
   async function decryptItems(account: HDAccount, groups: Address[][], items: DecryptItem[], owner?: Address): Promise<bigint[]> {
+    try {
+      return await readItems(account, groups, items, owner);
+    } finally {
+      decryptDone();
+    }
+  }
+  async function readItems(account: HDAccount, groups: Address[][], items: DecryptItem[], owner?: Address): Promise<bigint[]> {
     const out = items.map(() => 0n);
     const unique: DecryptItem[] = [];
     const keys: string[] = [];
@@ -328,14 +484,26 @@ export function createZama(
 
   return {
     async encrypt(contract, user, values) {
-      const fhevm = getEncryptor();
-      await fhevm.ready;
-      const { encryptedValues, inputProof } = await fhevm.encryptValues({
-        values: values.map((value) => (typeof value === 'boolean' ? { type: 'ebool' as const, value } : { type: 'euint64' as const, value })) as never,
-        contractAddress: contract,
-        userAddress: user,
-      });
-      return { handles: encryptedValues as unknown as Hex[], inputProof: inputProof as Hex };
+      startWarm();
+      const run = async () => {
+        const fhevm = getEncryptor();
+        await fhevm.ready;
+        return fhevm.encryptValues({
+          values: values.map((value) => (typeof value === 'boolean' ? { type: 'ebool' as const, value } : { type: 'euint64' as const, value })) as never,
+          contractAddress: contract,
+          userAddress: user,
+        });
+      };
+      let out: Awaited<ReturnType<typeof run>>;
+      try {
+        out = await run();
+      } catch (e) {
+        // Zama's key or coprocessor signers checked against a copy from an earlier page: read them fresh, once.
+        if (!publicReads.fromDevice()) throw e;
+        await forgetPublic();
+        out = await run();
+      }
+      return { handles: out.encryptedValues as unknown as Hex[], inputProof: out.inputProof as Hex };
     },
     decrypt(account, contract, handles) {
       return decryptItems(account, ownGroups(), handles.map((handle) => ({ contract, handle })));
@@ -359,7 +527,11 @@ export function createZama(
       return clearValues.map((v) => BigInt(v.value as bigint));
     },
     prewarm() {
-      void getEncryptor().ready;
+      if (warmStarted) return;
+      warmWanted = true;
+      // After the first decryption (the balance) when there is one, so the key download and the Sepolia check don't
+      // queue in front of it in the mixnet.
+      warmLater(decrypted ? PREWARM_AFTER_DECRYPT_MS : PREWARM_LATEST_MS);
     },
   };
 }
