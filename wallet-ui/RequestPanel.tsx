@@ -15,6 +15,7 @@ import Qr from "./Qr";
 import { ShareButton, useCopy } from "./ReceivePage";
 import { coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
+import { ASSET_SYMBOLS, displayName } from "./stocks";
 
 /** A normal request is a transaction from the main account (PaymentRequests.create): what it does, for the confirmation sheet. */
 function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIntent {
@@ -33,7 +34,8 @@ function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIn
   };
 }
 
-const ASSETS: AssetSymbol[] = ["USDC", "BNB", "NVDA", "TSLA"];
+/** Every asset the core knows (stocks included), from its asset list. */
+const ASSETS: AssetSymbol[] = ASSET_SYMBOLS;
 /** Private receive moves money through the relay, and only USDC has one. */
 const PRIVATE_ASSET: AssetSymbol = "USDC";
 const MEMO_MAX = 60;
@@ -307,7 +309,7 @@ export default function RequestPanel() {
                 align="right"
                 value={asset}
                 onChange={(v) => chooseAsset(v as AssetSymbol)}
-                options={ASSETS.map((s) => ({ value: s, label: s, hint: tokens.find((t) => t.symbol === s)?.name }))}
+                options={ASSETS.map((s) => ({ value: s, label: s, hint: displayName(s) }))}
               >
                 <TokenIcon symbol={asset} size={28} color={colorOf(asset)} />
                 <span>{asset}</span>

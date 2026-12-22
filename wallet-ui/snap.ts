@@ -8,6 +8,7 @@ import { isAddress } from "viem";
 import { confirmRequest } from "./ConfirmSheet";
 import { tokens, type Account } from "./data";
 import { checkOutgoing, recordSpend, worthOf } from "./limits";
+import { isAsset } from "./stocks";
 
 /** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
 const browserStore: KeyValueStore = {
@@ -275,7 +276,7 @@ export async function loadAccounts(): Promise<Account[]> {
 }
 
 /** Assets the core can send privately from the main account. */
-export const sendable = (symbol: string): symbol is AssetSymbol => ["USDC", "BNB", "NVDA", "TSLA"].includes(symbol);
+export const sendable = (symbol: string): symbol is AssetSymbol => isAsset(symbol);
 
 /** What a private send does, for the confirmation sheet. `toName`: the contact's name, if the address is saved. */
 export function sendIntent(symbol: AssetSymbol, to: string, amount: string, toName?: string): SignIntent {

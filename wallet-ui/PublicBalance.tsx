@@ -1,6 +1,6 @@
 "use client";
 // A slim row in the Home balance card: public tokens sitting at the main address that could be
-// shielded. Shown only when there is something worth it (any public USDC, NVDA or TSLA, or BNB beyond what gas
+// shielded. Shown only when there is something worth it (any public USDC or stock, or BNB beyond what gas
 // needs). It never throws: on any error it shows nothing.
 import { useEffect, useState } from "react";
 import { Eye } from "lucide-react";

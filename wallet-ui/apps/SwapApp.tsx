@@ -2,7 +2,7 @@
 // Private swap (and SNAP! stocks): an encrypted amount joins a batch that is traded on PancakeSwap about a
 // minute later. The form sits on the left, the user's swaps and their live status on the right.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowDownUp, Check, CircleAlert, Clock, EyeOff, Info, LoaderCircle, Lock } from "lucide-react";
+import { ArrowDown, ArrowDownUp, Check, CircleAlert, Clock, EyeOff, Info, LoaderCircle, Lock, Search } from "lucide-react";
 import {
   formatAmount,
   parseAmount,
@@ -20,14 +20,19 @@ import {
 } from "@snap/utils/mock";
 
 import Dropdown from "../Dropdown";
-import { tokens, usd } from "../data";
+import { signedPct, tokens, usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { coreMode, getSnap } from "../snap";
 import { isCancel } from "../ConfirmSheet";
+import { priceText, type Quotes } from "../quotes";
+import { displayName, STOCK_SYMBOLS } from "../stocks";
+import { useQuotes } from "../useQuotes";
 import { categoryOf, type AppViewProps } from "./catalog";
 
-const STOCKS: AssetSymbol[] = ["NVDA", "TSLA"];
+/** The SNAP! stocks, from the core's asset list; each trades against USDC. */
+const STOCKS: readonly AssetSymbol[] = STOCK_SYMBOLS;
+const CASH = "USDC" satisfies AssetSymbol;
 const TX_STEPS: Step[] = ["encrypting", "signing", "sending", "confirming"];
 const STEP_LABEL: Record<Step, string> = {
   encrypting: "Hide the amount",
@@ -89,7 +94,7 @@ function swapIntent(o: {
         value: o.live ? "In your private balance. The SNAP! server collects it for you" : "In your private balance, once you claim it here",
       },
       { label: "If it can't trade", value: `The batch is cancelled and your ${o.from} comes back` },
-      ...(o.testOnly ? [{ label: "Note", value: "NVDA and TSLA here are test tokens with no real value" }] : []),
+      ...(o.testOnly ? [{ label: "Note", value: `${testTokens(o.from, o.to)} a test token with no real value` }] : []),
     ],
     private: ["Your amount and what you get back", "Your private balances"],
     public: [
@@ -105,6 +110,12 @@ function swapIntent(o: {
       },
     ],
   };
+}
+
+/** "NVDA here is" or "NVDA and TSLA here are": the test tokens among a swap's two assets. */
+function testTokens(from: AssetSymbol, to: AssetSymbol) {
+  const test = [from, to].filter((s) => STOCKS.includes(s));
+  return test.length > 1 ? `${test.join(" and ")} here are each` : `${test[0] ?? to} here is`;
 }
 
 /** What claiming a swap's output (or its refund) does: one signature, to the batch contract. */
@@ -149,7 +160,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
   const [prices, setPrices] = useState<Partial<Record<AssetSymbol, number>>>({});
 
   const [from, setFrom] = useState<AssetSymbol>("USDC");
-  const [to, setTo] = useState<AssetSymbol>(stocks ? "NVDA" : "BNB");
+  const [to, setTo] = useState<AssetSymbol>(stocks ? (STOCKS[0] ?? "BNB") : "BNB");
   const [amount, setAmount] = useState("");
 
   const [quote, setQuote] = useState<LiveQuote | null>(null);
@@ -168,6 +179,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
   const [now, setNow] = useState(() => Date.now());
 
   const alive = useRef(true);
+  const formRef = useRef<HTMLElement>(null);
   const changedRef = useRef(changed);
   changedRef.current = changed;
   /** Statuses that can no longer change, so they are not asked for again. */
@@ -180,7 +192,9 @@ export default function SwapApp({ app, changed }: AppViewProps) {
   );
   const pairs: SwapPair[] = useMemo(() => (snap ? snap.swaps.pairs().filter(allowed) : []), [snap, allowed]);
   const assets: Asset[] = useMemo(() => (snap ? snap.balances.assets() : []), [snap]);
-  const nameOf = (symbol: AssetSymbol) => assets.find((a) => a.symbol === symbol)?.name ?? symbol;
+  // The company name for stocks ("Apple"), the core's name otherwise.
+  const nameOf = (symbol: AssetSymbol) =>
+    STOCKS.includes(symbol) ? displayName(symbol) : (assets.find((a) => a.symbol === symbol)?.name ?? symbol);
   const testOnly = (symbol: AssetSymbol) => assets.find((a) => a.symbol === symbol)?.testOnly ?? false;
 
   // ---------------------------------------------------------------- loading
@@ -267,6 +281,35 @@ export default function SwapApp({ app, changed }: AppViewProps) {
       if (first) setTo(first.to);
     }
     setFrom(next);
+  }
+
+  // ---------------------------------------------------------------- SNAP! stocks: one stock, bought or sold
+  const side: "buy" | "sell" = STOCKS.includes(from) && !STOCKS.includes(to) ? "sell" : "buy";
+  const stock: AssetSymbol = side === "sell" ? from : to;
+  /** Whether a stock can be bought or sold yet (its batchers are in the core's pairs). Unknown until the core loads. */
+  const tradable = (symbol: AssetSymbol) => !snap || hasPair(CASH, symbol) || hasPair(symbol, CASH);
+
+  function pickStock(next: AssetSymbol) {
+    if (running) return;
+    setMessage(null);
+    // Keep the side if that stock trades that way; otherwise take the way it does trade.
+    const sell = side === "sell" ? hasPair(next, CASH) || !hasPair(CASH, next) : !hasPair(CASH, next) && hasPair(next, CASH);
+    if (next !== stock) setAmount("");
+    setFrom(sell ? next : CASH);
+    setTo(sell ? CASH : next);
+    // On a phone the form sits below the list: bring it up so the choice shows.
+    const form = formRef.current;
+    const list = form?.parentElement?.firstElementChild;
+    if (form && list && list !== form && form.getBoundingClientRect().top >= list.getBoundingClientRect().bottom)
+      form.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function pickSide(next: "buy" | "sell") {
+    if (next === side || running) return;
+    setMessage(null);
+    setAmount("");
+    setFrom(next === "sell" ? stock : CASH);
+    setTo(next === "sell" ? CASH : stock);
   }
 
   // ---------------------------------------------------------------- amount and quote
@@ -407,7 +450,9 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             ? `Not enough private ${from}`
             : current && !current.fresh
               ? "Price is stale, try shortly"
-              : "Swap privately";
+              : stocks
+                ? `${side === "buy" ? "Buy" : "Sell"} ${stock} privately`
+                : "Swap privately";
   const ready = !!snap && !running && parsed !== null && !tooMuch && !amountError && !(current && !current.fresh);
 
   const balanceText = (symbol: AssetSymbol) => {
@@ -418,6 +463,9 @@ export default function SwapApp({ app, changed }: AppViewProps) {
     amt === null || prices[symbol] === undefined ? null : usd((Number(amt) / 1e6) * prices[symbol]!);
 
   const title = stocks ? "SNAP! stocks" : "Private swap";
+  // Stocks are priced per share, in USDC, whichever way the trade goes.
+  const perShare = current && current.price > 0 ? (side === "buy" ? 1 / current.price : current.price) : prices[stock] && prices[CASH] ? prices[stock]! / prices[CASH]! : null;
+  const stockPriceText = perShare === null ? "…" : `1 ${stock} = ${plainPrice(perShare)} ${CASH}`;
   const inProgress = rows?.filter((r) => !FINISHED.includes(r.status.state)).length ?? 0;
 
   return (
@@ -430,7 +478,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
           <h1>{title}</h1>
           <span>
             {stocks
-              ? "Buy and sell tokenized NVDA and TSLA without showing how much."
+              ? "Buy and sell tokenized stocks without showing how much."
               : "Swap in private batches. Nobody sees your amount."}
           </span>
         </div>
@@ -446,12 +494,36 @@ export default function SwapApp({ app, changed }: AppViewProps) {
         </div>
       )}
 
-      <div className="swGrid">
+      <div className={`swGrid${stocks ? " stocks" : ""}`}>
+        {stocks && (
+          <StockList
+            symbols={STOCKS}
+            selected={stock}
+            pick={pickStock}
+            balances={balances}
+            prices={prices}
+            hidden={hidden}
+            tradable={tradable}
+            disabled={running}
+          />
+        )}
+
         {/* ------------------------------------------------------------ the form */}
-        <section className="swCard swForm" aria-label="Swap form">
+        <section ref={formRef} className="swCard swForm" aria-label={stocks ? `${side === "buy" ? "Buy" : "Sell"} ${stock}` : "Swap form"}>
+          {stocks && (
+            <StockHead
+              symbol={stock}
+              name={nameOf(stock)}
+              side={side}
+              pickSide={pickSide}
+              canBuy={!snap || hasPair(CASH, stock)}
+              canSell={!snap || hasPair(stock, CASH)}
+              disabled={running}
+            />
+          )}
           <div className="swBox">
             <div className="swBoxTop">
-              <span className="swLabel">You pay</span>
+              <span className="swLabel">{stocks ? (side === "buy" ? "You pay" : "You sell") : "You pay"}</span>
               <span className="swBal">
                 <span className="swBalLabel">Private balance</span> <b>{balanceText(from)}</b>
                 <button
@@ -520,7 +592,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
 
           <div className="swBox">
             <div className="swBoxTop">
-              <span className="swLabel">You receive</span>
+              <span className="swLabel">{stocks && side === "buy" ? "You buy" : "You receive"}</span>
               <span className="swBal">
                 <span className="swBalLabel">Private balance</span> <b>{balanceText(to)}</b>
               </span>
@@ -558,7 +630,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
           <dl className="swQuote">
             <div>
               <dt>Price</dt>
-              <dd>{current ? `1 ${from} = ${plainPrice(current.price)} ${to}` : prices[from] && prices[to] ? `1 ${from} = ${plainPrice(prices[from]! / prices[to]!)} ${to}` : "…"}</dd>
+              <dd>{stocks ? stockPriceText : current ? `1 ${from} = ${plainPrice(current.price)} ${to}` : prices[from] && prices[to] ? `1 ${from} = ${plainPrice(prices[from]! / prices[to]!)} ${to}` : "…"}</dd>
             </div>
             <div>
               <dt>Oracle price</dt>
@@ -694,6 +766,183 @@ export default function SwapApp({ app, changed }: AppViewProps) {
         </section>
       </div>
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ SNAP! stocks
+
+const direction = (change: number) => (change >= 0.005 ? "up" : change <= -0.005 ? "down" : "");
+/** What a live quote is, for its tooltip. */
+const quoteNote = (q: Quotes[string]) =>
+  `Market price from ${q.source}, change ${q.source === "Binance" ? "over the last 24 hours" : "since the previous close"}. Trades use the SNAP! oracle price.`;
+
+/** The chosen stock, its live price, and Buy or Sell. */
+function StockHead({
+  symbol,
+  name,
+  side,
+  pickSide,
+  canBuy,
+  canSell,
+  disabled,
+}: {
+  symbol: AssetSymbol;
+  name: string;
+  side: "buy" | "sell";
+  pickSide: (side: "buy" | "sell") => void;
+  canBuy: boolean;
+  canSell: boolean;
+  disabled: boolean;
+}) {
+  const { quotes } = useQuotes();
+  const q = quotes?.[symbol];
+  return (
+    <>
+      <div className="swStockHead">
+        <TokenDot symbol={symbol} size={40} />
+        <div className="swStockText">
+          <b>{name}</b>
+          <small>{symbol} · test token</small>
+        </div>
+        <div className="swStockQuote" title={q ? quoteNote(q) : undefined}>
+          <b>{q ? priceText(q) : "…"}</b>
+          {q && <small className={direction(q.change)}>{signedPct(q.change)}</small>}
+        </div>
+      </div>
+      <div className="swSide" role="group" aria-label="Buy or sell">
+        <button type="button" aria-pressed={side === "buy"} disabled={disabled || !canBuy} onClick={() => pickSide("buy")}>
+          Buy
+        </button>
+        <button type="button" aria-pressed={side === "sell"} disabled={disabled || !canSell} onClick={() => pickSide("sell")}>
+          Sell
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** Every SNAP! stock: search, live price and day change, and how much of each the user holds privately. */
+function StockList({
+  symbols,
+  selected,
+  pick,
+  balances,
+  prices,
+  hidden,
+  tradable,
+  disabled,
+}: {
+  symbols: readonly AssetSymbol[];
+  selected: AssetSymbol;
+  pick: (symbol: AssetSymbol) => void;
+  balances: Partial<Record<AssetSymbol, bigint>> | null;
+  /** Oracle prices from the core: used until a market price loads. */
+  prices: Partial<Record<AssetSymbol, number>>;
+  hidden: boolean;
+  tradable: (symbol: AssetSymbol) => boolean;
+  disabled: boolean;
+}) {
+  const { quotes } = useQuotes();
+  const [query, setQuery] = useState("");
+  const [mine, setMine] = useState(false);
+
+  const priceOf = (s: AssetSymbol) => quotes?.[s]?.price ?? prices[s];
+  const amountOf = (s: AssetSymbol) => balances?.[s] ?? 0n;
+  const worthOf = (s: AssetSymbol) => {
+    const price = priceOf(s);
+    return price === undefined ? undefined : (Number(amountOf(s)) / 1e6) * price;
+  };
+  const owned = symbols.filter((s) => amountOf(s) > 0n);
+  const total = owned.reduce((sum, s) => sum + (worthOf(s) ?? 0), 0);
+  const words = query.trim().toLowerCase();
+  const rows = symbols
+    .filter((s) => !mine || owned.includes(s))
+    .filter((s) => `${s} ${displayName(s)}`.toLowerCase().includes(words));
+
+  return (
+    <section className="swCard swStocks" aria-label="Stocks">
+      <div className="swHistHead">
+        <h2>Stocks</h2>
+        <span className="swHoldTotal">
+          {balances === null ? (
+            "Loading your holdings…"
+          ) : owned.length ? (
+            <>
+              You hold <b>{mask(hidden, usd(total))}</b>
+            </>
+          ) : (
+            "You hold none yet"
+          )}
+        </span>
+      </div>
+
+      <label className="swSearch">
+        <Search size={16} aria-hidden />
+        <input
+          type="search"
+          aria-label="Search stocks"
+          placeholder="Search name or ticker"
+          autoComplete="off"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
+
+      <div className="swSide swFilter" role="group" aria-label="Which stocks">
+        <button type="button" aria-pressed={!mine} onClick={() => setMine(false)}>
+          All {symbols.length}
+        </button>
+        <button type="button" aria-pressed={mine} onClick={() => setMine(true)} disabled={!owned.length && !mine}>
+          Yours {owned.length}
+        </button>
+      </div>
+
+      {rows.length ? (
+        <ul className="swStockRows">
+          {rows.map((s) => {
+            const q = quotes?.[s];
+            const price = priceOf(s);
+            const held = amountOf(s);
+            const worth = worthOf(s);
+            const open = tradable(s);
+            return (
+              <li key={s}>
+                <button
+                  type="button"
+                  className="swStock"
+                  aria-pressed={s === selected}
+                  disabled={disabled || !open}
+                  onClick={() => pick(s)}
+                >
+                  <TokenDot symbol={s} size={34} />
+                  <span className="swStockText">
+                    <b>{displayName(s)}</b>
+                    <small>
+                      {s}
+                      {!open
+                        ? " · not tradable yet"
+                        : held > 0n
+                          ? ` · ${mask(hidden, fmt(held, 4))} held${worth === undefined ? "" : ` · ${mask(hidden, usd(worth))}`}`
+                          : ""}
+                    </small>
+                  </span>
+                  <span className="swStockQuote" title={q ? quoteNote(q) : price === undefined ? undefined : "SNAP! oracle price"}>
+                    <b>{price === undefined ? "…" : priceText({ price, currency: "USD" })}</b>
+                    {q && <small className={direction(q.change)}>{signedPct(q.change)}</small>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className="swEmpty">
+          <Search size={20} />
+          <b>{mine && !words ? "No stocks yet" : "No stock matches"}</b>
+          <span>{mine && !words ? "Stocks you buy show here." : `Nothing is called “${query.trim()}”.`}</span>
+        </div>
+      )}
+    </section>
   );
 }
 

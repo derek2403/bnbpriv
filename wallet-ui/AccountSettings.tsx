@@ -212,7 +212,7 @@ function PublicViewSection({ address, isSub }: { address: string; isSub?: boolea
                     <span className="asItemText">
                       <strong>{b.asset}</strong>
                     </span>
-                    <span className="asValue">{mask(hidden, formatAmount(b.amount, ASSETS[b.asset].decimals, 4))}</span>
+                    <span className="asValue">{mask(hidden, formatAmount(b.amount, ASSETS[b.asset]?.decimals ?? 6, 4))}</span>
                   </div>
                 ))
             ) : (

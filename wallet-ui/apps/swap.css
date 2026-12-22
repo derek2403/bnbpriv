@@ -641,6 +641,179 @@
     box-shadow: 0 0 0 7px #8b306f00;
   }
 }
+/* ---- SNAP! stocks: the stock list, then the form, then the history ---- */
+.swGrid.stocks {
+  grid-template-columns: minmax(280px, 0.95fr) minmax(0, 1.1fr) minmax(0, 1fr);
+}
+.swStocks {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.swHoldTotal {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+.swHoldTotal b {
+  color: var(--ink);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.swSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--muted);
+}
+.swSearch:focus-within {
+  border-color: var(--line-strong);
+}
+.swSearch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--ink);
+  font: 500 14px var(--wallet-font);
+}
+.swSearch input::placeholder {
+  color: var(--faint);
+}
+/* Two-way switch: Buy or Sell, All or Yours. */
+.swSide {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.swApp .swSide button {
+  height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--muted);
+  font-weight: 650;
+  cursor: pointer;
+}
+.swApp .swSide button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #1415181f;
+}
+.swApp .swSide button:disabled {
+  opacity: 0.45;
+}
+.swFilter {
+  margin: 10px 0 8px;
+}
+.swApp .swFilter button {
+  height: 28px;
+  font-size: 12.5px;
+}
+.swStockRows {
+  list-style: none;
+  margin: 0 -6px;
+  padding: 0;
+  max-height: 640px;
+  overflow-y: auto;
+}
+.swApp .swStock {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 9px 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.swApp .swStock:hover:not(:disabled) {
+  background: var(--soft);
+}
+.swApp .swStock[aria-pressed="true"] {
+  border-color: var(--line-strong);
+  background: var(--soft);
+}
+.swApp .swStock:disabled:not([aria-pressed="true"]) {
+  opacity: 0.55;
+}
+.swStockText {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.swStockText b,
+.swStockText small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swStockText b {
+  font-weight: 650;
+}
+.swStockText small,
+.swStockQuote small {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.swStockQuote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.swStockQuote b {
+  font-weight: 650;
+}
+.swStockQuote small.up {
+  color: var(--up);
+}
+.swStockQuote small.down {
+  color: var(--down);
+}
+.swStocks .swEmpty {
+  margin-top: 4px;
+}
+.swStockHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.swStockHead .swStockText b {
+  font-size: 17px;
+}
+.swStockHead .swStockQuote b {
+  font-size: 17px;
+}
+
+/* Medium panel: the list beside the form, the history below both. */
+@container workspace (max-width: 1180px) {
+  .swGrid.stocks {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  }
+  .swGrid.stocks .swHistory {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .swSpin,
   .swLive i,
@@ -670,6 +843,13 @@
   .swTickets {
     max-height: none;
   }
+  .swGrid.stocks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* About five rows, scrolling: the form stays close below. */
+  .swStockRows {
+    max-height: 300px;
+  }
 }
 
 /* Phones: the balance line fits beside "You pay" and Max stays inside the box. */
@@ -685,5 +865,9 @@
   }
   .swApp .swBox {
     padding: 12px 14px 10px;
+  }
+  /* 16px keeps phones from zooming in on focus. */
+  .swSearch input {
+    font-size: 16px;
   }
 }

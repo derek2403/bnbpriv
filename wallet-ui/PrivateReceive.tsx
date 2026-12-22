@@ -39,7 +39,7 @@ const final = (s: RelayStatus | undefined) => s?.state === "done" || s?.state ==
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const newestFirst = (list: ReceiveAddress[]) => [...list].sort((a, b) => b.createdAt - a.createdAt || b.index - a.index);
-const amountOf = (amount: bigint, asset: keyof typeof ASSETS) => formatAmount(amount, ASSETS[asset].decimals);
+const amountOf = (amount: bigint, asset: keyof typeof ASSETS) => formatAmount(amount, ASSETS[asset]?.decimals ?? 6);
 function timeLeft(ms: number) {
   const s = Math.ceil(ms / 1000);
   return s < 60 ? `${s} s` : `${Math.ceil(s / 60)} min`;

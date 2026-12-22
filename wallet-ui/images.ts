@@ -26,6 +26,22 @@ export const coinImages: Record<string, ImageAsset> = {
   // NVIDIA's mark is a single black path: shown white on NVIDIA green.
   NVDA: { url: "/logos/NVDA.png", bg: "#76B900", invert: true, pad: 0.22 },
   TSLA: { url: "/logos/TSLA.png", bg: "#ffffff", pad: 0.18 },
+  // The other SNAP! stocks, from Wikimedia Commons unless noted. Single-colour marks sit on their brand colour.
+  AAPL: { url: "/logos/AAPL.png", bg: "#ffffff", pad: 0.22 },
+  // Microsoft's four squares, without the file's light grey backdrop.
+  MSFT: { url: "/logos/MSFT.png", bg: "#ffffff", pad: 0.2 },
+  GOOGL: { url: "/logos/GOOGL.png", bg: "#ffffff", pad: 0.18 },
+  AMZN: { url: "/logos/AMZN.png", bg: "#ffffff", pad: 0.18 },
+  META: { url: "/logos/META.png", bg: "#ffffff", pad: 0.14 },
+  NFLX: { url: "/logos/NFLX.png", bg: "#000000", pad: 0.2 },
+  // AMD's arrow, cut from its wordmark, white on black.
+  AMD: { url: "/logos/AMD.png", bg: "#000000", invert: true, pad: 0.26 },
+  // Palantir's mark (Simple Icons), white on black.
+  PLTR: { url: "/logos/PLTR.png", bg: "#000000", invert: true, pad: 0.22 },
+  // Coinbase's coin (CoinGecko's copy): its centre is see-through, so it sits on white.
+  COIN: { url: "/logos/COIN.png", bg: "#ffffff" },
+  // Strategy's ₿, cut from its 2025 wordmark, black on Strategy orange like its site icon.
+  MSTR: { url: "/logos/MSTR.png", bg: "#fa660f", pad: 0.2 },
   // Energy Fuels publishes only a wide wordmark.
   UUUU: { url: "/logos/UUUU.png", bg: "#ffffff", pad: 0.12 },
 };

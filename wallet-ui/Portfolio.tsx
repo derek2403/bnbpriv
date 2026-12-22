@@ -6,6 +6,7 @@ import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Dropdown from "./Dropdown";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
+import { STOCK_SYMBOLS } from "./stocks";
 import { useQuotes } from "./useQuotes";
 
 // Each category runs from its base to a deeper tone of the same colour. Symbol-specific shades keep stars
@@ -25,7 +26,8 @@ const palette = {
   RWA: {
     base: "#84bdb3",
     deep: "#2f7a6e",
-    shades: { PAXG: "#6faca2", NVDA: "#5a9c91", UUUU: "#448b7f", TSLA: "#2f7a6e" },
+    // PAXG and Energy Fuels, then every SNAP! stock from the core's list, light to deep.
+    shades: rwaShades(["PAXG", "UUUU", ...STOCK_SYMBOLS]),
   },
   Stablecoins: {
     base: "#ac99c7",
@@ -34,6 +36,12 @@ const palette = {
   },
   Positions: { base: "#9a3fa8", deep: "#5c1f66", shades: {} },
 };
+
+/** One shade per symbol, evenly from the RWA base's first shade to its deepest. */
+function rwaShades(symbols: string[]): Record<string, string> {
+  const unique = [...new Set(symbols)];
+  return Object.fromEntries(unique.map((s, i) => [s, mix("#6faca2", "#2f7a6e", unique.length > 1 ? i / (unique.length - 1) : 0)]));
+}
 
 function allocation(accounts: Account[], starred: ReadonlySet<string>) {
   const assets = holdings(...accounts);

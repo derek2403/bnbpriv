@@ -4,7 +4,7 @@
 // main account. Live: shielding BNB wraps native tBNB into WBNB first; unshielding ends with the SNAP! backend
 // releasing the public tokens a few minutes later (BNB comes back as WBNB, which the core counts in public BNB).
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, ChevronDown, Eye, RotateCw, Wallet } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, ChevronDown, Eye, RotateCw, Search, Wallet } from "lucide-react";
 import { ASSETS, formatAmount, parseAmount, type AssetSymbol, type Balance, type Progress, type SignIntent } from "@snap/utils/mock";
 
 import { goBack, pushBack } from "./backStack";
@@ -13,9 +13,11 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
 import { isCancel } from "./ConfirmSheet";
+import { ASSET_SYMBOLS } from "./stocks";
 
 type Mode = "shield" | "unshield";
-const SYMBOLS: AssetSymbol[] = ["USDC", "BNB", "NVDA", "TSLA"];
+/** Every asset the core knows (stocks included), from its asset list. */
+const SYMBOLS: AssetSymbol[] = ASSET_SYMBOLS;
 /** Public BNB is the native balance, which also pays gas: shielding leaves this much behind. */
 const GAS_RESERVE = parseAmount("0.01", ASSETS.BNB.decimals);
 /** Below this, a shield or unshield may not be able to pay its network fee. */
@@ -23,7 +25,7 @@ const LOW_GAS = parseAmount("0.002", ASSETS.BNB.decimals);
 /** cachedBalances only looks at the kind: the main account's last loaded private balances. */
 const MAIN: AccountSource = { kind: "main", address: "0x" };
 
-const fmt = (symbol: AssetSymbol, amount: bigint) => formatAmount(amount, ASSETS[symbol].decimals);
+const fmt = (symbol: AssetSymbol, amount: bigint) => formatAmount(amount, ASSETS[symbol]?.decimals ?? 6);
 const plain = (symbol: AssetSymbol, amount: bigint) => fmt(symbol, amount).replace(/,/g, "");
 const nameOf = (symbol: AssetSymbol) => tokens.find((t) => t.symbol === symbol)?.name ?? symbol;
 const colorOf = (symbol: AssetSymbol) => tokens.find((t) => t.symbol === symbol)?.color;
@@ -161,11 +163,21 @@ function sideText(side: Side, symbol: AssetSymbol, hidden: boolean) {
 
 function TokenList({ mode, pub, priv, choose, back }: { mode: Mode; pub: Side; priv: Side; choose: (s: AssetSymbol) => void; back: () => void }) {
   const { hidden } = useHideBalances();
+  const [query, setQuery] = useState("");
+  const words = query.trim().toLowerCase();
+  // Tokens there is something of to move come first; the rest keep the core's order.
+  const source = mode === "shield" ? pub : priv;
+  const has = (s: AssetSymbol) => (Array.isArray(source) && amountIn(source, s) > 0n ? 1 : 0);
+  const found = SYMBOLS.filter((s) => `${s} ${nameOf(s)}`.toLowerCase().includes(words)).sort((a, b) => has(b) - has(a));
   return (
     <div className="sndBody">
       <Head title="Select token" back={back} />
+      <label className="sndField sndSearch">
+        <Search size={18} />
+        <input type="search" aria-label="Search tokens" placeholder="Search token name" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </label>
       <div className="sndList shdTokens">
-        {SYMBOLS.map((s) => (
+        {found.map((s) => (
           <button type="button" className="sndRow" key={s} onClick={() => choose(s)}>
             <NetworkIcon symbol={s} size={40} />
             <span>
@@ -183,6 +195,7 @@ function TokenList({ mode, pub, priv, choose, back }: { mode: Mode; pub: Side; p
           </button>
         ))}
       </div>
+      {!found.length && <p className="sndNote">No token matches “{query.trim()}”</p>}
       <p className="sndNote">
         {mode === "shield" ? "Shield takes from your public balance." : "Unshield takes from your private balance."}
       </p>
@@ -216,7 +229,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   // Until the user picks one, start on the first token with something to move (once the balances are in).
   const symbol: AssetSymbol | undefined = chosen ?? (loaded ? (SYMBOLS.find((s) => available(s) > 0n) ?? "USDC") : undefined);
   const max = symbol ? available(symbol) : 0n;
-  const decimals = symbol ? ASSETS[symbol].decimals : 6;
+  const decimals = symbol ? (ASSETS[symbol]?.decimals ?? 6) : 6;
 
   const typed = Number(text) || 0;
   const amount = typed > 0 && symbol ? parseAmount(text, decimals) : 0n;

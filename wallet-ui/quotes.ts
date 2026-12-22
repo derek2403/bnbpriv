@@ -2,7 +2,8 @@
 // which assets or balances someone holds.
 //
 // Binance's public market-data server (no key, no sign-in) prices crypto and its own tokenized stocks (NVDAB,
-// TSLAB). Everything else, and anything Binance can't answer, comes from Yahoo Finance.
+// TSLAB, AAPLB…: every SNAP! stock has one). Everything else, and anything Binance can't answer, comes from Yahoo
+// Finance.
 const markets: Record<string, { binance?: string; yahoo: string }> = {
   ETH: { binance: "ETHUSDT", yahoo: "ETH-USD" },
   BTC: { binance: "BTCUSDT", yahoo: "BTC-USD" },
@@ -13,6 +14,16 @@ const markets: Record<string, { binance?: string; yahoo: string }> = {
   SHIB: { binance: "SHIBUSDT", yahoo: "SHIB-USD" },
   NVDA: { binance: "NVDABUSDT", yahoo: "NVDA" },
   TSLA: { binance: "TSLABUSDT", yahoo: "TSLA" },
+  AAPL: { binance: "AAPLBUSDT", yahoo: "AAPL" },
+  MSFT: { binance: "MSFTBUSDT", yahoo: "MSFT" },
+  GOOGL: { binance: "GOOGLBUSDT", yahoo: "GOOGL" },
+  AMZN: { binance: "AMZNBUSDT", yahoo: "AMZN" },
+  META: { binance: "METABUSDT", yahoo: "META" },
+  NFLX: { binance: "NFLXBUSDT", yahoo: "NFLX" },
+  AMD: { binance: "AMDBUSDT", yahoo: "AMD" },
+  PLTR: { binance: "PLTRBUSDT", yahoo: "PLTR" },
+  COIN: { binance: "COINBUSDT", yahoo: "COIN" },
+  MSTR: { binance: "MSTRBUSDT", yahoo: "MSTR" },
   // Binance prices stablecoins against each other, not in dollars.
   USDT: { yahoo: "USDT-USD" },
   USDC: { yahoo: "USDC-USD" },
