@@ -3,9 +3,10 @@
 // but your choice, so neither your side nor your amount is visible on-chain. Pool totals stay hidden until the
 // market settles.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, CircleCheck, Clock, LoaderCircle, Lock, ShieldCheck, Trophy } from "lucide-react";
-import { formatAmount, parseAmount, type Position, type PredictionMarket, type Step } from "@snap/utils/mock";
+import { AlertCircle, Check, CircleCheck, Clock, Info, LoaderCircle, Lock, ShieldCheck, Trophy } from "lucide-react";
+import { formatAmount, parseAmount, type Position, type PredictionMarket, type SignIntent, type Step } from "@snap/utils/mock";
 
+import { isCancel } from "../ConfirmSheet";
 import { getSnap } from "../snap";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
@@ -61,6 +62,61 @@ interface Done {
   side?: string;
 }
 
+const CANCELLED = "Cancelled. Nothing was sent.";
+const FEE_PAYER = "Paid by your main account, in BNB";
+
+/**
+ * What a stake does, for the confirmation sheet. The first stake also lets the markets contract take private USDC
+ * (an operator approval, one year): both signatures are confirmed together, before the slow encryption.
+ */
+function stakeIntent(m: PredictionMarket, side: string, amount: bigint): SignIntent {
+  const usdc = `${formatAmount(amount, 6, 2)} USDC`;
+  return {
+    title: `Stake ${usdc} on ${side}`,
+    rows: [
+      { label: "Market", value: m.question },
+      { label: "Your pick", value: side },
+      { label: "Amount", value: `${usdc}, from your private balance` },
+      { label: "Closes", value: dateText(m.closesAt) },
+      { label: "If it wins", value: "You share the pool in proportion to your stake" },
+    ],
+    private: [
+      "Your pick and your amount: you stake on every outcome, with zero on all but yours",
+      "Your payout, later",
+    ],
+    public: [
+      "That your main address staked in this market, and when",
+      "Each outcome's total, once the market settles (all stakes added up, not yours alone)",
+      "First stake only: that your main address lets SNAP! markets take private USDC for stakes, for a year",
+    ],
+    feePayer: FEE_PAYER,
+    steps: [
+      { label: "Allow stakes", functionName: "setOperator", optional: true },
+      { label: "Stake", functionName: "stake" },
+    ],
+  };
+}
+
+/** What claiming a settled market does: one signature; the payout (or refund) goes to the private balance. */
+function claimIntent(m: PredictionMarket): SignIntent {
+  const winner = m.winner === undefined ? null : m.outcomes[m.winner];
+  return {
+    title: "Claim your payout",
+    rows: [
+      { label: "Market", value: m.question },
+      ...(winner ? [{ label: "Result", value: `${winner} won` }] : []),
+      { label: "To", value: "Your private USDC balance" },
+    ],
+    private: [
+      "How much you get back",
+      "Whether you won: the SNAP! server claims for every staker, so a claim says nothing about how you did",
+    ],
+    public: ["That your main address claimed from this market, and when"],
+    feePayer: FEE_PAYER,
+    steps: [{ label: "Claim", functionName: "claim" }],
+  };
+}
+
 const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
 
 export default function MarketsApp({ app, changed }: AppViewProps) {
@@ -79,6 +135,8 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
   const [amount, setAmount] = useState("");
   const [action, setAction] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A calm note, e.g. after a cancelled confirmation. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [claimed, setClaimed] = useState<number[]>([]);
 
@@ -123,6 +181,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
       setSelectedId(id);
       setOutcome(null);
       setError(null);
+      setNotice(null);
       setDone(null);
     }
     requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
@@ -154,11 +213,12 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
     const side = market.outcomes[outcome] ?? "";
     const staked = parsed;
     setError(null);
+    setNotice(null);
     setDone(null);
     setAction({ kind: "stake", marketId: market.id, seen: [] });
     try {
       const snap = await getSnap();
-      await snap.markets.stake(market.id, outcome, staked, { onProgress: progress });
+      await snap.markets.stake(market.id, outcome, staked, { onProgress: progress, intent: stakeIntent(market, side, staked) });
       changed();
       if (alive.current) {
         setDone({ marketId: market.id, kind: "stake", staked, side });
@@ -166,7 +226,11 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
         setOutcome(null);
       }
     } catch (e) {
-      if (alive.current) setError(plain(e));
+      // Cancelled in the confirmation sheet: nothing went out; the pick and amount stay, ready to try again.
+      if (alive.current) {
+        if (isCancel(e)) setNotice(CANCELLED);
+        else setError(plain(e));
+      }
     } finally {
       if (alive.current) setAction(null);
       refresh();
@@ -177,18 +241,22 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
     if (!selected) return;
     const market = selected;
     setError(null);
+    setNotice(null);
     setDone(null);
     setAction({ kind: "claim", marketId: market.id, seen: [] });
     try {
       const snap = await getSnap();
-      await snap.markets.claim(market.id, { onProgress: progress });
+      await snap.markets.claim(market.id, { onProgress: progress, intent: claimIntent(market) });
       changed();
       if (alive.current) {
         setClaimed((c) => [...c, market.id]);
         setDone({ marketId: market.id, kind: "claim" });
       }
     } catch (e) {
-      if (alive.current) setError(plain(e));
+      if (alive.current) {
+        if (isCancel(e)) setNotice(CANCELLED);
+        else setError(plain(e));
+      }
     } finally {
       if (alive.current) setAction(null);
       refresh();
@@ -322,11 +390,13 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
                 setAmount={(v) => {
                   setAmount(v);
                   setError(null);
+                  setNotice(null);
                 }}
                 amountError={amountError}
                 action={action?.marketId === selected.id ? action : null}
                 busy={busy}
                 error={error}
+                notice={notice}
                 done={done?.marketId === selected.id ? done : null}
                 claimed={claimed.includes(selected.id)}
                 onStake={stake}
@@ -389,6 +459,7 @@ function MarketPanel({
   action,
   busy,
   error,
+  notice,
   done,
   claimed,
   onStake,
@@ -407,6 +478,7 @@ function MarketPanel({
   action: Action | null;
   busy: boolean;
   error: string | null;
+  notice: string | null;
   done: Done | null;
   claimed: boolean;
   onStake: () => void;
@@ -537,6 +609,11 @@ function MarketPanel({
       {error && (
         <p className="pmNotice error" role="alert">
           <AlertCircle size={16} /> {error}
+        </p>
+      )}
+      {notice && !action && (
+        <p className="pmNotice" role="status">
+          <Info size={16} /> {notice}
         </p>
       )}
       {done && !action && (

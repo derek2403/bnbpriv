@@ -15,10 +15,12 @@ import {
   type PublicView,
   type ReceiveAddress,
   type SharedAccount,
+  type SignIntent,
   type SubWallet,
   type SubWalletRule,
 } from "@snap/utils/mock";
 
+import { isCancel } from "./ConfirmSheet";
 import CopyAddress from "./CopyAddress";
 import type { Account } from "./data";
 import { usd } from "./data";
@@ -26,8 +28,9 @@ import Dialog from "./Dialog";
 import { AppImage, hasAppImage } from "./Icons";
 import { useAccountSettings, type AccountSettings } from "./limits";
 import { mask, useHideBalances } from "./privacy";
-import { requestAlertPermission, useProtection } from "./protection";
+import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProtection } from "./protection";
 import { getSnap, sourceOf } from "./snap";
+import { returnIntent } from "./subWalletIntents";
 
 const plain = (e: unknown) => (e instanceof Error && e.message ? e.message : "Something went wrong. Try again.");
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -46,6 +49,85 @@ const STEP: Record<Progress["step"], string> = {
   unwrapping: "Finishing up",
 };
 const stepText = (p: Progress) => `${p.detail ?? STEP[p.step]}…`;
+/** Said calmly when the user cancels the confirmation sheet. */
+const CANCELLED = "Cancelled. Nothing was sent.";
+
+// ------------------------------------------------------------------ what each action signs, for the confirmation sheet
+
+/** The tokens read access covers: their private balances and transfer amounts. */
+const SHARED_TOKENS = Object.keys(ASSETS).join(", ");
+
+/** Giving `viewer` read access for `days` days (Zama ACL, live/access.ts: one transaction for every token). */
+function grantIntent(viewer: string, days: number): SignIntent {
+  const until = date(Date.now() + days * 86_400_000);
+  return {
+    title: `Give read access until ${until}`,
+    rows: [
+      { label: "To", value: viewer },
+      { label: "Until", value: `${until} (${days} days)` },
+      { label: "They can read", value: `Your private balances and transfer amounts in ${SHARED_TOKENS}` },
+      { label: "They can't", value: "Move anything, or see your perps and market positions" },
+    ],
+    public: ["Your main address and theirs, and that you gave them access", "The end date"],
+    private: ["What they can read: your balances and amounts stay hidden from everyone else"],
+    feePayer: "Paid by your main account, in BNB",
+    steps: [{ label: "Give access", functionName: "multicall" }],
+  };
+}
+
+/** Ending `g`'s read access. */
+function revokeAccessIntent(g: AccessGrant): SignIntent {
+  return {
+    title: `End read access for ${g.label ?? "this viewer"}`,
+    rows: [
+      { label: "Viewer", value: g.viewer },
+      { label: "Had access until", value: date(g.until) },
+      { label: "Note", value: "They can't read anything new after this. What they already saw, they may have kept." },
+    ],
+    public: ["Your main address and theirs, and that you ended their access, and when"],
+    private: ["Your balances and amounts, as before"],
+    feePayer: "Paid by your main account, in BNB",
+    steps: [{ label: "End access", functionName: "multicall" }],
+  };
+}
+
+/** Whether `token` is a private (confidential) token: its approvals are operators, set with setOperator. */
+const isPrivateToken = (token: string) => Object.values(ASSETS).some((x) => x.confidential.toLowerCase() === token.toLowerCase());
+
+/** Revoking sub-wallet `w`'s approval `a`: a transaction from the sub-wallet that sets it to zero. */
+function revokeApprovalIntent(w: { label: string; address: string } | null, a: Approval): SignIntent {
+  const to = a.spenderName ? `${a.spenderName} · ${a.spender}` : a.spender;
+  const privateToken = isPrivateToken(a.token);
+  return {
+    title: `Revoke ${a.spenderName ?? shortAddress(a.spender)}'s ${a.tokenSymbol} approval`,
+    rows: [
+      { label: "Sub-wallet", value: w ? `${w.label} · ${w.address}` : "This sub-wallet" },
+      { label: "Approved", value: to },
+      { label: "Can take now", value: `${allowanceText(a)} ${a.tokenSymbol}` },
+      { label: "After this", value: "Nothing" },
+    ],
+    public: ["That the sub-wallet ended this approval, and when (approvals are public on-chain)"],
+    private: [],
+    feePayer: "Paid by the sub-wallet, in BNB",
+    steps: [privateToken ? { label: "Revoke", functionName: "setOperator" } : { label: "Revoke", functionName: "approve" }],
+  };
+}
+
+/** Cancelling secret rule `r` on sub-wallet `w` (SnapRules.cancel, from the sub-wallet). */
+function cancelRuleIntent(w: { label: string; address: string } | null, r: SubWalletRule): SignIntent {
+  return {
+    title: `Cancel stop-loss rule ${r.ruleId}`,
+    rows: [
+      { label: "Sub-wallet", value: w ? `${w.label} · ${w.address}` : "This sub-wallet" },
+      { label: "Rule", value: `Market ${r.marketId} · ${r.below ? "at or below" : "at or above"} $${r.price}` },
+      { label: "After this", value: "The keeper can never run it" },
+    ],
+    public: [`That the sub-wallet cancelled rule ${r.ruleId}, and when`],
+    private: ["The rule's price and direction stay encrypted"],
+    feePayer: "Paid by the sub-wallet, in BNB",
+    steps: [{ label: "Cancel the rule", functionName: "cancel" }],
+  };
+}
 
 /** An allowance in its token's own units: public tokens have their own decimals, private ones 6. */
 function allowanceText(a: Approval) {
@@ -319,10 +401,50 @@ function Section({ title, note, children }: { title: string; note?: string; chil
  */
 function Protection({ settings, save, isSub }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; isSub?: boolean }) {
   const watcher = useProtection();
+  // Turning it on is the user's approval for what protection then signs on its own (protection.ts pre-confirms
+  // those transactions, so a stop never waits on a tap): it asks here, once, and says so.
+  const [asking, setAsking] = useState(false);
   if (isSub) return <p className="asEmpty">Automatic liquidation protection covers SNAP! perps on your main account.</p>;
   return (
     <>
-        <Switch on={settings.protection} label="Liquidation protection" onChange={(protection) => save({ protection })} />
+        <Switch
+          on={settings.protection}
+          label="Liquidation protection"
+          onChange={(on) => {
+            if (on) setAsking(true);
+            else {
+              setAsking(false);
+              save({ protection: false });
+            }
+          }}
+        />
+        {asking && !settings.protection && (
+          <div className="asSub" role="group" aria-label="Turn on liquidation protection">
+            <strong>It acts without asking each time</strong>
+            <p className="asNote">
+              While SNAP! is open and unlocked, protection sets a hidden stop-loss on each SNAP! perps position on your main account, and closes a
+              position at once if its health is already at your level. You won&apos;t see a confirmation for these: turning protection on is your
+              approval. Turn it off any time.
+            </p>
+            <p className="asNote">Each is a transaction from your main account, with a small network fee in BNB.</p>
+            <p className="asNote">Public: {PROTECTION_PUBLIC[0]!.toLowerCase() + PROTECTION_PUBLIC.slice(1)}.</p>
+            <p className="asNote">Private: {PROTECTION_PRIVATE[0]!.toLowerCase() + PROTECTION_PRIVATE.slice(1)}.</p>
+            <div className="asKeyActions">
+              <button className="asSmallButton" onClick={() => setAsking(false)}>
+                Not now
+              </button>
+              <button
+                className="asSmallButton dark"
+                onClick={() => {
+                  setAsking(false);
+                  save({ protection: true });
+                }}
+              >
+                Turn on
+              </button>
+            </div>
+          </div>
+        )}
         {settings.protection && (
           <>
           <div className="asPair">
@@ -347,8 +469,8 @@ function Protection({ settings, save, isSub }: { settings: AccountSettings; save
           </div>
           <p className="asNote prNote">
             Health is a position&apos;s equity over what it needs to stay open; 1.0 is liquidation. Each SNAP! perps position gets a hidden
-            stop-loss where its health would be {settings.protectAt.toFixed(1)}, and the keeper closes it there. Stops it sets stay until you
-            change them.
+            stop-loss where its health would be {settings.protectAt.toFixed(1)}, and the keeper closes it there. Protection sends these on its
+            own, without a confirmation each time. Stops it sets stay until you change them.
           </p>
           {watcher.positions.length > 0 && (
             <div className="prList">
@@ -416,27 +538,34 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
     setBusy({ what: "grant", text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.access.grant(viewer.trim() as `0x${string}`, days, "Accountant", { onProgress: (p) => setBusy({ what: "grant", text: stepText(p) }) });
+      await snap.access.grant(viewer.trim() as `0x${string}`, days, "Accountant", {
+        onProgress: (p) => setBusy({ what: "grant", text: stepText(p) }),
+        intent: grantIntent(viewer.trim(), days),
+      });
       setViewer("");
       setNotice("Access given. It can take a few minutes before they can read it.");
       await loadGrants();
     } catch (err) {
-      setAccessError(plain(err));
+      // Cancelled in the confirmation sheet: nothing went out, and the address stays filled in to try again.
+      if (isCancel(err)) setNotice(CANCELLED);
+      else setAccessError(plain(err));
     } finally {
       setBusy(null);
     }
   }
-  async function revoke(who: `0x${string}`) {
+  async function revoke(g: AccessGrant) {
+    const who = g.viewer;
     setAccessError("");
     setNotice("");
     setBusy({ what: who, text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.access.revoke(who, { onProgress: (p) => setBusy({ what: who, text: stepText(p) }) });
+      await snap.access.revoke(who, { onProgress: (p) => setBusy({ what: who, text: stepText(p) }), intent: revokeAccessIntent(g) });
       setNotice("Access ended.");
       await loadGrants();
     } catch (err) {
-      setAccessError(plain(err));
+      if (isCancel(err)) setNotice(CANCELLED);
+      else setAccessError(plain(err));
     } finally {
       setBusy(null);
     }
@@ -458,7 +587,7 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
                 {shortAddress(g.viewer)} · until {date(g.until)}
               </small>
             </span>
-            <button className="asSmallButton" disabled={!!busy} onClick={() => revoke(g.viewer)}>
+            <button className="asSmallButton" disabled={!!busy} onClick={() => revoke(g)}>
               {busy?.what === g.viewer ? "Ending…" : "Revoke"}
             </button>
           </div>
@@ -517,6 +646,8 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
   const [error, setError] = useState("");
   const [revoking, setRevoking] = useState<{ id: string; text: string } | null>(null);
   const [approvalError, setApprovalError] = useState("");
+  // Where the user last cancelled a confirmation sheet, to say so calmly next to it.
+  const [cancelled, setCancelled] = useState<"holdings" | "approvals" | "rules" | null>(null);
 
   async function load() {
     const snap = await getSnap();
@@ -540,43 +671,57 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
   const usdc = wallet?.balances.find((b) => b.asset === "USDC")?.amount ?? 0n;
 
   async function giveBack() {
+    if (!wallet) return;
     setError("");
     setNotice("");
+    setCancelled(null);
     setWorking("Starting");
     try {
       const snap = await getSnap();
-      await snap.subWallets.returnFunds(index, "USDC", { onProgress: (p) => setWorking(p.detail ?? p.step) });
+      await snap.subWallets.returnFunds(index, "USDC", {
+        onProgress: (p) => setWorking(p.detail ?? p.step),
+        intent: returnIntent(wallet, usdc > 0n ? formatAmount(usdc, 6) : null),
+      });
       setNotice("On its way back to your private balance through the relay. It arrives once the batch clears.");
       changed();
       await load();
     } catch (e) {
-      setError(plain(e));
+      // Cancelled in the confirmation sheet: nothing went out.
+      if (isCancel(e)) setCancelled("holdings");
+      else setError(plain(e));
     } finally {
       setWorking("");
     }
   }
   async function revoke(a: Approval) {
     setApprovalError("");
+    setCancelled(null);
     const id = `${a.token}-${a.spender}`;
     setRevoking({ id, text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.subWallets.revokeApproval(index, a.token, a.spender, { onProgress: (p) => setRevoking({ id, text: stepText(p) }) });
+      await snap.subWallets.revokeApproval(index, a.token, a.spender, {
+        onProgress: (p) => setRevoking({ id, text: stepText(p) }),
+        intent: revokeApprovalIntent(wallet, a),
+      });
       setApprovals((list) => list?.filter((x) => !(x.token === a.token && x.spender === a.spender)) ?? null);
     } catch (e) {
-      setApprovalError(plain(e));
+      if (isCancel(e)) setCancelled("approvals");
+      else setApprovalError(plain(e));
     } finally {
       setRevoking(null);
     }
   }
   async function cancel(rule: SubWalletRule) {
     setError("");
+    setCancelled(null);
     try {
       const snap = await getSnap();
-      await snap.subWallets.cancelRule?.(index, rule.ruleId);
+      await snap.subWallets.cancelRule?.(index, rule.ruleId, { intent: cancelRuleIntent(wallet, rule) });
       await load();
     } catch (e) {
-      setError(plain(e));
+      if (isCancel(e)) setCancelled("rules");
+      else setError(plain(e));
     }
   }
 
@@ -606,6 +751,7 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
           {working ? `${working[0]!.toUpperCase()}${working.slice(1)}…` : "Return USDC to private balance"}
         </button>
         {notice && <p className="asNote">{notice}</p>}
+        {cancelled === "holdings" && <p className="asNote">{CANCELLED}</p>}
       </Section>
       {approvals !== undefined && (
       <Section
@@ -628,6 +774,7 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
           </div>
         ))}
         {revoking && <p className="asNote">{revoking.text}</p>}
+        {cancelled === "approvals" && <p className="asNote">{CANCELLED}</p>}
         {approvalError && <p className="asError">{approvalError}</p>}
       </Section>
       )}
@@ -653,6 +800,7 @@ function SubSections({ index, settings, save, changed }: { index: number; settin
               </div>
             ))
           )}
+          {cancelled === "rules" && <p className="asNote">{CANCELLED}</p>}
         </div>
       </Section>
       {error && <p className="asError">{error}</p>}
