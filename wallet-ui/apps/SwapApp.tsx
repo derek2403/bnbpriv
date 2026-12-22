@@ -1,5 +1,5 @@
 "use client";
-// Private swap (and private stocks): an encrypted amount joins a batch that is traded on PancakeSwap about a
+// Private swap (and SNAP! stocks): an encrypted amount joins a batch that is traded on PancakeSwap about a
 // minute later. The form sits on the left, the user's swaps and their live status on the right.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowDownUp, Check, CircleAlert, Clock, EyeOff, Info, LoaderCircle, Lock } from "lucide-react";
@@ -417,7 +417,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
   const usdOf = (symbol: AssetSymbol, amt: bigint | null) =>
     amt === null || prices[symbol] === undefined ? null : usd((Number(amt) / 1e6) * prices[symbol]!);
 
-  const title = stocks ? "Private stocks" : "Private swap";
+  const title = stocks ? "SNAP! stocks" : "Private swap";
   const inProgress = rows?.filter((r) => !FINISHED.includes(r.status.state)).length ?? 0;
 
   return (

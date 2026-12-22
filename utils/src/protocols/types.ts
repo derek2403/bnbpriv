@@ -1,0 +1,255 @@
+import type { Abi, LocalAccount, PublicClient, TypedDataDefinition } from 'viem';
+
+import type { ActionOptions, Address, AssetSymbol, Hex, SignIntent, TxResult } from '../api.ts';
+import type { Draft } from '../confirm.ts';
+import type { AsterActions } from './aster.ts';
+import type { FlapActions } from './flap.ts';
+import type { PancakeSwapActions } from './pancakeswap.ts';
+import type { PredictFunActions } from './predictfun.ts';
+import type { VenusActions } from './venus.ts';
+
+/**
+ * In-app protocol integrations: a public protocol (PancakeSwap, Aster, Venus, Predict.fun, Flap) used from SNAP!'s
+ * own screen by one of the user's sub-wallets. The sub-wallet is funded through the relay, so the protocol sees a
+ * position with no on-chain link to the user. Every signature goes through the confirmation hook (SnapConfig.confirm)
+ * and every request through the routed fetch (Nym), on the unbatched client whenever it names a sub-wallet.
+ *
+ * One adapter per protocol, in utils/src/protocols/<key>.ts (live) and <key>.mock.ts (demo mode). Adapters never
+ * touch keys, clients or fetch directly: they get a ProtocolContext (live) or MockProtocolContext (demo) that does
+ * it the private way.
+ */
+
+/** The protocols wrapped inside the app. The key is also the app id in wallet-ui/apps/catalog.ts. */
+export type ProtocolKey = 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'flap';
+export const PROTOCOL_KEYS: readonly ProtocolKey[] = ['pancakeswap', 'aster', 'venus', 'predictfun', 'flap'];
+
+export type ProtocolCategory = 'swap' | 'perps' | 'lending' | 'prediction' | 'meme';
+
+/** A contract the protocol's calls go to: named on the confirmation sheet, its calls decoded with `abi`. */
+export interface KnownContract {
+  address: Address;
+  name: string;
+  abi?: Abi | readonly unknown[];
+}
+
+export interface ProtocolMeta {
+  id: ProtocolKey;
+  name: string;
+  category: ProtocolCategory;
+  /** The in-app tab's label, e.g. "Trade", "Lend", "Stake", "Bet". */
+  tab: string;
+  /** Where the integration runs today. */
+  network: 'BNB testnet';
+  /** One line for the panel's header, e.g. "Swap on PancakeSwap v2 from this sub-wallet". */
+  summary: string;
+  /** Plain-language limits the panel should show (test tokens, odd testnet prices, minimums). */
+  notes?: string[];
+  /** Contracts this protocol calls, for the confirmation sheet (registered once, in both modes). */
+  contracts?: KnownContract[];
+}
+
+/** A token amount held or owed by a sub-wallet. `token` undefined means native BNB. */
+export interface TokenAmount {
+  symbol: string;
+  token?: Address;
+  decimals: number;
+  amount: bigint;
+  /** USD value for display; null when unknown (test tokens without a price). */
+  usd?: number | null;
+  /** A test token from the protocol's own faucet, worthless and not returnable through the relay. */
+  testOnly?: boolean;
+}
+
+/** One position in the protocol, as the panel's positions list shows it. */
+export interface ProtocolPosition {
+  id: string;
+  /** e.g. "USDC supplied", "BTCUSDT long", "Fed chair: Yes". */
+  label: string;
+  kind: 'swap' | 'perp' | 'lending' | 'borrow' | 'staking' | 'unstaking' | 'prediction' | 'order' | 'other';
+  /** Label/value pairs, e.g. Size, Entry, Health. Values are display text. */
+  rows: { label: string; value: string }[];
+  valueUsd?: number | null;
+  pnlUsd?: number | null;
+  /** 0 to 1: how close to liquidation (1 = liquidated). */
+  risk?: number;
+  /** Plain words, e.g. "Unstake pending: Ankr pays it out when its backend runs". */
+  note?: string;
+}
+
+/** What one sub-wallet holds in and around the protocol. */
+export interface ProtocolState {
+  subWallet: number;
+  address: Address;
+  /** Wallet balances relevant to the protocol (USDC, BNB for gas, the protocol's tokens). */
+  balances: TokenAmount[];
+  positions: ProtocolPosition[];
+  /** Warnings to show now, e.g. "Health 1.12: add collateral or repay". */
+  alerts?: string[];
+  /** When it was read (ms since epoch). */
+  at: number;
+}
+
+/** What an action did. Off-chain actions (an order placed through an API) have no hashes. */
+export interface ActionResult {
+  hashes: Hex[];
+  /** Plain words for the panel, e.g. "Supplied 100 USDC". */
+  detail?: string;
+  /** Protocol-specific ids, e.g. an order id. */
+  ids?: string[];
+}
+
+/**
+ * Every adapter: metadata, a read of one sub-wallet's state, and its own typed actions. Each action takes the
+ * sub-wallet index first and `ActionOptions` last; pass `opts.intent` (one SignIntent object for the whole user
+ * action, with its planned steps) so the user sees one sheet per action.
+ */
+export interface ProtocolAdapter<A = Record<string, never>> {
+  meta: ProtocolMeta;
+  /** Reads one sub-wallet's balances and positions (live: on the unbatched client). */
+  state(subWallet: number): Promise<ProtocolState>;
+  actions: A;
+}
+
+/** Each protocol's adapter type, by key. */
+export interface ProtocolAdapters {
+  pancakeswap: ProtocolAdapter<PancakeSwapActions>;
+  aster: ProtocolAdapter<AsterActions>;
+  venus: ProtocolAdapter<VenusActions>;
+  predictfun: ProtocolAdapter<PredictFunActions>;
+  flap: ProtocolAdapter<FlapActions>;
+}
+
+/** On the Snap object as `snap.protocols` (both modes). */
+export interface ProtocolsApi {
+  /** The integrated protocols' metadata. */
+  list(): ProtocolMeta[];
+  /** Whether an app id has an in-app integration. */
+  has(id: string): id is ProtocolKey;
+  get<K extends ProtocolKey>(id: K): ProtocolAdapters[K];
+}
+
+// ------------------------------------------------------------------ the live context
+
+/** A contract call to send from a sub-wallet. */
+export interface SubWalletCall {
+  address: Address;
+  abi: Abi | readonly unknown[];
+  functionName: string;
+  args?: readonly unknown[];
+  /** BNB to send with it, in wei. */
+  value?: bigint;
+}
+
+/** JSON over the routed fetch. */
+export interface JsonRequest {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  /** Sent as JSON unless it is already a string or URLSearchParams. */
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Default 60 s (the mixnet is slow). */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/** An HTTP error from a protocol's API, with its status and parsed body. */
+export class ProtocolHttpError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown, message: string) {
+    super(message);
+    this.name = 'ProtocolHttpError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** Thrown by the stubs until a builder fills in an action. */
+export class NotBuiltYetError extends Error {
+  constructor(what: string) {
+    super(`${what} is not built yet`);
+    this.name = 'NotBuiltYetError';
+  }
+}
+
+/**
+ * What a live adapter gets (protocols/context.ts). Every read and send here is private by construction: the
+ * clients route through config.fetch (Nym), `client` never batches, signatures pass the confirmation gate.
+ */
+export interface ProtocolContext {
+  key: ProtocolKey;
+  /**
+   * Unbatched, no multicall: one HTTP request per read. Use it for everything naming a sub-wallet (balances,
+   * allowances, positions, nonces) and, by default, for everything else an action reads too (quotes right before
+   * a sub-wallet's swap would otherwise share a batch with the main account's reads).
+   */
+  client: PublicClient;
+  /**
+   * Batched (JSON-RPC batches and Multicall3), shared with the main account's reads. Only for market-wide reads that
+   * name none of the user's addresses and aren't part of a sub-wallet action (rates, caps, market lists).
+   */
+  sharedClient: PublicClient;
+  /** The sub-wallet's address (throws LockedError while locked). */
+  address(subWallet: number): Address;
+  /**
+   * Sends one contract call from the sub-wallet: simulates it, asks the confirmation hook (unless an earlier step of
+   * the same intent covers it), signs a legacy transaction at twice the gas price, sends it on the unbatched transport
+   * and waits for the receipt. Throws UserRejectedError (nothing sent) on cancel, and on a revert or failed receipt.
+   */
+  send(subWallet: number, call: SubWalletCall, opts?: ActionOptions): Promise<TxResult>;
+  /** EIP-712 typed data signed by the sub-wallet, through the confirmation hook. `extra` overrides what the sheet shows (e.g. readable order rows). */
+  signTypedData(subWallet: number, def: TypedDataDefinition, opts?: ActionOptions, extra?: Partial<Draft>): Promise<Hex>;
+  /** personal_sign by the sub-wallet (e.g. an API login message), through the confirmation hook. */
+  signMessage(subWallet: number, message: string, opts?: ActionOptions): Promise<Hex>;
+  /**
+   * A local key that acts for the sub-wallet at one protocol (an Aster API agent): derived from the recovery phrase,
+   * so it comes back after a restore, and different per protocol and sub-wallet. It holds no funds.
+   */
+  agent(subWallet: number): LocalAccount;
+  /** Typed data signed by the sub-wallet's agent key; the sheet shows it as the sub-wallet's, with a note naming the agent. */
+  signTypedDataAsAgent(subWallet: number, def: TypedDataDefinition, opts?: ActionOptions, extra?: Partial<Draft>): Promise<Hex>;
+  /** Asks the confirmation hook about something that isn't a plain call or typed data (e.g. an API-only action). */
+  confirm(subWallet: number, draft: Draft, opts?: ActionOptions): Promise<void>;
+  /** The routed fetch (Nym in the apps). Never put two of the user's addresses in one request. */
+  fetch: typeof fetch;
+  /** fetch + JSON with a timeout; throws ProtocolHttpError on a non-2xx answer. */
+  json<T = unknown>(url: string, request?: JsonRequest): Promise<T>;
+  /** This protocol's local records (encrypted at rest, per wallet), e.g. a JWT or signed orders. */
+  store: {
+    load<T>(name: string, fallback: T): Promise<T>;
+    update<T>(name: string, fallback: T, change: (value: T) => T): Promise<T>;
+  };
+}
+
+// ------------------------------------------------------------------ the demo context
+
+/** What a demo-mode adapter gets (protocols/mock-context.ts): realistic delays and the same confirmation sheets. */
+export interface MockProtocolContext {
+  key: ProtocolKey;
+  address(subWallet: number): Address;
+  /** Waits `ms` (scaled by mockSpeed). */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+  /**
+   * Asks the confirmation hook about each call as live mode would, then walks the progress steps and returns a fake
+   * hash per call. Use the same ABIs and addresses as live, so the sheet reads the same.
+   */
+  send(subWallet: number, calls: SubWalletCall[], opts?: ActionOptions): Promise<TxResult[]>;
+  signTypedData(subWallet: number, def: TypedDataDefinition, opts?: ActionOptions, extra?: Partial<Draft>): Promise<Hex>;
+  signMessage(subWallet: number, message: string, opts?: ActionOptions): Promise<Hex>;
+  /** Asks the confirmation hook about an API-only action, as live mode's confirm(). */
+  confirm(subWallet: number, draft: Draft, opts?: ActionOptions): Promise<void>;
+  /**
+   * The demo sub-wallet's balances (the same ones subWallets.list() shows). `adjust` adds `delta` (negative to spend)
+   * and throws when it would go below zero. Assets beyond SNAP!'s four live in `tokens`.
+   */
+  wallet: {
+    balance(subWallet: number, asset: AssetSymbol): bigint;
+    adjust(subWallet: number, asset: AssetSymbol, delta: bigint): void;
+    gas(subWallet: number): bigint;
+    spendGas(subWallet: number, wei: bigint): void;
+  };
+  /** Per-protocol, per-sub-wallet in-memory state for the demo. */
+  memory<T>(subWallet: number, init: () => T): T;
+}
+
+/** Re-exported for adapters' intents. */
+export type { ActionOptions, SignIntent };

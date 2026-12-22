@@ -26,6 +26,7 @@ import {
   snapRulesAbi,
   snapSubAccountAbi,
 } from './generated/abis.ts';
+import { pancakeRouterAbi, wethAbi } from './protocols/abis.ts';
 
 /**
  * Clear signing (SnapConfig.confirm): what every transaction and signature the core makes is shown as, and the gate
@@ -41,7 +42,7 @@ import {
 const WBNB = getAddress(ASSETS.BNB.underlying);
 
 /** Every contract SNAP! talks to, by checksummed address, with its contract name (for the sheet's Details). */
-export const KNOWN_CONTRACTS: ReadonlyMap<Address, string> = (() => {
+const knownNames: Map<Address, string> = (() => {
   const m = new Map<Address, string>();
   for (const a of Object.values(ASSETS)) {
     m.set(getAddress(a.confidential), a.symbol === 'BNB' ? 'cWBNB' : `c${a.symbol}`);
@@ -61,18 +62,20 @@ export const KNOWN_CONTRACTS: ReadonlyMap<Address, string> = (() => {
   m.set(getAddress(ZAMA_ACL), 'Zama ACL');
   return m;
 })();
+export const KNOWN_CONTRACTS: ReadonlyMap<Address, string> = knownNames;
 
 /** The contract name of a known address; undefined when unknown. */
 export const contractName = (address: string): string | undefined =>
   isAddress(address, { strict: false }) ? KNOWN_CONTRACTS.get(getAddress(address)) : undefined;
 
 /** ABIs to read a website's call to a known contract with. */
-const ABI_OF: ReadonlyMap<Address, Abi> = (() => {
+const ABI_OF: Map<Address, Abi> = (() => {
   const m = new Map<Address, Abi>();
   for (const a of Object.values(ASSETS)) {
     m.set(getAddress(a.confidential), confidentialAssetAbi as Abi);
-    m.set(getAddress(a.underlying), erc20Abi as Abi);
+    m.set(getAddress(a.underlying), (getAddress(a.underlying) === WBNB ? wethAbi : erc20Abi) as Abi);
   }
+  m.set(getAddress(CONTRACTS.pancakeRouter), pancakeRouterAbi as Abi);
   for (const r of Object.values(deployment.relay)) m.set(getAddress(r.address), snapRelayAbi as Abi);
   for (const b of BATCHERS) m.set(getAddress(b.batcher), pancakeSwapBatcherAbi as Abi);
   m.set(getAddress(deployment.paymentRequests), paymentRequestsAbi as Abi);
@@ -81,6 +84,19 @@ const ABI_OF: ReadonlyMap<Address, Abi> = (() => {
   m.set(getAddress(deployment.rules), snapRulesAbi as Abi);
   return m;
 })();
+
+/**
+ * Adds contracts to the sheet's names and decoders (protocol integrations register theirs, utils/src/protocols).
+ * A contract SNAP! already names keeps its name; its ABI is replaced only when it had none.
+ */
+export function registerContracts(list: readonly { address: string; name: string; abi?: Abi | readonly unknown[] }[]): void {
+  for (const c of list) {
+    if (!isAddress(c.address, { strict: false })) continue;
+    const a = getAddress(c.address);
+    if (!knownNames.has(a)) knownNames.set(a, c.name);
+    if (c.abi && !ABI_OF.has(a)) ABI_OF.set(a, c.abi as Abi);
+  }
+}
 
 // ------------------------------------------------------------------ reading calls
 

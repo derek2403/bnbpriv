@@ -1,0 +1,101 @@
+import { concat, keccak256, toBytes } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+
+import type { LiveModuleDeps } from '../live/deps.ts';
+import { ProtocolHttpError, type JsonRequest, type ProtocolContext, type ProtocolKey } from './types.ts';
+
+/**
+ * The live context each protocol adapter gets: the sub-wallet's key never leaves the core, every send goes through
+ * the core's write() (simulate, confirmation hook, 2x gas price, unbatched transport for sub-wallets), every read
+ * naming a sub-wallet through the unbatched client, every HTTP request through the routed fetch (Nym in the apps).
+ */
+export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey): ProtocolContext {
+  const account = (i: number) => {
+    if (!Number.isInteger(i) || i < 0) throw new Error('No such sub-wallet');
+    return d.session().subWallet(i);
+  };
+
+  /** One agent key per wallet, protocol and sub-wallet: keccak of a tag and the sub-wallet's private key. */
+  const agents = new Map<string, ReturnType<typeof privateKeyToAccount>>();
+  const agent = (i: number) => {
+    const sub = account(i);
+    const id = `${d.session().main.address}:${key}:${i}`;
+    let a = agents.get(id);
+    if (!a) {
+      const secret = sub.getHdKey().privateKey;
+      if (!secret) throw new Error('No private key');
+      a = privateKeyToAccount(keccak256(concat([toBytes(`snap-protocol-agent:${key}`), secret])));
+      agents.set(id, a);
+    }
+    return a;
+  };
+
+  async function json<T>(url: string, r: JsonRequest = {}): Promise<T> {
+    const timeout = AbortSignal.timeout(r.timeoutMs ?? 60_000);
+    const signal = r.signal ? AbortSignal.any([r.signal, timeout]) : timeout;
+    const raw = r.body;
+    const isText = typeof raw === 'string' || raw instanceof URLSearchParams;
+    const headers: Record<string, string> = { accept: 'application/json', ...(raw !== undefined && !isText ? { 'content-type': 'application/json' } : {}), ...r.headers };
+    const res = await d.fetch(url, {
+      method: r.method ?? (raw === undefined ? 'GET' : 'POST'),
+      headers,
+      body: raw === undefined ? undefined : isText ? (raw as string | URLSearchParams) : JSON.stringify(raw, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)),
+      signal,
+      // No cookies or referrer: the protocol sees the request, not the wallet's origin.
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      body = text ? JSON.parse(text) : undefined;
+    } catch {}
+    if (!res.ok) {
+      const msg = (body && typeof body === 'object' && ('msg' in body || 'message' in body) ? String((body as { msg?: unknown; message?: unknown }).msg ?? (body as { message?: unknown }).message) : '') || `HTTP ${res.status}`;
+      throw new ProtocolHttpError(res.status, body, msg);
+    }
+    return body as T;
+  }
+
+  return {
+    key,
+    client: d.soloClient,
+    sharedClient: d.publicClient,
+    address: (i) => account(i).address,
+    send: (i, call, opts) => d.write(account(i), call, opts),
+    async signTypedData(i, def, opts, extra) {
+      const a = account(i);
+      await d.gate.typedData(a, def, opts, extra);
+      return a.signTypedData(def);
+    },
+    async signMessage(i, message, opts) {
+      const a = account(i);
+      await d.gate.message(a, message, opts);
+      return a.signMessage({ message });
+    },
+    agent,
+    async signTypedDataAsAgent(i, def, opts, extra) {
+      const a = agent(i);
+      // Shown as the sub-wallet's: the agent only ever acts for it.
+      await d.gate.typedData(account(i), def, opts, { ...extra, notes: [`Signed by this sub-wallet's ${key} trading key ${a.address}, which holds no funds.`, ...(extra?.notes ?? [])] });
+      return a.signTypedData(def);
+    },
+    confirm: (i, draft, opts) => d.gate.check(account(i), draft, opts),
+    fetch: d.fetch,
+    json,
+    store: {
+      async load<T>(name: string, fallback: T) {
+        const all = await d.records.load<Record<string, Record<string, unknown>>>('protocols', {});
+        return (all[key]?.[name] as T | undefined) ?? fallback;
+      },
+      async update<T>(name: string, fallback: T, change: (value: T) => T) {
+        let out: T = fallback;
+        await d.records.update<Record<string, Record<string, unknown>>>('protocols', {}, (all) => {
+          out = change((all[key]?.[name] as T | undefined) ?? fallback);
+          return { ...all, [key]: { ...all[key], [name]: out } };
+        });
+        return out;
+      },
+    },
+  };
+}

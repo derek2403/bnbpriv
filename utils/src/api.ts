@@ -16,6 +16,8 @@
  *   fetch.
  */
 
+import type { ProtocolsApi } from './protocols/types.ts';
+
 export type Address = `0x${string}`;
 export type Hex = `0x${string}`;
 
@@ -376,7 +378,7 @@ export interface SwapsApi {
 
 // ------------------------------------------------------------------ sub-wallets and the relay
 
-export type Protocol = 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'fourmeme' | 'other';
+export type Protocol = 'pancakeswap' | 'aster' | 'venus' | 'predictfun' | 'flap' | 'fourmeme' | 'other';
 
 export interface SubWallet {
   index: number;
@@ -636,6 +638,8 @@ export interface Snap {
   prewarm?(): void;
   /** Websites connected through the browser extension, each to its own sub-wallet (see DappsApi below). */
   dapps?: DappsApi;
+  /** Public protocols used inside the app from a sub-wallet (PancakeSwap, Aster, Venus, Predict.fun, Flap). */
+  protocols: ProtocolsApi;
 }
 
 export class LockedError extends Error {

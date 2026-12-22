@@ -38,6 +38,7 @@ import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './
 import deployment from './generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, paymentRequestsAbi, snapMarketsAbi, snapPerpsAbi, snapRelayAbi } from './generated/abis.ts';
 import { roleOf, type Session } from './keys.ts';
+import type { MockLedger } from './protocols/mock-context.ts';
 import { aclAbi, grantCalls, revokeCalls, tokenContracts } from './live/access.ts';
 import { relayLater } from './live/relay.ts';
 
@@ -114,6 +115,9 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       subWallets.push(
         { index: 0, address: s.subWallet(0).address, label: 'Aster perps', protocol: 'aster', createdAt: now - 6 * DAY, balances: [{ asset: 'USDC', amount: unit(310), usd: 310 }], gas: 4_000_000_000_000_000n },
         { index: 1, address: s.subWallet(1).address, label: 'Venus lending', protocol: 'venus', createdAt: now - 3 * DAY, balances: [{ asset: 'USDC', amount: unit(0), usd: 0 }], gas: 2_500_000_000_000_000n },
+        { index: 2, address: s.subWallet(2).address, label: 'PancakeSwap trades', protocol: 'pancakeswap', createdAt: now - 2 * DAY, balances: [{ asset: 'USDC', amount: unit(150), usd: 150 }], gas: 3_000_000_000_000_000n },
+        { index: 3, address: s.subWallet(3).address, label: 'Predict.fun bets', protocol: 'predictfun', createdAt: now - 2 * DAY, balances: [{ asset: 'USDC', amount: unit(60), usd: 60 }], gas: 2_000_000_000_000_000n },
+        { index: 4, address: s.subWallet(4).address, label: 'Flap coins', protocol: 'flap', createdAt: now - DAY, balances: [{ asset: 'USDC', amount: unit(40), usd: 40 }], gas: 3_000_000_000_000_000n },
       );
     };
   })();
@@ -627,7 +631,27 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     },
   };
 
-  return { gate, areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access } };
+  /** The demo sub-wallets' balances, for the in-app protocol adapters (protocols/mock-context.ts). */
+  const ledger: MockLedger = {
+    balance: (i, asset) => sub(i).balances.find((b) => b.asset === asset)?.amount ?? 0n,
+    adjust(i, asset, delta) {
+      const w = sub(i);
+      let bal = w.balances.find((b) => b.asset === asset);
+      const next = (bal?.amount ?? 0n) + delta;
+      if (next < 0n) throw new Error(`"${w.label}" doesn't hold enough ${asset}`);
+      if (!bal) w.balances.push((bal = { asset, amount: 0n, usd: 0 }));
+      bal.amount = next;
+      bal.usd = usd(asset, next);
+    },
+    gas: (i) => sub(i).gas,
+    spendGas(i, wei) {
+      const w = sub(i);
+      if (w.gas < wei) throw new Error(`"${w.label}" has too little BNB for the network fee`);
+      w.gas -= wei;
+    },
+  };
+
+  return { gate, ledger, areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access } };
 }
 
 function fmt(amount: bigint) {

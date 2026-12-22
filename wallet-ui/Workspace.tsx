@@ -3,7 +3,7 @@
 // stays on the left the whole time, so balances update as you trade.
 import { goBack, pushBack } from "./backStack";
 import { lazy, Suspense, useState, type ComponentType } from "react";
-import { ArrowLeft, ExternalLink, Lock, Search, Shield } from "lucide-react";
+import { AppWindow, ArrowLeft, ExternalLink, Lock, Search, Shield } from "lucide-react";
 
 import { apps, categoryOf, type AppEntry, type AppViewProps } from "./apps/catalog";
 import { AppImage, hasAppImage } from "./Icons";
@@ -36,6 +36,10 @@ function Badge({ app }: { app: AppEntry }) {
   return app.kind === "native" ? (
     <span className="wsBadge native">
       <Lock size={12} /> Private
+    </span>
+  ) : app.integrated ? (
+    <span className="wsBadge integrated" title="Used inside SNAP! from a shielded sub-wallet">
+      <AppWindow size={12} /> In app
     </span>
   ) : (
     <span className="wsBadge shielded">
@@ -152,7 +156,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
                   <small>{a.description}</small>
                 </span>
                 <span className="wsCardFoot">
-                  <span className="wsCat">{a.category}</span>
+                  {a.integrated ? <Badge app={a} /> : <span className="wsCat">{a.category}</span>}
                   <span className="wsNet">{a.network}</span>
                 </span>
               </button>

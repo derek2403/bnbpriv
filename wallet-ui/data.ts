@@ -62,9 +62,9 @@ export const categories = [
   {
     name: "Meme coins",
     section: "Trade",
-    description: "Explore launches and trade on Four.meme.",
+    description: "Trade launches on Flap, or explore Four.meme.",
     mode: "Shielded sub-wallet",
-    items: ["Four.meme"],
+    items: ["Flap", "Four.meme"],
     background: "#ebf6ca",
     ink: "#284707",
     mark: "M14 42 11 16 30 26Q40 23 50 26L69 16 66 42Q66 64 40 64Q14 64 14 42ZM23 37Q23 46 34 46Q34 37 23 37ZM57 37Q57 46 46 46Q46 37 57 37ZM35 51 40 57 45 51Z",
