@@ -27,6 +27,9 @@ const SWEEPS_PER_ADDRESS = 4;
 const RELAY_FROM_BLOCK = 149_750_000n;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 
+/** Relay log ranges read at once during the scan. */
+const SCAN_PARALLEL = 8;
+
 export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
   let running: Promise<void> | null = null;
 
@@ -37,28 +40,36 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
     let pruned = false;
     const relays = Object.values(deployment.relay).map((r) => getAddress(r.address));
     const head = await d.publicClient.getBlockNumber();
-    for (let a = RELAY_FROM_BLOCK; a <= head; a += LOG_CHUNK) {
-      const b = a + LOG_CHUNK - 1n < head ? a + LOG_CHUNK - 1n : head;
-      let logs;
-      try {
-        logs = await d.publicClient.getContractEvents({ address: relays, abi: snapRelayAbi, fromBlock: a, toBlock: b });
-      } catch (error) {
-        // Some public nodes have pruned old blocks: skip what they no longer hold, as the backend does.
-        if (/pruned/i.test(String((error as { details?: string }).details ?? error))) {
-          pruned = true;
-          continue;
+    const ranges: [bigint, bigint][] = [];
+    for (let a = RELAY_FROM_BLOCK; a <= head; a += LOG_CHUNK) ranges.push([a, a + LOG_CHUNK - 1n < head ? a + LOG_CHUNK - 1n : head]);
+    // Several ranges at a time: these reads name only the relay, so they may share a request (the batched client
+    // sends ranges asked together as one JSON-RPC batch), and through the mixnet one at a time takes minutes.
+    let next = 0;
+    const worker = async () => {
+      while (next < ranges.length) {
+        const [a, b] = ranges[next++]!;
+        let logs;
+        try {
+          logs = await d.publicClient.getContractEvents({ address: relays, abi: snapRelayAbi, fromBlock: a, toBlock: b });
+        } catch (error) {
+          // Some public nodes have pruned old blocks: skip what they no longer hold, as the backend does.
+          if (/pruned/i.test(String((error as { details?: string }).details ?? error))) {
+            pruned = true;
+            continue;
+          }
+          throw error;
         }
-        throw error;
-      }
-      for (const l of logs) {
-        if (l.eventName === 'Deposited') {
-          const who = getAddress(l.args.depositor!);
-          depositors.set(who, (depositors.get(who) ?? 0) + 1);
-        } else if (l.eventName === 'Withdrawn') {
-          recipients.add(getAddress(l.args.recipient!));
+        for (const l of logs) {
+          if (l.eventName === 'Deposited') {
+            const who = getAddress(l.args.depositor!);
+            depositors.set(who, (depositors.get(who) ?? 0) + 1);
+          } else if (l.eventName === 'Withdrawn') {
+            recipients.add(getAddress(l.args.recipient!));
+          }
         }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: SCAN_PARALLEL }, worker));
     return { depositors, recipients, pruned };
   }
 

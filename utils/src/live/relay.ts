@@ -463,7 +463,9 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
 
   return {
     async list() {
-      const records = await subWalletRecords();
+      // Not waiting for a recovery scan after a restore (it can take minutes through the mixnet): the list shows the
+      // sub-wallets known now and the rest once the scan has added them. Handing out a new one still waits for it.
+      const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
       return Promise.all(
         records.map(async (r): Promise<SubWallet> => {
           const address = d.session().subWallet(r.index).address;
