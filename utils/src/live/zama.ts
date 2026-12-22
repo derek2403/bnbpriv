@@ -3,6 +3,7 @@ import { createFhevmClient, createFhevmDecryptClient, setFhevmRuntimeConfig } fr
 import { createPublicClient, http, type HDAccount, type PublicClient } from 'viem';
 
 import type { Address, Hex } from '../api.ts';
+import { permitKey, valueKey, type DecryptCache } from './decryptCache.ts';
 
 /**
  * Zama's SDK for BNB testnet. Two clients:
@@ -100,6 +101,40 @@ export function planRequests(items: readonly DecryptItem[], groups: readonly Add
   return out;
 }
 
+/** What createZama uses beyond the chain clients. */
+export interface ZamaOptions {
+  /**
+   * The device's sealed cache of decrypted values and permits (live/decryptCache.ts). With it, handles already
+   * decrypted are not sent to the relayer again, and a permit signed on an earlier page is used until it expires.
+   */
+  cache?: DecryptCache;
+  /** Makes the decrypt client for a public client (tests pass a fake; default @fhevm/sdk's createFhevmDecryptClient). */
+  makeReader?: (client: PublicClient) => Reader;
+}
+
+type DecryptClient = ReturnType<typeof createFhevmDecryptClient>;
+/** The part of @fhevm/sdk's decrypt client Zama uses. */
+export type Reader = Pick<
+  DecryptClient,
+  | 'generateTransportKeyPair'
+  | 'signDecryptionPermit'
+  | 'decryptValuesFromPairs'
+  | 'decryptPublicValuesWithSignatures'
+  | 'serializeTransportKeyPair'
+  | 'parseTransportKeyPair'
+  | 'serializeSignedDecryptionPermit'
+  | 'parseSignedDecryptionPermit'
+>;
+type Permit = {
+  keyPair: Awaited<ReturnType<Reader['parseTransportKeyPair']>>;
+  signed: Awaited<ReturnType<Reader['signDecryptionPermit']>>;
+  /** Read back from the device's cache (not signed by this page): if the relayer refuses it, sign a new one. */
+  restored?: boolean;
+};
+
+/** A permit is not used in its last 5 minutes (a request may take a while through the mixnet). */
+const PERMIT_MARGIN_MS = 300_000;
+
 /**
  * `solo`: decrypting reads the ACL with the reader's address (persistAllowed), so accounts other than the main one
  * decrypt through an unbatched client: one-time addresses and sub-wallets must not share a request with each other.
@@ -109,11 +144,13 @@ export function createZama(
   contracts: () => Address[],
   sepoliaRpcUrl?: string,
   solo?: { client: PublicClient; isMain: (address: Address) => boolean },
+  options: ZamaOptions = {},
 ): Zama {
   setFhevmRuntimeConfig({});
+  const cache = options.cache;
   let encryptor: ReturnType<typeof makeEncryptor> | undefined;
-  let reader: ReturnType<typeof makeReader> | undefined;
-  let soloReader: ReturnType<typeof makeReader> | undefined;
+  let reader: Reader | undefined;
+  let soloReader: Reader | undefined;
   const makeEncryptor = () =>
     createFhevmClient({
       chain: fhevmBscTestnet,
@@ -126,76 +163,164 @@ export function createZama(
         },
       },
     });
-  const makeReader = (client: PublicClient = publicClient) => createFhevmDecryptClient({ chain: fhevmBscTestnet, publicClient: client });
+  const makeReader = options.makeReader ?? ((client: PublicClient): Reader => createFhevmDecryptClient({ chain: fhevmBscTestnet, publicClient: client }));
   const getEncryptor = () => (encryptor ??= makeEncryptor());
-  const getReader = () => (reader ??= makeReader());
+  const getReader = () => (reader ??= makeReader(publicClient));
   /** The reader for `account`'s own decryptions (and its permit). */
   const readerFor = (account: Address) => (solo && !solo.isMain(account) ? (soloReader ??= makeReader(solo.client)) : getReader());
 
-  type Reader = ReturnType<typeof makeReader>;
-  type Permit = { keyPair: Awaited<ReturnType<Reader['generateTransportKeyPair']>>; signed: Awaited<ReturnType<Reader['signDecryptionPermit']>> };
   const permits = new Map<string, { permit: Promise<Permit>; expires: number }>();
+
+  /** A permit read back from the device's cache, or undefined if there is none or it doesn't parse. */
+  async function restorePermit(fhevm: Reader, key: string): Promise<{ permit: Permit; expires: number } | undefined> {
+    const stored = await cache?.permit(key);
+    if (!stored || stored.expires - PERMIT_MARGIN_MS <= Date.now()) return undefined;
+    try {
+      const keyPair = await fhevm.parseTransportKeyPair(stored.keyPair);
+      const signed = await fhevm.parseSignedDecryptionPermit({ serializedPermit: stored.permit as never, transportKeyPair: keyPair });
+      return { permit: { keyPair, signed, restored: true }, expires: stored.expires };
+    } catch {
+      void cache?.dropPermit(key);
+      return undefined;
+    }
+  }
 
   /**
    * `account`'s permit for one group of at most 10 contracts (its own values, or with `owner` the values `owner`
-   * gave it access to). Signed once and shared by calls made together; a permit that failed is not kept.
+   * gave it access to): the one this page already has, else the one saved on the device, else a new one, signed once
+   * and shared by every call made meanwhile (and saved for the next page). A permit that failed is not kept.
    */
   function permitFor(account: HDAccount, group: Address[], owner?: Address): Promise<Permit> {
     const key = `${account.address}:${owner ?? ''}:${group.map((c) => c.toLowerCase()).sort().join(',')}`.toLowerCase();
     const cached = permits.get(key);
     if (cached && cached.expires > Date.now()) return cached.permit;
+    const stored = permitKey(account.address, owner, group);
+    const wallet = cache?.owner();
+    const entry = { permit: undefined as unknown as Promise<Permit>, expires: Date.now() + PERMIT_SECONDS * 1000 - PERMIT_MARGIN_MS };
     const permit = (async (): Promise<Permit> => {
       const fhevm = readerFor(account.address);
+      const restored = await restorePermit(fhevm, stored);
+      if (restored) {
+        entry.expires = restored.expires - PERMIT_MARGIN_MS;
+        return restored.permit;
+      }
       const keyPair = await fhevm.generateTransportKeyPair();
+      // A little in the past, so a fast local clock doesn't make the permit "not valid yet".
+      const startTimestamp = Math.floor(Date.now() / 1000) - 60;
       const signed = await fhevm.signDecryptionPermit({
         contractAddresses: group,
-        // A little in the past, so a fast local clock doesn't make the permit "not valid yet".
-        startTimestamp: Math.floor(Date.now() / 1000) - 60,
+        startTimestamp,
         durationSeconds: PERMIT_SECONDS,
         signerAddress: account.address,
         signer: { signTypedData: (p: Parameters<HDAccount['signTypedData']>[0]) => account.signTypedData(p) },
         transportKeyPair: keyPair,
         ...(owner ? { delegatorAddress: owner } : {}),
       });
+      if (cache) {
+        // Saved for the next page; a permit that can't be saved still serves this one.
+        try {
+          const [pair, serialized] = await Promise.all([
+            fhevm.serializeTransportKeyPair({ transportKeyPair: keyPair }),
+            fhevm.serializeSignedDecryptionPermit({ signedPermit: signed }),
+          ]);
+          await cache.savePermit(stored, { keyPair: pair, permit: serialized, expires: (startTimestamp + PERMIT_SECONDS) * 1000 }, wallet);
+        } catch {
+          // best effort
+        }
+      }
       return { keyPair, signed };
     })();
-    permits.set(key, { permit, expires: Date.now() + (PERMIT_SECONDS - 300) * 1000 });
+    entry.permit = permit;
+    permits.set(key, entry);
     permit.catch(() => {
       if (permits.get(key)?.permit === permit) permits.delete(key);
     });
     return permit;
   }
 
+  /** Forgets a permit the relayer refused (this page's copy and the device's), so the next call signs a new one. */
+  function dropPermit(account: HDAccount, group: Address[], owner: Address | undefined, permit: Promise<Permit>) {
+    const key = `${account.address}:${owner ?? ''}:${group.map((c) => c.toLowerCase()).sort().join(',')}`.toLowerCase();
+    if (permits.get(key)?.permit === permit) permits.delete(key);
+    return cache?.dropPermit(permitKey(account.address, owner, group));
+  }
+
+  /** Asks the relayer for `items`: one request per permit group and per 2048 bits, all at once. */
+  async function fetchValues(account: HDAccount, groups: Address[][], items: DecryptItem[], owner?: Address): Promise<bigint[]> {
+    const values: bigint[] = [];
+    await Promise.all(
+      planRequests(items, groups).map(async ({ group, indexes }) => {
+        const ask = async (permit: Permit) =>
+          readerFor(account.address).decryptValuesFromPairs({
+            pairs: indexes.map((k) => ({ encryptedValue: items[k]!.handle, contractAddress: items[k]!.contract })),
+            transportKeyPair: permit.keyPair,
+            signedPermit: permit.signed,
+          });
+        const pending = permitFor(account, group, owner);
+        const permit = await pending;
+        let clear: Awaited<ReturnType<typeof ask>>;
+        try {
+          clear = await ask(permit);
+        } catch (e) {
+          // A permit saved by an earlier page may no longer be accepted (e.g. Zama's signers changed): sign a new one, once.
+          if (!permit.restored) throw e;
+          await dropPermit(account, group, owner, pending);
+          clear = await ask(await permitFor(account, group, owner));
+        }
+        indexes.forEach((k, j) => (values[k] = BigInt(clear[j]!.value as bigint)));
+      }),
+    );
+    return values;
+  }
+
+  /** Values being asked for right now, by cache key, so calls made together share one request per value. */
+  const inflight = new Map<string, Promise<bigint>>();
+
   /**
-   * Decrypts `items` with permits over `groups` (each at most 10 contracts): one request per group and per 2048
-   * bits, all at once. Zero handles are 0 and repeated ones are asked once.
+   * Decrypts `items` with permits over `groups` (each at most 10 contracts). Zero handles are 0, repeated ones are
+   * asked once, values already decrypted (on this device, by this reader) come from the cache and values another
+   * call is asking for are shared: only the rest go to the relayer.
    */
   async function decryptItems(account: HDAccount, groups: Address[][], items: DecryptItem[], owner?: Address): Promise<bigint[]> {
     const out = items.map(() => 0n);
     const unique: DecryptItem[] = [];
+    const keys: string[] = [];
     const slot = new Map<string, number>();
     const where = items.map((item) => {
       if (ZERO_HANDLE.test(item.handle)) return -1;
-      const key = `${item.contract.toLowerCase()}:${item.handle.toLowerCase()}`;
+      const key = valueKey(account.address, owner, item.contract, item.handle);
       let k = slot.get(key);
-      if (k === undefined) slot.set(key, (k = unique.push(item) - 1));
+      if (k === undefined) {
+        slot.set(key, (k = unique.push(item) - 1));
+        keys.push(key);
+      }
       return k;
     });
     if (unique.length === 0) return out;
-    const values: bigint[] = [];
-    await Promise.all(
-      planRequests(unique, groups).map(async ({ group, indexes }) => {
-        const permit = await permitFor(account, group, owner);
-        const clear = await readerFor(account.address).decryptValuesFromPairs({
-          pairs: indexes.map((k) => ({ encryptedValue: unique[k]!.handle, contractAddress: unique[k]!.contract })),
-          transportKeyPair: permit.keyPair,
-          signedPermit: permit.signed,
-        });
-        indexes.forEach((k, j) => (values[k] = BigInt(clear[j]!.value as bigint)));
-      }),
-    );
+    const wallet = cache?.owner();
+    const known = cache ? await cache.values(keys) : [];
+    const values: (bigint | Promise<bigint> | undefined)[] = keys.map((key, k) => known[k] ?? inflight.get(key));
+    const missing = keys.flatMap((_, k) => (values[k] === undefined ? [k] : []));
+    if (missing.length > 0) {
+      const job = (async () => {
+        const fresh = await fetchValues(account, groups, missing.map((k) => unique[k]!), owner);
+        await cache?.remember(missing.map((k, j) => [keys[k]!, fresh[j]!] as const), wallet);
+        return fresh;
+      })();
+      missing.forEach((k, j) => {
+        const p = job.then((fresh) => fresh[j]!);
+        p.catch(() => undefined);
+        values[k] = p;
+        inflight.set(keys[k]!, p);
+        void p.then(
+          () => inflight.get(keys[k]!) === p && inflight.delete(keys[k]!),
+          () => inflight.get(keys[k]!) === p && inflight.delete(keys[k]!),
+        );
+      });
+    }
+    const resolved = await Promise.all(values as (bigint | Promise<bigint>)[]);
     where.forEach((k, i) => {
-      if (k >= 0) out[i] = values[k]!;
+      if (k >= 0) out[i] = resolved[k]!;
     });
     return out;
   }

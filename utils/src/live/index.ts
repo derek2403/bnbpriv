@@ -4,8 +4,6 @@ import {
   erc20Abi,
   formatEther,
   getAddress,
-  fallback,
-  http,
   parseAbi,
   type HDAccount,
   type PublicClient,
@@ -35,8 +33,10 @@ import { AUTO_GAS_TARGET, DRIP_STEP, gasNote, refOfAccount } from '../gas.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore, roleOf } from '../keys.ts';
 import type { Session } from '../keys.ts';
+import { LOGS_MAX_BLOCKS } from '../rpc.ts';
 import { createAccess } from './access.ts';
 import { createApprovals } from './approvals.ts';
+import { createDecryptCache } from './decryptCache.ts';
 import { createGas, type LiveGas } from './gas.ts';
 import type { LiveModuleDeps, Write } from './deps.ts';
 import { createPublicView } from './publicView.ts';
@@ -49,6 +49,7 @@ import { createRecords } from './records.ts';
 import { createRecovery } from './recover.ts';
 import { createRelay } from './relay.ts';
 import { createRequests, PAYMENT_REQUESTS } from './requests.ts';
+import { rpcTransport } from './transport.ts';
 import { createZama, type Zama } from './zama.ts';
 
 /**
@@ -74,31 +75,30 @@ const AHEAD_GAS_UNITS = 1_000_000n;
 /** How long that sheet waits for the balance read before showing without the gas-account note. */
 const AHEAD_GAS_READ_MS = 4_000;
 
-/** BNB Chain's own testnet nodes, after the configured provider. */
-const FALLBACK_RPCS = ['https://bsc-prebsc-dataseed.bnbchain.org', 'https://bsc-testnet-dataseed.bnbchain.org', 'https://bsc-testnet.bnbchain.org'];
+/** Per RPC provider, once the network is ready: through the mixnet a first request to a new host takes 7 to 23 s. */
+const RPC_TIMEOUT_MS = { mixnet: 25_000, direct: 10_000 };
 
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
-  // Through the Nym mixnet the first requests also wait for the tunnel (20 to 45 s), so reads get a long timeout and
-  // one retry rather than viem's 10 s default. Not longer: once connected a read answers in a few seconds, and a
-  // tunnel that stops answering is noticed by wallet-ui/nym, not by waiting.
-  const rpcUrl = config.rpcUrl ?? 'https://bsc-testnet-rpc.publicnode.com';
-  const httpOptions = { ...(config.fetch ? { fetchFn: config.fetch } : {}), timeout: config.fetch ? 60_000 : 20_000, retryCount: 1 };
-  // Several providers, tried in turn: public providers sometimes refuse a Nym exit's address (HTTP 403) or stall, and
-  // one provider down must not leave the wallet unable to read anything. The first that answers serves the request.
-  // bsc-prebsc-dataseed also serves event logs over the ranges the core asks for; the others cap them (then the next
-  // provider is tried).
-  const rpcUrls = [rpcUrl, ...FALLBACK_RPCS.filter((u) => u !== rpcUrl)];
-  const rpc = (options: Parameters<typeof http>[1]) => fallback(rpcUrls.map((u) => http(u, options)), { retryCount: 0 });
+  // Every call goes to the RPCs for its method in turn (live/transport.ts, utils/src/rpc.ts): event logs to
+  // bsc-prebsc-dataseed first, everything else to the user's own RPC first when set, then the public BNB testnet nodes.
+  // No retry on the same provider and a short timeout each, counted from when the network is ready (the Nym tunnel),
+  // so one provider refusing or stalling costs one round trip or one timeout, not minutes.
+  const own = () => {
+    const url = typeof config.rpcUrl === 'function' ? config.rpcUrl() : config.rpcUrl;
+    return url?.trim() || undefined;
+  };
+  const rpcOptions = { own, fetchFn: config.fetch, timeout: config.fetch ? RPC_TIMEOUT_MS.mixnet : RPC_TIMEOUT_MS.direct, ready: config.networkReady };
+  const rpc = (batch?: { batchSize: number; wait: number }) => rpcTransport({ ...rpcOptions, batch });
   // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
-  const transport = rpc({ ...httpOptions, batch: { batchSize: 40, wait: 25 } });
+  const transport = rpc({ batchSize: 40, wait: 25 });
   // Plain contract reads (no sender, no gas) made together are folded into one Multicall3 call as well.
   const publicClient = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { wait: 25 } } }) as PublicClient;
   // Websites' reads and sends get their own client with no JSON-RPC batching and no multicall: a site's eth_call
   // must never travel in the same HTTP request as the main account's reads, or the RPC provider could link them.
-  const siteClient = createPublicClient({ chain: bscTestnet, transport: rpc(httpOptions) }) as PublicClient;
+  const siteClient = createPublicClient({ chain: bscTestnet, transport: rpc() }) as PublicClient;
   // The same for the wallet's own sub-wallets and one-time receive addresses: batched, their reads would share an HTTP
   // request (one eth_call, with multicall) with each other's and the main account's, linking them for the RPC provider.
-  const soloTransport = rpc(httpOptions);
+  const soloTransport = rpc();
   const soloClient = createPublicClient({ chain: bscTestnet, transport: soloTransport }) as PublicClient;
   const isMain = (address: Address) => {
     try {
@@ -116,7 +116,10 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     const tokens = Object.values(ASSETS).map((a) => getAddress(a.confidential));
     return [tokens[0]!, PERPS, MARKETS, PAYMENT_REQUESTS, ...tokens.slice(1)];
   };
-  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain });
+  // Decrypted values and permits, sealed in the local records (live/decryptCache.ts). `records` is read through a getter:
+  // it is made a few lines below, and only read once a decryption runs.
+  const decryptCache = createDecryptCache({ records: () => records, session });
+  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain }, { cache: decryptCache });
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport: isMain(account.address) ? transport : soloTransport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 
@@ -346,6 +349,27 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   };
 
   // ---------------------------------------------------------------- swaps
+  /**
+   * The events `read` finds from block `from` on, in the first stretch that has any: the log nodes serve at most
+   * LOGS_MAX_BLOCKS blocks a read (rpc.ts), so a ticket older than that is read in ranges, a few at once (one batch),
+   * moving forward until one finds something (a swap's events come soon after it).
+   */
+  async function firstEvents<T>(from: bigint, read: (fromBlock: bigint, toBlock: bigint) => Promise<T[]>): Promise<T[]> {
+    const head = await publicClient.getBlockNumber();
+    const AT_ONCE = 8n;
+    for (let a = from; a <= head; a += LOGS_MAX_BLOCKS * AT_ONCE) {
+      const ranges: [bigint, bigint][] = [];
+      for (let k = 0n; k < AT_ONCE; k++) {
+        const start = a + k * LOGS_MAX_BLOCKS;
+        if (start > head) break;
+        ranges.push([start, start + LOGS_MAX_BLOCKS - 1n < head ? start + LOGS_MAX_BLOCKS - 1n : head]);
+      }
+      const found = (await Promise.all(ranges.map(([x, y]) => read(x, y)))).flat();
+      if (found.length) return found;
+    }
+    return [];
+  }
+
   type StoredTicket = Omit<SwapTicket, 'amountIn' | 'batchId'> & { amountIn: string; batchId: string; block: string; batcher: Address };
   const loadTickets = () => records.load<StoredTicket[]>('swaps', []);
   const toTicket = (t: StoredTicket): SwapTicket => ({ id: t.id, from: t.from, to: t.to, amountIn: BigInt(t.amountIn), batchId: BigInt(t.batchId), createdAt: t.createdAt });
@@ -395,11 +419,15 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const state = BATCH_STATE[Number(await publicClient.readContract({ address: t.batcher, abi: pancakeSwapBatcherAbi, functionName: 'batchState', args: [BigInt(t.batchId)] }))]!;
       const out: SwapStatus = { state };
       if (state === 'pending') return out;
-      const totals = await publicClient.getContractEvents({ address: t.batcher, abi: pancakeSwapBatcherAbi, eventName: 'BatchDispatched', args: { batchId: BigInt(t.batchId) }, fromBlock: BigInt(t.block) });
+      const totals = await firstEvents(BigInt(t.block), (fromBlock, toBlock) =>
+        publicClient.getContractEvents({ address: t.batcher, abi: pancakeSwapBatcherAbi, eventName: 'BatchDispatched', args: { batchId: BigInt(t.batchId) }, fromBlock, toBlock }),
+      );
       if (totals.length === 0) return out;
       // Claimed (or, after a cancel, Quit) by the backend: decrypt what this account received.
       const eventName = state === 'cancelled' ? 'Quit' : 'Claimed';
-      const [ev] = await publicClient.getContractEvents({ address: t.batcher, abi: pancakeSwapBatcherAbi, eventName, args: { batchId: BigInt(t.batchId), account: s.main.address }, fromBlock: BigInt(t.block) });
+      const [ev] = await firstEvents(BigInt(t.block), (fromBlock, toBlock) =>
+        publicClient.getContractEvents({ address: t.batcher, abi: pancakeSwapBatcherAbi, eventName, args: { batchId: BigInt(t.batchId), account: s.main.address }, fromBlock, toBlock }),
+      );
       if (ev && state === 'settled') {
         const amount = (ev as unknown as { args: { amount: Hex } }).args.amount;
         out.state = 'claimed';
@@ -468,6 +496,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     privateBalances: balances.private,
     subWalletBalances: async () => (await subWallets.list()).flatMap((w) => w.balances),
     positions: [perps.positions, markets.positions],
+    owner: () => session().main.address,
   });
 
   return {
@@ -482,6 +511,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     ensureRecovery: recovery.ensure,
     /** Deletes wallet `main`'s local records (keys.forget). */
     forgetRecords: (main: Address) => records.forget(main),
+    /** Drops the in-memory copy of decrypted values and permits (on lock; the sealed record stays for the next unlock). */
+    clearDecrypts: () => decryptCache.clear(),
     balances: { ...balances, publicView },
     access,
     payments: {

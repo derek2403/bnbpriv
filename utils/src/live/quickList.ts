@@ -77,6 +77,16 @@ export interface QuickList {
    * chain read, so an app can offer them ("Use a recovered sub-wallet") before creating a new one.
    */
   recovered(): Promise<QuickSubWallet[]>;
+  /**
+   * Every sub-wallet in the records, no chain read; balances as last cached. Home lists these at once, before (or
+   * when) subWallets.list() has read their balances.
+   */
+  all(): Promise<QuickSubWallet[]>;
+  /**
+   * Resolves once a recovery scan a restore left to do has finished: true if one was pending (the records may hold
+   * sub-wallets it found, so the list is worth reading again), false if there was none or it failed.
+   */
+  untilRecovered(): Promise<boolean>;
   /** One sub-wallet's USDC, other assets and BNB, in one eth_call naming only it; cached for the next open. */
   balancesOf(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<SubWalletBalances>;
 }
@@ -107,6 +117,16 @@ export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 
   return {
     subWalletsFor: (match) => listed((r) => matchesApp(r, match)),
     recovered: () => listed((r) => !!r.recovered && !r.protocol),
+    all: () => listed(() => true),
+
+    async untilRecovered() {
+      const pending = await d.records.load<boolean>('recovery', false).catch(() => false);
+      if (!pending || !d.ready) return false;
+      return d.ready().then(
+        () => true,
+        () => false,
+      );
+    },
 
     async balancesOf(index, prices) {
       if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');

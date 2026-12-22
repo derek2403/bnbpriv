@@ -10,16 +10,53 @@ export interface PortfolioSources {
   privateBalances: () => Promise<Balance[]>;
   subWalletBalances: () => Promise<Balance[]>;
   positions: (() => Promise<Position[]>)[];
+  /** The unlocked wallet (its main address; undefined while locked): a read is shared and kept for that wallet only. */
+  owner?: () => string | undefined;
 }
 
+/** How long alerts() and summary() may reuse the positions a positions() call just read (protection asks for both). */
+const REUSE_MS = 10_000;
+
 export function createPortfolio(src: PortfolioSources): PortfolioApi {
-  const allPositions = async () => {
+  const readPositions = async () => {
     const lists = await Promise.all(src.positions.map((p) => p().catch(() => [] as Position[])));
     return lists.flat().sort((a, b) => b.risk - a.risk);
   };
+  // One read in flight, shared by everyone who asks meanwhile (Home and the protection watcher ask together at
+  // start-up; each read is several reads and decryptions through the mixnet). positions() never gets a finished read
+  // again; alerts() and summary() may take one from the last REUSE_MS.
+  const ownerOf = () => {
+    try {
+      return src.owner?.();
+    } catch {
+      return undefined;
+    }
+  };
+  let running: { owner: string | undefined; p: Promise<Position[]> } | null = null;
+  let last: { owner: string | undefined; at: number; list: Position[] } | null = null;
+  let generation = 0;
+  const allPositions = (): Promise<Position[]> => {
+    const owner = ownerOf();
+    if (running && running.owner === owner) return running.p;
+    const mine = generation;
+    const p = readPositions()
+      .then((list) => {
+        if (mine === generation && ownerOf() === owner) last = { owner, at: Date.now(), list };
+        return list;
+      })
+      .finally(() => {
+        if (running?.p === p) running = null;
+      });
+    running = { owner, p };
+    return p;
+  };
+  const recentPositions = () => {
+    const owner = ownerOf();
+    return last && last.owner === owner && Date.now() - last.at < REUSE_MS && !running ? Promise.resolve(last.list) : allPositions();
+  };
   return {
     async summary(): Promise<PortfolioSummary> {
-      const [priv, subs, listed] = await Promise.all([src.privateBalances(), src.subWalletBalances().catch(() => []), allPositions()]);
+      const [priv, subs, listed] = await Promise.all([src.privateBalances(), src.subWalletBalances().catch(() => []), recentPositions()]);
       const positions = listed.filter((p) => !p.testOnly);
       const sum = (bs: Balance[]) => bs.reduce((t, b) => t + (b.usd ?? 0), 0);
       const privateUsd = sum(priv);
@@ -41,8 +78,14 @@ export function createPortfolio(src: PortfolioSources): PortfolioApi {
       };
     },
     positions: allPositions,
+    /** After an action: the next read is fresh, and a read already running is neither shared nor kept. */
+    refreshPlatforms() {
+      generation++;
+      running = null;
+      last = null;
+    },
     async alerts(): Promise<Alert[]> {
-      return (await allPositions())
+      return (await recentPositions())
         .filter((p) => p.risk >= 0.6)
         .map((p) => ({
           id: `risk-${p.id}`,

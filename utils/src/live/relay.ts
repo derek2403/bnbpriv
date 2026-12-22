@@ -121,6 +121,26 @@ interface StoredSubWallet {
   recovered?: boolean;
 }
 
+/**
+ * A sub-wallet as list() returns it. `balancesError`: this time its balances couldn't be read, so `balances` and
+ * `gas` are its last read in this session (from `balancesAt`) or, without one, empty and 0, which the UI must show
+ * as unknown rather than as an empty sub-wallet.
+ */
+export type ListedSubWallet = SubWallet & { balancesError?: string; balancesAt?: number };
+
+/** A sub-wallet's balance read in list() gives up after this long (the others don't wait on it beyond that). */
+const LIST_READ_TIMEOUT_MS = 60_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    p.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+}
+
 export interface RelayDeps extends LiveModuleDeps {
   delayMs?: { min: number; max: number };
   /** SnapConfig.relayMinCrowd. */
@@ -197,7 +217,9 @@ export function relayTickets(d: Pick<LiveModuleDeps, 'records' | 'ready'>) {
   };
 }
 
-export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & {
+export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers'> & {
+  /** Every sub-wallet in the records with its balances; one that can't be read carries `balancesError`. */
+  list(): Promise<ListedSubWallet[]>;
   acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']>;
   planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
 } {
@@ -500,36 +522,72 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     return done;
   }
 
+  /**
+   * One sub-wallet's BNB and every asset the relays can bring it, in one request naming it alone (unbatched client),
+   * so a token funded privately shows up like USDC does. Throws when the BNB or USDC read failed.
+   */
+  async function readSubWallet(address: Address): Promise<Pick<SubWallet, 'balances' | 'gas'>> {
+    const assets = Object.values(ASSETS);
+    const tokens = [undefined, ...assets.map((a) => getAddress(a.underlying))];
+    const multicall = d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined;
+    const raw = await withTimeout(readBalancesOnce(d.soloClient, address, tokens, multicall), LIST_READ_TIMEOUT_MS, "This sub-wallet's balances took too long to read");
+    const gas = raw[0];
+    if (gas === null || gas === undefined) throw new Error("Couldn't read this sub-wallet's BNB");
+    const balances: SubWallet['balances'] = [];
+    assets.forEach((a, i) => {
+      const units = raw[i + 1];
+      if (a.symbol === 'USDC' && (units === null || units === undefined)) throw new Error("Couldn't read this sub-wallet's USDC");
+      if (units === null || units === undefined || (units === 0n && a.symbol !== 'USDC')) return;
+      const amount = units / wrapRate(a.symbol);
+      balances.push({ asset: a.symbol, amount, usd: a.symbol === 'USDC' ? Number(amount) / 10 ** a.decimals : null });
+    });
+    return { balances, gas };
+  }
+
+  /** Each sub-wallet's last successful read in this session (by wallet and index), shown when a later one fails. */
+  const lastRead = new Map<string, Pick<SubWallet, 'balances' | 'gas'> & { at: number }>();
+  /** The list being read now: everyone asking meanwhile (Home, protection, Profile) shares it. */
+  let listing: { owner: Address; p: Promise<ListedSubWallet[]> } | null = null;
+
+  async function readList(): Promise<ListedSubWallet[]> {
+    // Not waiting for a recovery scan after a restore (it can take minutes through the mixnet): the list shows the
+    // sub-wallets known now and the rest once the scan has added them. Handing out a new one still waits for it.
+    const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
+    // A scan a restore left to do (or one that failed on a flaky connection) runs again in the background; the
+    // next list shows what it found.
+    void d.ready().catch(() => undefined);
+    const session = d.session();
+    const owner = session.main.address;
+    // Each sub-wallet on its own: one that can't be read (a provider refusing, a timeout) is listed with its last
+    // read in this session, or with no balances and `balancesError`, and never hides the others.
+    return Promise.all(
+      records.map(async (r): Promise<ListedSubWallet> => {
+        const address = session.subWallet(r.index).address;
+        const key = `${owner}:${r.index}`;
+        try {
+          const read = await readSubWallet(address);
+          lastRead.set(key, { ...read, at: Date.now() });
+          return { ...r, address, ...read };
+        } catch (error) {
+          const kept = lastRead.get(key);
+          const balancesError = error instanceof Error && error.message ? error.message.split('\n')[0]! : "Couldn't read this sub-wallet's balances";
+          return kept
+            ? { ...r, address, balances: kept.balances, gas: kept.gas, balancesError, balancesAt: kept.at }
+            : { ...r, address, balances: [], gas: 0n, balancesError };
+        }
+      }),
+    );
+  }
+
   return {
-    async list() {
-      // Not waiting for a recovery scan after a restore (it can take minutes through the mixnet): the list shows the
-      // sub-wallets known now and the rest once the scan has added them. Handing out a new one still waits for it.
-      const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
-      // A scan a restore left to do (or one that failed on a flaky connection) runs again in the background; the
-      // next list (Home refreshes every 45 s) shows what it found.
-      void d.ready().catch(() => undefined);
-      const assets = Object.values(ASSETS);
-      const tokens = [undefined, ...assets.map((a) => getAddress(a.underlying))];
-      const multicall = d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined;
-      return Promise.all(
-        records.map(async (r): Promise<SubWallet> => {
-          const address = d.session().subWallet(r.index).address;
-          // One request per sub-wallet naming it alone (unbatched client): its BNB and every asset the relays can
-          // bring it, so a token funded privately shows up like USDC does.
-          const raw = await readBalancesOnce(d.soloClient, address, tokens, multicall);
-          const gas = raw[0];
-          if (gas === null || gas === undefined) throw new Error("Couldn't read this sub-wallet's BNB");
-          const balances: SubWallet['balances'] = [];
-          assets.forEach((a, i) => {
-            const units = raw[i + 1];
-            if (a.symbol === 'USDC' && (units === null || units === undefined)) throw new Error("Couldn't read this sub-wallet's USDC");
-            if (units === null || units === undefined || (units === 0n && a.symbol !== 'USDC')) return;
-            const amount = units / wrapRate(a.symbol);
-            balances.push({ asset: a.symbol, amount, usd: a.symbol === 'USDC' ? Number(amount) / 10 ** a.decimals : null });
-          });
-          return { ...r, address, balances, gas };
-        }),
-      );
+    list() {
+      const owner = main().address;
+      if (listing && listing.owner === owner) return listing.p;
+      const p = readList().finally(() => {
+        if (listing?.p === p) listing = null;
+      });
+      listing = { owner, p };
+      return p;
     },
     async create(label, protocol) {
       await d.ready();

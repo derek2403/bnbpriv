@@ -95,6 +95,7 @@ export function createSnap(config: SnapConfig): Snap {
       // The decrypted copy of the last reads goes with the session (the sealed record stays for the next unlock), and
       // so does the kept read of the platform positions.
       fast.clear();
+      live.clearDecrypts();
       publicKeys.lock();
     },
     async restore(phrase, passcode) {
@@ -113,6 +114,7 @@ export function createSnap(config: SnapConfig): Snap {
         await store.delete(`snap:${STATE_CACHE_RECORD}:${main}`);
       }
       fast.clear();
+      live.clearDecrypts();
       await keys.forget();
     },
   };

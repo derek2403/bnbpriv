@@ -19,11 +19,26 @@ export interface IndexedTransfer {
   kind?: ActivityItem['kind'];
 }
 
-export async function fetchActivity(d: Pick<LiveModuleDeps, 'fetch' | 'backendUrl'>, address: Address, limit = 50): Promise<IndexedTransfer[]> {
-  const res = await d.fetch(`${d.backendUrl}/activity/${address}?limit=${limit}`);
-  if (!res.ok) throw new Error(`The activity service answered ${res.status}`);
-  const { items } = (await res.json()) as { items: IndexedTransfer[] };
-  return items ?? [];
+/**
+ * Reads in flight, by fetch and URL: Home's first-run check and the Activity page ask for the same list together, and
+ * through the mixnet each duplicate costs seconds. Nothing is kept once it settles.
+ */
+const inFlight = new WeakMap<object, Map<string, Promise<IndexedTransfer[]>>>();
+
+export function fetchActivity(d: Pick<LiveModuleDeps, 'fetch' | 'backendUrl'>, address: Address, limit = 50): Promise<IndexedTransfer[]> {
+  const url = `${d.backendUrl}/activity/${address}?limit=${limit}`;
+  let running = inFlight.get(d.fetch);
+  if (!running) inFlight.set(d.fetch, (running = new Map()));
+  const shared = running.get(url);
+  if (shared) return shared;
+  const p = (async () => {
+    const res = await d.fetch(url);
+    if (!res.ok) throw new Error(`The activity service answered ${res.status}`);
+    const { items } = (await res.json()) as { items: IndexedTransfer[] };
+    return items ?? [];
+  })().finally(() => running.delete(url));
+  running.set(url, p);
+  return p;
 }
 
 /**
