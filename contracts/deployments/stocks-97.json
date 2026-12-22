@@ -1,0 +1,115 @@
+{
+  "chainId": 97,
+  "stocks": [
+    {
+      "symbol": "AAPL",
+      "name": "Apple",
+      "marketId": 5,
+      "underlying": "0x61186F5F6364BD67B44294CBFafAba2246e6fa29",
+      "confidential": "0x28789f5143FAd9F3ab7D2eC47BfBD3f562fde33A",
+      "decimals": 18,
+      "batcherBuy": "0xE0A4F7e769EbCA0fFD3e38649DC0D5DdF7af8c95",
+      "batcherSell": "0xD4aF3B92D486Bde9C398adDFC7de81Bcc0358c67",
+      "pair": "0x63B35175C2d2208C4E64Fe8F3f55861920c2c3Bf"
+    },
+    {
+      "symbol": "MSFT",
+      "name": "Microsoft",
+      "marketId": 6,
+      "underlying": "0xfEA488710FAB4D5146cee083c7279392347054DF",
+      "confidential": "0x497c83b3a354db04b0C9F3F2131f60b031560379",
+      "decimals": 18,
+      "batcherBuy": "0xecC6cEdE553E7681403AFA22dd4364C1C73B1Cc5",
+      "batcherSell": "0x685e8365CF5ef8Ef7A22311DC6Ae3892714aeBA3",
+      "pair": "0x631bD9cd608E090Ed0B1998B0bA54D3feDa66743"
+    },
+    {
+      "symbol": "GOOGL",
+      "name": "Alphabet",
+      "marketId": 7,
+      "underlying": "0x8f72Ed4A76dAE714FEf48893BB0e01CeA70B1Ce4",
+      "confidential": "0x7dc54F1A3C1F84672F752191d15Ea4D5F6Fd032c",
+      "decimals": 18,
+      "batcherBuy": "0xE3Ea503EFc43AeFdbebb3Cd398A25D30B2313717",
+      "batcherSell": "0xe442581602A7C023df4Dd73e80664C530eacF33A",
+      "pair": "0xc0482A775B715B5EC2987a9c699aF71601223519"
+    },
+    {
+      "symbol": "AMZN",
+      "name": "Amazon",
+      "marketId": 8,
+      "underlying": "0x64B809691431d953Efe599ef735b805413A210B5",
+      "confidential": "0x616F3C5BD45017239a2C4334EdABE8A865e23B45",
+      "decimals": 18,
+      "batcherBuy": "0xE6A9A1931bEFf6B032531479086FF75C0c48D6b6",
+      "batcherSell": "0x55b1Df905738A5152a231e869100757959621217",
+      "pair": "0xf04E4011D26c43cC8A89e6df404De5A74514d08A"
+    },
+    {
+      "symbol": "META",
+      "name": "Meta",
+      "marketId": 9,
+      "underlying": "0x7152Dad7274444906f1B460a365D451A5e07E7BF",
+      "confidential": "0x81f36264B7890ffb5224001c49164CBf1201BC70",
+      "decimals": 18,
+      "batcherBuy": "0xE68C33e55b379A0508eeA375774246b77C5c58C8",
+      "batcherSell": "0xFFe7c4a14c0cD08CB166738C7a16EF23141A40a9",
+      "pair": "0x79329A395D62A6943f3Ad7e17446711DE7F99C9A"
+    },
+    {
+      "symbol": "NFLX",
+      "name": "Netflix",
+      "marketId": 10,
+      "underlying": "0xB3159668E67577a0b918d929C2beED2CFBF6f98D",
+      "confidential": "0xBC225839D8855478bD1b944F35b2007aC4B15167",
+      "decimals": 18,
+      "batcherBuy": "0x1331864aD2531a8E366C6762A5cF934E15D34bD5",
+      "batcherSell": "0xCc18a682F13883f35B4B8f9228287B57faa98bC5",
+      "pair": "0xf6EbeD354A8b5c61DF289E458a4e225A2F031b7d"
+    },
+    {
+      "symbol": "AMD",
+      "name": "AMD",
+      "marketId": 11,
+      "underlying": "0x334f21c54C7bF907D306e5A4261F6420Bd0E3367",
+      "confidential": "0x1a8e875BF67C2BBeB2C59Ba6B01e4ffF385E4e7D",
+      "decimals": 18,
+      "batcherBuy": "0xD20Addf696AFc55dbeD5b3A9f6f99679AAD9cE31",
+      "batcherSell": "0xA3Fac7Bc528e21aD5Ddcb23407aF8CaD8559aC58",
+      "pair": "0x732a33655Ef89515Dfd0e8c816eE4cD914713888"
+    },
+    {
+      "symbol": "PLTR",
+      "name": "Palantir",
+      "marketId": 12,
+      "underlying": "0xb7E1eB5A1Ed5D70dD0a94f7Ec20de5fAcB9a9a7A",
+      "confidential": "0x8d282242e30F4dE74B3A8E95FBE2dc33Fc70cF00",
+      "decimals": 18,
+      "batcherBuy": "0x0dC81dbFA8d8F1d2C5a313cEc3B5982DfBaBe4B8",
+      "batcherSell": "0xBd22831d80dBd527f689F7873FaA3A7E4cBDe2B7",
+      "pair": "0xed397E4A7F16f66E22a435908850a59ad6C067f3"
+    },
+    {
+      "symbol": "COIN",
+      "name": "Coinbase",
+      "marketId": 13,
+      "underlying": "0xe275262e70cE5a6a37378872231d1Ddd5896aED6",
+      "confidential": "0x32d334fee4a3D6e6aa75c053788fCAaCf2BCe9CB",
+      "decimals": 18,
+      "batcherBuy": "0xfDa56D55dC0008852E5093be7f413266FdeE606C",
+      "batcherSell": "0x8e60740AA4663D4A30eaEbC49d360590D1e4F849",
+      "pair": "0x0A77cB52663a30f84C2a2598c6CC6dB8d8330162"
+    },
+    {
+      "symbol": "MSTR",
+      "name": "Strategy",
+      "marketId": 14,
+      "underlying": "0xDcd95ECC13e532772E648a3e31bf3C55C03f61E8",
+      "confidential": "0x31FA680831F2A59336372A638f353c94A84162AD",
+      "decimals": 18,
+      "batcherBuy": "0x80F4d7588e4b6BF3Cf9843d0aBF048cB60a06daF",
+      "batcherSell": "0x6bf80376A4b9fCa8B6f915D00666cCE56C87Ff6E",
+      "pair": "0xC794ef53764Ac573187175C1992C724F85c35dCa"
+    }
+  ]
+}
