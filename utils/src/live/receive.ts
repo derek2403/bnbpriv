@@ -2,11 +2,12 @@ import { concat, createWalletClient, erc20Abi, getAddress, parseEventLogs, parse
 import { bscTestnet } from 'viem/chains';
 
 import type { ActionOptions, Address, AssetSymbol, Hex, ReceiveAddress, SubWalletRule, TxResult } from '../api.ts';
-import { ASSETS, CHAIN_ID, CONTRACTS } from '../chain.ts';
+import { ASSETS, CHAIN_ID, CONTRACTS, assetOf } from '../chain.ts';
 import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, priceFeedAbi, snapRelayAbi, snapRulesAbi, snapSubAccountAbi } from '../generated/abis.ts';
 import type { LiveModuleDeps } from './deps.ts';
+import { holdingsOf } from './holdings.ts';
 import { bindingOf, depositIn, relayInfo, relayLater, relayTickets, type StoredTicket } from './relay.ts';
 import type { Zama } from './zama.ts';
 
@@ -106,7 +107,7 @@ async function isDelegated(d: LiveModuleDeps, address: Address) {
 
 export function createReceive(d: LiveModuleDeps) {
   const tickets = relayTickets(d);
-  const a = ASSETS[ASSET];
+  const a = assetOf(ASSET);
   const rate = 10n ** BigInt(a.underlyingDecimals - a.decimals);
   const isReceive = (t: StoredTicket, index?: number): t is ReceiveTicket => t.receive !== undefined && (index === undefined || t.receive === index);
 
@@ -125,17 +126,9 @@ export function createReceive(d: LiveModuleDeps) {
 
   /** The other assets a receive address holds (public or confidential): they have no relay, so a sweep can't move them. */
   async function otherHoldings(account: HDAccount): Promise<AssetSymbol[]> {
-    const out: AssetSymbol[] = [];
-    for (const other of Object.values(ASSETS)) {
-      if (other.symbol === ASSET) continue;
-      const [pub, handle] = await Promise.all([
-        d.soloClient.readContract({ address: other.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] }),
-        d.soloClient.readContract({ address: other.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] }) as Promise<Hex>,
-      ]);
-      const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, other.confidential, [handle]))[0]!;
-      if (pub > 0n || confidential > 0n) out.push(other.symbol);
-    }
-    return out;
+    // One eth_call naming this address alone, then one decryption pass for every asset (live/holdings.ts).
+    const held = await holdingsOf(d, account, Object.values(ASSETS).filter((other) => other.symbol !== ASSET));
+    return held.filter((h) => h.pub > 0n || h.confidential > 0n).map((h) => h.asset.symbol);
   }
 
   /** One sweep of the address's public funds (wrapped on the way) or of its confidential funds. */

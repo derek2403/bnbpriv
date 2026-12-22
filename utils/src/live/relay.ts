@@ -12,7 +12,7 @@ import {
 } from 'viem';
 
 import type { ActionOptions, Address, AssetSymbol, Hex, RelayStatus, RelayTicket, SubWallet, SubWalletsApi } from '../api.ts';
-import { ASSETS, CHAIN_ID } from '../chain.ts';
+import { ASSETS, CHAIN_ID, assetOf } from '../chain.ts';
 import { followUp, PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
@@ -182,7 +182,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   const clientFor = (account: HDAccount) => (account.address === main().address ? d.publicClient : d.soloClient);
   const tickets = relayTickets(d);
   const minCrowd = d.minCrowd ?? DEFAULT_MIN_CROWD;
-  const fmt = (asset: AssetSymbol, amount: bigint) => formatUnits(amount, ASSETS[asset].decimals);
+  const fmt = (asset: AssetSymbol, amount: bigint) => formatUnits(amount, assetOf(asset).decimals);
 
   const toTicket = (t: StoredTicket): RelayTicket => ({
     id: t.id, direction: t.direction, subWallet: t.subWallet, receive: t.receive, asset: t.asset, amount: BigInt(t.amount), createdAt: t.createdAt,
@@ -214,7 +214,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     if (!d.gate.isAhead(opts, from, call(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'))) {
       opts = await d.gate.ahead(from, call(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'), opts, { later: relayLater(base.direction) });
     }
-    await ensureOperator(from, ASSETS[base.asset].confidential, relay.address, opts);
+    await ensureOperator(from, assetOf(base.asset).confidential, relay.address, opts);
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
     opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount and the voucher' });
@@ -500,7 +500,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     async fund(index, asset, amount, opts) {
       if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No sub-wallet ${index}`);
       const relay = relayInfo(asset);
-      const a = ASSETS[asset];
+      const a = assetOf(asset);
       const m = main();
       const recipient = d.session().subWallet(index).address;
       // Checked before anything is sent: the payout is the amount less the relay fee, and a sub-wallet's first
@@ -530,7 +530,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
     async returnFunds(index, asset, opts) {
       if (asset !== 'USDC') throw new Error('Only USDC can go through the relay so far');
       const sub = d.session().subWallet(index);
-      const a = ASSETS[asset];
+      const a = assetOf(asset);
       const publicAmount = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] });
       if (publicAmount === 0n) throw new Error('This sub-wallet holds no USDC');
       // The first sheet is the deposit's, with what the transfer sets going; the approval and wrap before it are
@@ -605,7 +605,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
       // A public payout: done once the backend has finalized the unwrap.
       if (t.unwrapRequestId) {
         const requester = await d.soloClient.readContract({
-          address: ASSETS[t.asset].confidential, abi: confidentialAssetAbi, functionName: 'unwrapRequester', args: [t.unwrapRequestId],
+          address: assetOf(t.asset).confidential, abi: confidentialAssetAbi, functionName: 'unwrapRequester', args: [t.unwrapRequestId],
         });
         if (requester !== ZERO_ADDRESS) return { state: 'unwrapping' };
       }

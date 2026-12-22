@@ -58,7 +58,9 @@ async function setup() {
   };
   const publicClient = {
     readContract: async (c: never) => read(c),
-    multicall: async ({ contracts }: { contracts: never[] }) => contracts.map((c) => ({ status: 'success', result: read(c) })),
+    // As viem: plain results with allowFailure false, { status, result } otherwise.
+    multicall: async ({ contracts, allowFailure = true }: { contracts: never[]; allowFailure?: boolean }) =>
+      contracts.map((c) => (allowFailure ? { status: 'success', result: read(c) } : read(c))),
     getBalance: async ({ address }: { address: Address }) => chain.native.get(address.toLowerCase()) ?? 0n,
     getGasPrice: async () => 100_000_000n,
     getTransactionReceipt: async ({ hash }: { hash: Hex }) => {
@@ -72,6 +74,11 @@ async function setup() {
     decryptAs: async (_account: unknown, owner: Address, contracts: Address[], contract: Address, handles: Hex[]) => {
       decrypted.push({ owner, contracts, contract, handles });
       return handles.map((h) => BigInt(h));
+    },
+    // As the real one: zero handles are 0 without a request; the rest go out per contract here.
+    decryptManyAs: async (_account: unknown, owner: Address, contracts: Address[], items: { contract: Address; handle: Hex }[]) => {
+      for (const { contract, handle: h } of items) if (BigInt(h) !== 0n) decrypted.push({ owner, contracts, contract, handles: [h] });
+      return items.map((i) => BigInt(i.handle));
     },
     decryptPublicMany: async (handles: Hex[]) => handles.map((h) => BigInt(h) * 10n),
   };
@@ -115,9 +122,9 @@ void describe('accountant read access', () => {
 
   void it('builds one call per token, and revokes only what was given', () => {
     const calls = grantCalls(VIEWER, 1234n);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, Object.keys(ASSETS).length);
     const decoded = calls.map((c) => decodeFunctionData({ abi: aclAbi, data: c }));
-    assert.deepEqual(decoded.map((d) => d.functionName), Array(4).fill('delegateForUserDecryption'));
+    assert.deepEqual(decoded.map((d) => d.functionName), Array(calls.length).fill('delegateForUserDecryption'));
     assert.deepEqual(decoded.map((d) => d.args![1]), tokenContracts());
     const revokes = revokeCalls(VIEWER, [
       { token: tokenContracts()[0]!, expiry: 5n },
@@ -162,7 +169,7 @@ void describe('accountant read access', () => {
     await access.revoke(VIEWER);
     const revoke = t.sent[1]!;
     assert.equal(revoke.functionName, 'multicall');
-    assert.equal((revoke.args![0] as Hex[]).length, 4);
+    assert.equal((revoke.args![0] as Hex[]).length, tokenContracts().length);
     for (const token of tokenContracts()) t.chain.expiry.set(t.key(main, VIEWER, token), 0n);
     assert.deepEqual(await access.list(), []);
     await assert.rejects(access.revoke(VIEWER), /no read access to end/);

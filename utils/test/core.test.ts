@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { createSnap, formatAmount, memoryStore, parseAmount, voucherSecret, WrongPasscodeError, type KeyValueStore } from '../src/index.ts';
+import { ASSETS } from '../src/chain.ts';
 import { createKeys } from '../src/keys.ts';
 import { createRecords } from '../src/live/records.ts';
 
@@ -157,7 +158,9 @@ void describe('mock wallet', () => {
     const snap = createSnap({ mode: 'live' });
     // Claims are made by the backend in live mode: the manual claim isn't connected.
     await assert.rejects(snap.swaps.claim({ id: 'x', from: 'USDC', to: 'BNB', amountIn: 1n, batchId: 0n, createdAt: 0 }), /not connected to BNB testnet yet/);
-    assert.equal(snap.balances.assets().length, 4, 'connected areas work');
+    const symbols = snap.balances.assets().map((a) => a.symbol);
+    assert.deepEqual(symbols.slice(0, 4), ['USDC', 'BNB', 'NVDA', 'TSLA'], 'connected areas work');
+    assert.equal(symbols.length, Object.keys(ASSETS).length);
   });
 });
 

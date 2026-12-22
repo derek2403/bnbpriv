@@ -25,7 +25,7 @@ import type {
   SwapStatus,
   SwapTicket,
 } from '../api.ts';
-import { ASSETS, BATCHERS, CONTRACTS } from '../chain.ts';
+import { ASSETS, BATCHERS, CONTRACTS, assetOf } from '../chain.ts';
 import { createGate, PLACEHOLDER_HANDLE, type Gate } from '../confirm.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore, roleOf } from '../keys.ts';
@@ -50,8 +50,6 @@ import { createZama, type Zama } from './zama.ts';
  * Local records (tickets, requests, sub-wallet names) are encrypted at rest (live/records.ts).
  */
 
-const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
-const MARKET: Partial<Record<AssetSymbol, bigint>> = { BNB: 2n, NVDA: 3n, TSLA: 4n }; // PriceFeed market ids
 const wbnbAbi = parseAbi(['function deposit() payable']);
 /** The OpenZeppelin wrapper's unwrap with an encrypted input (Zama's official wrapper has the same). */
 const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
@@ -91,11 +89,16 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   };
   /** The batched client for the main account, the unbatched one for any other address. */
   const clientFor = (address: Address) => (isMain(address) ? publicClient : soloClient);
-  // Contracts the session's decryption permit covers: the tokens and payment requests.
-  const permitContracts = () => [...Object.values(ASSETS).map((a) => getAddress(a.confidential)), PAYMENT_REQUESTS, PERPS, MARKETS];
+  // Contracts the session's decryption permits cover: the tokens, payment requests, perps and markets. A permit names
+  // at most 10, so they are signed in groups of 10 in this order: USDC and the modules that hold USDC first, so most
+  // actions need only the first permit; balances need one request per group.
+  const permitContracts = () => {
+    const tokens = Object.values(ASSETS).map((a) => getAddress(a.confidential));
+    return [tokens[0]!, PERPS, MARKETS, PAYMENT_REQUESTS, ...tokens.slice(1)];
+  };
   const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain });
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport: isMain(account.address) ? transport : soloTransport, account });
-  const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
+  const rate = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 
   // Local records, encrypted at rest under a key from the unlocked phrase (live/records.ts).
   const records = createRecords(baseStore ?? config.storage ?? memoryStore(), session);
@@ -156,47 +159,59 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   }
 
   async function prices(): Promise<Record<AssetSymbol, number>> {
-    const out = { USDC: 1, BNB: 0, NVDA: 0, TSLA: 0 } as Record<AssetSymbol, number>;
-    await Promise.all(
-      (Object.entries(MARKET) as [AssetSymbol, bigint][]).map(async ([asset, market]) => {
-        const [, round] = await publicClient.readContract({ address: CONTRACTS.priceFeed, abi: priceFeedAbi, functionName: 'latest', args: [market] });
-        out[asset] = Number(round.price) / 1e8;
-      }),
-    );
+    const out = Object.fromEntries(Object.values(ASSETS).map((a) => [a.symbol, a.symbol === 'USDC' ? 1 : 0])) as Record<AssetSymbol, number>;
+    // One eth_call (multicall) for every market. A market with no price posted yet (a stock just added) reverts:
+    // it stays at 0 rather than failing the others.
+    const priced = Object.values(ASSETS).filter((a) => a.market !== undefined);
+    const results = await publicClient.multicall({
+      allowFailure: true,
+      batchSize: 32_768,
+      contracts: priced.map((a) => ({ address: CONTRACTS.priceFeed, abi: priceFeedAbi, functionName: 'latest', args: [BigInt(a.market!)] }) as const),
+    });
+    results.forEach((r, i) => {
+      if (r.status === 'success') out[priced[i]!.symbol] = Number(r.result[1].price) / 1e8;
+    });
     return out;
   }
 
   const balances: Pick<BalancesApi, 'private' | 'public' | 'prices'> = {
     async private() {
       const s = session();
-      const p = await prices();
-      return Promise.all(
-        Object.values(ASSETS).map(async (a): Promise<Balance> => {
-          const handle = (await publicClient.readContract({
-            address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [s.main.address],
-          })) as Hex;
-          const amount = handle === ZERO_HANDLE ? 0n : (await zama.decrypt(s.main, a.confidential, [handle]))[0]!;
-          return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * p[a.symbol] };
-        }),
-      );
+      const assets = Object.values(ASSETS);
+      // Every balance handle in one eth_call, then one decryption request per permit group (zero balances skip it).
+      const [p, handles] = await Promise.all([
+        prices(),
+        publicClient.multicall({
+          allowFailure: false,
+          batchSize: 32_768,
+          contracts: assets.map((a) => ({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [s.main.address] }) as const),
+        }) as Promise<Hex[]>,
+      ]);
+      const amounts = await zama.decryptMany(s.main, assets.map((a, i) => ({ contract: a.confidential, handle: handles[i]! })));
+      return assets.map((a, i): Balance => ({ asset: a.symbol, amount: amounts[i]!, usd: (Number(amounts[i]!) / 10 ** a.decimals) * (p[a.symbol] ?? 0) }));
     },
     async public(address) {
       const who = address ?? session().main.address;
       const client = clientFor(who);
-      const p = await prices();
-      return Promise.all(
-        Object.values(ASSETS).map(async (a): Promise<Balance> => {
-          // Public BNB is the native balance (what pays gas) plus WBNB, which is what unshielding BNB returns and what
-          // shielding BNB uses first; the others are the ERC-20 behind each asset.
-          const [token, native] = await Promise.all([
-            client.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] }),
-            a.symbol === 'BNB' ? client.getBalance({ address: who }) : 0n,
-          ]);
-          const raw = token + native;
-          const amount = raw / rate(a.symbol);
-          return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * p[a.symbol] };
+      const assets = Object.values(ASSETS);
+      // One eth_call for every token balance (a sub-wallet's own, unbatched client still sends just this one), and
+      // the native balance beside it.
+      const [p, tokens, native] = await Promise.all([
+        prices(),
+        client.multicall({
+          allowFailure: false,
+          batchSize: 32_768,
+          contracts: assets.map((a) => ({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] }) as const),
         }),
-      );
+        client.getBalance({ address: who }),
+      ]);
+      return assets.map((a, i): Balance => {
+        // Public BNB is the native balance (what pays gas) plus WBNB, which is what unshielding BNB returns and what
+        // shielding BNB uses first; the others are the ERC-20 behind each asset.
+        const raw = tokens[i]! + (a.symbol === 'BNB' ? native : 0n);
+        const amount = raw / rate(a.symbol);
+        return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * (p[a.symbol] ?? 0) };
+      });
     },
     prices,
   };
@@ -204,7 +219,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const payments: Pick<PaymentsApi, 'shield' | 'unshield' | 'send'> = {
     async shield(asset, amount, opts) {
       const s = session();
-      const a = ASSETS[asset];
+      const a = assetOf(asset);
       const underlying = amount * rate(asset);
       if (asset === 'BNB') {
         const wbnb = await publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [s.main.address] });
@@ -216,7 +231,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     },
     async unshield(asset, amount, opts) {
       const s = session();
-      const token = ASSETS[asset].confidential;
+      const token = assetOf(asset).confidential;
       const call = (handle: Hex, inputProof: Hex) => ({ address: token, abi: unwrapAbi, functionName: 'unwrap', args: [s.main.address, s.main.address, handle, inputProof] });
       // Asked before the slow encryption, so the user doesn't wait 30 s for the sheet.
       const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
@@ -228,7 +243,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     },
     async send(asset, to, amount, opts) {
       const s = session();
-      const token = ASSETS[asset].confidential;
+      const token = assetOf(asset).confidential;
       const call = (handle: Hex, inputProof: Hex) => ({
         address: token,
         abi: confidentialTransferAbi,
@@ -258,7 +273,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       batcherFor(from, to);
       const [fresh, out] = await publicClient.readContract({
         address: CONTRACTS.oracle, abi: snapOracleAbi, functionName: 'quote',
-        args: [ASSETS[from].underlying, ASSETS[to].underlying, amountIn * rate(from)],
+        args: [assetOf(from).underlying, assetOf(to).underlying, amountIn * rate(from)],
       });
       const amountOut = out / rate(to);
       const price = Number(amountOut) / Math.max(1, Number(amountIn));
@@ -267,7 +282,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     async swap(from, to, amountIn, opts) {
       const s = session();
       const batcher = batcherFor(from, to);
-      const token = ASSETS[from].confidential;
+      const token = assetOf(from).confidential;
       const call = (handle: Hex, inputProof: Hex) => ({
         address: token,
         abi: transferAndCallAbi,
@@ -299,7 +314,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       if (ev && state === 'settled') {
         const amount = (ev as unknown as { args: { amount: Hex } }).args.amount;
         out.state = 'claimed';
-        out.amountOut = (await zama.decrypt(s.main, ASSETS[t.to].confidential, [amount]))[0];
+        out.amountOut = (await zama.decrypt(s.main, assetOf(t.to).confidential, [amount]))[0];
       }
       return out;
     },

@@ -1,7 +1,7 @@
 import { erc20Abi, getAddress, isAddress, parseEventLogs, type Log } from 'viem';
 
 import type { Address, AssetSymbol, Balance, BalancesApi, Hex, PublicView } from '../api.ts';
-import { ASSETS } from '../chain.ts';
+import { ASSETS, assetOf } from '../chain.ts';
 import { confidentialAssetAbi } from '../generated/abis.ts';
 import { activityRows, fetchActivity, type IndexedTransfer } from './activity.ts';
 import type { LiveModuleDeps } from './deps.ts';
@@ -23,7 +23,7 @@ const ZERO_HANDLE = 0n;
 
 /** The public amount of a shield (wrap) from its receipt: the one public-token transfer into the shielding contract, in confidential units. */
 export function shieldAmountFrom(logs: Log[], symbol: AssetSymbol): bigint | null {
-  const a = ASSETS[symbol];
+  const a = assetOf(symbol);
   const into = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs }).filter(
     (l) => getAddress(l.address) === getAddress(a.underlying) && getAddress(l.args.to) === getAddress(a.confidential),
   );
@@ -70,7 +70,12 @@ export function createPublicView(d: LiveModuleDeps & { publicBalances: BalancesA
     })();
     const client = who === main ? d.publicClient : d.soloClient;
     const [handles, publicBalances, items] = await Promise.all([
-      Promise.all(assets.map((a) => client.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [who] }) as Promise<Hex>)),
+      // One eth_call for every token (the unbatched client would otherwise send one request per token).
+      client.multicall({
+        allowFailure: false,
+        batchSize: 32_768,
+        contracts: assets.map((a) => ({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [who] }) as const),
+      }) as Promise<Hex[]>,
       d.publicBalances(who),
       fetchActivity(d, who, 30),
     ]);

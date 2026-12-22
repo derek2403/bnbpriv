@@ -23,10 +23,10 @@ export {
   type TokenAmount,
 } from './protocols/types.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
-export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, ZAMA_RELAYER_URL, bscTestnet } from './chain.ts';
+export { ASSETS, BATCHERS, BRANCH, CHAIN_ID, CONTRACTS, STOCKS, STOCK_LIST, ZAMA_RELAYER_URL, bscTestnet, isAssetSymbol, stocksFrom, type StockDeployment } from './chain.ts';
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
 export { KNOWN_CONTRACTS, contractName } from './confirm.ts';
-export { createZama, type Zama } from './live/zama.ts';
+export { createZama, type DecryptItem, type Zama } from './live/zama.ts';
 export { bindingOf, relayInfo } from './live/relay.ts';
 export { equity, fromTriggers, liquidationPrice, payoutAt, riskOf, toTriggers } from './live/perps.ts';
 

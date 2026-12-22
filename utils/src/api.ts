@@ -149,11 +149,18 @@ export class UserRejectedError extends Error {
 
 // ------------------------------------------------------------------ shared types
 
-export type AssetSymbol = 'USDC' | 'BNB' | 'NVDA' | 'TSLA';
+/**
+ * An asset's ticker. USDC, BNB, NVDA and TSLA are always there; the other tokenized stocks come from
+ * utils/src/generated/stocks-97.json (chain.ts), so adding one is a change to that file, not to this type. Check a
+ * string from outside with `isAssetSymbol` (chain.ts) before using it as one.
+ */
+export type AssetSymbol = 'USDC' | 'BNB' | 'NVDA' | 'TSLA' | (string & {});
 
 export interface Asset {
   symbol: AssetSymbol;
   name: string;
+  /** PriceFeed market id of its USD price (none for USDC, priced at 1). */
+  market?: number;
   /** Decimals of the confidential token: the unit of every amount in this API. */
   decimals: number;
   /** The ERC-7984 confidential token. */

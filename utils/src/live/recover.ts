@@ -74,6 +74,7 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>) {
     if (nonce > 0 || (code !== undefined && code !== '0x') || native > 0n) return true;
     const results = await d.soloClient.multicall({
       allowFailure: true,
+      batchSize: 32_768, // one eth_call however many assets
       contracts: Object.values(ASSETS).flatMap((a) => [
         { address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [address] } as const,
         { address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [address] } as const,

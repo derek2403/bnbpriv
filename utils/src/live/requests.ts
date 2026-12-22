@@ -1,4 +1,4 @@
-import { erc20Abi, getAddress, isAddress, parseAbi, parseEventLogs, type HDAccount } from 'viem';
+import { getAddress, isAddress, parseAbi, parseEventLogs, type HDAccount } from 'viem';
 
 import type {
   ActivityApi,
@@ -9,12 +9,13 @@ import type {
   PaymentsApi,
   ReceiveAddress,
 } from '../api.ts';
-import { ASSETS } from '../chain.ts';
+import { ASSETS, assetOf } from '../chain.ts';
 import { PLACEHOLDER_HANDLE } from '../confirm.ts';
 import deployment from '../generated/deployment-97.json' with { type: 'json' };
-import { confidentialAssetAbi, paymentRequestsAbi } from '../generated/abis.ts';
+import { paymentRequestsAbi } from '../generated/abis.ts';
 import { activityRows, decryptAmounts, fetchActivity } from './activity.ts';
 import type { LiveModuleDeps } from './deps.ts';
+import { holdingsOf } from './holdings.ts';
 import { SWEEP_FEE } from './receive.ts';
 import type { StoredTicket } from './relay.ts';
 
@@ -76,7 +77,7 @@ export function createRequests(d: RequestsDeps) {
   const load = <T>(what: string, fallback: T) => d.records.load<T>(what, fallback);
   /** Links opened on this device (kept in memory only), so paying one uses the asset it asks for. */
   const opened = new Map<string, PaymentRequest>();
-  const rate = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
+  const rate = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 
   const linkOf = (r: StoredRequest) =>
     `snap:pay?r=${b64.encode(JSON.stringify({ v: 1, id: r.id, asset: r.asset, amount: r.amount, memo: r.memo, payee: r.payee, p: r.privateReceive } satisfies LinkBody))}`;
@@ -86,12 +87,12 @@ export function createRequests(d: RequestsDeps) {
 
   /** What a one-time address has received so far: its confidential balance (it decrypts its own) plus public tokens. */
   async function receivedBy(account: HDAccount) {
+    // One eth_call naming this address alone (unbatched soloClient), then one decryption pass (live/holdings.ts).
+    const held = await holdingsOf(d, account, Object.values(ASSETS));
     const out: { asset: AssetSymbol; amount: bigint }[] = [];
-    for (const a of Object.values(ASSETS)) {
-      // Unbatched (deps.ts soloClient): one-time addresses are read together, and must not share a request.
-      const handle = (await d.soloClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [account.address] })) as Hex;
-      const confidential = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(account, a.confidential, [handle]))[0]!;
-      const pub = a.symbol === 'BNB' ? 0n : (await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] })) / rate(a.symbol);
+    for (const { asset: a, pub: raw, confidential } of held) {
+      // Public WBNB isn't counted (a payment in BNB arrives native, and is not tracked here).
+      const pub = a.symbol === 'BNB' ? 0n : raw / rate(a.symbol);
       if (confidential + pub > 0n) out.push({ asset: a.symbol, amount: confidential + pub });
     }
     return out;
@@ -121,7 +122,7 @@ export function createRequests(d: RequestsDeps) {
         stored = { id: account.address, asset, amount: amount.toString(), memo, payee: account.address, privateReceive: true, receiveIndex: record.index, createdAt: Date.now() };
       } else {
         const m = main();
-        const create = (handle: Hex, inputProof: Hex) => ({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'create', args: [ASSETS[asset].confidential, handle, inputProof] });
+        const create = (handle: Hex, inputProof: Hex) => ({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'create', args: [assetOf(asset).confidential, handle, inputProof] });
         // Asked before the slow encryption (Gate.ahead).
         const o = await d.gate.ahead(m, create(PLACEHOLDER_HANDLE, '0x'), opts);
         opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the requested amount' });
@@ -201,7 +202,7 @@ export function createRequests(d: RequestsDeps) {
       // while paying someone else in another token.
       const asked = opened.get(id.toLowerCase()) ?? (await load<StoredRequest[]>('requests', [])).find((x) => x.id.toLowerCase() === id.toLowerCase());
       if (!asked) throw new Error('Open the payment link first (parseRequestLink): it says who to pay');
-      if (getAddress(onChain.payee) !== getAddress(asked.payee) || getAddress(onChain.token) !== getAddress(ASSETS[asked.asset].confidential)) {
+      if (getAddress(onChain.payee) !== getAddress(asked.payee) || getAddress(onChain.token) !== getAddress(assetOf(asked.asset).confidential)) {
         throw new Error("This payment link doesn't match its request on-chain. Don't pay it.");
       }
       const pay = (handle: Hex, inputProof: Hex) => ({

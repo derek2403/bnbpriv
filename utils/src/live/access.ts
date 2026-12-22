@@ -11,8 +11,8 @@ import type { LiveModuleDeps } from './deps.ts';
  *
  * The ACL lets an account give another account the right to decrypt its values in one contract until a date
  * (`delegateForUserDecryption(delegate, contract, expiry)`, sent by the owner). Balances and transfer amounts are
- * values of the confidential token contracts, each allowed to the holder and to the token, so a grant for the four
- * token contracts lets the viewer read the main account's private balances and the amounts of its transfers, and
+ * values of the confidential token contracts, each allowed to the holder and to the token, so a grant for every
+ * token contract lets the viewer read the main account's private balances and the amounts of its transfers, and
  * nothing in perps, markets or payment requests. The viewer reads them with a delegated permit signed by its own key
  * (Zama's relayer, /v2/delegated-user-decrypt). One grant or revoke is one transaction: the ACL's multicall.
  *
@@ -156,17 +156,16 @@ export function createAccess(d: AccessDeps): AccessApi {
 
       opts?.onProgress?.({ step: 'decrypting', detail: 'Reading the shared balances' });
       const assets = Object.values(ASSETS).filter((a) => shared.includes(getAddress(a.confidential)));
-      const read = async (a: (typeof assets)[number]): Promise<Balance> => {
-        const token = getAddress(a.confidential);
-        const handle = handles[tokens.indexOf(token)]!;
-        const amount = BigInt(handle) === 0n ? 0n : (await d.zama.decryptAs(me, o, shared, token, [handle]))[0]!;
-        return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * prices[a.symbol] };
-      };
       let balances: Balance[];
       try {
-        // The first read signs the permit; the rest reuse it, together.
-        const first = await read(assets[0]!);
-        balances = [first, ...(await Promise.all(assets.slice(1).map(read)))];
+        // Every shared balance in one pass: one delegated permit (and request) per 10 tokens; empty ones are skipped.
+        const amounts = await d.zama.decryptManyAs(
+          me,
+          o,
+          shared,
+          assets.map((a) => ({ contract: getAddress(a.confidential), handle: handles[tokens.indexOf(getAddress(a.confidential))]! })),
+        );
+        balances = assets.map((a, i): Balance => ({ asset: a.symbol, amount: amounts[i]!, usd: (Number(amounts[i]!) / 10 ** a.decimals) * (prices[a.symbol] ?? 0) }));
       } catch (e) {
         const why = e instanceof Error && e.message ? ` (${e.message.split('\n')[0]})` : '';
         throw new Error(`Couldn't read the shared balances${why}. New access can take a few minutes to start working.`);

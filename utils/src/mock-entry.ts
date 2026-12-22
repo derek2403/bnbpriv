@@ -27,7 +27,7 @@ export {
   type TokenAmount,
 } from './protocols/types.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
-export { ASSETS } from './chain.ts';
+export { ASSETS, STOCKS, STOCK_LIST, isAssetSymbol, type StockDeployment } from './chain.ts';
 export { contractName } from './confirm.ts';
 
 export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {

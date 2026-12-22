@@ -27,8 +27,8 @@ export async function fetchActivity(d: Pick<LiveModuleDeps, 'fetch' | 'backendUr
 }
 
 /**
- * Decrypts the amounts `decrypt` may read, one request per token. A token whose request fails (a handle the reader
- * may not read) leaves its amounts hidden rather than failing the list.
+ * Decrypts the amounts `decrypt` may read, one request per token, all tokens at once. A token whose request fails
+ * (a handle the reader may not read) leaves its amounts hidden rather than failing the list.
  */
 export async function decryptAmounts(
   items: IndexedTransfer[],
@@ -43,14 +43,16 @@ export async function decryptAmounts(
     byToken.set(i.tokenAddress, list);
   }
   const amounts = new Map<Hex, bigint | null>();
-  for (const [token, handles] of byToken) {
-    try {
-      const values = await decrypt(token, handles);
-      handles.forEach((h, k) => amounts.set(h, values[k] ?? null));
-    } catch {
-      for (const h of handles) amounts.set(h, null);
-    }
-  }
+  await Promise.all(
+    [...byToken].map(async ([token, handles]) => {
+      try {
+        const values = await decrypt(token, handles);
+        handles.forEach((h, k) => amounts.set(h, values[k] ?? null));
+      } catch {
+        for (const h of handles) amounts.set(h, null);
+      }
+    }),
+  );
   return amounts;
 }
 

@@ -33,7 +33,7 @@ import type {
   SwapTicket,
   TxResult,
 } from './api.ts';
-import { ASSETS, BATCHERS, ZAMA_ACL } from './chain.ts';
+import { ASSETS, BATCHERS, ZAMA_ACL, assetOf } from './chain.ts';
 import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './confirm.ts';
 import deployment from './generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, paymentRequestsAbi, snapMarketsAbi, snapPerpsAbi, snapRelayAbi } from './generated/abis.ts';
@@ -50,7 +50,16 @@ import { relayLater } from './live/relay.ts';
  */
 
 const unit = (n: number) => BigInt(Math.round(n * 1e6));
-const PRICES: Record<AssetSymbol, number> = { USDC: 1, BNB: 620.4, NVDA: 141.25, TSLA: 248.9 };
+/** Demo prices in USD; a stock added to the stocks file later shows at 100 until it gets one here. */
+const DEMO_PRICES: Record<string, number> = {
+  USDC: 1, BNB: 620.4, NVDA: 141.25, TSLA: 248.9, AAPL: 343.6, MSFT: 461.1, GOOGL: 289.2, AMZN: 269.5, META: 724.3,
+  NFLX: 63.5, AMD: 478.6, PLTR: 202.8, COIN: 97.0, MSTR: 58.5,
+};
+const PRICES = Object.fromEntries(Object.keys(ASSETS).map((s) => [s, DEMO_PRICES[s] ?? 100])) as Record<AssetSymbol, number>;
+const priceOf = (asset: AssetSymbol) => PRICES[asset] ?? 100;
+/** Every asset at zero, then `demo` on top (for the assets there are). */
+const holding = (demo: Record<string, number>) =>
+  Object.fromEntries(Object.keys(ASSETS).map((s) => [s, s in demo ? BigInt(Math.round(demo[s]! * 1e6)) : 0n])) as Record<AssetSymbol, bigint>;
 const DAY = 86_400_000;
 
 export interface MockDeps {
@@ -68,7 +77,7 @@ const transferAndCallAbi = parseAbi(['function confidentialTransferAndCall(addre
 const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
 const wbnbAbi = parseAbi(['function deposit() payable']);
 const RELAY = getAddress(deployment.relay.USDC.address);
-const rateOf = (asset: AssetSymbol) => 10n ** BigInt(ASSETS[asset].underlyingDecimals - ASSETS[asset].decimals);
+const rateOf = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 /** A mock position id ("p12") as the number the contract would use. */
 const idOf = (positionId: string) => BigInt(positionId.replace(/\D/g, '') || '0');
 
@@ -103,8 +112,8 @@ export function createMock({ session, speed, confirm }: MockDeps) {
 
   // ---------------------------------------------------------------- state
   const now = Date.now();
-  const privateBal: Record<AssetSymbol, bigint> = { USDC: unit(2450.25), BNB: unit(1.84), NVDA: unit(3.2), TSLA: unit(1.1) };
-  const publicBal: Record<AssetSymbol, bigint> = { USDC: unit(120), BNB: unit(0.21), NVDA: 0n, TSLA: 0n };
+  const privateBal = holding({ USDC: 2450.25, BNB: 1.84, NVDA: 3.2, TSLA: 1.1, AAPL: 1.5, MSFT: 0.8, PLTR: 2.4 });
+  const publicBal = holding({ USDC: 120, BNB: 0.21 });
   const subWallets: SubWallet[] = [];
   const subWalletsReady = (() => {
     let done = false;
@@ -158,17 +167,17 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   const log = (item: Omit<ActivityItem, 'id' | 'at' | 'hash'>, hash: Hex) =>
     activity.unshift({ ...item, id: `a${activity.length + 1}`, at: Date.now(), hash });
 
-  const usd = (asset: AssetSymbol, amount: bigint) => (Number(amount) / 1e6) * PRICES[asset];
+  const usd = (asset: AssetSymbol, amount: bigint) => (Number(amount) / 1e6) * priceOf(asset);
   const toBalances = (rec: Record<AssetSymbol, bigint>): Balance[] =>
-    (Object.keys(rec) as AssetSymbol[]).map((asset) => ({ asset, amount: rec[asset], usd: usd(asset, rec[asset]) }));
+    (Object.keys(rec) as AssetSymbol[]).map((asset) => ({ asset, amount: rec[asset] ?? 0n, usd: usd(asset, rec[asset] ?? 0n) }));
   const spend = (asset: AssetSymbol, amount: bigint) => {
     if (amount <= 0n) throw new Error('Enter an amount above zero');
-    if (privateBal[asset] < amount) throw new Error(`Not enough private ${asset}`);
+    if ((privateBal[asset] ?? 0n) < amount) throw new Error(`Not enough private ${asset}`);
     privateBal[asset] -= amount;
   };
   const checkSpend = (asset: AssetSymbol, amount: bigint) => {
     if (amount <= 0n) throw new Error('Enter an amount above zero');
-    if (privateBal[asset] < amount) throw new Error(`Not enough private ${asset}`);
+    if ((privateBal[asset] ?? 0n) < amount) throw new Error(`Not enough private ${asset}`);
   };
 
   // ---------------------------------------------------------------- clear signing
@@ -211,7 +220,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       await sleep(300);
       return {
         address: address ?? session().main.address,
-        confidentialTokens: (Object.keys(privateBal) as AssetSymbol[]).filter((a) => privateBal[a] > 0n),
+        confidentialTokens: (Object.keys(privateBal) as AssetSymbol[]).filter((a) => (privateBal[a] ?? 0n) > 0n),
         publicBalances: toBalances(publicBal),
         transactions: activity.map((a) => ({ ...a, amount: a.kind === 'shield' || a.kind === 'unshield' ? a.amount : null })),
       };
@@ -221,8 +230,8 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   // ---------------------------------------------------------------- payments
   const payments: PaymentsApi = {
     async shield(asset, amount, opts) {
-      if (publicBal[asset] < amount) throw new Error(`Not enough public ${asset}`);
-      const a = ASSETS[asset];
+      if ((publicBal[asset] ?? 0n) < amount) throw new Error(`Not enough public ${asset}`);
+      const a = assetOf(asset);
       const raw = amount * rateOf(asset);
       await ask(main(), [
         ...(asset === 'BNB' ? [{ address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: raw }] : []),
@@ -237,7 +246,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     },
     async unshield(asset, amount, opts) {
       checkSpend(asset, amount);
-      await ask(main(), [{ address: ASSETS[asset].confidential, abi: unwrapAbi, functionName: 'unwrap', args: [main().address, main().address, PH, '0x'] }], opts);
+      await ask(main(), [{ address: assetOf(asset).confidential, abi: unwrapAbi, functionName: 'unwrap', args: [main().address, main().address, PH, '0x'] }], opts);
       spend(asset, amount);
       const r = await tx(opts, [...DEFAULT_STEPS, ['unwrapping', 2500, 'Waiting for the decryption to release public tokens']]);
       publicBal[asset] += amount;
@@ -246,7 +255,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     },
     async send(asset, to, amount, opts) {
       checkSpend(asset, amount);
-      await ask(main(), [{ address: ASSETS[asset].confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [getAddress(to), PH, '0x'] }], opts);
+      await ask(main(), [{ address: assetOf(asset).confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [getAddress(to), PH, '0x'] }], opts);
       spend(asset, amount);
       const r = await tx(opts);
       log({ kind: 'send', counterparty: to, asset, amount, description: `Sent ${fmt(amount)} ${asset}` }, r.hash);
@@ -255,7 +264,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     async createRequest({ asset, amount, memo, privateReceive }, opts) {
       // A private request is off-chain: nothing to sign.
       if (!privateReceive) {
-        await ask(main(), [{ address: getAddress(deployment.paymentRequests), abi: paymentRequestsAbi, functionName: 'create', args: [ASSETS[asset].confidential, PH, '0x'] }], opts);
+        await ask(main(), [{ address: getAddress(deployment.paymentRequests), abi: paymentRequestsAbi, functionName: 'create', args: [assetOf(asset).confidential, PH, '0x'] }], opts);
       }
       await tx(opts);
       const payee = privateReceive ? (await payments.newReceiveAddress(memo)).address : session().main.address;
@@ -286,7 +295,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       const r = requests.find((x) => x.id === id);
       if (!r) throw new Error('Unknown request');
       checkSpend(r.asset, amount);
-      const token = ASSETS[r.asset].confidential;
+      const token = assetOf(r.asset).confidential;
       await ask(main(), [
         r.privateReceive
           ? { address: token, abi: transferAbi, functionName: 'confidentialTransfer', args: [r.payee, PH, '0x'] }
@@ -321,20 +330,20 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     pairs: () => BATCHERS.map((b) => ({ ...b })),
     async quote(from, to, amountIn) {
       await sleep(250);
-      const price = PRICES[from] / PRICES[to];
+      const price = priceOf(from) / priceOf(to);
       return { amountOut: BigInt(Math.floor(Number(amountIn) * price * 0.997)), price, fresh: true };
     },
     async swap(from, to, amountIn, opts) {
       const batcher = BATCHERS.find((b) => b.from === from && b.to === to)?.batcher;
       if (!batcher) throw new Error(`No private swap from ${from} to ${to}`);
       checkSpend(from, amountIn);
-      await ask(main(), [{ address: ASSETS[from].confidential, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(batcher), PH, '0x', '0x'] }], opts);
+      await ask(main(), [{ address: assetOf(from).confidential, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(batcher), PH, '0x', '0x'] }], opts);
       spend(from, amountIn);
       const r = await tx(opts);
       const ticket: SwapTicket = { id: r.hash, from, to, amountIn, batchId: BigInt(40 + swaps.length), createdAt: Date.now() };
       swaps.unshift(ticket);
       swapStatus.set(ticket.id, { state: 'pending' });
-      const out = BigInt(Math.floor(Number(amountIn) * (PRICES[from] / PRICES[to]) * 0.996));
+      const out = BigInt(Math.floor(Number(amountIn) * (priceOf(from) / priceOf(to)) * 0.996));
       setTimeout(() => swapStatus.set(ticket.id, { state: 'dispatched', batchTotal: amountIn + unit(0.58) }), 15_000 * speed);
       setTimeout(() => {
         swapStatus.set(ticket.id, { state: 'claimed', amountOut: out, batchTotal: amountIn + unit(0.58) });
@@ -413,7 +422,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       const w = sub(index);
       const bal = w.balances.find((b) => b.asset === asset);
       if (!bal || bal.amount === 0n) throw new Error(`"${w.label}" holds no ${asset}`);
-      const a = ASSETS[asset];
+      const a = assetOf(asset);
       const s = session().subWallet(index);
       const raw = bal.amount * rateOf(asset);
       await ask(s, [
@@ -472,11 +481,11 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     async summary() {
       subWalletsReady();
       await sleep(600);
-      const privateUsd = (Object.keys(privateBal) as AssetSymbol[]).reduce((t, a) => t + usd(a, privateBal[a]), 0);
+      const privateUsd = (Object.keys(privateBal) as AssetSymbol[]).reduce((t, a) => t + usd(a, privateBal[a] ?? 0n), 0);
       const subWalletsUsd = subWallets.flatMap((s) => s.balances).reduce((t, b) => t + usd(b.asset, b.amount), 0);
       const positionsUsd = positions.reduce((t, p) => t + (p.marginUsd ?? p.sizeUsd) + p.pnlUsd, 0);
       const exposure = new Map<string, number>();
-      for (const a of Object.keys(privateBal) as AssetSymbol[]) exposure.set(a, usd(a, privateBal[a]));
+      for (const a of Object.keys(privateBal) as AssetSymbol[]) exposure.set(a, usd(a, privateBal[a] ?? 0n));
       for (const p of positions) exposure.set(p.market, (exposure.get(p.market) ?? 0) + (p.side === 'short' ? -p.sizeUsd : p.sizeUsd));
       return {
         totalUsd: privateUsd + subWalletsUsd + positionsUsd,
