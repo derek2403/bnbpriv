@@ -156,7 +156,7 @@ export interface BalancesApi {
   assets(): Asset[];
   /** The main account's private (confidential) balances, decrypted. */
   private(): Promise<Balance[]>;
-  /** Public balances of an address (BNB and ERC-20s); the main account by default. */
+  /** Public balances of an address (ERC-20s; BNB is native tBNB plus WBNB); the main account by default. */
   public(address?: Address): Promise<Balance[]>;
   /** USD prices per asset. */
   prices(): Promise<Record<AssetSymbol, number>>;
@@ -296,6 +296,8 @@ export interface RelayTicket {
   id: string;
   direction: 'to-sub-wallet' | 'to-main';
   subWallet?: number;
+  /** Live: the one-time receive address a sweep came from (direction 'to-main'). */
+  receive?: number;
   asset: AssetSymbol;
   amount: bigint;
   createdAt: number;

@@ -164,7 +164,7 @@ export function createRelay(d: RelayDeps): Pick<SubWalletsApi, 'list' | 'create'
   const fmt = (asset: AssetSymbol, amount: bigint) => formatUnits(amount, ASSETS[asset].decimals);
 
   const toTicket = (t: StoredTicket): RelayTicket => ({
-    id: t.id, direction: t.direction, subWallet: t.subWallet, asset: t.asset, amount: BigInt(t.amount), createdAt: t.createdAt,
+    id: t.id, direction: t.direction, subWallet: t.subWallet, receive: t.receive, asset: t.asset, amount: BigInt(t.amount), createdAt: t.createdAt,
     // Tickets from before recovery existed used the deposit hash as their id.
     hash: t.hash ?? (t.id.startsWith('0x') ? (t.id as Hex) : undefined),
   });

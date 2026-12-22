@@ -128,10 +128,13 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const p = await prices();
       return Promise.all(
         Object.values(ASSETS).map(async (a): Promise<Balance> => {
-          // Public BNB is the native balance (what pays gas); the others are the ERC-20 behind each asset.
-          const raw = a.symbol === 'BNB'
-            ? await publicClient.getBalance({ address: who })
-            : await publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] });
+          // Public BNB is the native balance (what pays gas) plus WBNB, which is what unshielding BNB returns and what
+          // shielding BNB uses first; the others are the ERC-20 behind each asset.
+          const [token, native] = await Promise.all([
+            publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [who] }),
+            a.symbol === 'BNB' ? publicClient.getBalance({ address: who }) : 0n,
+          ]);
+          const raw = token + native;
           const amount = raw / rate(a.symbol);
           return { asset: a.symbol, amount, usd: (Number(amount) / 10 ** a.decimals) * p[a.symbol] };
         }),
