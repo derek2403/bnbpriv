@@ -165,14 +165,14 @@ await check('price math: micro-USD at the oracle price, fee rounded up, never ch
 
 await check('top-ups are credited once per transaction hash, whatever the case of the hash', () => {
   const book = new GasBook({ now: () => NOW });
-  assert.deepEqual(book.credit(alice.address, H(10), 5_000_000n), { credited: true, amount: 5_000_000n });
-  assert.deepEqual(book.credit(alice.address, H(10), 5_000_000n), { credited: false, amount: 5_000_000n });
-  assert.deepEqual(book.credit(bob.address, H(10).toUpperCase().replace('0X', '0x') as Hex, 9n), { credited: false, amount: 5_000_000n });
+  assert.deepEqual(book.credit(alice.address, H(10), 5_000_000n), { credited: true, amount: 5_000_000n, repaid: 0n });
+  assert.deepEqual(book.credit(alice.address, H(10), 5_000_000n), { credited: false, amount: 5_000_000n, repaid: 0n });
+  assert.deepEqual(book.credit(bob.address, H(10).toUpperCase().replace('0X', '0x') as Hex, 9n), { credited: false, amount: 5_000_000n, repaid: 0n });
   assert.equal(book.balance(alice.address), 5_000_000n);
   assert.equal(book.balance(bob.address), 0n);
   assert.equal(book.creditOf(H(10))?.main, alice.address);
   // A transfer that moved nothing (the sender was short) is recorded as 0, so it isn't decrypted again.
-  assert.deepEqual(book.credit(alice.address, H(11), 0n), { credited: true, amount: 0n });
+  assert.deepEqual(book.credit(alice.address, H(11), 0n), { credited: true, amount: 0n, repaid: 0n });
   assert.equal(book.balance(alice.address), 5_000_000n);
   const view = book.view(alice.address);
   assert.equal(view.balance, '5000000');
@@ -320,7 +320,7 @@ await check('the book survives a restart (atomic file), and a damaged file is re
     assert.equal(again.balance(alice.address), 2_750_000n);
     assert.deepEqual(again.view(alice.address), book.view(alice.address));
     // Credits and nonces came back too: no double credit, no replay after a restart.
-    assert.deepEqual(again.credit(alice.address, H(60), 3_000_000n), { credited: false, amount: 3_000_000n });
+    assert.deepEqual(again.credit(alice.address, H(60), 3_000_000n), { credited: false, amount: 3_000_000n, repaid: 0n });
     refusal(() => again.admitDrip(alice.address, 99n, nowS + 600n), 409);
     // A drip admitted (maybe sent) but never settled before a restart: its nonce was saved on admission.
     book.admitDrip(alice.address, 100n, nowS + 600n);
@@ -373,7 +373,7 @@ if (process.argv.includes('--chain')) {
     await check('chain: /gas/account needs main’s signature', async () => {
       const ts = BigInt(Math.floor(Date.now() / 1000));
       const view = await gasAccount({ main: alice.address, ts: ts.toString(), signature: await signAccount(alice, alice.address, ts) });
-      assert.deepEqual(view, { balance: '0', history: [] });
+      assert.deepEqual(view, { balance: '0', debt: '0', history: [] });
       await refusalAsync(gasAccount({ main: alice.address, ts: ts.toString(), signature: await signAccount(bob, alice.address, ts) }), 401);
     });
 

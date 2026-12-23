@@ -5,6 +5,8 @@
 //   POST /gas/topup    { main, hash [, ts, signature] }: credits a confidential cUSDC transfer from main to the station
 //   POST /gas/account  { main, ts, signature }: the balance and history (GasAccount, EIP-712, by main)
 //   POST /gas/drip     { main, to, wantWei, nonce, deadline, signature }: brings `to` up to wantWei tBNB (GasDrip)
+//   POST /gas/advance  { main, wantWei, nonce, deadline, signature }: sends main wantWei tBNB as debt (GasAdvance),
+//                      for a wallet with no BNB and an empty gas account (it can't pay for its first top-up)
 // The station is the keeper's address. A top-up's amount is encrypted on-chain; the keeper, as its recipient, may
 // decrypt it (ERC-7984 allows the transferred amount to both sides). The logs never name a main account next to
 // a drip's recipient: that pair is exactly what a sub-wallet hides.
@@ -27,17 +29,20 @@ import {
 import { account, contracts, markets, publicClient } from './config.ts';
 import { RequestError } from './errors.ts';
 import {
+  checkAdvanceNeeded,
   dripCost,
   GAS_DOMAIN,
   GAS_TYPES,
   GasBook,
   parseAccountRequest,
+  parseAdvanceRequest,
   parseDripRequest,
   parseTopUpRequest,
   readBookFile,
   reserveAllows,
   shortfall,
   verifyAccountRequest,
+  verifyAdvanceRequest,
   verifyDripRequest,
   writeBookFile,
   type GasAccountView,
@@ -53,6 +58,8 @@ export const FEE_BPS = Number(process.env.GAS_FEE_BPS || 200);
 const MIN_TOP_UP = parseUnits(process.env.GAS_MIN_TOPUP_USDC || '1', 6);
 /** Most tBNB one drip sends. */
 const MAX_DRIP_WEI = parseEther(process.env.GAS_MAX_DRIP_BNB || '0.01');
+/** Most tBNB one advance sends (enough for a top-up and a relay deposit from the main account). */
+const ADVANCE_MAX_WEI = process.env.GAS_ADVANCE_MAX_WEI ? BigInt(process.env.GAS_ADVANCE_MAX_WEI) : parseEther('0.003');
 /** The BNB price must be at most this old (the prices job posts every minute). */
 const PRICE_MAX_AGE_S = Number(process.env.GAS_PRICE_MAX_AGE_S || 900);
 /** Most drips waiting in the gas lane: past that, new ones are turned away rather than queued. */
@@ -75,6 +82,8 @@ if (enabled) {
         perMainPerHour: Number(process.env.GAS_DRIPS_PER_MAIN_PER_HOUR || 30),
         perHour: Number(process.env.GAS_DRIPS_PER_HOUR || 300),
         weiPerDay: parseEther(process.env.GAS_MAX_BNB_PER_DAY || '0.5'),
+        advancesPerHour: Number(process.env.GAS_ADVANCE_PER_HOUR || 30),
+        advanceWeiPerDay: parseEther(process.env.GAS_ADVANCE_MAX_BNB_PER_DAY || '0.15'),
       },
       data: readBookFile(DB),
       save: (json) => {
@@ -137,6 +146,7 @@ export async function gasInfo() {
     feeBps: FEE_BPS,
     minTopUp: MIN_TOP_UP.toString(),
     maxDripWei: MAX_DRIP_WEI.toString(),
+    maxAdvanceWei: ADVANCE_MAX_WEI.toString(),
     bnbUsd: p === undefined ? null : Number(p) / 1e8,
     /** For the apps: the EIP-712 domain and types they sign. */
     eip712: { domain: GAS_DOMAIN, types: GAS_TYPES },
@@ -188,12 +198,14 @@ async function receiptOf(hash: Hex): Promise<TransactionReceipt> {
  * POST /gas/topup: credits a confidential cUSDC transfer from `main` to the station, once per transaction. The
  * amount is private, so the reply names it (and the balance) only with a GasAccount signature by main.
  */
-export async function gasTopUp(body: unknown): Promise<{ credited: boolean; amount?: string; balance?: string }> {
+export async function gasTopUp(body: unknown): Promise<{ credited: boolean; amount?: string; balance?: string; debt?: string; repaid?: string }> {
   const b = open();
   const req = parseTopUpRequest(body);
   const authed = req.auth ? (await verifyAccountRequest(req.auth, Date.now()), true) : false;
-  const answer = (credited: boolean, amount: bigint) =>
-    authed ? { credited, amount: amount.toString(), balance: b.balance(req.main).toString() } : { credited };
+  const answer = (credited: boolean, amount: bigint, repaid = 0n) =>
+    authed
+      ? { credited, amount: amount.toString(), balance: b.balance(req.main).toString(), debt: b.debt(req.main).toString(), ...(repaid > 0n ? { repaid: repaid.toString() } : {}) }
+      : { credited };
 
   const before = b.creditOf(req.hash);
   if (before) {
@@ -228,9 +240,9 @@ export async function gasTopUp(body: unknown): Promise<{ credited: boolean; amou
     const amounts = await decryptAsKeeper(transfers.map((l) => l.args.amount as Hex));
     // A confidential transfer larger than the sender's balance moves 0: that is credited as 0, once.
     const amount = amounts.reduce((s, a) => s + a, 0n);
-    const { credited } = b.credit(req.main, req.hash, amount);
-    if (credited) log(`gas station: top-up credited (${amount === 0n ? 'nothing arrived' : 'private amount'})`);
-    return answer(credited, amount);
+    const { credited, repaid } = b.credit(req.main, req.hash, amount);
+    if (credited) log(`gas station: top-up credited (${amount === 0n ? 'nothing arrived' : 'private amount'}${repaid > 0n ? ', paid an advance' : ''})`);
+    return answer(credited, amount, repaid);
   } finally {
     release();
     leave();
@@ -332,3 +344,95 @@ export async function gasDrip(body: unknown): Promise<DripResult> {
   }
 }
 
+
+// ---------------------------------------------------------------- advances
+
+export interface AdvanceResult {
+  hash: Hex;
+  /** wei sent to main. */
+  amount: string;
+  /** micro-USD this advance cost (the BNB and its gas at the oracle price, plus the fee). */
+  cost: string;
+  /** micro-USD main's gas account now owes: paid first from its next top-up. */
+  debt: string;
+}
+
+/** A 503 of the station (off, low on tBNB, stale price, the day's share sent) as the advance's `{code: 'off'}`. */
+const asOff = (error: unknown) =>
+  error instanceof RequestError && error.status === 503 && !error.details?.code ? new RequestError(error.message, 503, { ...error.details, code: 'off' }) : error;
+
+/**
+ * POST /gas/advance: the way in for a wallet with no BNB anywhere. Sends main `wantWei` tBNB (at most
+ * GAS_ADVANCE_MAX_WEI) when main holds less than that and its gas account can't pay a drip of it, and books the cost
+ * as debt that the next credited top-up pays first. 402 {code: 'not-eligible', reason}, 409 {code: 'advance-outstanding'},
+ * 429 {code: 'rate-limited', retryAt}, 503 {code: 'off'}. The same reserve, budget and loss rules as drips.
+ */
+export async function gasAdvance(body: unknown): Promise<AdvanceResult> {
+  try {
+    return await advance(body);
+  } catch (error) {
+    throw asOff(error);
+  }
+}
+
+async function advance(body: unknown): Promise<AdvanceResult> {
+  const b = open();
+  const req = parseAdvanceRequest(body, account.address, ADVANCE_MAX_WEI, Date.now());
+  await verifyAdvanceRequest(req);
+  if (queued('gas') >= MAX_QUEUED) throw new RequestError('The gas station is busy, try again in a minute', 429, { code: 'rate-limited', retryAt: Date.now() + 60_000 });
+  const ticket = b.admitAdvance(req.main, req.nonce, req.deadline);
+  let sent = false;
+  try {
+    const leave = checkingDrips.enter();
+    let mainWei: bigint, quoted: bigint, bnb: bigint, keeper: bigint;
+    try {
+      [mainWei, quoted, bnb, keeper] = await Promise.all([
+        publicClient.getBalance({ address: req.main }),
+        publicClient.getGasPrice(),
+        bnbUsd8(),
+        keeperBalance(),
+      ]);
+    } finally {
+      leave();
+    }
+    const maxGasWei = MAX_TRANSFER_GAS * maxGasPrice(quoted);
+    checkAdvanceNeeded({ wantWei: req.wantWei, mainWei, available: b.available(req.main), dripCost: dripCost(req.wantWei, maxGasWei, bnb, FEE_BPS) });
+    b.checkBudget(req.wantWei, ticket);
+    if (!reserveAllows(keeper - committed, RESERVE, req.wantWei, maxGasWei)) {
+      throw new RequestError(`The gas station is low on test BNB (it keeps ${formatEther(RESERVE)} tBNB for price updates); try again later`, 503);
+    }
+    let receipt: TransactionReceipt;
+    const commit = req.wantWei + maxGasWei;
+    committed += commit;
+    try {
+      sent = true;
+      receipt = await sendValue(req.main, req.wantWei, 'gas', GAS_TAG);
+    } catch (error) {
+      if (neverSent(error)) sent = false;
+      if (error instanceof RequestError) throw error;
+      log(`gas station: an advance failed (${error instanceof Reverted ? 'reverted' : neverSent(error) ? 'refused before sending' : 'not mined in time'})`);
+      if (error instanceof Reverted) {
+        // A main account whose code refused the BNB: nothing arrived, but the keeper paid the gas, booked as debt.
+        const r = await publicClient.getTransactionReceipt({ hash: error.hash }).catch(() => undefined);
+        const gasWei = r ? r.gasUsed * r.effectiveGasPrice : maxGasWei;
+        b.settleAdvance(ticket, { cost: dripCost(0n, gasWei, bnb, FEE_BPS), sentWei: 0n, hash: error.hash });
+        throw new RequestError('Your main account refused the BNB (its code reverted); the gas it used was booked to your gas account', 400);
+      }
+      throw new RequestError(
+        neverSent(error) ? 'The gas station could not send to that account' : 'The advance did not confirm in time; try again later',
+        neverSent(error) ? 400 : 504,
+      );
+    } finally {
+      committed -= commit;
+    }
+    const gasWei = receipt.gasUsed * receipt.effectiveGasPrice;
+    const cost = dripCost(req.wantWei, gasWei, bnb, FEE_BPS);
+    const debt = b.settleAdvance(ticket, { cost, sentWei: req.wantWei, hash: receipt.transactionHash });
+    log(`gas station: advance of ${formatEther(req.wantWei)} tBNB sent`);
+    return { hash: receipt.transactionHash, amount: req.wantWei.toString(), cost: cost.toString(), debt: debt.toString() };
+  } catch (error) {
+    // Nothing sent: the day's slot comes back. Sent but unconfirmed: not booked, the slot kept. The nonce is spent.
+    b.cancel(ticket, sent);
+    throw error;
+  }
+}

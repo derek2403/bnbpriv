@@ -9,6 +9,7 @@
 //   POST /gas/topup               credit a cUSDC transfer to the station (body: { main, hash [, ts, signature] })
 //   POST /gas/account             a gas account's balance and history (body: { main, ts, signature }, EIP-712)
 //   POST /gas/drip                send tBNB for network fees from the gas account (body: signed GasDrip)
+//   POST /gas/advance             send a main account with no BNB a little tBNB as gas-account debt (body: signed GasAdvance)
 //   GET  /sponsor/info            sponsored batches (EIP-7702): code, sponsor, fee tokens and price per gas (sponsor.ts)
 //   POST /sponsor/quote           the gas and fee of a batch of calls (body: { address, calls })
 //   POST /sponsor/execute         send a batch a sub-wallet signed, paying its gas (body: { address, batch, signature, ... })
@@ -21,7 +22,7 @@ import { activityOf } from './jobs/activity.ts';
 import { RequestError } from './errors.ts';
 import { healthRelays } from './relays.ts';
 import { faucetStatus, requestFaucet } from './faucet.ts';
-import { gasAccount, gasDrip, gasInfo, gasTopUp } from './gas.ts';
+import { gasAccount, gasAdvance, gasDrip, gasInfo, gasTopUp } from './gas.ts';
 import { submitWithdrawal, type SignedWithdrawal } from './relay.ts';
 import { sponsorExecute, sponsorInfo, sponsorQuote } from './sponsor.ts';
 import { submitSweep } from './sweep.ts';
@@ -90,6 +91,7 @@ export function startApi() {
         if (req.method === 'POST' && url.pathname === '/gas/topup') return reply(res, 200, await gasTopUp(await readJson(req)));
         if (req.method === 'POST' && url.pathname === '/gas/account') return reply(res, 200, await gasAccount(await readJson(req)));
         if (req.method === 'POST' && url.pathname === '/gas/drip') return reply(res, 200, await gasDrip(await readJson(req)));
+        if (req.method === 'POST' && url.pathname === '/gas/advance') return reply(res, 200, await gasAdvance(await readJson(req)));
         if (req.method === 'GET' && url.pathname === '/sponsor/info') return reply(res, 200, await sponsorInfo());
         if (req.method === 'POST' && url.pathname === '/sponsor/quote') return reply(res, 200, await sponsorQuote(await readJson(req)));
         if (req.method === 'POST' && url.pathname === '/sponsor/execute') return reply(res, 200, await sponsorExecute(await readJson(req)));
