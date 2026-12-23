@@ -3,7 +3,11 @@
 // Gas account (snap.gas, utils/src/api.ts): the user tops it up once with private USDC (a confidential transfer to the
 // SNAP! station). The backend keeps the account, keyed by the main address. With "Cover network fees automatically" on
 // (this device's switch, passed to the core as SnapConfig.autoGas in snap.ts):
-// - the main account: the core asks the station for BNB before a transaction when the main account holds too little;
+// - the main account (never EIP-7702): before each action's sheet the core plans its fee (utils gas.ts planMainGasFrom):
+//   its own BNB; a drip (the station sends BNB first, paid from the gas account); or, when the gas account is short, a
+//   top-up from the private USDC balance first, in the same sheet, with an advance of BNB for that top-up when the main
+//   account holds none (repaid from the top-up). When nothing can pay, the action fails before any sheet with
+//   "Nothing can pay the network fee: add private USDC or BNB" (NoMainGasError, isNoMainGas below);
 // - an account (sub-wallet): every transaction is one sponsored EIP-7702 batch (utils/src/live/sponsor.ts) that SNAP!'s
 //   sponsor sends. The account pays it back in its own USDC or WBNB when it holds some (nothing links it to you), else
 //   it sends the batch itself with its own BNB (still unlinked); only when it holds none of them does the gas account
@@ -31,6 +35,11 @@ export function setAutoGas(on: boolean) {
     localStorage.setItem(AUTO_KEY, on ? "on" : "off");
   } catch {}
 }
+
+/** The core refused a main-account action before its sheet because nothing can pay its network fee (nothing was signed). */
+export const isNoMainGas = (e: unknown): e is Error => e instanceof Error && e.name === "NoMainGasError";
+/** The network fee couldn't be paid after the sheet (a top-up, advance or drip failed); the message says what was sent. */
+export const isMainGasFailure = (e: unknown): e is Error => e instanceof Error && e.name === "MainGasError";
 
 /** How each account pays its network fees, as the core last said (snap.sponsor.plan; accountStore.ts loads it). */
 const plans = new Map<number, FeePlan>();
@@ -81,5 +90,5 @@ export const mainGasWei = () => mainGas?.wei;
  */
 export function mainFeePayer(): string {
   if (!autoGasEnabled()) return "Paid by your main account, in BNB";
-  return "Paid by your main account in BNB, or by your gas account if that runs low";
+  return "Paid by your main account in BNB, or by your gas account if that runs low (topped up from your private USDC when it is short)";
 }

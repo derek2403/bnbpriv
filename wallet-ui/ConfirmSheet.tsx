@@ -149,7 +149,16 @@ function feeText(r: SignRequest, fee?: NetworkFee): { value: string; payer?: str
   if (fee) return networkFeeText(fee);
   // Automatic gas (SnapConfig.autoGas): the gas station tops the signer up first, paid from the gas account.
   const gas = r.gasAccount;
-  if (gas) return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer: "Paid from your gas account: the SNAP! gas station sends the BNB first" };
+  if (gas) {
+    // The plan put a gas top-up first (utils gas.ts withMainGas): the gas account is filled from the private balance
+    // before it pays, with an advance of BNB for the top-up itself when the main account has none.
+    const topUpFirst = r.intent?.steps?.some((s) => s.label.startsWith("Top up your gas account with"));
+    const advanced = r.intent?.steps?.some((s) => s.kind === "typed-data" && s.functionName === "GasAdvance");
+    const payer = topUpFirst
+      ? `Paid from your gas account, topped up first from your private balance${advanced ? " (the SNAP! gas station advances the BNB for that top-up)" : ""}`
+      : "Paid from your gas account: the SNAP! gas station sends the BNB first";
+    return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer };
+  }
   const payer = isPublicMain(r) ? mainFeePayer() : r.intent?.feePayer;
   if (r.fee !== undefined) return { value: `About ${bnb(r.fee)} BNB`, payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
   if (r.kind === "transaction") return { value: "A small amount of BNB, set when it's sent", payer: payer ?? `Paid by: ${accountName(r.account, r)}` };

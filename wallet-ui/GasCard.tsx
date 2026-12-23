@@ -225,7 +225,8 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       </div>
       <p className="gasHint">
         <Info size={13} aria-hidden /> Sent privately from your USDC: the amount is encrypted. The station then pays network fees for your main account and,
-        when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}.
+        when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}. No BNB at your address? The station
+        advances the BNB for this top-up&apos;s own fee and takes it back from the top-up.
       </p>
       {error && <p className="asError" role="alert">{error}</p>}
       {cancelled && (
@@ -314,6 +315,12 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
         <p className="gasHint" role="status">
           <Info size={13} aria-hidden /> {account.pending === 1 ? "A top-up is" : `${account.pending} top-ups are`} on the way: the station credits it once the
           network confirms it.
+        </p>
+      )}
+      {account?.debt !== undefined && account.debt > 0n && (
+        <p className="gasHint" role="status">
+          <Info size={13} aria-hidden /> The gas station advanced {mask(hidden, usd(Number(account.debt) / 1e6))} of BNB to your main account for a
+          top-up&apos;s fee: your next top-up repays it first.
         </p>
       )}
       {topping && (
