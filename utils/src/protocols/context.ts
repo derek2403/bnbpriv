@@ -5,7 +5,7 @@ import type { ActionOptions, BatchResult, Hex } from '../api.ts';
 import { inPublic } from '../confirm.ts';
 import type { LiveModuleDeps } from '../live/deps.ts';
 import { createFunding } from './funding.ts';
-import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, type ProtocolContext, type ProtocolKey, type SendCallsOpts, type SubWalletCall } from './types.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type AppRoute, type FundingDeps, type JsonRequest, type ProtocolContext, type ProtocolKey, type SendCallsOpts, type SubWalletCall } from './types.ts';
 
 /**
  * The live context each protocol adapter gets: the account's key never leaves the core; an account's calls go out as
@@ -14,8 +14,11 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, ty
  * - `client`: the account route (unbatched; Nym in Balanced and Maximum, never the user's own RPC outside Fast), for
  *   every read naming an account;
  * - `sharedClient`: the main/public route (batched; direct in Balanced), for reads that name nobody;
- * - `fetch` / `json`: the account route. A third-party app server (Aster, Predict.fun, Flap, Venus) is only contacted
- *   because an account uses the app, so even its public data goes through Nym outside Fast.
+ * - `fetch` / `json`: the route each call names (AppRoute, types.ts). 'public' (publicFetch: direct in Balanced and
+ *   Fast, Nym in Maximum) for an app server's data that names nobody, so its markets load even when the Nym exit is
+ *   down; 'account' (accountFetch: Nym in Balanced and Maximum) for anything naming an account, its login or its
+ *   signatures. A public request that names an address handed out here, carries an auth header or cookie, or has a
+ *   body that can't be read goes on the account route instead (fail-closed).
  * MAIN_ACCOUNT (-1) acts as the main account (main-account mode, types.ts): its calls are sent one by one from the main
  * key through write(), with the same sheets.
  */
@@ -24,10 +27,17 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, ty
  * confirmed), so the core records the app in SubWallet.apps. Not called for reads, nor for the main account.
  */
 export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, funding: FundingDeps, used?: (i: number) => void): ProtocolContext {
+  /** Every address of the user's handed out here (accounts, the main account, trading keys), lowercase without 0x. */
+  const named = new Set<string>();
+  const remember = (address: string) => {
+    named.add(address.toLowerCase().replace(/^0x/, ''));
+    return address;
+  };
   const account = (i: number) => {
-    if (i === MAIN_ACCOUNT) return d.session().main;
-    if (!Number.isInteger(i) || i < 0) throw new Error('No such account');
-    return d.session().subWallet(i);
+    const a = i === MAIN_ACCOUNT ? d.session().main : Number.isInteger(i) && i >= 0 ? d.session().subWallet(i) : undefined;
+    if (!a) throw new Error('No such account');
+    remember(a.address);
+    return a;
   };
   /** All of an action's calls: one sponsored batch for an account; one by one from the main key for MAIN_ACCOUNT. */
   async function sendCalls(i: number, calls: SubWalletCall[], opts?: SendCallsOpts): Promise<BatchResult> {
@@ -62,23 +72,47 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
       a = privateKeyToAccount(keccak256(concat([toBytes(`snap-protocol-agent:${key}`), secret])));
       agents.set(id, a);
     }
+    remember(a.address);
     return a;
   };
 
-  async function json<T>(url: string, r: JsonRequest = {}): Promise<T> {
+  /**
+   * The route a request really takes: 'account' as asked; 'public' only when nothing in it can name the user (no
+   * address handed out here, nor the main account's, in its URL or body; no signature; no auth header or cookie; a
+   * body that is text).
+   */
+  function routeOf(route: AppRoute, url: string, init?: RequestInit): AppRoute {
+    if (route === 'account') return 'account';
+    const headers = new Headers(init?.headers);
+    for (const h of ['authorization', 'cookie', 'x-api-key', 'x-mbx-apikey']) if (headers.has(h)) return 'account';
+    const body = init?.body;
+    if (body != null && typeof body !== 'string' && !(body instanceof URLSearchParams)) return 'account';
+    try {
+      remember(d.session().main.address);
+    } catch {} // locked: no main address to look for
+    const text = `${url} ${body ?? ''}`.toLowerCase();
+    for (const a of named) if (text.includes(a)) return 'account';
+    // A signature (a `signature` field, or 65 bytes of hex) belongs to whoever signed it, even with no address beside it.
+    if (/signature/.test(text) || /(?:0x)?[0-9a-f]{130}/.test(text)) return 'account';
+    return 'public';
+  }
+  const fetchOn = (route: AppRoute, url: string, init?: RequestInit): Promise<Response> => {
+    // No cookies or referrer: the protocol sees the request, not the wallet's origin.
+    const opts: RequestInit = { ...init, credentials: 'omit', referrerPolicy: 'no-referrer' };
+    return (routeOf(route, url, init) === 'public' ? d.publicFetch : d.accountFetch)(url, opts);
+  };
+
+  async function json<T>(route: AppRoute, url: string, r: JsonRequest = {}): Promise<T> {
     const timeout = AbortSignal.timeout(r.timeoutMs ?? 60_000);
     const signal = r.signal ? AbortSignal.any([r.signal, timeout]) : timeout;
     const raw = r.body;
     const isText = typeof raw === 'string' || raw instanceof URLSearchParams;
     const headers: Record<string, string> = { accept: 'application/json', ...(raw !== undefined && !isText ? { 'content-type': 'application/json' } : {}), ...r.headers };
-    const res = await d.accountFetch(url, {
+    const res = await fetchOn(route, url, {
       method: r.method ?? (raw === undefined ? 'GET' : 'POST'),
       headers,
       body: raw === undefined ? undefined : isText ? (raw as string | URLSearchParams) : JSON.stringify(raw, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)),
       signal,
-      // No cookies or referrer: the protocol sees the request, not the wallet's origin.
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
     });
     const text = await res.text();
     let body: unknown = text;
@@ -127,7 +161,7 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
       return mark(i, a.signTypedData(def));
     },
     confirm: (i, draft, opts) => mark(i, d.gate.check(account(i), draft, as(i, opts))),
-    fetch: d.accountFetch,
+    fetch: fetchOn,
     json,
     ensureFunds,
     planFunding,

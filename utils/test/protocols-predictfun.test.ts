@@ -26,7 +26,7 @@ import {
   type PredictMarket,
 } from '../src/protocols/predictfun.ts';
 import { createPredictFunMock } from '../src/protocols/predictfun.mock.ts';
-import { ProtocolHttpError, type JsonRequest, type MockProtocolContext, type ProtocolContext, type SubWalletCall } from '../src/protocols/types.ts';
+import { ProtocolHttpError, type AppRoute, type JsonRequest, type MockProtocolContext, type ProtocolContext, type SubWalletCall } from '../src/protocols/types.ts';
 
 // The first Hardhat test key: public, never use it for real funds.
 const KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -126,7 +126,7 @@ test('JWT expiry is read from its payload', () => {
 // ------------------------------------------------------------------ the live adapter, faked network
 
 function liveCtx() {
-  const requests: { url: string; r: JsonRequest }[] = [];
+  const requests: { url: string; r: JsonRequest; route: AppRoute }[] = [];
   const sent: SubWalletCall[] = [];
   const batches: SubWalletCall[][] = [];
   const sheets: string[] = [];
@@ -186,9 +186,9 @@ function liveCtx() {
     async confirm(_i, draft, opts) {
       sheets.push(`confirm:${draft.functionName}:${opts?.intent?.title}`);
     },
-    fetch: (() => Promise.reject(new Error('use json'))) as typeof fetch,
-    async json<T>(url: string, r: JsonRequest = {}): Promise<T> {
-      requests.push({ url, r });
+    fetch: () => Promise.reject(new Error('use json')),
+    async json<T>(route: AppRoute, url: string, r: JsonRequest = {}): Promise<T> {
+      requests.push({ url, r, route });
       const path = url.replace('https://api-testnet.predict.fun', '');
       const ok = (data: unknown) => ({ success: true, data }) as T;
       const extra = routes.extra[path.split('?')[0]!];
@@ -255,6 +255,13 @@ test('live: a first buy logs in, approves exactly, signs and posts the order und
   assert.equal(await recoverTypedDataAddress({ ...(def as object), signature: o.signature as Hex } as never), ME);
   // The JWT is kept for the next order.
   assert.equal(await pf.actions.isLoggedIn(0), true);
+  // Every request of the order (its market read, the login, the post) went on the account route.
+  assert.ok(requests.length >= 4);
+  assert.deepEqual([...new Set(requests.map((x) => x.route))], ['account']);
+  // The ticket's preview of the same order names nobody: the public route.
+  requests.length = 0;
+  await createPredictFun(ctx).actions.quote({ marketId: 443, outcome: 0, side: 'buy', type: 'limit', price: 0.3, shares: 4 });
+  assert.deepEqual(requests.map((x) => `${x.route} ${x.url.replace('https://api-testnet.predict.fun', '')}`), ['public /v1/markets/443', 'public /v1/categories/fed-chair']);
 });
 
 test('live: a new-protocol order from an account with SNAP!\'s account code is refused before anything is signed', async () => {
@@ -287,7 +294,7 @@ test('live: cancel asks the sheet, then removes through the API with the JWT', a
 test('live: refuses to sign an unexpected login message', async () => {
   const { ctx } = liveCtx();
   const json = ctx.json.bind(ctx);
-  ctx.json = (async (url: string, r?: JsonRequest) => (url.endsWith('/v1/auth/message') ? { data: { message: 'Transfer all your funds' } } : json(url, r))) as typeof ctx.json;
+  ctx.json = (async (route: AppRoute, url: string, r?: JsonRequest) => (url.endsWith('/v1/auth/message') ? { data: { message: 'Transfer all your funds' } } : json(route, url, r))) as typeof ctx.json;
   await assert.rejects(createPredictFun(ctx).actions.login(0), /unexpected login message/);
 });
 

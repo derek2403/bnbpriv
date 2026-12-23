@@ -170,6 +170,9 @@ export interface VenusMarketData {
   base: VenusFactors;
 }
 
+/** A market as anyone sees it (VenusActions.markets): no account's balances in it. */
+export type VenusPublicMarket = VenusMarketInfo & VenusMarketData;
+
 /** One market as one sub-wallet sees it. */
 export interface VenusMarket extends VenusMarketInfo, VenusMarketData {
   /** In the wallet (for BNB: the sub-wallet's BNB, which also pays gas). */
@@ -1330,6 +1333,11 @@ export function revokeIntent(p: VenusPermissions, w: Wallet): SignIntent {
 export interface VenusActions {
   /** The pools SNAP! offers (core first). */
   pools(): VenusPoolInfo[];
+  /**
+   * One pool's markets as anyone sees them: prices, rates, factors, caps (names no account: the public route, direct in
+   * Balanced), so the panel shows them while the account's own read is on its way through Nym, or when it fails.
+   */
+  markets(pool?: VenusPoolId): Promise<VenusPublicMarket[]>;
   /** The sub-wallet's view of one pool: markets, rates, balances, health (core: E-mode and VAI debt too). */
   account(subWallet: number, pool?: VenusPoolId): Promise<VenusAccount>;
   /** What a change would do to an account read with account(), and whether SNAP! refuses it (no network). */
@@ -1874,6 +1882,12 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
 
   const actions: VenusActions = {
     pools: () => VENUS_POOL_IDS.map((p) => VENUS_POOLS[p]),
+    async markets(p = 'core') {
+      if (!VENUS_POOL_IDS.includes(p)) throw new Error('Unknown Venus pool');
+      // ctx.sharedClient only: market-wide reads naming nobody.
+      const { data } = await pool(p);
+      return marketsOf(p).map((info, i) => ({ ...info, ...data[i]! }));
+    },
     account,
     preview,
     maxBorrow,
@@ -2222,10 +2236,10 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
           { address: VENUS_GOVERNOR, abi: governorAbi, functionName: 'proposals', args: [BigInt(id)] } as const,
         ]),
       });
-      // Titles from Venus's API: a list request that names no user.
+      // Titles from Venus's API: a list request that names no user (the public route).
       const titles = new Map<number, string>();
       try {
-        const r = await ctx.json<{ result?: { proposalId?: number | string; description?: string }[] }>(`${VENUS_API}/governance/proposals?limit=5`, { timeoutMs: 30_000 });
+        const r = await ctx.json<{ result?: { proposalId?: number | string; description?: string }[] }>('public', `${VENUS_API}/governance/proposals?limit=5`, { timeoutMs: 30_000 });
         for (const x of r.result ?? []) {
           let t = '';
           try {

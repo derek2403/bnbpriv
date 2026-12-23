@@ -349,6 +349,10 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
 
   const actions: VenusActions = {
     pools: () => VENUS_POOL_IDS.map((p) => VENUS_POOLS[p]),
+    async markets(pool = 'core') {
+      await ctx.sleep(150);
+      return marketsOf(pool).map((info) => ({ ...info, ...DEMO[info.id]! }));
+    },
     preview,
     maxBorrow,
     maxWithdraw,

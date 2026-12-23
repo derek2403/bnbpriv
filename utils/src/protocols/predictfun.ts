@@ -4,7 +4,7 @@ import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '
 import { describeTypedData, type Draft } from '../confirm.ts';
 import { testTokenAbi } from './abis.ts';
 import { approvalIfShort, approveStep, claimTestToken, fmt, NATIVE_BNB, readTokens, sendAll, spendsOf, testTokenIntent, type TestTokenFaucet, type TokenInfo } from './shared.ts';
-import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type KnownContract, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type AppRoute, type KnownContract, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
 
 /**
  * Predict.fun on BNB testnet: binary and multi-outcome prediction markets with an off-chain order book and on-chain
@@ -16,8 +16,11 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type KnownContract,
  * for redeems). A market's protocol comes from its category. Collateral on testnet is Predict's "USDT", really a
  * TrueUSD mock (18 decimals) with a public faucet: the sub-wallet mints its own, so nothing links it to the user.
  *
- * Every request goes through ctx.json (the routed fetch), one sub-wallet per request; every read naming a
- * sub-wallet through ctx.client (unbatched). Every signature passes the confirmation sheet, one per action.
+ * Every request goes through ctx.json with its route named (AppRoute, types.ts): market data that names nobody
+ * (markets, categories, tags, books, stats, charts) on the public route, so the markets show even when the Nym exit is
+ * down; the login, JWT reads, an account's positions, fills, activity, profile and PnL, and the market reads made for
+ * them or inside an account's action, on the account route, one sub-wallet per request. Every read naming a sub-wallet
+ * goes through ctx.client (unbatched). Every signature passes the confirmation sheet, one per action.
  */
 
 export const PREDICT_API = 'https://api-testnet.predict.fun';
@@ -1104,10 +1107,13 @@ const ACTIVITY_WORDS: Record<string, string> = {
 
 export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictFunActions> {
   const url = (path: string) => `${PREDICT_API}${path}`;
-  /** Address-free reads (markets, categories, books). */
-  const get = async <T>(path: string, signal?: AbortSignal) => {
+  /**
+   * An unauthenticated read on `route`: 'public' for market data browsed in the panel; 'account' when the path names
+   * the sub-wallet, or the read is made because of one (its positions' markets, an action's market and book).
+   */
+  const get = async <T>(route: AppRoute, path: string, signal?: AbortSignal) => {
     try {
-      return await ctx.json<{ success: boolean; data: T; cursor?: string | null }>(url(path), { signal });
+      return await ctx.json<{ success: boolean; data: T; cursor?: string | null }>(route, url(path), { signal });
     } catch (e) {
       throw apiError(e);
     }
@@ -1115,49 +1121,51 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
 
   // A market's protocol comes from its category; cached for this session (it changes only at a migration).
   const protocols = new Map<string, Promise<PredictProtocol>>();
-  const protocolOf = (slug: string, signal?: AbortSignal) => {
+  const protocolOf = (route: AppRoute, slug: string, signal?: AbortSignal) => {
     let p = protocols.get(slug);
     if (!p) {
-      p = get<{ protocol?: string }>(`/v1/categories/${encodeURIComponent(slug)}`, signal).then((r) => (r.data.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY'));
+      p = get<{ protocol?: string }>(route, `/v1/categories/${encodeURIComponent(slug)}`, signal).then((r) => (r.data.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY'));
       p.catch(() => protocols.delete(slug));
       protocols.set(slug, p);
     }
     return p;
   };
-  const withProtocol = async (a: ApiMarket, signal?: AbortSignal) => toMarket(a, await protocolOf(a.categorySlug, signal));
+  const withProtocol = async (route: AppRoute, a: ApiMarket, signal?: AbortSignal) => toMarket(a, await protocolOf(route, a.categorySlug, signal));
 
   const names = new Map<number, Promise<PredictMarket>>();
+  /** A market's name for an account's order, fill or activity: on the account route (only that account has it). */
   const marketName = (id: number, signal?: AbortSignal) => {
     let p = names.get(id);
     if (!p) {
-      p = market(id, signal);
+      p = market('account', id, signal);
       p.catch(() => names.delete(id));
       names.set(id, p);
     }
     return p;
   };
 
-  async function market(id: number, signal?: AbortSignal) {
+  async function market(route: AppRoute, id: number, signal?: AbortSignal) {
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('No such market');
-    const r = await get<ApiMarket>(`/v1/markets/${id}`, signal);
-    return withProtocol(r.data, signal);
+    const r = await get<ApiMarket>(route, `/v1/markets/${id}`, signal);
+    return withProtocol(route, r.data, signal);
   }
 
-  async function category(slug: string, signal?: AbortSignal): Promise<PredictCategory> {
-    const r = await get<ApiCategory>(`/v1/categories/${encodeURIComponent(slug)}?includeHidden=true`, signal);
+  async function category(route: AppRoute, slug: string, signal?: AbortSignal): Promise<PredictCategory> {
+    const r = await get<ApiCategory>(route, `/v1/categories/${encodeURIComponent(slug)}?includeHidden=true`, signal);
     const c = toCategory(r.data);
     protocols.set(c.slug, Promise.resolve(c.protocol));
     return c;
   }
 
-  async function orderbook(marketId: number, outcome: number, signal?: AbortSignal) {
-    const r = await get<{ asks: [number, number][]; bids: [number, number][] }>(`/v1/markets/${marketId}/orderbook`, signal);
+  async function orderbook(route: AppRoute, marketId: number, outcome: number, signal?: AbortSignal) {
+    const r = await get<{ asks: [number, number][]; bids: [number, number][] }>(route, `/v1/markets/${marketId}/orderbook`, signal);
     return bookFor(r.data, outcome);
   }
 
+  /** The order ticket's preview (public: it names nobody); placeOrder reads the same on the account route. */
   async function quote(input: PredictOrderInput, signal?: AbortSignal) {
-    const m = await market(input.marketId, signal);
-    const book = input.type === 'market' ? await orderbook(m.id, input.outcome, signal) : undefined;
+    const m = await market('public', input.marketId, signal);
+    const book = input.type === 'market' ? await orderbook('public', m.id, input.outcome, signal) : undefined;
     return computeQuote(m, input, book, exchangeOf(m));
   }
 
@@ -1189,13 +1197,14 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         steps: [LOGIN_STEP],
       },
     };
-    const msg = await get<{ message: string }>('/v1/auth/message', opts?.signal);
+    // On the account route: it is the first step of this account's login, seconds before the signed POST.
+    const msg = await get<{ message: string }>('account', '/v1/auth/message', opts?.signal);
     const message = msg.data.message;
     if (typeof message !== 'string' || !/^Please sign this message to log in/.test(message)) throw new Error("Predict.fun sent an unexpected login message; nothing was signed");
     const signature = await ctx.signMessage(sub, message, o);
     let jwt: string;
     try {
-      const r = await ctx.json<{ data: { token: string } }>(url('/v1/auth'), { body: { signer, message, signature }, signal: opts?.signal });
+      const r = await ctx.json<{ data: { token: string } }>('account', url('/v1/auth'), { body: { signer, message, signature }, signal: opts?.signal });
       jwt = r.data.token;
     } catch (e) {
       throw apiError(e);
@@ -1218,7 +1227,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         jwt = await token(sub);
       }
       try {
-        return await ctx.json<T>(url(path), { method: method ?? (body === undefined ? 'GET' : 'POST'), body, headers: { authorization: `Bearer ${jwt}` }, signal: opts?.signal });
+        return await ctx.json<T>('account', url(path), { method: method ?? (body === undefined ? 'GET' : 'POST'), body, headers: { authorization: `Bearer ${jwt}` }, signal: opts?.signal });
       } catch (e) {
         if (e instanceof ProtocolHttpError && e.status === 401 && attempt === 0) {
           await forget(sub);
@@ -1235,7 +1244,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const jwt = await token(sub);
     if (!jwt) return undefined;
     try {
-      return await ctx.json<T>(url(path), { headers: { authorization: `Bearer ${jwt}` }, signal });
+      return await ctx.json<T>('account', url(path), { headers: { authorization: `Bearer ${jwt}` }, signal });
     } catch (e) {
       if (e instanceof ProtocolHttpError && e.status === 401) {
         await forget(sub);
@@ -1262,7 +1271,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     return out;
   }
 
-  /** Names from the (address-free) market reads, cached. */
+  /** Names from the market reads (account route: these are the account's markets), cached. */
   async function nameOrders(list: { marketId: number; question?: string; outcome?: string; tokenId?: string }[], signal?: AbortSignal) {
     for (const x of list) {
       const m = await marketName(x.marketId, signal).catch(() => undefined);
@@ -1468,12 +1477,12 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
 
   async function placeOrder(sub: number, input: PredictOrderInput, opts?: ActionOptions) {
     const me = ctx.address(sub);
-    const m0 = await market(input.marketId, opts?.signal);
+    const m0 = await market('account', input.marketId, opts?.signal);
     if (m0.tradingStatus === 'MATCHING_NOT_ENABLED' && !(input.type === 'limit' && input.postOnly)) {
       throw new Error('Matching is off on this market: only post-only limit orders are accepted.');
     }
     if (m0.tradingStatus !== 'OPEN' && m0.tradingStatus !== 'MATCHING_NOT_ENABLED') throw new Error('This market is not trading right now.');
-    const book = input.type === 'market' ? await orderbook(m0.id, input.outcome, opts?.signal) : undefined;
+    const book = input.type === 'market' ? await orderbook('account', m0.id, input.outcome, opts?.signal) : undefined;
     const q = computeQuote(m0, input, book, exchangeOf(m0));
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? orderIntent(q, { address: me }) };
     const hashes: Hex[] = [];
@@ -1579,7 +1588,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   async function positions(sub: number, signal?: AbortSignal): Promise<PredictPosition[]> {
     const me = ctx.address(sub);
     const read = async (query: string) => {
-      const r = await get<ApiPosition[]>(`/v1/positions/${me}?first=100&includeHidden=true${query}`, signal);
+      const r = await get<ApiPosition[]>('account', `/v1/positions/${me}?first=100&includeHidden=true${query}`, signal);
       return r.data ?? [];
     };
     const open = await read('');
@@ -1587,7 +1596,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const seen = new Set<string>();
     const out: PredictPosition[] = [];
     for (const p of [...open, ...resolved]) {
-      const m = await withProtocol(p.market, signal);
+      const m = await withProtocol('account', p.market, signal);
       const tokenId = String((m.protocol === 'PREDICT' ? p.outcome.positionId : p.outcome.onChainId) ?? p.outcome.onChainId ?? p.outcome.positionId);
       if (seen.has(tokenId)) continue;
       seen.add(tokenId);
@@ -1775,7 +1784,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   }
 
   async function split(sub: number, input: PredictSplitInput, opts?: ActionOptions): Promise<ActionResult> {
-    const m = await market(input.marketId, opts?.signal);
+    const m = await market('account', input.marketId, opts?.signal);
     const amount = input.amount;
     if (amount < 10n ** 16n) throw new Error('Split at least 0.01 test USDT');
     if (m.status === 'RESOLVED') throw new Error('This market has resolved: redeem instead');
@@ -1810,7 +1819,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   }
 
   async function merge(sub: number, input: PredictSplitInput, opts?: ActionOptions): Promise<ActionResult> {
-    const m = await market(input.marketId, opts?.signal);
+    const m = await market('account', input.marketId, opts?.signal);
     const amount = input.amount;
     if (amount <= 0n) throw new Error('Enter a number of shares');
     const { yes, no } = outcomesOf(m);
@@ -1844,7 +1853,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   }
 
   async function convert(sub: number, input: PredictConvertInput, opts?: ActionOptions): Promise<ActionResult> {
-    const c = await category(input.categorySlug, opts?.signal);
+    const c = await category('account', input.categorySlug, opts?.signal);
     const amount = input.amount;
     if (!c.isNegRisk || !c.negRiskOnChainId) throw new Error('Only a negative-risk category (one winner among several markets) can convert');
     if (c.markets.length < 2) throw new Error('A category needs more than one market to convert');
@@ -1894,7 +1903,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   }
 
   async function setOperation(sub: number, input: { categorySlug: string; op: PredictSetOp; amount: bigint }, opts?: ActionOptions): Promise<ActionResult> {
-    const c = await category(input.categorySlug, opts?.signal);
+    const c = await category('account', input.categorySlug, opts?.signal);
     if (c.protocol !== 'PREDICT') throw new Error('Set operations are on Predict.fun\'s new protocol only (legacy categories convert instead)');
     if (!c.isNegRisk || !c.negRiskOnChainId) throw new Error('Only a negative-risk category has sets');
     const amount = input.amount;
@@ -1975,7 +1984,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const mine = (a: string) => getAddress(a) === me;
     const out: PredictTrade[] = [];
     // One request per protocol, each naming only this sub-wallet.
-    const v1 = await get<ApiMatchV1[]>(`/v1/orders/matches?signerAddress=${me}&first=50`, signal).catch(() => undefined);
+    const v1 = await get<ApiMatchV1[]>('account', `/v1/orders/matches?signerAddress=${me}&first=50`, signal).catch(() => undefined);
     for (const x of v1?.data ?? []) {
       const sides = [{ s: x.taker, role: 'taker' as const }, ...x.makers.map((s) => ({ s, role: 'maker' as const }))].filter(({ s }) => mine(s.signer));
       for (const { s, role } of sides) {
@@ -1994,7 +2003,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         });
       }
     }
-    const v2 = await get<ApiMatchV2[]>(`/v2/orders/matches?signerAddress=${me}&first=50`, signal).catch(() => undefined);
+    const v2 = await get<ApiMatchV2[]>('account', `/v2/orders/matches?signerAddress=${me}&first=50`, signal).catch(() => undefined);
     const named: (PredictTrade & { tokenId?: string })[] = [];
     for (const x of v2?.data ?? []) {
       const sides = [{ s: x.taker, role: 'taker' as const }, ...x.makers.map((s) => ({ s, role: 'maker' as const }))].filter(({ s }) => mine(s.signer));
@@ -2012,7 +2021,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const out: PredictActivity[] = [];
     const loggedIn = !!(await token(sub));
     // Logged in: the full legacy feed (orders too) and the new protocol's; else the public legacy feed.
-    const v1 = loggedIn ? await readAuthed<{ data: ApiActivityV1[] }>(sub, '/v1/account/activity?first=50', signal) : (await get<ApiActivityV1[]>(`/v1/account/${me}/activity?first=50`, signal).catch(() => undefined));
+    const v1 = loggedIn ? await readAuthed<{ data: ApiActivityV1[] }>(sub, '/v1/account/activity?first=50', signal) : (await get<ApiActivityV1[]>('account', `/v1/account/${me}/activity?first=50`, signal).catch(() => undefined));
     for (const a of v1?.data ?? []) {
       const shares = a.amountFilled ? weiNum(a.amountFilled) : a.order?.amount ? weiNum(a.order.amount) : undefined;
       const price = a.priceExecuted ? weiNum(a.priceExecuted) : a.order?.price ? weiNum(a.order.price) : undefined;
@@ -2081,14 +2090,14 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         // Predict's search first; it answers 500 on testnet, so the most traded pages are filtered here instead.
         if (q) {
           const params = new URLSearchParams({ query: q, limit: '50', includeStats: 'true', ...(o?.status === 'RESOLVED' ? { includeResolved: 'true' } : {}) });
-          const s = await ctx.json<{ data?: { markets?: ApiMarket[]; categories?: ApiCategory[] } }>(url(`/v1/search?${params}`), { signal: o?.signal }).catch((e) => {
+          const s = await ctx.json<{ data?: { markets?: ApiMarket[]; categories?: ApiCategory[] } }>('public', url(`/v1/search?${params}`), { signal: o?.signal }).catch((e) => {
             if (e instanceof ProtocolHttpError && e.status >= 500) return undefined;
             throw apiError(e);
           });
           if (s?.data) {
             for (const c of s.data.categories ?? []) if (c.protocol) protocols.set(c.slug, Promise.resolve(c.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY'));
             const markets: PredictMarket[] = [];
-            for (const a of (s.data.markets ?? []).filter(keep)) markets.push(await withProtocol(a, o?.signal));
+            for (const a of (s.data.markets ?? []).filter(keep)) markets.push(await withProtocol('public', a, o?.signal));
             return { markets };
           }
         }
@@ -2101,39 +2110,39 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
           if (cursor) params.set('after', cursor);
           if (o?.tagId) params.set('tagIds', o.tagId);
           if (o?.variant) params.set('marketVariant', o.variant);
-          const r = await get<ApiMarket[]>(`/v1/markets?${params}`, o?.signal);
+          const r = await get<ApiMarket[]>('public', `/v1/markets?${params}`, o?.signal);
           raw.push(...(r.data ?? []).filter(match));
           cursor = r.cursor ?? undefined;
           if (!cursor) break;
         }
         // Protocol per category, one request per new category, in sequence (rate limits).
         const markets: PredictMarket[] = [];
-        for (const a of raw) markets.push(await withProtocol(a, o?.signal));
+        for (const a of raw) markets.push(await withProtocol('public', a, o?.signal));
         return { markets, cursor, searchFallback: q ? true : undefined };
       },
-      market,
+      market: (id, signal) => market('public', id, signal),
       async categories(o) {
         const params = new URLSearchParams({ first: '50', status: o?.status ?? 'OPEN', sort: 'VOLUME_24H_DESC' });
         if (o?.cursor) params.set('after', o.cursor);
         if (o?.tagId) params.set('tagIds', o.tagId);
-        const r = await get<ApiCategory[]>(`/v1/categories?${params}`, o?.signal);
+        const r = await get<ApiCategory[]>('public', `/v1/categories?${params}`, o?.signal);
         const categories = (r.data ?? []).map(toCategory);
         for (const c of categories) protocols.set(c.slug, Promise.resolve(c.protocol));
         return { categories, cursor: r.cursor ?? undefined };
       },
-      category,
+      category: (slug, signal) => category('public', slug, signal),
       async tags(signal) {
-        const r = await get<{ id: string; name: string; parentId?: string | null }[]>('/v1/tags', signal);
+        const r = await get<{ id: string; name: string; parentId?: string | null }[]>('public', '/v1/tags', signal);
         return (r.data ?? []).map((t) => ({ id: String(t.id), name: t.name, parentId: t.parentId ?? null }));
       },
       async marketInfo(id, signal) {
         // Address-free reads: they may run side by side.
         const [m, stats, sale, logs, board] = await Promise.all([
-          market(id, signal),
-          get<{ volume24hUsd?: number; volumeTotalUsd?: number; totalLiquidityUsd?: number }>(`/v1/markets/${id}/stats`, signal).catch(() => undefined),
-          get<{ outcome?: string; priceInCurrency?: string; quoteType?: string }>(`/v1/markets/${id}/last-sale`, signal).catch(() => undefined),
-          get<{ marketId: number; logs: { status: string; timestamp: string; transactionHash?: Hex | null; proposedOutcomeLabel?: string | null }[] }[]>(`/v1/markets/status-logs?ids=${id}`, signal).catch(() => undefined),
-          get<{ content: string; createdAt: string }[]>(`/v1/markets/${id}/bulletin-board-updates`, signal).catch(() => undefined),
+          market('public', id, signal),
+          get<{ volume24hUsd?: number; volumeTotalUsd?: number; totalLiquidityUsd?: number }>('public', `/v1/markets/${id}/stats`, signal).catch(() => undefined),
+          get<{ outcome?: string; priceInCurrency?: string; quoteType?: string }>('public', `/v1/markets/${id}/last-sale`, signal).catch(() => undefined),
+          get<{ marketId: number; logs: { status: string; timestamp: string; transactionHash?: Hex | null; proposedOutcomeLabel?: string | null }[] }[]>('public', `/v1/markets/status-logs?ids=${id}`, signal).catch(() => undefined),
+          get<{ content: string; createdAt: string }[]>('public', `/v1/markets/${id}/bulletin-board-updates`, signal).catch(() => undefined),
         ]);
         const s = stats?.data;
         const l = sale?.data;
@@ -2149,14 +2158,14 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         const now = Math.floor(Date.now() / 1000);
         const spec = { '1d': ['1h', 86_400], '7d': ['1h', 7 * 86_400], '30d': ['1d', 30 * 86_400], all: ['1w', 364 * 86_400] } as const;
         const [resolution, span] = spec[period] ?? spec['30d'];
-        const r = await get<{ series?: { x: number; y: number }[] }>(`/v1/markets/${id}/timeseries?metric=chance&resolution=${resolution}&from=${now - span}&limit=250`, signal);
+        const r = await get<{ series?: { x: number; y: number }[] }>('public', `/v1/markets/${id}/timeseries?metric=chance&resolution=${resolution}&from=${now - span}&limit=250`, signal);
         return { period, points: (r.data?.series ?? []).map((p) => ({ t: p.x * 1000, chance: p.y / 100 })) };
       },
-      orderbook,
+      orderbook: (marketId, outcome, signal) => orderbook('public', marketId, outcome, signal),
       quote,
       async profile(sub, signal) {
         const me = ctx.address(sub);
-        const r = await get<{ name?: string | null; points?: { total?: number; rank?: number | null } | null }>(`/v1/account/${me}`, signal).catch((e: Error) => {
+        const r = await get<{ name?: string | null; points?: { total?: number; rank?: number | null } | null }>('account', `/v1/account/${me}`, signal).catch((e: Error) => {
           if (/not found|404/i.test(e.message)) return undefined;
           throw e;
         });
@@ -2166,7 +2175,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       activity,
       async pnl(sub, period = 'all', signal) {
         const me = ctx.address(sub);
-        const r = await get<{ points?: { x: number; y: number }[] }>(`/v1/account/${me}/pnl?period=${period}`, signal);
+        const r = await get<{ points?: { x: number; y: number }[] }>('account', `/v1/account/${me}/pnl?period=${period}`, signal);
         return (r.data?.points ?? []).map((p) => ({ t: p.x * 1000, pnl: p.y }));
       },
       isLoggedIn: async (sub) => !!(await token(sub)),

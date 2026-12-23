@@ -10,6 +10,7 @@ import { ArrowDownUp, CircleAlert, LoaderCircle, Search } from "lucide-react";
 import type { AssetSymbol, ProtocolAdapters } from "@snap/utils/mock";
 
 import {
+  ReadError,
   Alerts,
   AmountInput,
   Balances,
@@ -189,8 +190,8 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, a
         {view === "approvals" && <ApprovalsCard {...common} />}
 
         <Card title="Holdings" extra={<><Freshness stale={stale} loading={loading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={loading} /></>}>
-          <ErrorText text={stateError} />
-          <Alerts alerts={state?.alerts} />
+          <ReadError text={stateError} onRetry={() => void reload()} loading={loading} />
+          <Alerts alerts={state?.alerts} onRetry={() => void reload()} loading={loading} />
           <Balances balances={holdingsOf(wallet, state?.balances)} hidden={hidden} wallet={wallet} />
           {!state && !stateError && <Loading />}
           {state && (
@@ -781,7 +782,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
 function LiquidityPositions({ subWallet, wallet, hidden, settings, refresh, overview, overviewError }: { subWallet: number; wallet: PanelProps["wallet"]; hidden: boolean; settings: Settings; refresh: () => Promise<void>; overview: Overview | null; overviewError: string }) {
   const action = useAction(refresh);
   const opts = { slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, walletLabel: wallet.label };
-  if (overviewError) return <ErrorText text={overviewError} />;
+  if (overviewError) return <ReadError text={overviewError} onRetry={() => void refresh()} />;
   if (!overview) return <Loading text="Reading your positions…" />;
   const symbol = (t: { address?: string; symbol: string }, wbnbAsBnb = false) => (wbnbAsBnb && t.symbol === "WBNB" ? "BNB" : t.symbol);
   return (
@@ -856,7 +857,7 @@ function LiquidityPositions({ subWallet, wallet, hidden, settings, refresh, over
 
 function FarmsCard({ subWallet, hidden, refresh, overview, overviewError }: Common & { overview: Overview | null; overviewError: string }) {
   const action = useAction(refresh);
-  if (overviewError) return <Card title="Farms"><ErrorText text={overviewError} /></Card>;
+  if (overviewError) return <Card title="Farms"><ReadError text={overviewError} onRetry={() => void refresh()} /></Card>;
   const run = (name: string, fn: (o: Parameters<A["harvestLp"]>[2]) => Promise<{ detail?: string }>) => void action.run(name, async (o) => fn(o), (r) => r.detail);
   const pcs = () => adapterOf("pancakeswap");
   return (
@@ -973,7 +974,7 @@ function ApprovalsCard({ subWallet, refresh }: Common) {
   return (
     <Card title="Approvals" extra={<Reload onClick={() => void load()} loading={rows === null} />}>
       <div className="prForm">
-        <ErrorText text={error} />
+        <ReadError text={error} onRetry={() => void load()} />
         {!rows && !error && <Loading text="Reading allowances…" />}
         {rows && rows.length === 0 && <p className="ppEmpty">No allowances left: PancakeSwap can&apos;t move any of this account&apos;s tokens.</p>}
         {rows && rows.length > 0 && (

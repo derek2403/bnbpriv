@@ -4,11 +4,14 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
 import type { Draft } from '../confirm.ts';
 import { addr, approvalIfShort, approveStep, balancesAt, sendAll } from './shared.ts';
-import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type AppRoute, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
 
 /**
  * Aster, on Aster's testnet, from a sub-wallet: perpetual futures, spot, and moving funds between Aster and the
- * sub-wallet on BNB testnet. API calls go through the routed fetch (Nym); deposits are sub-wallet transactions.
+ * sub-wallet on BNB testnet. API calls name their route (AppRoute, types.ts): market data (exchange info, mark prices,
+ * tickers) the panel browses goes on the public route (direct in Balanced); every signed request, the faucet, the IP
+ * echo, Aster's clock (read only to sign) and the market reads inside an action on the account route (Nym in Balanced
+ * and Maximum). Deposits are sub-wallet transactions.
  *
  * - The sub-wallet signs once to approve a local trading key (its "agent", ctx.agent): perps and spot, no
  *   withdrawals. That first signature is also what creates the sub-wallet's Aster account.
@@ -20,7 +23,7 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type ProtocolAdapte
  *   locked to the mixnet exit's IP, sends the sub-wallet's signed withdrawal through it, and revokes it: one sheet.
  * - Deposits: the sub-wallet sends Aster's test tokens or tBNB to Aster's vault on BNB testnet.
  *
- * Every request names exactly one sub-wallet and goes out on its own.
+ * Every account request names exactly one sub-wallet and goes out on its own; a public one names none.
  */
 
 export const ASTER_API = 'https://fapi.asterdex-testnet.com';
@@ -314,7 +317,7 @@ export interface AsterSeen {
 }
 
 export interface AsterActions {
-  /** The offered markets with mark price and funding (market-wide, names no address). */
+  /** The offered markets with mark price and funding (market-wide, names no address: the public route). */
   markets(): Promise<AsterMarket[]>;
   /** The sub-wallet's Aster account: trading key, faucet, margin, positions and open orders. */
   account(subWallet: number): Promise<AsterAccount>;
@@ -346,6 +349,7 @@ export interface AsterActions {
   cancelAll(subWallet: number, symbol: string, opts?: ActionOptions): Promise<ActionResult>;
   /** Moves an asset between the perps and spot accounts at Aster (off-chain). */
   transfer(subWallet: number, asset: string, amount: string, to: 'spot' | 'perp', opts?: ActionOptions): Promise<ActionResult>;
+  /** Spot markets with 24 h tickers (market-wide, names no address: the public route). */
   spotMarkets(): Promise<AsterSpotMarket[]>;
   spotAccount(subWallet: number): Promise<AsterSpotAccount>;
   /** Lets a trading key approved before spot was added trade spot too. */
@@ -1248,11 +1252,14 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     logs.set(key, list.slice(0, 30));
   };
 
-  /** Aster's clock minus ours (nonces must be within 60 s of Aster's time; the mixnet adds seconds). */
+  /**
+   * Aster's clock minus ours (nonces must be within 60 s of Aster's time; the mixnet adds seconds). On the account route:
+   * it is read only right before an account signs, and through the same exit, so its offset matches what Aster sees.
+   */
   async function serverOffset() {
     if (offset && Date.now() - offset.at < 10 * 60_000) return offset.ms;
     const t0 = Date.now();
-    const { serverTime } = await ctx.json<{ serverTime: number }>(`${ASTER_API}/fapi/v3/time`);
+    const { serverTime } = await ctx.json<{ serverTime: number }>('account', `${ASTER_API}/fapi/v3/time`);
     const t1 = Date.now();
     offset = { ms: serverTime - (t0 + t1) / 2, at: t1 };
     return offset.ms;
@@ -1276,7 +1283,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     const signature = await key.signTypedData(agentTypedData(msg) as Parameters<typeof key.signTypedData>[0]);
     log(i, method, path, Object.fromEntries(qs));
     write?.onProgress?.({ step: 'sending' });
-    return ctx.json<T>(`${base}${path}?${msg}&signature=${signature}`, { method, signal: write?.signal });
+    return ctx.json<T>('account', `${base}${path}?${msg}&signature=${signature}`, { method, signal: write?.signal });
   }
   const signed = <T>(i: number, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, params: Record<string, string>, write?: ActionOptions) =>
     signedBy<T>(ctx.agent(i), i, ASTER_API, method, path, params, write);
@@ -1292,29 +1299,31 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     qs.set('signature', signature);
     qs.set('signatureChainId', String(ASTER_SIGNATURE_CHAIN_ID));
     o.onProgress?.({ step: 'sending' });
-    return ctx.json<T>(`${ASTER_API}${path}?${qs}`, { method, signal: o.signal });
+    return ctx.json<T>('account', `${ASTER_API}${path}?${qs}`, { method, signal: o.signal });
   }
 
-  async function exchangeInfo() {
+  /** Market data names nobody: `route` is 'public' when the panel browses, 'account' inside an account's action. */
+  async function exchangeInfo(route: AppRoute) {
     if (info && Date.now() - info.at < 30 * 60_000) return info.symbols;
-    const r = await ctx.json<{ symbols: RawSymbol[] }>(`${ASTER_API}/fapi/v3/exchangeInfo`);
+    const r = await ctx.json<{ symbols: RawSymbol[] }>(route, `${ASTER_API}/fapi/v3/exchangeInfo`);
     info = { symbols: r.symbols.filter((s) => (ASTER_SYMBOLS as readonly string[]).includes(s.symbol) && s.status === 'TRADING'), at: Date.now() };
     return info.symbols;
   }
 
   async function markets(): Promise<AsterMarket[]> {
-    const [symbols, premium] = await Promise.all([exchangeInfo(), ctx.json<RawPremium[]>(`${ASTER_API}/fapi/v3/premiumIndex`)]);
+    const [symbols, premium] = await Promise.all([exchangeInfo('public'), ctx.json<RawPremium[]>('public', `${ASTER_API}/fapi/v3/premiumIndex`)]);
     return symbols.map((s) => marketOf(s, premium.find((p) => p.symbol === s.symbol)));
   }
+  /** One market, read inside an account's action (account route). */
   async function market(symbol: string) {
-    const s = (await exchangeInfo()).find((x) => x.symbol === symbol);
+    const s = (await exchangeInfo('account')).find((x) => x.symbol === symbol);
     if (!s) throw new Error(`${symbol} is not offered`);
-    const p = await ctx.json<RawPremium>(`${ASTER_API}/fapi/v3/premiumIndex?symbol=${encodeURIComponent(symbol)}`);
+    const p = await ctx.json<RawPremium>('account', `${ASTER_API}/fapi/v3/premiumIndex?symbol=${encodeURIComponent(symbol)}`);
     return marketOf(s, p);
   }
 
   async function faucetInfo(i: number): Promise<AsterFaucet | null> {
-    const r = await ctx.json<RawFaucet>(`${ASTER_FAUCET}/info?address=${ctx.address(i)}`);
+    const r = await ctx.json<RawFaucet>('account', `${ASTER_FAUCET}/info?address=${ctx.address(i)}`);
     // 099050: no Aster account yet (it opens with the first trading-key approval).
     return r.success ? faucetOf(r.data) : null;
   }
@@ -1487,7 +1496,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     const body = { address: ctx.address(i), nonce: n, signatureChainId: ASTER_SIGNATURE_CHAIN_ID, signature };
     log(i, 'POST', '/bapi/.../faucet/claim', { address: body.address, nonce: String(n), signatureChainId: String(ASTER_SIGNATURE_CHAIN_ID) });
     o.onProgress?.({ step: 'sending' });
-    const r = await ctx.json<RawFaucet>(`${ASTER_FAUCET}/claim`, { method: 'POST', body, signal: o.signal });
+    const r = await ctx.json<RawFaucet>('account', `${ASTER_FAUCET}/claim`, { method: 'POST', body, signal: o.signal });
     if (!r.success) throw new Error(`Aster's faucet said no (${r.code})`);
     return { hashes: [], detail: `Got ${faucet.usdt.toLocaleString('en-US')} test USDT and ${faucet.aster.toLocaleString('en-US')} test ASTER on Aster` };
   }
@@ -1589,8 +1598,9 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     return { hashes: [], detail: hidden ? 'Account privacy is on' : 'Account privacy is off' };
   }
 
+  /** The book a market order is checked against: read inside the account's action, so on the account route. */
   async function guardImpact(base: string, symbol: string, buy: boolean, qty: number) {
-    const book = await ctx.json<{ bids: [string, string][]; asks: [string, string][] }>(`${base}${base === ASTER_API ? '/fapi/v3' : '/api/v3'}/depth?symbol=${encodeURIComponent(symbol)}&limit=50`);
+    const book = await ctx.json<{ bids: [string, string][]; asks: [string, string][] }>('account', `${base}${base === ASTER_API ? '/fapi/v3' : '/api/v3'}/depth?symbol=${encodeURIComponent(symbol)}&limit=50`);
     const impact = impactOf(buy ? book.asks : book.bids, qty);
     if (impact > ASTER_MAX_IMPACT) {
       throw new Error(impact === Infinity ? "Aster's order book is too thin for this size. Use a limit order or a smaller size" : `This market order would move the price ${pctText(impact)} (limit ${pctText(ASTER_MAX_IMPACT)}). Use a limit order or a smaller size`);
@@ -1699,15 +1709,16 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     return { hashes: [], detail: `Moved ${a} ${asset} to ${to === 'spot' ? 'spot' : 'perps'}`, ids: [String(r.tranId)] };
   }
 
-  async function spotExchangeInfo() {
+  async function spotExchangeInfo(route: AppRoute) {
     if (spotInfo && Date.now() - spotInfo.at < 30 * 60_000) return spotInfo.symbols;
-    const r = await ctx.json<{ symbols: RawSymbol[] }>(`${ASTER_SPOT_API}/api/v3/exchangeInfo`);
+    const r = await ctx.json<{ symbols: RawSymbol[] }>(route, `${ASTER_SPOT_API}/api/v3/exchangeInfo`);
     spotInfo = { symbols: r.symbols.filter((s) => (ASTER_SPOT_SYMBOLS as readonly string[]).includes(s.symbol) && s.status === 'TRADING'), at: Date.now() };
     return spotInfo.symbols;
   }
-  async function spotMarkets(): Promise<AsterSpotMarket[]> {
-    const symbols = await spotExchangeInfo();
-    const tickers = await Promise.all(symbols.map((s) => ctx.json<{ lastPrice: string; bidPrice: string; askPrice: string; priceChangePercent: string }>(`${ASTER_SPOT_API}/api/v3/ticker/24hr?symbol=${s.symbol}`).catch(() => undefined)));
+  /** Spot markets with tickers: 'public' when the panel browses, 'account' inside a spot order. */
+  async function spotMarkets(route: AppRoute): Promise<AsterSpotMarket[]> {
+    const symbols = await spotExchangeInfo(route);
+    const tickers = await Promise.all(symbols.map((s) => ctx.json<{ lastPrice: string; bidPrice: string; askPrice: string; priceChangePercent: string }>(route, `${ASTER_SPOT_API}/api/v3/ticker/24hr?symbol=${s.symbol}`).catch(() => undefined)));
     return symbols.map((s, k) => spotMarketOf(s, tickers[k]));
   }
 
@@ -1753,7 +1764,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
   }
 
   async function spotOrder(i: number, input: AsterSpotOrderInput, opts?: ActionOptions): Promise<ActionResult> {
-    const m = (await spotMarkets()).find((x) => x.symbol === input.symbol);
+    const m = (await spotMarkets('account')).find((x) => x.symbol === input.symbol);
     if (!m) throw new Error(`${input.symbol} spot is not offered`);
     const plan = buildSpotOrder(m, input);
     if (input.type === 'market') await guardImpact(ASTER_SPOT_API, m.symbol, input.side === 'buy', plan.qty);
@@ -1844,7 +1855,8 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     const fee = plainAmount(String(info.fee));
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? withdrawIntent(asset, amt, info.fee, user) };
     // Which IP Aster will see: the mixnet exit's (the routed fetch), never the user's own.
-    const { ip } = await ctx.json<{ ip: string }>(ASTER_IP_ECHO);
+    // On the account route: the IP Aster will see from this account's requests (the exit's outside Fast).
+    const { ip } = await ctx.json<{ ip: string }>('account', ASTER_IP_ECHO);
     if (!/^[\d.:a-fA-F]+$/.test(ip ?? '')) throw new Error("Couldn't learn the mixnet exit's IP for the withdrawal key");
     const temp = privateKeyToAccount(generatePrivateKey());
     const tempParams: [string, string | boolean][] = [
@@ -1936,7 +1948,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
       cancelOrder,
       cancelAll,
       transfer,
-      spotMarkets,
+      spotMarkets: () => spotMarkets('public'),
       spotAccount,
       enableSpot,
       spotOrder,

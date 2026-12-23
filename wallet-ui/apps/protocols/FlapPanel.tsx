@@ -2,13 +2,16 @@
 // Flap (flap.sh) inside SNAP!: everything a Flap user does, from the selected account. Trade meme coins on Flap's
 // bonding curves (and graduated or Pool Launch tokens on PancakeSwap), look up a token's details and full trade
 // history, launch a token (standard or tax, with an image and a first buy), see the tokens this account launched,
-// and claim dividends or pass on collected tax. Reads and sends go through snap.protocols.get("flap"): Nym in live
-// mode, the demo otherwise. Each action is one confirmation sheet.
+// and claim dividends or pass on collected tax. Reads and sends go through snap.protocols.get("flap") (the demo outside
+// live mode). Live: the token lists, a token's details, trades and picture name nobody and load direct in Balanced, on
+// their own; the account's coins, launches and locks go through Nym, and a failure there shows in its own card with a
+// Retry. Each action is one confirmation sheet.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import type { ProtocolAdapters } from "@snap/utils/mock";
 
 import {
+  ReadError,
   Alerts,
   AmountInput,
   Balances,
@@ -613,7 +616,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
         <>
           <div className="ppCols">
             <Card title="Meme coins" extra={<Reload onClick={() => void loadTokens()} loading={listLoading} />}>
-              <ErrorText text={listError} />
+              <ReadError text={listError} onRetry={() => void loadTokens()} loading={listLoading} />
               {!tokens && !listError && <Loading text="Reading Flap's curves…" />}
               {tokens && tokens.length === 0 && <p className="prHint">Nothing traded on Flap testnet in the last 75 minutes. Paste a token address below.</p>}
               {tokens && tokens.length > 0 && (
@@ -758,7 +761,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
 
           {selected && (
             <Card title={`About ${selected.symbol}`} extra={<Reload onClick={() => setDetailsTick((n) => n + 1)} loading={!details && !detailsError} />}>
-              <ErrorText text={detailsError} />
+              <ReadError text={detailsError} onRetry={() => setDetailsTick((n) => n + 1)} />
               {!details && !detailsError && <Loading text="Reading the token…" />}
               {details && (
                 <>
@@ -859,11 +862,11 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
           )}
 
           <Card title="Your meme coins" extra={<><Freshness stale={stale} loading={stateLoading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={stateLoading} /></>}>
-            <ErrorText text={stateError} />
+            <ReadError text={stateError} onRetry={() => void reload()} loading={stateLoading} />
             {!state && !stateError && <Loading />}
             {state && (
               <>
-                <Alerts alerts={state.alerts} />
+                <Alerts alerts={state.alerts} onRetry={() => void reload()} loading={stateLoading} />
                 <Balances balances={holdingsOf(wallet, state.balances)} hidden={hidden} wallet={wallet} />
                 <Positions
                   positions={state.positions}
@@ -1087,7 +1090,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
           </Card>
           {status}
           <Card title="Your locks" extra={<Reload onClick={() => void loadLocks()} loading={locksLoading} />}>
-            <ErrorText text={locksError} />
+            <ReadError text={locksError} onRetry={() => void loadLocks()} loading={locksLoading} />
             {!locks && !locksError && <Loading text="Reading Flap's locker…" />}
             {locks && locks.length === 0 && <p className="prHint">No locks for this account.</p>}
             {locks && locks.length > 0 && (

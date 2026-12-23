@@ -3,14 +3,15 @@
  *
  * Every outbound request has a route class, fixed where it is made (which client or fetch the code uses is its route):
  * - `public`: names no address of the user. Prices, pool reserves, block number, gas price, Zama's public key data,
- *   relay events not filtered to one of the user's deposits, token metadata, /sponsor/info, /gas/info.
+ *   relay events not filtered to one of the user's deposits, token metadata, /sponsor/info, /gas/info, and an app
+ *   server's market data (markets, books, prices, boards: protocols/types.ts AppRoute, named at each call site).
  * - `main`: names the main account (or a third party the main account deals with). Its balances, handles, nonce,
  *   transactions, Zama proofs and decryption for it, the gas station for it, the faucet. The main account is the user's
  *   public identity, and Zama encrypts its amounts anyway.
  * - `account`: names one of the user's accounts (sub-wallets, one-time receive addresses) or one of their
  *   transactions, tickets or flows: reads and writes alike, the sponsor, relay withdrawals to an account, and every
- *   call to a third-party app server (Aster, Predict.fun, Flap, Venus), which is only contacted because an account
- *   uses the app.
+ *   app server request that names an account, carries its login or signature, or is made because of one (the markets
+ *   of its positions, the book an order is checked against).
  *
  * | mode                | public | main   | account | the user's own RPC may carry |
  * |---------------------|--------|--------|---------|------------------------------|

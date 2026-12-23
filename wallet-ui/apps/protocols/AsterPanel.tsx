@@ -3,7 +3,9 @@
 // margin, hedge mode), spot, transfers between perps and spot, deposits from and withdrawals to the account on BNB
 // testnet, history, settings and the trading key. Setup is two signatures on one sheet (approve a trading key, claim
 // the faucet's free test margin); after that the trading key signs each order, and each user action still asks on
-// one confirmation sheet first. Every request goes through snap.protocols (Nym in live mode).
+// one confirmation sheet first. Every request goes through snap.protocols. Live: Aster's markets (perps and spot
+// prices, funding) name nobody and load direct in Balanced, on their own; the account's Aster account, orders and
+// history go through Nym, and a failure there shows in its own card with a Retry while the markets stay on screen.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Eye, LoaderCircle } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
@@ -27,6 +29,7 @@ import {
   Notice,
   Positions,
   ProgressSteps,
+  ReadError,
   Reload,
   Rows,
   Segmented,
@@ -58,7 +61,7 @@ type View = "perps" | "spot" | "funds" | "history" | "settings";
 type ActionHook = ReturnType<typeof useAction>;
 
 const LEVERAGES = ["1", "2", "5", "10", "20"];
-/** The account and its markets while the panel (an order form) is open; doubled in the extension (pollEvery). */
+/** The account and the markets while the panel (an order form) is open; doubled in the extension (pollEvery). */
 const POLL_MS = 20_000;
 /** While claimed test margin is on its way: read the account this often, and stop waiting after this long. */
 const CLAIM_POLL_MS = 5_000;
@@ -107,18 +110,20 @@ export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mo
     };
   }, []);
 
-  // The account and markets, stale-while-revalidate (fastOpen.ts): live, the last read for this account paints at
-  // once with an "Updating…" marker while the fresh one goes through the mixnet.
-  const read = useCallback(async () => {
-    const a = await adapterOf("aster");
-    const [account, markets] = await Promise.all([a.actions.account(subWallet), a.actions.markets()]);
-    return { account, markets };
-  }, [subWallet]);
-  const r = useStaleWhileRevalidate("panel", `aster:${subWallet}`, read, pollEvery(POLL_MS));
-  const account = r.value?.account ?? null;
-  const markets = r.value?.markets ?? [];
+  // The account and the markets, each stale-while-revalidate (fastOpen.ts): live, the last read paints at once with an
+  // "Updating…" marker. Two reads apart: the markets (public, direct in Balanced) show as soon as they answer, whatever
+  // the account's read (through Nym) does.
+  const readAccount = useCallback(async () => (await adapterOf("aster")).actions.account(subWallet), [subWallet]);
+  const readMarkets = useCallback(async () => (await adapterOf("aster")).actions.markets(), []);
+  const r = useStaleWhileRevalidate<Account>("panel", `aster-account:${subWallet}`, readAccount, pollEvery(POLL_MS));
+  const mk = useStaleWhileRevalidate<Market[]>("panel", "aster-markets", readMarkets, pollEvery(POLL_MS));
+  const account = r.value;
+  const markets = mk.value ?? [];
   const { reload, loading, stale, savedAt } = r;
-  const load = useCallback(() => reload(), [reload]);
+  const reloadMarkets = mk.reload;
+  const load = useCallback(async () => {
+    await Promise.all([reload(), reloadMarkets()]);
+  }, [reload, reloadMarkets]);
 
   // Test margin claimed but not credited yet: say so (instead of $0 and "Not enough free margin") and read faster.
   const [claim, setClaim] = useState<Claim>(() => claims.get(subWallet) ?? null);
@@ -169,7 +174,7 @@ export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mo
         }
       >
         <p className="prHint">{aster?.meta.summary ?? "Trade perpetual futures and spot on Aster's testnet from this account"}</p>
-        <ErrorText text={r.error} />
+        <ReadError text={r.error} onRetry={() => void reload()} loading={loading} />
         {!account && !r.error && <Loading text="Reading this account's Aster account…" />}
         {account &&
           (account.agentApproved ? (
@@ -181,6 +186,8 @@ export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mo
         <Balances balances={holdingsOf(wallet)} hidden={hidden} wallet={wallet} />
         <Notes notes={aster?.meta.notes} mainNotes={aster?.meta.mainNotes} mode={mode} />
       </Card>
+
+      {!ready && <MarketPrices markets={markets} error={mk.error} loading={mk.loading} retry={() => void reloadMarkets()} />}
 
       {ready && (
         <Segmented<View>
@@ -206,6 +213,23 @@ export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mo
 
       {account && <WhatAsterSees subWallet={subWallet} refreshKey={account.at} />}
     </>
+  );
+}
+
+/**
+ * Aster's perps markets as anyone sees them (mark price, funding): read on their own (public, direct in Balanced), shown
+ * until the account's trading key is ready (then the ticket lists them), so they never wait on the account's read.
+ */
+function MarketPrices({ markets, error, loading, retry }: { markets: Market[]; error: string; loading: boolean; retry: () => void }) {
+  return (
+    <Card title="Markets" extra={<Reload onClick={retry} loading={loading} />}>
+      {markets.length > 0 ? (
+        <Rows rows={markets.map((m) => ({ label: `${m.base}-PERP`, value: `${price(m.markPrice)} · funding ${pct(m.fundingRate, 4)}` }))} />
+      ) : error ? null : (
+        <Loading text="Reading Aster's markets…" />
+      )}
+      <ReadError text={markets.length ? "" : error} onRetry={retry} loading={loading} />
+    </Card>
   );
 }
 
@@ -628,6 +652,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
   const [markets, setMarkets] = useState<SpotMarket[]>([]);
   const [acct, setAcct] = useState<SpotAccount | null>(null);
   const [error, setError] = useState("");
+  const [marketsError, setMarketsError] = useState("");
   const [symbol, setSymbol] = useState("ASTERUSDT");
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [kind, setKind] = useState<"market" | "limit" | "stop" | "take-profit">("market");
@@ -636,15 +661,18 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
   const [limit, setLimit] = useState("");
   const [trigger, setTrigger] = useState("");
   const [tif, setTif] = useState<Tif>("GTC");
+  // The prices (public, direct in Balanced) and the account's spot account (through Nym), each on its own.
   const load = useCallback(async () => {
-    try {
-      const [m, a] = await Promise.all([aster.actions.spotMarkets(), aster.actions.spotAccount(subWallet)]);
-      setMarkets(m);
-      setAcct(a);
-      setError("");
-    } catch (e) {
-      setError(plain(e));
-    }
+    await Promise.all([
+      aster.actions.spotMarkets().then(
+        (m) => (setMarkets(m), setMarketsError("")),
+        (e) => setMarketsError(plain(e)),
+      ),
+      aster.actions.spotAccount(subWallet).then(
+        (a) => (setAcct(a), setError("")),
+        (e) => setError(plain(e)),
+      ),
+    ]);
   }, [aster, subWallet]);
   useEffect(() => {
     void load();
@@ -694,8 +722,17 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
   const free = (asset: string) => acct?.balances.find((b) => b.asset === asset)?.free ?? 0;
   const busy = action.busy !== null;
 
-  if (error) return <Card title="Spot"><ErrorText text={error} /></Card>;
-  if (!acct || !m) return <Card title="Spot"><Loading text="Reading Aster spot…" /></Card>;
+  const prices = markets.length > 0 && <Rows rows={markets.map((x) => ({ label: `${x.base}/USDT`, value: `${price(x.price)} · ${x.change24h >= 0 ? "+" : ""}${(x.change24h * 100).toFixed(2)}% today` }))} />;
+  if (!acct || !m) {
+    return (
+      <Card title="Spot" extra={<Reload onClick={() => void load()} />}>
+        {prices}
+        <ReadError text={!m ? marketsError : ""} onRetry={() => void load()} />
+        <ReadError text={error} onRetry={() => void load()} />
+        {((!acct && !error) || (!m && !marketsError)) && <Loading text="Reading Aster spot…" />}
+      </Card>
+    );
+  }
   if (!acct.enabled) {
     return (
       <Card title="Spot">
@@ -711,6 +748,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
   return (
     <>
       <Card title="Spot" extra={<Reload onClick={() => void load()} />}>
+        <ReadError text={error} onRetry={() => void load()} />
         <div className="prForm">
           <p className="prHint">Spot trades from this account's Aster spot account. Move test USDT or ASTER into it under Funds.</p>
           <Rows rows={acct.balances.length ? acct.balances.map((b) => ({ label: `${b.asset} in spot (test)`, value: mask(hidden, `${amountText(b.free)}${b.locked ? ` (+${amountText(b.locked)} in orders)` : ""}`) })) : [{ label: "Spot account", value: "Empty" }]} />
@@ -821,7 +859,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
   const [wAmount, setWAmount] = useState("");
   const w = wInfo?.assets.find((a) => a.asset === wAsset);
 
-  if (error) return <Card title="Funds"><ErrorText text={error} /></Card>;
+  if (error) return <Card title="Funds"><ReadError text={error} onRetry={() => void load()} /></Card>;
   return (
     <>
       <Card title="Move between perps and spot" extra={<Reload onClick={() => void load()} />}>
@@ -958,7 +996,7 @@ function History({ aster, subWallet, hidden }: { aster: Aster; subWallet: number
       <div className="prForm">
         <TokenSelect ariaLabel="History kind" value={kind} onChange={(v) => setKind(v as HistoryKind)} options={HISTORY.map((h) => ({ value: h.value, label: h.label }))} />
         {k.symbol && <TokenSelect ariaLabel="History market" value={symbols.includes(symbol) ? symbol : symbols[0]!} onChange={setSymbol} options={symbols.map((s) => ({ value: s, label: k.symbol === "spot" ? `${base(s)}/USDT` : `${base(s)}-PERP` }))} />}
-        <ErrorText text={error} />
+        <ReadError text={error} onRetry={() => void load()} />
         {!rows && !error && <Loading />}
         {rows && rows.length === 0 && <p className="prHint">Nothing in the last 7 days.</p>}
         {rows && rows.length > 0 && (
@@ -1007,7 +1045,7 @@ function SettingsCard({ aster, account, markets, subWallet, after, changed }: { 
   }, [symbol, sym?.leverage]); // eslint-disable-line react-hooks/exhaustive-deps
   const open = account.positions.length > 0 || account.orders.length > 0;
 
-  if (error) return <Card title="Settings"><ErrorText text={error} /></Card>;
+  if (error) return <Card title="Settings"><ReadError text={error} onRetry={() => void load()} /></Card>;
   if (!s) return <Card title="Settings"><Loading /></Card>;
   return (
     <>
