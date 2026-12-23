@@ -2,7 +2,7 @@ import { erc20Abi, getAddress, isAddress, maxUint256 } from 'viem';
 
 import type { ActionOptions, Address, Hex } from '../api.ts';
 import { MOCK_PRICES } from './mock-shared.ts';
-import { fmt } from './shared.ts';
+import { fmt, spendsOf } from './shared.ts';
 import type { ActionResult, MockProtocolContext, ProtocolAdapter, SignIntent, SubWalletCall } from './types.ts';
 import {
   boostIntent,
@@ -44,6 +44,7 @@ import {
   repayIntent,
   rewardsDistributorAbi,
   summarize,
+  GAS_RESERVE,
   supplyIntent,
   unwrapIntent,
   vaiControllerAbi,
@@ -212,7 +213,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
   const tok = (b: Book, a: Address) => b.tokens[a.toLowerCase()] ?? 0n;
   const addTok = (b: Book, a: Address, d: bigint) => {
     const n = tok(b, a) + d;
-    if (n < 0n) throw new Error('Not enough tokens in this sub-wallet');
+    if (n < 0n) throw new Error('Not enough tokens in this account');
     b.tokens[a.toLowerCase()] = n;
   };
   const now = () => Math.floor(Date.now() / 1000);
@@ -238,12 +239,15 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
         collateral: b.collateral.has(info.id),
       };
     });
-    return summarize(ctx.address(i), markets, gas, 0, Date.now(), { pool, vaiDebt: core ? b.vaiDebt : 0n, eMode: core ? b.eMode : 0, eModeGroups: core ? DEMO_GROUPS : [] });
+    return summarize(ctx.address(i), markets, gas, 0, Date.now(), { pool, vaiDebt: core ? b.vaiDebt : 0n, eMode: core ? b.eMode : 0, eModeGroups: core ? DEMO_GROUPS : [], gasReserve: ctx.gasless(i) ? 0n : GAS_RESERVE });
   }
 
   const wallet = (i: number) => ({ address: ctx.address(i) });
-  const send = async (i: number, calls: SubWalletCall[], intent: SignIntent, opts?: ActionOptions): Promise<Hex[]> =>
-    (await ctx.send(i, calls, { ...opts, intent: opts?.intent ?? intent })).map((r) => r.hash);
+  /** All of an action's calls as one transaction (one sheet, one demo fee), as live. */
+  const send = async (i: number, calls: SubWalletCall[], intent: SignIntent, opts?: ActionOptions): Promise<Hex[]> => {
+    const r = await ctx.sendCalls(i, calls, { ...opts, intent: opts?.intent ?? intent, spends: spendsOf(calls) });
+    return r.hashes?.length ? [...new Set(r.hashes)] : [r.hash];
+  };
   const refuse = (r: { refusal: string | null }) => {
     if (r.refusal) throw new Error(r.refusal);
   };
@@ -253,11 +257,11 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
     return m;
   };
   const noBnb = (m: VenusMarketInfo) => {
-    if (!m.underlying || m.wrapped) throw new Error(`The demo keeps BNB for gas: supply a test token here, or switch to live mode to use ${m.symbol}`);
+    if (!m.underlying || m.wrapped) throw new Error(`The demo lends test tokens only: supply a test token here, or switch to live mode to use ${m.symbol}`);
   };
   const other = (i: number, a: Address) => {
     if (!isAddress(a, { strict: false })) throw new Error('Enter a valid address (0x followed by 40 hex characters)');
-    if (getAddress(a) === getAddress(ctx.address(i))) throw new Error('That is this sub-wallet: use the normal form');
+    if (getAddress(a) === getAddress(ctx.address(i))) throw new Error('That is this account: use the normal form');
     return getAddress(a);
   };
   const record = (i: number, id: string, kind: 'supply' | 'withdraw' | 'borrow' | 'repay', amount: bigint, hash: Hex | undefined, position: bigint, all: boolean, forWho?: Address) => {
@@ -454,7 +458,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
       const have = tok(b, m.underlying!);
       let topUp = 0n;
       if (have < need) {
-        if (!all || !m.faucet) throw new Error(`This sub-wallet has only ${fmt(have, m.decimals)} ${m.symbol}`);
+        if (!all || !m.faucet) throw new Error(`This account has only ${fmt(have, m.decimals)} ${m.symbol}`);
         topUp = need - have;
       }
       const calls: SubWalletCall[] = [
@@ -487,7 +491,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
     async unwrap(i, p, opts) {
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
       const b = book(i);
-      if (p.amount > tok(b, WBNB)) throw new Error(`This sub-wallet has only ${fmt(tok(b, WBNB), 18)} WBNB`);
+      if (p.amount > tok(b, WBNB)) throw new Error(`This account has only ${fmt(tok(b, WBNB), 18)} WBNB`);
       const hashes = await send(i, [{ address: WBNB, abi: wethAbi, functionName: 'withdraw', args: [p.amount] }], unwrapIntent(p.amount, wallet(i)), opts);
       addTok(b, WBNB, -p.amount);
       return { hashes, detail: `Unwrapped ${fmt(p.amount, 18)} WBNB` };
@@ -541,7 +545,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
       if (b.vaiDebt === 0n) throw new Error('No VAI to repay');
       const all = p.amount === 'all' || p.amount >= b.vaiDebt;
       const amount = all ? b.vaiDebt : (p.amount as bigint);
-      if (tok(b, VENUS_VAI) < amount) throw new Error(`This sub-wallet has only ${fmt(tok(b, VENUS_VAI), 18)} VAI: get more from the Peg Stability Module`);
+      if (tok(b, VENUS_VAI) < amount) throw new Error(`This account has only ${fmt(tok(b, VENUS_VAI), 18)} VAI: get more from the Peg Stability Module`);
       const hashes = await send(
         i,
         [
@@ -563,7 +567,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
       const me = ctx.address(i);
       const vai = p.usdt * 10n ** 12n;
       if (p.direction === 'toVai') {
-        if (p.usdt > tok(b, usdt)) throw new Error(`This sub-wallet has only ${fmt(tok(b, usdt), 6)} USDT: get test USDT first`);
+        if (p.usdt > tok(b, usdt)) throw new Error(`This account has only ${fmt(tok(b, usdt), 6)} USDT: get test USDT first`);
         const hashes = await send(
           i,
           [
@@ -578,7 +582,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
         return { hashes, detail: `Swapped ${fmt(p.usdt, 6)} USDT for ${fmt(vai, 18)} VAI` };
       }
       const cost = (vai * 101n) / 100n;
-      if (cost > tok(b, VENUS_VAI)) throw new Error(`That needs ${fmt(cost, 18)} VAI and this sub-wallet has ${fmt(tok(b, VENUS_VAI), 18)}`);
+      if (cost > tok(b, VENUS_VAI)) throw new Error(`That needs ${fmt(cost, 18)} VAI and this account has ${fmt(tok(b, VENUS_VAI), 18)}`);
       const hashes = await send(
         i,
         [
@@ -601,7 +605,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
     async vaultStake(i, p, opts) {
       const x = vaultOf(i, p.vault);
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
-      if (p.amount > x.wallet) throw new Error(`This sub-wallet has only ${fmt(x.wallet, 18)} ${x.token.symbol}`);
+      if (p.amount > x.wallet) throw new Error(`This account has only ${fmt(x.wallet, 18)} ${x.token.symbol}`);
       const target = x.id === 'vai' ? VENUS_VAI_VAULT : VENUS_XVS_VAULT;
       const hashes = await send(
         i,
@@ -663,13 +667,13 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
       const self = to === getAddress(ctx.address(i));
       const hashes = await send(i, [{ address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'delegate', args: [to] }], delegateIntent(to, self, vaultsOf(i).prime.staked, wallet(i)), opts);
       book(i).delegate = to;
-      return { hashes, detail: self ? 'This sub-wallet now votes with its own XVS' : `Votes delegated to ${to.slice(0, 6)}…${to.slice(-4)}` };
+      return { hashes, detail: self ? 'This account now votes with its own XVS' : `Votes delegated to ${to.slice(0, 6)}…${to.slice(-4)}` };
     },
 
     async primeStart(i, opts) {
       const s = vaultsOf(i).prime;
-      if (s.holder) throw new Error('This sub-wallet already holds Prime');
-      if (s.staked < s.minimum) throw new Error(`Prime needs ${fmt(s.minimum, 18)} XVS staked in the XVS Vault; this sub-wallet has ${fmt(s.staked, 18)}`);
+      if (s.holder) throw new Error('This account already holds Prime');
+      if (s.staked < s.minimum) throw new Error(`Prime needs ${fmt(s.minimum, 18)} XVS staked in the XVS Vault; this account has ${fmt(s.staked, 18)}`);
       if (s.stakedAt) throw new Error('The Prime countdown is already running');
       const hashes = await send(i, [{ address: VENUS_PRIME, abi: primeAbi, functionName: 'xvsUpdated', args: [ctx.address(i)] }], primeIntent('start', wallet(i)), opts);
       book(i).prime.stakedAt = now();
@@ -678,12 +682,12 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
 
     async primeClaim(i, opts) {
       const s = vaultsOf(i).prime;
-      if (s.holder) throw new Error('This sub-wallet already holds Prime');
+      if (s.holder) throw new Error('This account already holds Prime');
       if (!s.stakedAt) throw new Error(`Stake ${fmt(s.minimum, 18)} XVS in the XVS Vault first, then start the countdown`);
       if (s.remaining > 0) throw new Error(`Prime can be claimed in ${durationText(s.remaining)}`);
       const hashes = await send(i, [{ address: VENUS_PRIME, abi: primeAbi, functionName: 'claim' }], primeIntent('claim', wallet(i)), opts);
       book(i).prime.holder = true;
-      return { hashes, detail: 'This sub-wallet now holds Venus Prime' };
+      return { hashes, detail: 'This account now holds Venus Prime' };
     },
 
     async primeClaimInterest(i, p, opts) {
@@ -704,7 +708,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
       const prop = (await actions.proposals(i)).find((x) => x.id === p.proposalId);
       if (!prop) throw new Error('Unknown proposal');
       if (prop.state !== 'Active') throw new Error(`Proposal ${prop.id} is ${prop.state.toLowerCase()}: only active proposals take votes`);
-      if (prop.voted) throw new Error('This sub-wallet already voted on it');
+      if (prop.voted) throw new Error('This account already voted on it');
       const power = vaultsOf(i).votes.power;
       const hashes = await send(i, [{ address: VENUS_GOVERNOR, abi: governorAbi, functionName: 'castVote', args: [BigInt(p.proposalId), p.support] }], voteIntent(prop, p.support, power, wallet(i)), opts);
       book(i).votes[p.proposalId] = p.support;
@@ -775,7 +779,7 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
       if (!m.hub) throw new Error(`${m.symbol} isn't a Liquidity Hub market`);
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
       const b = book(i);
-      if (p.amount > tok(b, m.hub.asset)) throw new Error(`This sub-wallet has only ${fmt(tok(b, m.hub.asset), m.hub.decimals)} ${m.hub.symbol}`);
+      if (p.amount > tok(b, m.hub.asset)) throw new Error(`This account has only ${fmt(tok(b, m.hub.asset), m.hub.decimals)} ${m.hub.symbol}`);
       const a = account(i, 'core');
       const shares = await actions.hubQuote(p.asset, { assets: p.amount });
       const enter = !!p.collateral && !b.collateral.has(p.asset);
@@ -819,14 +823,14 @@ export function createVenusMock(ctx: MockProtocolContext): ProtocolAdapter<Venus
     async revokePermissions(i, opts) {
       const b = book(i);
       const d = { ...b.delegates };
-      if (!d.leverage && !d.gateway) throw new Error('No Venus helper can act for this sub-wallet');
+      if (!d.leverage && !d.gateway) throw new Error('No Venus helper can act for this account');
       const calls: SubWalletCall[] = [
         ...(d.leverage ? [{ address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'updateDelegate', args: [VENUS_LEVERAGE, false] }] : []),
         ...(d.gateway ? [{ address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'updateDelegate', args: [VENUS_COLLATERAL_GATEWAY, false] }] : []),
       ];
       const hashes = await send(i, calls, revokeIntent(d, wallet(i)), opts);
       b.delegates = { leverage: false, gateway: false };
-      return { hashes, detail: 'Venus helpers can no longer act for this sub-wallet' };
+      return { hashes, detail: 'Venus helpers can no longer act for this account' };
     },
 
     async history(i, pool) {

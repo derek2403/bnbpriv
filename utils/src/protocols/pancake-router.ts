@@ -3,7 +3,7 @@ import { getAddress, type PublicClient } from 'viem';
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
 import { ASSETS, CONTRACTS } from '../chain.ts';
 import { pancakeRouterAbi, wethAbi } from './abis.ts';
-import { approveStep, deadline, ensureAllowance, fmt, minOut, type TokenInfo } from './shared.ts';
+import { approvalIfShort, approveStep, deadline, fmt, minOut, sendAll, type TokenInfo } from './shared.ts';
 import type { ActionResult, ProtocolContext, SubWalletCall } from './types.ts';
 
 /**
@@ -52,11 +52,13 @@ export async function quote(client: PublicClient, from: SwapToken, to: SwapToken
   const path = pathFor(from, to);
   if (!path) return { amountIn, amountOut: amountIn, path, impactBps: 0 };
   const small = amountIn / 1000n;
-  const [full, ref] = await Promise.all([
-    client.readContract({ address: ROUTER, abi: pancakeRouterAbi, functionName: 'getAmountsOut', args: [amountIn, path] }),
-    small > 0n ? client.readContract({ address: ROUTER, abi: pancakeRouterAbi, functionName: 'getAmountsOut', args: [small, path] }) : undefined,
-  ]);
-  const amountOut = full[full.length - 1]!;
+  // Both amounts in one eth_call (one round trip through the mixnet).
+  const [full, ref] = await client.multicall({
+    allowFailure: false,
+    batchSize: 0,
+    contracts: [amountIn, ...(small > 0n ? [small] : [])].map((x) => ({ address: ROUTER, abi: pancakeRouterAbi, functionName: 'getAmountsOut', args: [x, path] }) as const),
+  });
+  const amountOut = full![full!.length - 1]!;
   const refOut = ref ? ref[ref.length - 1]! * 1000n : 0n;
   const impactBps = refOut > 0n ? Math.max(0, Number(((refOut - amountOut) * 10_000n) / refOut)) : 0;
   return { amountIn, amountOut, path, impactBps };
@@ -94,9 +96,8 @@ export function swapIntent(from: SwapToken, to: SwapToken, q: RouterQuote, slipp
       ...(q.path ? [{ label: 'Price impact', value: `${(q.impactBps / 100).toFixed(2)}%, plus the 0.25% pool fee per hop` }] : []),
       { label: 'From', value: wallet.label ? `${wallet.label} · ${wallet.address}` : wallet.address },
     ],
-    private: ['That this sub-wallet is yours: the relay funded it with no on-chain link to you'],
-    public: ["The swap's tokens, amounts and route, at the sub-wallet's address", "The sub-wallet's balances afterwards"],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    private: ['That this account is yours: the relay funded it with no on-chain link to you'],
+    public: ["The swap's tokens, amounts and route, at the account's address", "The account's balances afterwards"],
     steps: swapSteps(from, to),
   };
 }
@@ -110,19 +111,16 @@ export interface SwapParams {
   slippageBps?: number;
 }
 
-/** Quotes, approves if needed (exact amount) and swaps from the sub-wallet, with one confirmation sheet. */
+/** Quotes, approves if needed (exact amount) and swaps from the account, as one transaction with one confirmation sheet. */
 export async function swapFromSubWallet(ctx: ProtocolContext, subWallet: number, p: SwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: RouterQuote }> {
   const slippage = p.slippageBps ?? 100;
   const me = ctx.address(subWallet);
   const q = await quote(ctx.client, p.from, p.to, p.amountIn);
   const o: ActionOptions = { ...opts, intent: opts?.intent ?? swapIntent(p.from, p.to, q, slippage, { address: me }) };
   const { call, approve } = swapCall(p.from, p.to, p.amountIn, minOut(q.amountOut, slippage), me);
-  const hashes: `0x${string}`[] = [];
-  if (approve) {
-    const h = await ensureAllowance(ctx, subWallet, approve, ROUTER, p.amountIn, o);
-    if (h) hashes.push(h);
-  }
-  hashes.push((await ctx.send(subWallet, call, o)).hash);
+  // One transaction: the approval (when the allowance is short) and the swap.
+  const approvals = approve ? await approvalIfShort(ctx, subWallet, approve, ROUTER, p.amountIn) : [];
+  const hashes = await sendAll(ctx, subWallet, [...approvals, call], { ...o, spends: [{ token: SWAP_TOKENS[p.from].address ?? 'native', amount: p.amountIn }] });
   const ti = SWAP_TOKENS[p.to];
   return { hashes, quote: q, detail: `Swapped ${fmt(p.amountIn, SWAP_TOKENS[p.from].decimals)} ${p.from} for about ${fmt(q.amountOut, ti.decimals)} ${ti.symbol}` };
 }

@@ -235,7 +235,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
     category: 'meme' as const,
     tab: 'Trade',
     network: 'BNB testnet' as const,
-    summary: 'Trade, launch and track meme coins on Flap from this sub-wallet',
+    summary: 'Trade, launch and track meme coins on Flap from this account',
     notes: [
       'Demo: sample meme coins and a simulated curve. Nothing is sent.',
       'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.25%). Some tokens add their own tax.',
@@ -371,8 +371,8 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       const slippage = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
       const bnbIn = p.pay === 'USDC' ? minOut(usdcToBnb(p.amount), 100) : p.amount;
-      if (p.pay === 'USDC' && ctx.wallet.balance(i, 'USDC') < p.amount) throw new Error(`This sub-wallet has ${fmt(ctx.wallet.balance(i, 'USDC'), 6, 2)} USDC`);
-      if (p.pay === 'BNB' && bnbOf(i) < p.amount) throw new Error(`Not enough BNB: this sub-wallet has ${fmt(bnbOf(i), 18, 6)} BNB. Pay with USDC instead.`);
+      if (p.pay === 'USDC' && ctx.wallet.balance(i, 'USDC') < p.amount) throw new Error(`This account has ${fmt(ctx.wallet.balance(i, 'USDC'), 6, 2)} USDC`);
+      if (p.pay === 'BNB' && bnbOf(i) < p.amount) throw new Error(`Not enough BNB: this account has ${fmt(bnbOf(i), 18, 6)} BNB. Pay with USDC instead.`);
       const q = quote(c, 'buy', bnbIn);
       guard(q.impactBps);
       const t = asToken(c);
@@ -401,7 +401,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       const m = mem(i);
       m.tokens[c.address] = (m.tokens[c.address] ?? 0n) + q.out;
       c.trades.push({ tx: results[results.length - 1]!.hash, time: now(), side: 'buy', trader: me, bnb: fmt(bnbIn, 18, 6), amount: fmt(q.out, 18, 2) });
-      return { hashes: results.map((r) => r.hash), tokensOut: q.out, detail: `Bought ${fmt(q.out, FLAP_DECIMALS, 2)} ${c.symbol} for ${fmt(bnbIn, 18, 6)} BNB` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], tokensOut: q.out, detail: `Bought ${fmt(q.out, FLAP_DECIMALS, 2)} ${c.symbol} for ${fmt(bnbIn, 18, 6)} BNB` };
     },
 
     async sell(i, p, opts) {
@@ -411,7 +411,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       const m = mem(i);
       const have = m.tokens[c.address] ?? 0n;
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
-      if (have < p.amount) throw new Error(`This sub-wallet has ${fmt(have, FLAP_DECIMALS, 2)} ${c.symbol}`);
+      if (have < p.amount) throw new Error(`This account has ${fmt(have, FLAP_DECIMALS, 2)} ${c.symbol}`);
       const q = quote(c, 'sell', p.amount);
       guard(q.impactBps);
       const bnbOut = q.out;
@@ -435,9 +435,9 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       if (p.receive === 'USDC') ctx.wallet.adjust(i, 'USDC', usdcOut!);
       // BNB received is the account's own BNB (native), the same balance every screen reads.
       else ctx.wallet.addGas(i, bnbOut);
-      c.trades.push({ tx: results[1]!.hash, time: now(), side: 'sell', trader: me, bnb: fmt(bnbOut, 18, 6), amount: fmt(p.amount, 18, 2) });
+      c.trades.push({ tx: results.at(-1)!.hash, time: now(), side: 'sell', trader: me, bnb: fmt(bnbOut, 18, 6), amount: fmt(p.amount, 18, 2) });
       return {
-        hashes: results.map((r) => r.hash),
+        hashes: [...new Set(results.map((r) => r.hash))],
         bnbOut,
         detail: `Sold ${fmt(p.amount, FLAP_DECIMALS, 2)} ${c.symbol} for ${fmt(bnbOut, 18, 6)} BNB${usdcOut !== undefined ? `, swapped to about ${fmt(usdcOut, 6, 2)} USDC` : ''}`,
       };
@@ -518,7 +518,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       mem(i).credited[token] = 0;
       mem(i).launched.push({ token, at: Date.now(), hash: results[results.length - 1]!.hash });
       const got = mem(i).tokens[token] ?? 0n;
-      return { hashes: results.map((r) => r.hash), token, tokensOut: got, detail: `Launched ${symbol} at ${token}${got > 0n ? ` and bought ${fmt(got, FLAP_DECIMALS, 0)} ${symbol}` : ''}` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], token, tokensOut: got, detail: `Launched ${symbol} at ${token}${got > 0n ? ` and bought ${fmt(got, FLAP_DECIMALS, 0)} ${symbol}` : ''}` };
     },
 
     async launched(i) {
@@ -541,7 +541,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? distributeIntent(c, waiting, taxInfo(c), ctx.address(i)) };
       const results = await ctx.send(i, [{ address: fake(960 + coins.indexOf(c), '0bad'), abi: flapProcessorAbi, functionName: 'dispatch' }], o);
       if (c.creator === ctx.address(i)) ctx.wallet.addGas(i, (waiting * BigInt(c.split.creator)) / 10_000n);
-      return { hashes: results.map((r) => r.hash), waiting, detail: `Passed on ${fmt(waiting, 18, 6)} BNB of ${c.symbol} tax` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], waiting, detail: `Passed on ${fmt(waiting, 18, 6)} BNB of ${c.symbol} tax` };
     },
 
     async claimDividends(i, token, opts) {
@@ -555,7 +555,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       m.claimed[`${c.address}:owed`] = 0;
       m.claimed[c.address] = (m.claimed[c.address] ?? 0) + num(d.pending);
       ctx.wallet.addGas(i, d.pending);
-      return { hashes: results.map((r) => r.hash), amount: d.pending, detail: `Claimed ${fmt(d.pending, 18, 6)} BNB of ${c.symbol} dividends` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], amount: d.pending, detail: `Claimed ${fmt(d.pending, 18, 6)} BNB of ${c.symbol} dividends` };
     },
 
     async locks(i) {
@@ -569,7 +569,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       checkSchedule(p.schedule);
       const m = mem(i);
       const have = m.tokens[c.address] ?? 0n;
-      if (have < p.amount) throw new Error(`This sub-wallet has ${fmt(have, FLAP_DECIMALS, 2)} ${c.symbol}`);
+      if (have < p.amount) throw new Error(`This account has ${fmt(have, FLAP_DECIMALS, 2)} ${c.symbol}`);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockIntent(c.symbol, { ...p, token: c.address }, { creationFee: 0n, principalBps: 0, dividendBps: 500 }, ctx.address(i)) };
       const results = await ctx.send(
         i,
@@ -583,7 +583,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       m.tokens[c.address] = have - p.amount;
       const id = nextLock++;
       m.locks.unshift({ id, token: c.address, locked: p.amount, claimed: 0n, schedule: p.schedule });
-      return { hashes: results.map((r) => r.hash), lockId: id, ids: [String(id)], detail: `Locked ${fmt(p.amount, FLAP_DECIMALS, 2)} ${c.symbol} (lock #${id})` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], lockId: id, ids: [String(id)], detail: `Locked ${fmt(p.amount, FLAP_DECIMALS, 2)} ${c.symbol} (lock #${id})` };
     },
 
     async claimLock(i, lockId, opts) {
@@ -594,7 +594,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       const rec = mem(i).locks.find((x) => x.id === lockId)!;
       rec.claimed += l.claimable;
       mem(i).tokens[l.token] = (mem(i).tokens[l.token] ?? 0n) + l.claimable;
-      return { hashes: results.map((r) => r.hash), amount: l.claimable, detail: `Claimed ${fmt(l.claimable, FLAP_DECIMALS, 2)} ${l.symbol} from lock #${lockId}` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], amount: l.claimable, detail: `Claimed ${fmt(l.claimable, FLAP_DECIMALS, 2)} ${l.symbol} from lock #${lockId}` };
     },
 
     async collectLock(i, lockId) {
@@ -606,11 +606,11 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       if (!isAddress(to.trim(), { strict: false })) throw new Error('Enter the new beneficiary address (0x…)');
       const target = getAddress(to.trim().toLowerCase());
       const l = lockView(i, lockId);
-      if (target === l.beneficiary) throw new Error('That is this sub-wallet already');
+      if (target === l.beneficiary) throw new Error('That is this account already');
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockActionIntent(l, 'transfer', l.beneficiary, target) };
       const results = await ctx.send(i, [{ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'transferBeneficiary', args: [BigInt(lockId), target] }], o);
       mem(i).locks = mem(i).locks.filter((x) => x.id !== lockId);
-      return { hashes: results.map((r) => r.hash), detail: `Handed lock #${lockId} to ${target}` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], detail: `Handed lock #${lockId} to ${target}` };
     },
 
     async renounceLock(i, lockId, opts) {
@@ -618,7 +618,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockActionIntent(l, 'renounce', l.beneficiary) };
       const results = await ctx.send(i, [{ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'renounceBeneficiary', args: [BigInt(lockId)] }], o);
       mem(i).locks = mem(i).locks.filter((x) => x.id !== lockId);
-      return { hashes: results.map((r) => r.hash), detail: `Burned the ${fmt(l.locked - l.claimed, FLAP_DECIMALS, 2)} ${l.symbol} left in lock #${lockId}` };
+      return { hashes: [...new Set(results.map((r) => r.hash))], detail: `Burned the ${fmt(l.locked - l.claimed, FLAP_DECIMALS, 2)} ${l.symbol} left in lock #${lockId}` };
     },
 
     async forget(i, token) {
@@ -628,7 +628,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
 
   function lockView(i: number, lockId: number): FlapLock {
     const l = mem(i).locks.find((x) => x.id === lockId);
-    if (!l) throw new Error(`Lock #${lockId} doesn't belong to this sub-wallet`);
+    if (!l) throw new Error(`Lock #${lockId} doesn't belong to this account`);
     const unlocked = unlockedBy(l.locked, l.schedule, now());
     return {
       id: l.id,
@@ -660,10 +660,10 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
     const buy = p.initialBuy && p.initialBuy.amount > 0n ? p.initialBuy : undefined;
     const lockFee = p.lockSalt ? 10_000_000_000_000_000n : 0n;
     const gas = LAUNCH_GAS[p.kind] * GAS_PRICE * 2n;
-    if (buy?.pay === 'USDC' && ctx.wallet.balance(i, 'USDC') < buy.amount) throw new Error(`This sub-wallet has ${fmt(ctx.wallet.balance(i, 'USDC'), 6, 2)} USDC`);
+    if (buy?.pay === 'USDC' && ctx.wallet.balance(i, 'USDC') < buy.amount) throw new Error(`This account has ${fmt(ctx.wallet.balance(i, 'USDC'), 6, 2)} USDC`);
     const bnbIn = buy ? (buy.pay === 'USDC' ? minOut(usdcToBnb(buy.amount), 100) : buy.amount) : 0n;
     const need = gas + lockFee + (buy?.pay === 'BNB' ? bnbIn : 0n);
-    if (bnbOf(i) < need) throw new Error(`Not enough BNB: this launch needs about ${fmt(need, 18, 5)} BNB and the sub-wallet has ${fmt(bnbOf(i), 18, 5)}.`);
+    if (bnbOf(i) < need) throw new Error(`Not enough BNB: this launch needs about ${fmt(need, 18, 5)} BNB and the account has ${fmt(bnbOf(i), 18, 5)}.`);
     const tokensOut = bnbIn > 0n ? freshCurveOut(bnbIn, p.kind === 'tax' ? (p.tax?.buyBps ?? 0) : 0) : 0n;
     return { bnbIn, tokensOut, gas, lockFee };
   }

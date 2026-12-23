@@ -1,4 +1,4 @@
-import { encodeFunctionData, erc20Abi, maxUint256, zeroAddress } from 'viem';
+import { encodeFunctionData, erc20Abi, maxUint256, multicall3Abi, zeroAddress } from 'viem';
 
 import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '../api.ts';
 import {
@@ -37,7 +37,9 @@ import {
   type PcsToken,
   type V3Fee,
 } from './pancakeswap-data.ts';
-import { approveStep, balancesAt, fmt, plainError } from './shared.ts';
+import { relayOf } from '../chain.ts';
+import { MULTICALL3 } from '../live/quickList.ts';
+import { approveCall, approveStep, balancesAt, feeReserve, fmt, gasless, passThrough, plainError, sendAll, SELF_PAID_BNB_KEEP, type TokenSpend } from './shared.ts';
 import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 
 /**
@@ -70,10 +72,15 @@ export const MAX_DEADLINE_MIN = 60;
 export const WARN_IMPACT_BPS = 100;
 /** Above this a swap is refused unless the caller raises `maxImpactBps`. */
 export const MAX_IMPACT_BPS = 300;
-/** BNB kept back for gas whenever native BNB is spent. */
-export const GAS_RESERVE_WEI = 300_000_000_000_000n; // 0.0003 BNB
-/** Below this the state warns that gas is low. */
+/**
+ * BNB kept back whenever native BNB is spent, only by an account that pays its own network fees in BNB (ctx.feeReserve
+ * says how much; 0 when SNAP! pays them and the account pays back in USDC or WBNB).
+ */
+export const GAS_RESERVE_WEI = SELF_PAID_BNB_KEEP; // 0.0003 BNB
+/** Below this the state warns that gas is low (only for an account that pays its fees in BNB). */
 export const LOW_GAS_WEI = 200_000_000_000_000n; // 0.0002 BNB
+/** The panel's quote is reused by swap() when it is at most this old (and for the same tokens and amount). */
+export const QUOTE_REUSE_MS = 30_000;
 
 export interface PancakeSettings {
   slippageBps: number;
@@ -116,9 +123,15 @@ export interface PancakeQuote {
   balance: bigint;
   enough: boolean;
   warnings: string[];
+  /** When it was read (ms since epoch): swap() reuses a quote at most QUOTE_REUSE_MS old. */
+  at: number;
+  /** The account it was read for (balance and allowance are that account's). */
+  account?: Address;
 }
 
 export interface PancakeSwapParams extends PancakeQuoteParams {
+  /** The quote the panel shows: reused when it is for the same from, to and amount and at most QUOTE_REUSE_MS old. */
+  quote?: PancakeQuote;
   /** Approve the router for every future swap of this token (unlimited) instead of this amount only. */
   approveUnlimited?: boolean;
   /** Refuse above this price impact, in bps. Default MAX_IMPACT_BPS. */
@@ -266,6 +279,8 @@ export interface V3AddQuote {
   enough: boolean;
   /** A farm pays CAKE for positions in this pool. */
   farmPid: number;
+  /** BNB kept back for network fees when one side is native BNB (0 when SNAP! pays this account's fees). */
+  reserve: bigint;
   warnings: string[];
 }
 
@@ -338,13 +353,13 @@ export const PANCAKE_META: ProtocolMeta = {
   category: 'swap',
   tab: 'Swap',
   network: 'BNB testnet',
-  summary: 'Swap, provide liquidity and farm on PancakeSwap from this sub-wallet',
+  summary: 'Swap, provide liquidity and farm on PancakeSwap from this account',
   notes: [
     'Testnet tokens and prices mean nothing: prices here are test prices from thin testnet pools.',
     "SNAP!'s USDC trades through one shallow USDC/WBNB pool (about 1,000 USDC): swaps above about 30 USDC are refused for price impact.",
     'PancakeSwap tokens (CAKE, BUSD, USDT, DAI, BTCB, ETH) are free testnet tokens. A pasted token can be anything: check its address.',
     'Testnet farm rewards are tiny: the mechanics are real, the yield is not.',
-    'Only USDC goes back through the relay: use "Swap all to USDC" before returning funds.',
+    'Every SNAP! token (USDC, BNB, the stocks) goes back to your private balance from the Accounts page. Other tokens (CAKE, BUSD, pasted tokens) must be swapped first.',
   ],
   contracts: [
     { address: PCS.v2Router, name: 'PancakeSwap v2 router', abi: v2RouterAbi },
@@ -403,11 +418,11 @@ export function swapError(e: unknown): string {
   const raw = plainError(e);
   if (/INSUFFICIENT_OUTPUT_AMOUNT|Too little received/.test(raw)) return 'The price moved past your slippage setting. Quote again or allow more slippage.';
   if (/EXPIRED|Transaction too old/.test(raw)) return 'The transaction took longer than your deadline and expired. Try again.';
-  if (/TRANSFER_FROM_FAILED|transfer amount exceeds balance|insufficient balance|\bSTF\b/i.test(raw)) return 'This sub-wallet does not hold enough of that token.';
-  if (/insufficient funds/i.test(raw)) return 'This sub-wallet does not have enough BNB for the network fee.';
+  if (/TRANSFER_FROM_FAILED|transfer amount exceeds balance|insufficient balance|\bSTF\b/i.test(raw)) return 'This account does not hold enough of that token.';
+  if (/insufficient funds/i.test(raw)) return 'This account does not have enough BNB for the network fee.';
   if (/INSUFFICIENT_LIQUIDITY|INSUFFICIENT_A_AMOUNT|INSUFFICIENT_B_AMOUNT|Price slippage check/.test(raw)) return 'The pool moved or is too thin for these amounts. Try again or allow more slippage.';
   if (/INSUFFICIENT_LIQUIDITY_BURNED/.test(raw)) return 'That is too little liquidity to remove.';
-  if (/withdraw: not good|Withdraw amount exceeds/.test(raw)) return 'That is more than this sub-wallet has staked.';
+  if (/withdraw: not good|Withdraw amount exceeds/.test(raw)) return 'That is more than this account has staked.';
   return raw;
 }
 
@@ -416,8 +431,7 @@ export const rewardText = (x: bigint, symbol: string) => (x === 0n ? `no ${symbo
 
 const who = (wallet: { label?: string; address: Address }) => (wallet.label ? `${wallet.label} · ${wallet.address}` : wallet.address);
 const tok = (t: PcsToken) => (t.address ? `${t.symbol} · ${t.address}` : t.symbol);
-const PRIVATE = ['That this sub-wallet is yours: the relay funded it with no on-chain link to you'];
-const FEE = 'Paid by the sub-wallet, in BNB';
+const PRIVATE = ['That this account is yours: the relay funded it with no on-chain link to you'];
 const testNote = (ts: PcsToken[]) => (ts.some((t) => t.testOnly || t.source === 'custom') ? [{ label: 'Note', value: ts.some((t) => t.source === 'custom') ? 'Includes a pasted token: anyone can deploy a token with any name' : 'Test tokens with no real value' }] : []);
 
 /** The sheet for a swap, with an unlimited approval named when the user chose it. */
@@ -445,8 +459,7 @@ export function pancakeIntent(q: PancakeQuote, wallet: { label?: string; address
     title: wrap ? `${q.kind === 'wrap' ? 'Wrap' : 'Unwrap'} ${fmt(q.amountIn, 18, 6)} ${f.symbol}` : `Swap ${fmt(q.amountIn, f.decimals, 6)} ${f.symbol} for ${t.symbol}`,
     rows,
     private: PRIVATE,
-    public: ["The swap's tokens, amounts and route, at the sub-wallet's address", "The sub-wallet's balances afterwards", ...(q.needsApproval ? ["The router's allowance for this token"] : [])],
-    feePayer: FEE,
+    public: ["The swap's tokens, amounts and route, at the account's address", "The account's balances afterwards", ...(q.needsApproval ? ["The router's allowance for this token"] : [])],
     steps: [...(q.spender ? [approveStep(f.address!)] : []), { label: wrap ? (q.kind === 'wrap' ? 'Wrap' : 'Unwrap') : 'Swap', functionName: call.functionName, contract: call.address }],
   };
 }
@@ -486,8 +499,7 @@ export function addLiquidityIntent(p: { tokenA: PcsToken; tokenB: PcsToken; amou
       ...testNote([A, B]),
     ],
     private: PRIVATE,
-    public: ['The deposit and the LP tokens, at the sub-wallet address', 'The pool share it holds from now on'],
-    feePayer: FEE,
+    public: ['The deposit and the LP tokens, at the account address', 'The pool share it holds from now on'],
     steps: [...[A, B].filter((t) => t.address).map((t) => approveStep(t.address!, `Allow ${t.symbol}`)), { label: 'Add liquidity', contract: PCS.v2Router }],
   };
 }
@@ -503,14 +515,13 @@ export function removeLiquidityIntent(p: { tokenA: PcsToken; tokenB: PcsToken; p
       { label: 'From', value: who(wallet) },
     ],
     private: PRIVATE,
-    public: ['The withdrawal and the tokens received, at the sub-wallet address'],
-    feePayer: FEE,
+    public: ['The withdrawal and the tokens received, at the account address'],
     steps: [approveStep(p.pair, 'Allow LP'), { label: 'Remove liquidity', contract: PCS.v2Router }],
   };
 }
 
 export function simpleIntent(title: string, rows: { label: string; value: string }[], wallet: { label?: string; address: Address }, steps: PlannedSignature[], publicText: string[]): SignIntent {
-  return { title, rows: [...rows, { label: 'From', value: who(wallet) }], private: PRIVATE, public: publicText, feePayer: FEE, steps };
+  return { title, rows: [...rows, { label: 'From', value: who(wallet) }], private: PRIVATE, public: publicText, steps };
 }
 
 export function revokeIntent(token: { symbol: string; address: Address }, spender: Address, wallet: { label?: string; address: Address }): SignIntent {
@@ -523,7 +534,7 @@ export function revokeIntent(token: { symbol: string; address: Address }, spende
     ],
     wallet,
     [approveStep(token.address, 'Remove allowance')],
-    ['That this sub-wallet removed the allowance'],
+    ['That this account removed the allowance'],
   );
 }
 
@@ -537,11 +548,16 @@ export function lpUsd(amountA: bigint, amountB: bigint, a: PcsToken, b: PcsToken
 }
 
 /** The state shared by both modes: balances (USD only for SNAP!'s assets), holdings and positions as rows, and alerts. */
+/** A SNAP! token the relays move back to the private balance (WBNB goes back as BNB). */
+export const hasRelay = (t: PcsToken) => t.source === 'snap' && !!relayOf(t.id === 'WBNB' ? 'BNB' : t.id);
+
 export function pancakeState(
   subWallet: number,
   address: Address,
   held: { token: PcsToken; amount: bigint; price: number | null }[],
   o: PancakeOverview,
+  /** SNAP! pays this account's network fees (ctx.gasless): no "Low on BNB" then. */
+  feesCovered = false,
 ): ProtocolState {
   const usdOf = (t: PcsToken, amount: bigint, price: number | null) => (t.source === 'snap' && price != null ? (Number(amount) / 10 ** t.decimals) * price : null);
   const balances: TokenAmount[] = held
@@ -551,14 +567,14 @@ export function pancakeState(
     .filter((h) => h.amount > 0n)
     .map((h) => ({
       id: `token:${h.token.id}`,
-      label: h.token.id === 'BNB' ? 'BNB (also pays network fees)' : h.token.symbol,
+      label: h.token.symbol,
       kind: 'swap' as const,
       rows: [
         { label: 'Amount', value: `${fmt(h.amount, h.token.decimals, 6)} ${h.token.symbol}` },
         ...(h.price != null && h.token.id !== 'USDC' ? [{ label: 'Test price', value: `${priceText(h.price)} USDC` }] : []),
       ],
       valueUsd: usdOf(h.token, h.amount, h.price),
-      note: h.token.source === 'custom' ? 'A pasted token: no price shown' : h.token.testOnly ? 'A test token with no real value' : h.token.id !== 'USDC' && h.token.id !== 'BNB' ? 'Swap back to USDC before returning funds' : undefined,
+      note: h.token.source === 'custom' ? 'A pasted token: no price shown. No relay for this token: swap it to USDC to move it back' : !hasRelay(h.token) ? `${h.token.testOnly ? 'A test token with no real value. ' : ''}No relay for this token: swap it to USDC to move it back` : h.token.testOnly ? 'A test token with no real value' : undefined,
     }));
   for (const l of o.lp) {
     positions.push({
@@ -601,9 +617,9 @@ export function pancakeState(
   }
   const alerts: string[] = [];
   const gas = held.find((h) => h.token.id === 'BNB')?.amount ?? 0n;
-  if (gas < LOW_GAS_WEI) alerts.push(`Low on BNB for network fees (${fmt(gas, 18, 6)} BNB). Swap a little USDC to BNB.`);
-  const stuck = held.filter((h) => h.amount > 0n && h.token.id !== 'USDC' && h.token.id !== 'BNB').map((h) => h.token.symbol);
-  if (stuck.length) alerts.push(`Only USDC goes back through the relay: swap ${stuck.join(', ')} to USDC before returning funds.`);
+  if (!feesCovered && gas < LOW_GAS_WEI) alerts.push(`Low on BNB for network fees (${fmt(gas, 18, 6)} BNB). Add USDC to this account so SNAP! can pay its fees.`);
+  const stuck = held.filter((h) => h.amount > 0n && !hasRelay(h.token)).map((h) => h.token.symbol);
+  if (stuck.length) alerts.push(`${stuck.join(', ')} can't move back privately: swap to USDC or another SNAP! token first.`);
   if (o.lp.length || o.v3.length) alerts.push('Liquidity and staked tokens stay at PancakeSwap: remove them before returning funds.');
   return { subWallet, address, balances, positions, alerts, at: Date.now() };
 }
@@ -704,71 +720,87 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     });
   }
 
-  // ---------------- balances and allowances (unbatched: they name the sub-wallet)
+  // ---------------- balances and allowances (unbatched: they name the account)
 
   async function balanceOf(subWallet: number, t: PcsToken): Promise<bigint> {
-    const owner = ctx.address(subWallet);
-    return t.address ? read<bigint>(t.address, erc20Abi, 'balanceOf', [owner]) : c.getBalance({ address: owner });
+    return (await balancesOf(subWallet, [t]))[0]!;
   }
-  /** Every token's balance in one multicall (unbatched client: the eth_call names only this sub-wallet). */
+  /** Every token's balance in one multicall (unbatched client: the eth_call names only this account). */
   const balancesOf = (subWallet: number, list: readonly PcsToken[]) => balancesAt(c, ctx.address(subWallet), list);
-  const allowance = (subWallet: number, token: Address, spender: Address) => read<bigint>(token, erc20Abi, 'allowance', [ctx.address(subWallet), spender]);
 
-  /** Sends an exact (or unlimited) approval when the allowance is short, and records it for the approvals list. */
-  async function approveIfShort(subWallet: number, token: Address, spender: Address, amount: bigint, o: ActionOptions, unlimited = false): Promise<Hex | undefined> {
-    if ((await allowance(subWallet, token, spender)) >= amount) return undefined;
-    const { hash } = await ctx.send(subWallet, { address: token, abi: erc20Abi, functionName: 'approve', args: [spender, unlimited ? maxUint256 : amount] }, o);
-    await remember('approvals', subWallet, [token, spender]);
-    return hash;
+  /**
+   * The approvals an action needs, read in one multicall: an exact (or unlimited) approve call for each allowance that
+   * is short, to put first in the action's batch.
+   */
+  async function approvalsFor(subWallet: number, needs: { token: Address; spender: Address; amount: bigint; unlimited?: boolean }[]): Promise<SubWalletCall[]> {
+    const list = needs.filter((n) => n.amount > 0n);
+    if (!list.length) return [];
+    const me = ctx.address(subWallet);
+    const res = (await c.multicall({ allowFailure: true, batchSize: 0, contracts: list.map((n) => ({ address: n.token, abi: erc20Abi, functionName: 'allowance', args: [me, n.spender] })) } as never)) as { status: string; result?: unknown }[];
+    return list.flatMap((n, i) => {
+      const have = res[i]?.status === 'success' ? (res[i]!.result as bigint) : 0n;
+      return have >= n.amount ? [] : [approveCall(n.token, n.spender, n.unlimited ? maxUint256 : n.amount)];
+    });
   }
 
-  /** Runs an action's sends, turning reverts into plain words (keeping the hashes already sent). */
-  async function run(fn: (hashes: Hex[]) => Promise<void>): Promise<Hex[]> {
-    const hashes: Hex[] = [];
+  /**
+   * Sends an action's calls as ONE transaction (ctx.sendCalls through sendAll), turning reverts into plain words, and
+   * records the approvals it gave for the approvals list. Cancels, a locked wallet and "no fee payer" pass through.
+   */
+  async function batch(subWallet: number, calls: SubWalletCall[], o: ActionOptions, extra: { spends?: TokenSpend[]; groups?: number[] } = {}): Promise<Hex[]> {
+    let hashes: Hex[];
     try {
-      await fn(hashes);
+      hashes = await sendAll(ctx, subWallet, calls, { ...o, ...extra });
     } catch (e) {
-      if (e instanceof Error && (e.name === 'UserRejectedError' || e.name === 'AbortError')) throw e;
-      throw Object.assign(new Error(swapError(e), { cause: e }), { hashes });
+      if (passThrough(e)) throw e;
+      throw Object.assign(new Error(swapError(e), { cause: e }), { hashes: [] as Hex[] });
+    }
+    for (const call of calls) {
+      const [spender, amount] = (call.args ?? []) as [Address, bigint];
+      if (call.functionName === 'approve' && typeof amount === 'bigint' && amount > 0n) await remember('approvals', subWallet, [call.address, spender]);
     }
     return hashes;
   }
 
   // ---------------- swaps
 
+  /** getAmountsOut's last amount (v2) or quoteExactInputSingle's amountOut (v3) from a multicall result, null where it failed. */
+  const outOf = (r: { status: string; result?: unknown } | undefined, v3 = false): bigint | null => {
+    if (!r || r.status !== 'success') return null;
+    const v = r.result as readonly bigint[] | bigint;
+    if (typeof v === 'bigint') return v;
+    if (!Array.isArray(v)) return null;
+    const list = v as readonly bigint[];
+    return (v3 ? list[0] : list.at(-1)) ?? null;
+  };
+  const v2Read = (amountIn: bigint, path: Address[]) => ({ address: PCS.v2Router, abi: v2RouterAbi, functionName: 'getAmountsOut', args: [amountIn, path] });
+  // QuoterV2's quote isn't a view (it swaps and reverts inside), but inside an eth_call through Multicall3 it answers.
+  const v3Read = (from: Address, to: Address, fee: number, amountIn: bigint) => ({ address: PCS.quoterV2, abi: quoterV2Abi, functionName: 'quoteExactInputSingle', args: [{ tokenIn: from, tokenOut: to, amountIn, fee, sqrtPriceLimitX96: 0n }] });
+
+  /** The best v2 route out of one multicall (no address of the user in it). */
   async function bestV2(from: PcsToken, to: PcsToken, amountIn: bigint): Promise<{ path: Address[]; out: bigint } | null> {
     const paths = candidatePaths(poolAddress(from), poolAddress(to));
-    const outs = await Promise.all(paths.map((path) => read<readonly bigint[]>(PCS.v2Router, v2RouterAbi, 'getAmountsOut', [amountIn, path]).then((o) => o[o.length - 1]!, () => null)));
+    const res = (await c.multicall({ allowFailure: true, batchSize: 0, contracts: paths.map((path) => v2Read(amountIn, path)) } as never)) as { status: string; result?: unknown }[];
     let best = -1;
-    outs.forEach((o, i) => {
-      if (o !== null && (best < 0 || o > outs[best]!)) best = i;
+    let bestOut = 0n;
+    res.forEach((r, i) => {
+      const o = outOf(r);
+      if (o !== null && (best < 0 || o > bestOut)) [best, bestOut] = [i, o];
     });
-    return best < 0 ? null : { path: paths[best]!, out: outs[best]! };
+    return best < 0 ? null : { path: paths[best]!, out: bestOut };
   }
 
-  async function v3Out(from: Address, to: Address, fee: number, amountIn: bigint): Promise<bigint> {
-    try {
-      const { result } = await c.simulateContract({ address: PCS.quoterV2, abi: quoterV2Abi, functionName: 'quoteExactInputSingle', args: [{ tokenIn: from, tokenOut: to, amountIn, fee, sqrtPriceLimitX96: 0n }] });
-      return result[0];
-    } catch {
-      return 0n;
-    }
-  }
-
-  async function bestV3(from: PcsToken, to: PcsToken, amountIn: bigint): Promise<{ fee: number; out: bigint } | null> {
-    if (!v3Candidate(from, to)) return null;
-    const outs = await Promise.all(V3_FEES.map((fee) => v3Out(from.address!, to.address!, fee, amountIn)));
-    let best = -1;
-    outs.forEach((o, i) => {
-      if (o > 0n && (best < 0 || o > outs[best]!)) best = i;
-    });
-    return best < 0 ? null : { fee: V3_FEES[best]!, out: outs[best]! };
-  }
-
+  /** Symbols along a route from the known lists (the hubs are WBNB and USDC): no reads. */
   async function routeSymbols(path: Address[], from: PcsToken, to: PcsToken): Promise<string[]> {
-    return Promise.all(path.map(async (a, i) => (i === 0 ? from.symbol : i === path.length - 1 ? to.symbol : (await byAddress(a)).symbol)));
+    const known = await tokens();
+    return Promise.all(path.map(async (a, i) => (i === 0 ? from.symbol : i === path.length - 1 ? to.symbol : (known.find((t) => t.address === a)?.symbol ?? (await byAddress(a)).symbol))));
   }
 
+  /**
+   * A quote in ONE request: every v2 path and every v3 fee tier at the amount and at 1/1000 of it (for the price
+   * impact), the account's balance of `from` and its allowances for both routers, all in one Multicall3 eth_call on the
+   * unbatched client (it names this account and nothing else). Through the mixnet that is one round trip, not eleven.
+   */
   async function quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote> {
     if (p.from === p.to) throw new Error('Pick two different tokens');
     if (p.amountIn <= 0n) throw new Error('Enter an amount above zero');
@@ -779,68 +811,102 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       if (!((from.id === 'BNB' && to.id === 'WBNB') || (from.id === 'WBNB' && to.id === 'BNB'))) throw new Error('Pick two different tokens');
     }
     signal?.throwIfAborted();
+    const me = ctx.address(subWallet);
     const base = { from: p.from, to: p.to, fromToken: from, toToken: to, amountIn: p.amountIn, slippageBps };
-    let q: Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings'>;
-    if (poolAddress(from) === poolAddress(to)) {
+    const wrapping = poolAddress(from) === poolAddress(to);
+    const small = p.amountIn / 1000n;
+    const paths = wrapping ? [] : candidatePaths(poolAddress(from), poolAddress(to));
+    const fees = !wrapping && v3Candidate(from, to) ? V3_FEES : [];
+    const spenders = from.address && !wrapping ? [PCS.v2Router, ...(fees.length ? [PCS.v3Router] : [])] : [];
+    const multicall3 = (c.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
+    const contracts = [
+      ...paths.flatMap((path) => [v2Read(p.amountIn, path), ...(small > 0n ? [v2Read(small, path)] : [])]),
+      ...fees.flatMap((fee) => [v3Read(from.address!, to.address!, fee, p.amountIn), ...(small > 0n ? [v3Read(from.address!, to.address!, fee, small)] : [])]),
+      from.address ? { address: from.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] } : { address: multicall3, abi: multicall3Abi, functionName: 'getEthBalance', args: [me] },
+      ...spenders.map((s) => ({ address: from.address!, abi: erc20Abi, functionName: 'allowance', args: [me, s] })),
+    ];
+    let res: { status: string; result?: unknown }[];
+    let reserve: bigint;
+    try {
+      [res, reserve] = await Promise.all([
+        c.multicall({ allowFailure: true, batchSize: 0, contracts } as never) as Promise<{ status: string; result?: unknown }[]>,
+        from.address ? Promise.resolve(0n) : feeReserve(ctx, subWallet, 'native'),
+      ]);
+    } catch (e) {
+      throw new Error(swapError(e));
+    }
+    signal?.throwIfAborted();
+    const step = small > 0n ? 2 : 1;
+    const v2Outs = paths.map((_, i) => ({ full: outOf(res[i * step]), ref: step === 2 ? outOf(res[i * step + 1]) : null }));
+    const v3At = paths.length * step;
+    const v3Outs = fees.map((_, i) => ({ full: outOf(res[v3At + i * step], true), ref: step === 2 ? outOf(res[v3At + i * step + 1], true) : null }));
+    const balAt = v3At + fees.length * step;
+    const balanceRes = res[balAt];
+    if (balanceRes?.status !== 'success') throw new Error(`Couldn't read this account's ${from.symbol}. Try again.`);
+    const balance = balanceRes.result as bigint;
+    const allowed = new Map(spenders.map((s, i) => [s, res[balAt + 1 + i]?.status === 'success' ? (res[balAt + 1 + i]!.result as bigint) : 0n]));
+
+    let q: Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings' | 'at' | 'account'>;
+    if (wrapping) {
       const kind = from.id === 'BNB' ? 'wrap' : 'unwrap';
       q = { ...base, amountOut: p.amountIn, kind, impactBps: 0, minOut: p.amountIn, price: 1, route: [from.symbol, to.symbol] };
     } else {
-      let v2: Awaited<ReturnType<typeof bestV2>>;
-      let v3: Awaited<ReturnType<typeof bestV3>>;
-      try {
-        [v2, v3] = await Promise.all([bestV2(from, to, p.amountIn), bestV3(from, to, p.amountIn)]);
-      } catch (e) {
-        throw new Error(swapError(e));
-      }
-      signal?.throwIfAborted();
-      if (!v2 && !v3) throw new Error(`No PancakeSwap pool route from ${from.symbol} to ${to.symbol} on testnet`);
-      if ((v2?.out ?? 0n) === 0n && (v3?.out ?? 0n) === 0n) throw new Error('That amount is too small to swap');
-      const useV3 = !!v3 && (!v2 || v3.out > v2.out);
-      const amountOut = useV3 ? v3!.out : v2!.out;
-      const small = p.amountIn / 1000n;
-      let refOut = 0n;
-      if (small > 0n) {
-        refOut = useV3 ? await v3Out(from.address!, to.address!, v3!.fee, small) : await read<readonly bigint[]>(PCS.v2Router, v2RouterAbi, 'getAmountsOut', [small, v2!.path]).then((o) => o[o.length - 1]!, () => 0n);
-      }
-      const ref = refOut * 1000n;
-      const impactBps = ref > 0n ? Math.max(0, Number(((ref - amountOut) * 10_000n) / ref)) : 0;
+      let b2 = -1;
+      v2Outs.forEach((o, i) => {
+        if (o.full !== null && (b2 < 0 || o.full > v2Outs[b2]!.full!)) b2 = i;
+      });
+      let b3 = -1;
+      v3Outs.forEach((o, i) => {
+        if (o.full !== null && o.full > 0n && (b3 < 0 || o.full > v3Outs[b3]!.full!)) b3 = i;
+      });
+      if (b2 < 0 && b3 < 0) throw new Error(`No PancakeSwap pool route from ${from.symbol} to ${to.symbol} on testnet`);
+      const v2Out = b2 >= 0 ? v2Outs[b2]!.full! : 0n;
+      const v3Out = b3 >= 0 ? v3Outs[b3]!.full! : 0n;
+      if (v2Out === 0n && v3Out === 0n) throw new Error('That amount is too small to swap');
+      const useV3 = b3 >= 0 && (b2 < 0 || v3Out > v2Out);
+      const amountOut = useV3 ? v3Out : v2Out;
+      const ref = (useV3 ? v3Outs[b3]!.ref : v2Outs[b2]!.ref) ?? 0n;
+      const refOut = ref * 1000n;
+      const impactBps = refOut > 0n ? Math.max(0, Number(((refOut - amountOut) * 10_000n) / refOut)) : 0;
+      const path = useV3 ? undefined : paths[b2]!;
       q = {
         ...base,
         amountOut,
         kind: useV3 ? 'v3' : 'v2',
-        path: useV3 ? undefined : v2!.path,
-        fee: useV3 ? v3!.fee : undefined,
+        path,
+        fee: useV3 ? fees[b3]! : undefined,
         impactBps,
         minOut: atLeast(amountOut, slippageBps),
         price: priceOf(p.amountIn, amountOut, from, to),
-        route: useV3 ? [from.symbol, to.symbol] : await routeSymbols(v2!.path, from, to),
+        route: useV3 ? [from.symbol, to.symbol] : await routeSymbols(path!, from, to),
         spender: from.address ? (useV3 ? PCS.v3Router : PCS.v2Router) : undefined,
       };
     }
-    if (q.kind === 'unwrap' || q.kind === 'wrap') q.spender = undefined;
-    const [balance, allowed] = await Promise.all([balanceOf(subWallet, from), q.spender ? allowance(subWallet, from.address!, q.spender) : Promise.resolve(maxUint256)]);
-    signal?.throwIfAborted();
     const warnings = impactWarnings(q.impactBps);
-    const enough = from.address ? balance >= p.amountIn : balance >= p.amountIn + GAS_RESERVE_WEI;
-    if (!from.address && balance >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees.`);
+    const enough = from.address ? balance >= p.amountIn : balance >= p.amountIn + reserve;
+    if (!from.address && balance >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(reserve, 18)} BNB for network fees.`);
     if (to.source === 'custom') warnings.push(`${to.symbol} is a pasted token: check its address before buying.`);
-    return { ...q, needsApproval: !!q.spender && allowed < p.amountIn, balance, enough, warnings };
+    return { ...q, needsApproval: !!q.spender && (allowed.get(q.spender) ?? 0n) < p.amountIn, balance, enough, warnings, at: Date.now(), account: me };
+  }
+
+  /** The panel's quote when it is the same swap and at most QUOTE_REUSE_MS old (the swap then reads nothing first). */
+  function reusable(subWallet: number, p: PancakeSwapParams): PancakeQuote | null {
+    const q = p.quote;
+    if (!q || Date.now() - q.at > QUOTE_REUSE_MS || q.from !== p.from || q.to !== p.to || q.amountIn !== p.amountIn || q.account !== ctx.address(subWallet)) return null;
+    const slippageBps = p.slippageBps ?? q.slippageBps;
+    checkSlippage(slippageBps);
+    return slippageBps === q.slippageBps ? q : { ...q, slippageBps, minOut: q.kind === 'wrap' || q.kind === 'unwrap' ? q.amountIn : atLeast(q.amountOut, slippageBps) };
   }
 
   async function swap(subWallet: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }> {
     const me = ctx.address(subWallet);
-    const q = await quote(subWallet, p, opts?.signal);
-    if (!q.enough) throw new Error(!q.fromToken.address ? `Not enough BNB: keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees` : `This sub-wallet holds only ${fmt(q.balance, q.fromToken.decimals)} ${q.fromToken.symbol}`);
+    const q = reusable(subWallet, p) ?? (await quote(subWallet, p, opts?.signal));
+    if (!q.enough) throw new Error(!q.fromToken.address ? `Not enough BNB: this account holds ${fmt(q.balance, 18, 6)} BNB${q.balance >= q.amountIn ? ' and keeps a little for network fees' : ''}` : `This account holds only ${fmt(q.balance, q.fromToken.decimals)} ${q.fromToken.symbol}`);
     if (q.impactBps >= (p.maxImpactBps ?? MAX_IMPACT_BPS)) throw new Error(`Price impact ${(q.impactBps / 100).toFixed(1)}% is too high for this pool. Swap less.`);
     const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? pancakeIntent(q, { label: p.walletLabel, address: me }, p.approveUnlimited, deadlineMin) };
-    const hashes = await run(async (h) => {
-      if (q.spender && q.needsApproval) {
-        const x = await approveIfShort(subWallet, q.fromToken.address!, q.spender, p.amountIn, o, p.approveUnlimited);
-        if (x) h.push(x);
-      }
-      h.push((await ctx.send(subWallet, swapCallFor(q, me, deadlineIn(deadlineMin)), o)).hash);
-    });
+    const calls = [...(q.spender && q.needsApproval ? [approveCall(q.fromToken.address!, q.spender, p.approveUnlimited ? maxUint256 : p.amountIn)] : []), swapCallFor(q, me, deadlineIn(deadlineMin))];
+    const hashes = await batch(subWallet, calls, o, { spends: [{ token: q.fromToken.address ?? 'native', amount: p.amountIn }] });
     const verb = q.kind === 'wrap' ? 'Wrapped' : q.kind === 'unwrap' ? 'Unwrapped' : 'Swapped';
     const approx = q.kind === 'v2' || q.kind === 'v3' ? 'about ' : '';
     return { hashes, quote: q, detail: `${verb} ${fmt(p.amountIn, q.fromToken.decimals, 6)} ${q.fromToken.symbol} for ${approx}${fmt(q.amountOut, q.toToken.decimals, 6)} ${q.toToken.symbol}` };
@@ -848,9 +914,8 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
 
   async function maxIn(subWallet: number, from: TokenId): Promise<bigint> {
     const t = await resolve(from);
-    const b = await balanceOf(subWallet, t);
-    if (t.address) return b;
-    return b > GAS_RESERVE_WEI ? b - GAS_RESERVE_WEI : 0n;
+    const [b, reserve] = await Promise.all([balanceOf(subWallet, t), t.address ? Promise.resolve(0n) : feeReserve(ctx, subWallet, 'native')]);
+    return b > reserve ? b - reserve : 0n;
   }
 
   async function toUsdc(subWallet: number, p: { slippageBps?: number; deadlineMin?: number; walletLabel?: string } = {}, opts?: ActionOptions): Promise<ActionResult & { skipped: string[] }> {
@@ -859,18 +924,17 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const bals = await balancesOf(subWallet, all);
     const skipped: string[] = [];
     const quotes: PancakeQuote[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (bals[i]! === 0n) continue;
-      try {
-        const q = await quote(subWallet, { from: all[i]!.id, to: 'USDC', amountIn: bals[i]!, slippageBps: p.slippageBps }, opts?.signal);
-        if (q.impactBps >= MAX_IMPACT_BPS) skipped.push(`${all[i]!.symbol} (price impact ${(q.impactBps / 100).toFixed(1)}%)`);
-        else if (q.amountOut === 0n) skipped.push(`${all[i]!.symbol} (worth nothing in USDC)`);
-        else quotes.push(q);
-      } catch {
-        skipped.push(`${all[i]!.symbol} (no route to USDC)`);
-      }
-    }
-    if (!quotes.length) throw new Error(skipped.length ? `Nothing can be swapped to USDC: ${skipped.join(', ')}` : 'Nothing to swap: this sub-wallet holds only USDC and BNB');
+    // One quote (one multicall) per token held, all at once.
+    const held = all.map((t, i) => [t, bals[i]!] as const).filter(([, b]) => b > 0n);
+    const answers = await Promise.all(held.map(([t, b]) => quote(subWallet, { from: t.id, to: 'USDC', amountIn: b, slippageBps: p.slippageBps }, opts?.signal).catch(() => null)));
+    held.forEach(([t], i) => {
+      const q = answers[i];
+      if (!q) skipped.push(`${t.symbol} (no route to USDC)`);
+      else if (q.impactBps >= MAX_IMPACT_BPS) skipped.push(`${t.symbol} (price impact ${(q.impactBps / 100).toFixed(1)}%)`);
+      else if (q.amountOut === 0n) skipped.push(`${t.symbol} (worth nothing in USDC)`);
+      else quotes.push(q);
+    });
+    if (!quotes.length) throw new Error(skipped.length ? `Nothing can be swapped to USDC: ${skipped.join(', ')}` : 'Nothing to swap: this account holds only USDC and BNB');
     const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
     const total = quotes.reduce((s, q) => s + q.amountOut, 0n);
     const intent: SignIntent = {
@@ -882,18 +946,14 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
         { label: 'From', value: who({ label: p.walletLabel, address: me }) },
       ],
       private: PRIVATE,
-      public: ['Each swap, at the sub-wallet address'],
-      feePayer: FEE,
+      public: ['Each swap, at the account address'],
       steps: quotes.flatMap((q) => [approveStep(q.fromToken.address!), { label: `Swap ${q.fromToken.symbol}`, contract: q.spender }]),
     };
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? intent };
-    const hashes = await run(async (h) => {
-      for (const q of quotes) {
-        const x = await approveIfShort(subWallet, q.fromToken.address!, q.spender!, q.amountIn, o);
-        if (x) h.push(x);
-        h.push((await ctx.send(subWallet, swapCallFor(q, me, deadlineIn(deadlineMin)), o)).hash);
-      }
-    });
+    const until = deadlineIn(deadlineMin);
+    // One transaction for every swap; a split (over the sponsor's limits) never separates a token's approve from its swap.
+    const groups = quotes.map((q) => [...(q.needsApproval ? [approveCall(q.fromToken.address!, q.spender!, q.amountIn)] : []), swapCallFor(q, me, until)]);
+    const hashes = await batch(subWallet, groups.flat(), o, { groups: groups.map((g) => g.length), spends: quotes.map((q) => ({ token: q.fromToken.address!, amount: q.amountIn })) });
     return { hashes, skipped, detail: `Swapped ${quotes.map((q) => q.fromToken.symbol).join(', ')} for about ${fmt(total, 6, 2)} USDC` };
   }
 
@@ -908,14 +968,25 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     if (poolAddress(a) === poolAddress(b)) throw new Error('Pick two different tokens (BNB and WBNB are the same in a pool)');
     const pair = await pairAddress(a, b);
     const me = ctx.address(subWallet);
-    const [balanceA, balanceB] = await Promise.all([balanceOf(subWallet, a), balanceOf(subWallet, b)]);
-    if (!pair) return { pair: null, tokenA: a, tokenB: b, reserveA: 0n, reserveB: 0n, totalSupply: 0n, lp: 0n, balanceA, balanceB, price: 0 };
-    const [reserves, token0, totalSupply, lp] = await Promise.all([
-      read<readonly [bigint, bigint, number]>(pair, v2PairAbi, 'getReserves'),
-      read<Address>(pair, v2PairAbi, 'token0'),
-      read<bigint>(pair, v2PairAbi, 'totalSupply'),
-      read<bigint>(pair, v2PairAbi, 'balanceOf', [me]),
-    ]);
+    if (!pair) {
+      const [balanceA, balanceB] = await balancesOf(subWallet, [a, b]);
+      return { pair: null, tokenA: a, tokenB: b, reserveA: 0n, reserveB: 0n, totalSupply: 0n, lp: 0n, balanceA: balanceA!, balanceB: balanceB!, price: 0 };
+    }
+    // The pool and the account's balances in one eth_call (it names this account only).
+    const multicall3 = (c.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
+    const bal = (t: PcsToken) => (t.address ? { address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] } : { address: multicall3, abi: multicall3Abi, functionName: 'getEthBalance', args: [me] });
+    const [reserves, token0, totalSupply, lp, balanceA, balanceB] = (await c.multicall({
+      allowFailure: false,
+      batchSize: 0,
+      contracts: [
+        { address: pair, abi: v2PairAbi, functionName: 'getReserves' },
+        { address: pair, abi: v2PairAbi, functionName: 'token0' },
+        { address: pair, abi: v2PairAbi, functionName: 'totalSupply' },
+        { address: pair, abi: v2PairAbi, functionName: 'balanceOf', args: [me] },
+        bal(a),
+        bal(b),
+      ],
+    } as never)) as unknown as [readonly [bigint, bigint, number], Address, bigint, bigint, bigint, bigint];
     const aFirst = token0 === poolAddress(a);
     const reserveA = aFirst ? reserves[0] : reserves[1];
     const reserveB = aFirst ? reserves[1] : reserves[0];
@@ -934,10 +1005,12 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     if (p.amountA <= 0n) throw new Error('Enter an amount above zero');
     const amountB = newPool ? (p.amountB ?? 0n) : v2Quote(p.amountA, info.reserveA, info.reserveB);
     if (amountB <= 0n) throw new Error(newPool ? `This is a new pool: enter how much ${B.symbol} to add too` : 'That amount is too small for this pool');
-    const needA = A.address ? p.amountA : p.amountA + GAS_RESERVE_WEI;
-    const needB = B.address ? amountB : amountB + GAS_RESERVE_WEI;
-    if (info.balanceA < needA) throw new Error(`Not enough ${A.symbol}: this sub-wallet holds ${fmt(info.balanceA, A.decimals, 6)}${A.address ? '' : ' (and keeps some BNB for fees)'}`);
-    if (info.balanceB < needB) throw new Error(`Not enough ${B.symbol}: you need ${fmt(amountB, B.decimals, 6)} and hold ${fmt(info.balanceB, B.decimals, 6)}${B.address ? '' : ' (and keeps some BNB for fees)'}`);
+    const reserve = await feeReserve(ctx, subWallet, 'native');
+    const keeps = reserve > 0n ? ' (and keeps some BNB for fees)' : '';
+    const needA = A.address ? p.amountA : p.amountA + reserve;
+    const needB = B.address ? amountB : amountB + reserve;
+    if (info.balanceA < needA) throw new Error(`Not enough ${A.symbol}: this account holds ${fmt(info.balanceA, A.decimals, 6)}${A.address ? '' : keeps}`);
+    if (info.balanceB < needB) throw new Error(`Not enough ${B.symbol}: you need ${fmt(amountB, B.decimals, 6)} and hold ${fmt(info.balanceB, B.decimals, 6)}${B.address ? '' : keeps}`);
     const lp = lpMinted(p.amountA, amountB, info.reserveA, info.reserveB, info.totalSupply);
     const share = newPool ? 1 : Number(lp) / Number(info.totalSupply + lp);
     const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
@@ -945,21 +1018,16 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const minA = newPool ? p.amountA : atLeast(p.amountA, slippageBps);
     const minB = newPool ? amountB : atLeast(amountB, slippageBps);
     const until = deadlineIn(deadlineMin);
-    const hashes = await run(async (h) => {
-      for (const [t, amt] of [[A, p.amountA], [B, amountB]] as const) {
-        if (!t.address) continue;
-        const x = await approveIfShort(subWallet, t.address, PCS.v2Router, amt, o);
-        if (x) h.push(x);
-      }
-      let call: SubWalletCall;
-      if (!A.address || !B.address) {
-        const [T, amtT, minT, amtE, minE] = A.address ? [A, p.amountA, minA, amountB, minB] : [B, amountB, minB, p.amountA, minA];
-        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidityETH', args: [T.address!, amtT, minT, minE, me, until], value: amtE };
-      } else {
-        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidity', args: [A.address, B.address, p.amountA, amountB, minA, minB, me, until] };
-      }
-      h.push((await ctx.send(subWallet, call, o)).hash);
-    });
+    let call: SubWalletCall;
+    if (!A.address || !B.address) {
+      const [T, amtT, minT, amtE, minE] = A.address ? [A, p.amountA, minA, amountB, minB] : [B, amountB, minB, p.amountA, minA];
+      call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidityETH', args: [T.address!, amtT, minT, minE, me, until], value: amtE };
+    } else {
+      call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidity', args: [A.address, B.address, p.amountA, amountB, minA, minB, me, until] };
+    }
+    const sides = [[A, p.amountA], [B, amountB]] as const;
+    const approvals = await approvalsFor(subWallet, sides.filter(([t]) => t.address).map(([t, amount]) => ({ token: t.address!, spender: PCS.v2Router, amount })));
+    const hashes = await batch(subWallet, [...approvals, call], o, { spends: sides.map(([t, amount]) => ({ token: t.address ?? 'native', amount })) });
     const pair = info.pair ?? (await pairAddress(A, B));
     if (pair) await remember('pairs', subWallet, pair);
     return { hashes, detail: `Added ${fmt(p.amountA, A.decimals, 6)} ${A.symbol} and ${fmt(amountB, B.decimals, 6)} ${B.symbol} to the pool` };
@@ -972,25 +1040,22 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     checkSlippage(slippageBps);
     const [A, B] = await Promise.all([resolve(p.a), resolve(p.b)]);
     const info = await pairOf(subWallet, A, B);
-    if (!info.pair || info.lp === 0n) throw new Error(`This sub-wallet has no ${A.symbol}-${B.symbol} liquidity in its wallet${V2_FARMS.some((f) => f.pair === info.pair) ? ' (unstake it from the farm first)' : ''}`);
+    if (!info.pair || info.lp === 0n) throw new Error(`This account has no ${A.symbol}-${B.symbol} liquidity in its wallet${V2_FARMS.some((f) => f.pair === info.pair) ? ' (unstake it from the farm first)' : ''}`);
     const lp = p.percent >= 100 ? info.lp : (info.lp * BigInt(Math.round(p.percent * 100))) / 10_000n;
     if (lp === 0n) throw new Error('That is too little liquidity to remove');
     const amountA = (lp * info.reserveA) / info.totalSupply;
     const amountB = (lp * info.reserveB) / info.totalSupply;
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? removeLiquidityIntent({ tokenA: A, tokenB: B, pair: info.pair, lp, amountA, amountB, percent: p.percent, slippageBps }, { label: p.walletLabel, address: me }) };
     const until = deadlineIn(p.deadlineMin ?? DEFAULT_DEADLINE_MIN);
-    const hashes = await run(async (h) => {
-      const x = await approveIfShort(subWallet, info.pair!, PCS.v2Router, lp, o);
-      if (x) h.push(x);
-      let call: SubWalletCall;
-      if (!A.address || !B.address) {
-        const [T, amtT, amtE] = A.address ? [A, amountA, amountB] : [B, amountB, amountA];
-        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'removeLiquidityETH', args: [T.address!, lp, atLeast(amtT, slippageBps), atLeast(amtE, slippageBps), me, until] };
-      } else {
-        call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'removeLiquidity', args: [A.address, B.address, lp, atLeast(amountA, slippageBps), atLeast(amountB, slippageBps), me, until] };
-      }
-      h.push((await ctx.send(subWallet, call, o)).hash);
-    });
+    let call: SubWalletCall;
+    if (!A.address || !B.address) {
+      const [T, amtT, amtE] = A.address ? [A, amountA, amountB] : [B, amountB, amountA];
+      call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'removeLiquidityETH', args: [T.address!, lp, atLeast(amtT, slippageBps), atLeast(amtE, slippageBps), me, until] };
+    } else {
+      call = { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'removeLiquidity', args: [A.address, B.address, lp, atLeast(amountA, slippageBps), atLeast(amountB, slippageBps), me, until] };
+    }
+    const approvals = await approvalsFor(subWallet, [{ token: info.pair, spender: PCS.v2Router, amount: lp }]);
+    const hashes = await batch(subWallet, [...approvals, call], o, { spends: [{ token: info.pair, amount: lp }] });
     return { hashes, detail: `Removed ${p.percent}% of your ${A.symbol}-${B.symbol} liquidity: about ${fmt(amountA, A.decimals, 6)} ${A.symbol} and ${fmt(amountB, B.decimals, 6)} ${B.symbol}` };
   }
 
@@ -1177,7 +1242,8 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       balanceOf(subWallet, A),
       balanceOf(subWallet, B),
     ]);
-    return v3AddQuoteFrom({ pool, A, B, fee: p.fee, amountA: p.amountA, rangePct: p.rangePct, sqrt: sqrtFromX96(slot0[0]), farmPid: Number(pid), balanceA, balanceB });
+    const reserve = !A.address || !B.address ? await feeReserve(ctx, subWallet, 'native') : 0n;
+    return v3AddQuoteFrom({ pool, A, B, fee: p.fee, amountA: p.amountA, rangePct: p.rangePct, sqrt: sqrtFromX96(slot0[0]), farmPid: Number(pid), balanceA, balanceB, reserve });
   }
 
   async function addV3(subWallet: number, p: V3AddParams, opts?: ActionOptions): Promise<ActionResult> {
@@ -1185,7 +1251,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
     checkSlippage(slippageBps);
     const q = await v3Quote(subWallet, p);
-    if (!q.enough) throw new Error(`Not enough ${q.balanceA < (q.tokenA.address ? q.amountA : q.amountA + GAS_RESERVE_WEI) ? q.tokenA.symbol : q.tokenB.symbol} for this position${!q.tokenA.address || !q.tokenB.address ? ' (BNB keeps a reserve for fees)' : ''}`);
+    if (!q.enough) throw new Error(`Not enough ${q.balanceA < q.amountA ? q.tokenA.symbol : q.balanceB < q.amountB ? q.tokenB.symbol : 'BNB'} for this position${(!q.tokenA.address || !q.tokenB.address) && q.reserve > 0n ? ' (BNB keeps a reserve for fees)' : ''}`);
     const aIs0 = poolAddress(q.tokenA).toLowerCase() < poolAddress(q.tokenB).toLowerCase();
     const [T0, T1, amt0, amt1] = aIs0 ? [q.tokenA, q.tokenB, q.amountA, q.amountB] : [q.tokenB, q.tokenA, q.amountB, q.amountA];
     const native = !T0.address ? amt0 : !T1.address ? amt1 : 0n;
@@ -1195,21 +1261,18 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       functionName: 'mint',
       args: [{ token0: poolAddress(T0), token1: poolAddress(T1), fee: q.fee, tickLower: q.tickLower, tickUpper: q.tickUpper, amount0Desired: amt0, amount1Desired: amt1, amount0Min: atLeast(amt0, slippageBps), amount1Min: atLeast(amt1, slippageBps), recipient: me, deadline: deadlineIn(p.deadlineMin) }],
     });
-    const hashes = await run(async (h) => {
-      for (const [t, amt] of [[T0, amt0], [T1, amt1]] as const) {
-        if (!t.address || amt === 0n) continue;
-        const x = await approveIfShort(subWallet, t.address, PCS.positions, amt, o);
-        if (x) h.push(x);
-      }
-      const data = native > 0n ? [mint, encodeFunctionData({ abi: positionManagerAbi, functionName: 'refundETH' })] : [mint];
-      h.push((await ctx.send(subWallet, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [data], value: native }, o)).hash);
+    const sides = [[T0, amt0], [T1, amt1]] as const;
+    const approvals = await approvalsFor(subWallet, sides.filter(([t]) => t.address).map(([t, amount]) => ({ token: t.address!, spender: PCS.positions, amount })));
+    const data = native > 0n ? [mint, encodeFunctionData({ abi: positionManagerAbi, functionName: 'refundETH' })] : [mint];
+    const hashes = await batch(subWallet, [...approvals, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [data], value: native }], o, {
+      spends: sides.filter(([, amount]) => amount > 0n).map(([t, amount]) => ({ token: t.address ?? 'native', amount })),
     });
     return { hashes, detail: `Added ${fmt(q.amountA, q.tokenA.decimals, 6)} ${q.tokenA.symbol} and about ${fmt(q.amountB, q.tokenB.decimals, 6)} ${q.tokenB.symbol} to a v3 position` };
   }
 
   async function positionOf(subWallet: number, tokenId: bigint): Promise<V3Position> {
     const p = (await v3Positions(subWallet)).find((x) => x.tokenId === tokenId);
-    if (!p) throw new Error(`Position #${tokenId} is not this sub-wallet's`);
+    if (!p) throw new Error(`Position #${tokenId} is not this account's`);
     return p;
   }
 
@@ -1236,10 +1299,10 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'sweepToken', args: [other.address!, 0n, me] }));
     }
     if (p.percent >= 100) data.push(encodeFunctionData({ abi: positionManagerAbi, functionName: 'burn', args: [p.tokenId] }));
-    const hashes = await run(async (h) => {
-      if (pos.staked) h.push((await ctx.send(subWallet, { address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: 'withdraw', args: [p.tokenId, me] }, o)).hash);
-      h.push((await ctx.send(subWallet, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [data] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [
+      ...(pos.staked ? [{ address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: 'withdraw', args: [p.tokenId, me] }] : []),
+      { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [data] },
+    ], o);
     const sym = (t: PcsToken) => (t.address === WBNB ? 'BNB' : t.symbol);
     return { hashes, detail: `Removed ${p.percent}% of position #${p.tokenId}: about ${fmt(out0, pos.token0.decimals, 6)} ${sym(pos.token0)} and ${fmt(out1, pos.token1.decimals, 6)} ${sym(pos.token1)}, plus fees` };
   }
@@ -1262,12 +1325,10 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
           ],
           { address: me },
           [{ label: 'Collect', functionName: 'collect', contract: target }],
-          ['The fees collected, at the sub-wallet address'],
+          ['The fees collected, at the account address'],
         ),
     };
-    const hashes = await run(async (h) => {
-      h.push((await ctx.send(subWallet, { address: target, abi, functionName: 'collect', args: [{ tokenId, recipient: me, amount0Max: max, amount1Max: max }] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [{ address: target, abi, functionName: 'collect', args: [{ tokenId, recipient: me, amount0Max: max, amount1Max: max }] }], o);
     return { hashes, detail: `Collected the fees of position #${tokenId}` };
   }
 
@@ -1290,12 +1351,10 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
           ],
           { address: me },
           [{ label: 'Stake', functionName: 'safeTransferFrom', contract: PCS.positions }],
-          ['That this sub-wallet farms this position'],
+          ['That this account farms this position'],
         ),
     };
-    const hashes = await run(async (h) => {
-      h.push((await ctx.send(subWallet, { address: PCS.positions, abi: positionManagerAbi, functionName: 'safeTransferFrom', args: [me, PCS.masterChefV3, tokenId] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [{ address: PCS.positions, abi: positionManagerAbi, functionName: 'safeTransferFrom', args: [me, PCS.masterChefV3, tokenId] }], o);
     return { hashes, detail: `Staked position #${tokenId} in the farm` };
   }
 
@@ -1308,11 +1367,9 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       ...opts,
       intent:
         opts?.intent ??
-        simpleIntent(title, [{ label: 'Earned', value: `${rewardText(pos.pendingCake, 'CAKE')} (paid ${fn === 'withdraw' ? 'with the position' : 'now'})` }], { address: me }, [{ label: fn === 'withdraw' ? 'Unstake' : 'Harvest', functionName: fn, contract: PCS.masterChefV3 }], ['The CAKE paid, at the sub-wallet address']),
+        simpleIntent(title, [{ label: 'Earned', value: `${rewardText(pos.pendingCake, 'CAKE')} (paid ${fn === 'withdraw' ? 'with the position' : 'now'})` }], { address: me }, [{ label: fn === 'withdraw' ? 'Unstake' : 'Harvest', functionName: fn, contract: PCS.masterChefV3 }], ['The CAKE paid, at the account address']),
     };
-    const hashes = await run(async (h) => {
-      h.push((await ctx.send(subWallet, { address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: fn, args: [tokenId, me] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [{ address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: fn, args: [tokenId, me] }], o);
     return { hashes, detail: fn === 'withdraw' ? `Unstaked position #${tokenId} and got ${rewardText(pos.pendingCake, 'CAKE')}` : `Harvested ${rewardText(pos.pendingCake, 'CAKE')}` };
   }
 
@@ -1328,7 +1385,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const me = ctx.address(subWallet);
     const f = await farmOf(subWallet, pid);
     if (amount <= 0n) throw new Error('Enter an amount above zero');
-    if (amount > f.lp) throw new Error(`This sub-wallet holds only ${fmt(f.lp, 18, 8)} ${f.tokenA.symbol}-${f.tokenB.symbol} LP. Add liquidity first.`);
+    if (amount > f.lp) throw new Error(`This account holds only ${fmt(f.lp, 18, 8)} ${f.tokenA.symbol}-${f.tokenB.symbol} LP. Add liquidity first.`);
     const o: ActionOptions = {
       ...opts,
       intent:
@@ -1341,14 +1398,11 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
           ],
           { address: me },
           [approveStep(f.pair, 'Allow LP'), { label: 'Stake', functionName: 'deposit', contract: PCS.masterChefV2 }],
-          ['The stake, at the sub-wallet address'],
+          ['The stake, at the account address'],
         ),
     };
-    const hashes = await run(async (h) => {
-      const x = await approveIfShort(subWallet, f.pair, PCS.masterChefV2, amount, o);
-      if (x) h.push(x);
-      h.push((await ctx.send(subWallet, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'deposit', args: [BigInt(pid), amount] }, o)).hash);
-    });
+    const approvals = await approvalsFor(subWallet, [{ token: f.pair, spender: PCS.masterChefV2, amount }]);
+    const hashes = await batch(subWallet, [...approvals, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'deposit', args: [BigInt(pid), amount] }], o, { spends: [{ token: f.pair, amount }] });
     await remember('pairs', subWallet, f.pair);
     return { hashes, detail: `Staked ${fmt(amount, 18, 8)} ${f.tokenA.symbol}-${f.tokenB.symbol} LP` };
   }
@@ -1369,12 +1423,10 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
           ],
           { address: me },
           [{ label: 'Unstake', functionName: 'withdraw', contract: PCS.masterChefV2 }],
-          ['The withdrawal, at the sub-wallet address'],
+          ['The withdrawal, at the account address'],
         ),
     };
-    const hashes = await run(async (h) => {
-      h.push((await ctx.send(subWallet, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'withdraw', args: [BigInt(pid), amount] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [{ address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'withdraw', args: [BigInt(pid), amount] }], o);
     return { hashes, detail: `Unstaked ${fmt(amount, 18, 8)} LP and got ${rewardText(f.pending, f.reward.symbol)}` };
   }
 
@@ -1384,11 +1436,9 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     if (f.staked === 0n) throw new Error('Nothing staked in this farm');
     const o: ActionOptions = {
       ...opts,
-      intent: opts?.intent ?? simpleIntent(`Harvest ${f.reward.symbol} from the ${f.tokenA.symbol}-${f.tokenB.symbol} farm`, [{ label: 'Earned', value: rewardText(f.pending, f.reward.symbol) }], { address: me }, [{ label: 'Harvest', functionName: 'deposit', contract: PCS.masterChefV2 }], ['The reward paid, at the sub-wallet address']),
+      intent: opts?.intent ?? simpleIntent(`Harvest ${f.reward.symbol} from the ${f.tokenA.symbol}-${f.tokenB.symbol} farm`, [{ label: 'Earned', value: rewardText(f.pending, f.reward.symbol) }], { address: me }, [{ label: 'Harvest', functionName: 'deposit', contract: PCS.masterChefV2 }], ['The reward paid, at the account address']),
     };
-    const hashes = await run(async (h) => {
-      h.push((await ctx.send(subWallet, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'deposit', args: [BigInt(pid), 0n] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [{ address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: 'deposit', args: [BigInt(pid), 0n] }], o);
     return { hashes, detail: `Harvested ${rewardText(f.pending, f.reward.symbol)}` };
   }
 
@@ -1407,9 +1457,12 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       seen.add(k);
       return true;
     });
+    // Every allowance in one multicall (it names this account only).
+    const me = ctx.address(subWallet);
+    const res = pairs.length ? ((await c.multicall({ allowFailure: true, batchSize: 0, contracts: pairs.map(([token, spender]) => ({ address: token, abi: erc20Abi, functionName: 'allowance', args: [me, spender] })) } as never)) as { status: string; result?: unknown }[]) : [];
     const rows = await Promise.all(
-      pairs.map(async ([token, spender]): Promise<ApprovalRow | null> => {
-        const amount = await allowance(subWallet, token, spender).catch(() => 0n);
+      pairs.map(async ([token, spender], i): Promise<ApprovalRow | null> => {
+        const amount = res[i]?.status === 'success' ? (res[i]!.result as bigint) : 0n;
         if (amount === 0n) return null;
         const known = (await tokens()).find((t) => t.address === token);
         const t: PcsToken = known ?? (await lpOrToken(token));
@@ -1435,9 +1488,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     if (!address) throw new Error('Native BNB has no allowance');
     const t = (await tokens()).find((x) => x.address === address) ?? (await lpOrToken(address));
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? revokeIntent({ symbol: t.symbol, address }, spender, { address: me }) };
-    const hashes = await run(async (h) => {
-      h.push((await ctx.send(subWallet, { address, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] }, o)).hash);
-    });
+    const hashes = await batch(subWallet, [approveCall(address, spender, 0n)], o);
     return { hashes, detail: `Removed the ${spenderName(spender)}'s ${t.symbol} allowance` };
   }
 
@@ -1447,7 +1498,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const all = await tokens();
     const [amounts, o] = await Promise.all([balancesOf(subWallet, all), overview(subWallet)]);
     const held = await Promise.all(all.map(async (token, i) => ({ token, amount: amounts[i]!, price: amounts[i]! > 0n || token.id === 'BNB' ? await testPrice(token).catch(() => null) : null })));
-    return pancakeState(subWallet, ctx.address(subWallet), held.map((h) => ({ ...h, price: h.token.source === 'custom' ? null : h.price })), o);
+    return pancakeState(subWallet, ctx.address(subWallet), held.map((h) => ({ ...h, price: h.token.source === 'custom' ? null : h.price })), o, gasless(ctx, subWallet));
   }
 
   return {
@@ -1488,14 +1539,15 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
 
 // ------------------------------------------------------------------ v3 helpers shared with the demo
 
-export function v3AddQuoteFrom(x: { pool: Address; A: PcsToken; B: PcsToken; fee: V3Fee; amountA: bigint; rangePct: number; sqrt: number; farmPid: number; balanceA: bigint; balanceB: bigint }): V3AddQuote {
+export function v3AddQuoteFrom(x: { pool: Address; A: PcsToken; B: PcsToken; fee: V3Fee; amountA: bigint; rangePct: number; sqrt: number; farmPid: number; balanceA: bigint; balanceB: bigint; reserve?: bigint }): V3AddQuote {
+  const reserve = x.reserve ?? 0n;
   const aIs0 = poolAddress(x.A).toLowerCase() < poolAddress(x.B).toLowerCase();
   const [d0, d1] = aIs0 ? [x.A.decimals, x.B.decimals] : [x.B.decimals, x.A.decimals];
   const [tickLower, tickUpper] = rangeAround(x.sqrt, x.fee, x.rangePct);
   const [a0, a1] = v3Pair(x.amountA, aIs0 ? 0 : 1, x.sqrt, tickLower, tickUpper);
   const amountB = aIs0 ? a1 : a0;
-  const needA = x.A.address ? x.amountA : x.amountA + GAS_RESERVE_WEI;
-  const needB = x.B.address ? amountB : amountB + GAS_RESERVE_WEI;
+  const needA = x.A.address ? x.amountA : x.amountA + reserve;
+  const needB = x.B.address ? amountB : amountB + reserve;
   const bound = (t: number) => displayPrice(sqrtAt(t), d0, d1, aIs0);
   const [pl, pu] = [bound(tickLower), bound(tickUpper)];
   const warnings: string[] = [];
@@ -1517,6 +1569,7 @@ export function v3AddQuoteFrom(x: { pool: Address; A: PcsToken; B: PcsToken; fee
     balanceB: x.balanceB,
     enough: x.balanceA >= needA && x.balanceB >= needB,
     farmPid: x.farmPid,
+    reserve,
     warnings,
   };
 }
@@ -1535,8 +1588,7 @@ export function v3AddIntent(q: V3AddQuote, slippageBps: number, wallet: { label?
       ...testNote([A, B]),
     ],
     private: PRIVATE,
-    public: ['The position (an NFT), its range and amounts, at the sub-wallet address'],
-    feePayer: FEE,
+    public: ['The position (an NFT), its range and amounts, at the account address'],
     steps: [...[A, B].filter((t) => t.address).map((t) => approveStep(t.address!, `Allow ${t.symbol}`)), { label: 'Add position', functionName: 'multicall', contract: PCS.positions }],
   };
 }
@@ -1554,8 +1606,7 @@ export function v3RemoveIntent(pos: V3Position, percent: number, out0: bigint, o
       { label: 'From', value: who(wallet) },
     ],
     private: PRIVATE,
-    public: ['The withdrawal, at the sub-wallet address'],
-    feePayer: FEE,
+    public: ['The withdrawal, at the account address'],
     steps: [...(pos.staked ? [{ label: 'Unstake', functionName: 'withdraw', contract: PCS.masterChefV3 }] : []), { label: 'Remove', functionName: 'multicall', contract: PCS.positions }],
   };
 }

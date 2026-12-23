@@ -6,8 +6,8 @@ import type { Draft } from '../confirm.ts';
 import { pancakeRouterAbi } from './abis.ts';
 import { ROUTER, WBNB, quote as routerQuote, swapCall, swapSteps, type RouterQuote } from './pancake-router.ts';
 import { SWAP_TOKENS } from './pancake-router.ts';
-import { approveStep, deadline, ensureAllowance, fmt, minOut, plainError, readTokens } from './shared.ts';
-import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolPosition, ProtocolState, TokenAmount } from './types.ts';
+import { approvalIfShort, approveStep, balancesAt, deadline, fmt, minOut, passThrough, plainError, readTokens, sendAll, spendsOf } from './shared.ts';
+import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 
 /**
  * Flap (flap.sh), the meme-coin launchpad, on BNB testnet: everything a Flap user does, from a sub-wallet.
@@ -147,7 +147,10 @@ const multicallAbi = parseAbi(['function getEthBalance(address addr) view return
 /** Every Flap token has 18 decimals; curve tokens have a 1 billion supply. */
 export const FLAP_DECIMALS = 18;
 const SUPPLY = 1_000_000_000n * 10n ** 18n;
-/** BNB kept back for gas when buying with BNB: a buy, an approve and a sell at twice testnet's gas price, with room. */
+/**
+ * BNB kept back for gas when buying with BNB (a buy, an approve and a sell at twice testnet's gas price, with room),
+ * only by an account that pays its own network fees in BNB (ctx.feeReserve: 0 when SNAP! pays them).
+ */
 export const GAS_RESERVE = 300_000_000_000_000n; // 0.0003 BNB
 /** Default slippage: meme curves move fast (Flap's own app defaults to 15%). */
 export const DEFAULT_SLIPPAGE_BPS = 500;
@@ -656,7 +659,7 @@ const taxRow = (t: FlapToken, side: 'buy' | 'sell') => {
 };
 const impactRow = (impactBps?: number) => (impactBps !== undefined ? [{ label: 'Price impact', value: `${(impactBps / 100).toFixed(2)}%` }] : []);
 
-const PRIVATE = ['That this sub-wallet is yours: the relay funded it with no on-chain link to you'];
+const PRIVATE = ['That this account is yours: the relay funded it with no on-chain link to you'];
 
 export function buyIntent(t: FlapToken, p: FlapBuyParams, bnbIn: bigint, tokensOut: bigint, slippageBps: number, from: Address, impactBps?: number, note?: string): SignIntent {
   const steps: PlannedSignature[] = [...(p.pay === 'USDC' ? swapSteps('USDC', 'BNB') : []), tradeStep(t, 'buy')];
@@ -674,8 +677,7 @@ export function buyIntent(t: FlapToken, p: FlapBuyParams, bnbIn: bigint, tokensO
       who(from),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet bought ${t.symbol} on Flap, the amount and the price`, ...(p.pay === 'USDC' ? ['Its USDC to BNB swap on PancakeSwap'] : []), "Flap's site and API list every trader of a token by address"],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    public: [`That this account bought ${t.symbol} on Flap, the amount and the price`, ...(p.pay === 'USDC' ? ['Its USDC to BNB swap on PancakeSwap'] : []), "Flap's site and API list every trader of a token by address"],
     steps,
   };
 }
@@ -696,8 +698,7 @@ export function sellIntent(t: FlapToken, p: FlapSellParams, bnbOut: bigint, slip
       who(from),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet sold ${t.symbol} on Flap, the amount and the price`, ...(toUsdc ? ['Its BNB to USDC swap on PancakeSwap'] : [])],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    public: [`That this account sold ${t.symbol} on Flap, the amount and the price`, ...(toUsdc ? ['Its BNB to USDC swap on PancakeSwap'] : [])],
     steps: [approveStep(t.address, `Allow ${spender} to take ${t.symbol}`), tradeStep(t, 'sell'), ...(toUsdc ? swapSteps('BNB', 'USDC') : [])],
   };
 }
@@ -724,7 +725,7 @@ export function launchIntent(p: FlapLaunchParams, plan: FlapLaunchPlan, from: Ad
             {
               label: 'Tax goes',
               value: [
-                tax.creatorBps && `${pct(tax.creatorBps)} to you (this sub-wallet)`,
+                tax.creatorBps && `${pct(tax.creatorBps)} to you (this account)`,
                 tax.holdersBps && `${pct(tax.holdersBps)} to holders of 10,000+ tokens`,
                 tax.burnBps && `${pct(tax.burnBps)} burned`,
                 tax.liquidityBps && `${pct(tax.liquidityBps)} to liquidity`,
@@ -752,12 +753,11 @@ export function launchIntent(p: FlapLaunchParams, plan: FlapLaunchPlan, from: Ad
     ],
     private: PRIVATE,
     public: [
-      'That this sub-wallet created the token, its name, symbol and settings',
+      'That this account created the token, its name, symbol and settings',
       ...(p.image ? ['The image and description, on IPFS through Flap (Flap sees them, not your IP)'] : []),
       ...(buy ? ['The first buy, its amount and price'] : []),
-      "Flap's site lists the token with this sub-wallet as its creator",
+      "Flap's site lists the token with this account as its creator",
     ],
-    feePayer: 'Paid by the sub-wallet, in BNB',
     steps: [
       ...(p.lockSalt ? [{ label: 'Reserve the token address', functionName: 'lockSalt', contract: FLAP_PORTAL }] : []),
       ...(buy?.pay === 'USDC' ? swapSteps('USDC', 'BNB') : []),
@@ -778,8 +778,7 @@ export function claimIntent(d: FlapDividends, from: Address, dispatch: boolean):
       who(from),
     ],
     private: PRIVATE,
-    public: ['That this sub-wallet withdrew its dividends from the token, and how much'],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    public: ['That this account withdrew its dividends from the token, and how much'],
     steps: [...(dispatch ? [{ label: 'Pass on the tax', functionName: 'dispatch', optional: true }] : []), { label: 'Withdraw dividends', functionName: 'withdrawDividends' }],
   };
 }
@@ -797,7 +796,7 @@ export function distributeIntent(t: Pick<FlapToken, 'symbol' | 'address'>, waiti
             {
               label: 'Goes',
               value: [
-                tax.creatorBps && `${pct(tax.creatorBps)} to the creator${toYou ? ' (this sub-wallet)' : tax.vault ? ' (its vault)' : ''}`,
+                tax.creatorBps && `${pct(tax.creatorBps)} to the creator${toYou ? ' (this account)' : tax.vault ? ' (its vault)' : ''}`,
                 tax.holdersBps && `${pct(tax.holdersBps)} to holders as dividends`,
                 tax.burnBps && `${pct(tax.burnBps)} to burn`,
                 tax.liquidityBps && `${pct(tax.liquidityBps)} to liquidity`,
@@ -810,8 +809,7 @@ export function distributeIntent(t: Pick<FlapToken, 'symbol' | 'address'>, waiti
       who(from),
     ],
     private: PRIVATE,
-    public: ['That this sub-wallet called dispatch on the token (anyone may)'],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    public: ['That this account called dispatch on the token (anyone may)'],
     steps: [{ label: 'Pass on the tax', functionName: 'dispatch' }],
   };
 }
@@ -852,11 +850,10 @@ export function lockIntent(symbol: string, p: FlapLockParams, fee: { creationFee
       { label: 'Lock', value: `${fmt(p.amount, FLAP_DECIMALS, 2)} ${symbol} in Flap's Token Locker` },
       { label: 'Release', value: scheduleText(p.schedule) },
       { label: 'Flap keeps', value: `${fee.principalBps / 100}% of the tokens and ${fee.dividendBps / 100}% of their dividends${fee.creationFee > 0n ? `, plus ${fmt(fee.creationFee, 18, 4)} BNB` : ''}` },
-      { label: 'Beneficiary', value: `${from} (this sub-wallet)` },
+      { label: 'Beneficiary', value: `${from} (this account)` },
     ],
     private: PRIVATE,
-    public: ['That this sub-wallet locked the tokens, how many and the schedule'],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    public: ['That this account locked the tokens, how many and the schedule'],
     steps: [approveStep(p.token, `Allow the locker to take ${symbol}`), { label: 'Lock', functionName: 'lock', contract: FLAP_LOCKER }],
   };
 }
@@ -875,8 +872,7 @@ export function lockActionIntent(l: FlapLock, kind: 'claim' | 'collect' | 'trans
     title: kind === 'claim' ? `Claim ${l.symbol} from lock #${l.id}` : kind === 'collect' ? `Collect lock #${l.id} dividends` : kind === 'transfer' ? `Hand over lock #${l.id}` : `Burn lock #${l.id}`,
     rows: [...rows, who(from)],
     private: PRIVATE,
-    public: [kind === 'transfer' ? 'That this sub-wallet handed the lock to that address: the two are linked in public' : `That this sub-wallet ${kind === 'renounce' ? 'burned' : kind === 'claim' ? 'claimed from' : 'collected from'} its lock`],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    public: [kind === 'transfer' ? 'That this account handed the lock to that address: the two are linked in public' : `That this account ${kind === 'renounce' ? 'burned' : kind === 'claim' ? 'claimed from' : 'collected from'} its lock`],
     steps: [{ label: kind === 'claim' ? 'Claim' : kind === 'collect' ? 'Collect' : kind === 'transfer' ? 'Hand over' : 'Burn', functionName: kind === 'claim' ? 'claim' : kind === 'collect' ? 'collect' : kind === 'transfer' ? 'transferBeneficiary' : 'renounceBeneficiary', contract: FLAP_LOCKER }],
   };
 }
@@ -1007,7 +1003,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     category: 'meme' as const,
     tab: 'Trade',
     network: 'BNB testnet' as const,
-    summary: 'Trade, launch and track meme coins on Flap from this sub-wallet',
+    summary: 'Trade, launch and track meme coins on Flap from this account',
     notes: [
       'Testnet meme coins: worthless, and only BNB comes back out (sell to USDC to return funds through the relay).',
       'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.25%). Some tokens add their own tax. The default slippage is 5%, and SNAP! refuses a trade that moves the price 20% or more.',
@@ -1135,13 +1131,26 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
   }
 
   /** One token, on `client` (the unbatched one when a sub-wallet's action follows). */
+  /**
+   * A token's Flap state. The panel's quote loads it a moment before the buy or sell does: a load at most LOAD_REUSE_MS
+   * old is reused, so the action reaches its sheet a few mixnet round trips sooner (the batch is simulated anyway).
+   */
+  const LOAD_REUSE_MS = 15_000;
+  const loaded = new Map<string, { at: number; t: Promise<FlapToken> }>();
   async function load(client: PublicClient, raw: Address): Promise<FlapToken> {
     const token = getAddress(raw.toLowerCase());
-    const [s, n] = await Promise.all([readState(client, token).catch(() => undefined), nameOf(client, token)]);
-    if (s && Number(s.status) !== 0) return withRoute(client, toToken(token, s, n));
-    const pool = await poolToken(client, token);
-    if (pool) return pool;
-    throw new Error('That address is not a Flap token');
+    const hit = loaded.get(token);
+    if (hit && Date.now() - hit.at < LOAD_REUSE_MS) return hit.t;
+    const t = (async () => {
+      const [s, n] = await Promise.all([readState(client, token).catch(() => undefined), nameOf(client, token)]);
+      if (s && Number(s.status) !== 0) return withRoute(client, toToken(token, s, n));
+      const pool = await poolToken(client, token);
+      if (pool) return pool;
+      throw new Error('That address is not a Flap token');
+    })();
+    loaded.set(token, { at: Date.now(), t });
+    t.catch(() => loaded.delete(token));
+    return t;
   }
 
   function decodeLogs(logs: { data: Hex; topics: [Hex, ...Hex[]]; blockNumber: bigint | null; transactionHash: Hex | null }[]) {
@@ -1249,6 +1258,22 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
 
   /** The tokens this sub-wallet has touched or launched, kept locally (encrypted) so they show after the logs pass. */
   const heldKey = (i: number) => String(i);
+  /** One balance of the account (native BNB without `token`): one unbatched read. */
+  const readAt = async (owner: Address, token?: Address): Promise<bigint> => (await balancesAt(ctx.client, owner, [{ address: token }]))[0]!;
+
+  /**
+   * An action's calls as ONE transaction (one sheet, one fee) through ctx.sendCalls. Reverts come back in plain words;
+   * cancels, a locked wallet and "no fee payer" pass through as they are.
+   */
+  async function batch(i: number, calls: SubWalletCall[], o: ActionOptions, spends?: { token: Address | 'native'; amount: bigint }[]): Promise<Hex[]> {
+    try {
+      return await sendAll(ctx, i, calls, { ...o, spends: spends ?? spendsOf(calls) });
+    } catch (e) {
+      if (passThrough(e)) throw e;
+      throw new Error(plainError(e), { cause: e });
+    }
+  }
+
   async function remember(list: 'held' | 'launched', i: number, token: Address, extra?: { at: number; hash: Hex }) {
     if (list === 'held') {
       await ctx.store.update<Record<string, Address[]>>('held', {}, (m) => ({ ...m, [heldKey(i)]: [...new Set([...(m[heldKey(i)] ?? []), token])] }));
@@ -1359,8 +1384,8 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     }
     const quota = await ctx.client.readContract({ address: FLAP_PORTAL, abi: flapPortalAbi, functionName: 'buyQuotaOf', args: [t.address, me] }).catch(() => undefined);
     if (quota && quota[1] !== 2n ** 256n - 1n) {
-      if (quota[1] === 0n) throw new Error(`This sub-wallet reached ${t.symbol}'s buy cap`);
-      return `Capped at ${fmt(quota[1], FLAP_DECIMALS, 0)} more ${t.symbol} for this sub-wallet; Flap fills up to the cap and refunds the rest`;
+      if (quota[1] === 0n) throw new Error(`This account reached ${t.symbol}'s buy cap`);
+      return `Capped at ${fmt(quota[1], FLAP_DECIMALS, 0)} more ${t.symbol} for this account; Flap fills up to the cap and refunds the rest`;
     }
     return undefined;
   }
@@ -1452,7 +1477,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       ctx.client.readContract({ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'claimable', args: [n] }),
       ctx.client.readContract({ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'pendingDividend', args: [n] }).catch(() => 0n),
     ]);
-    if (getAddress(l.beneficiary) !== me) throw new Error(`Lock #${lockId} doesn't belong to this sub-wallet`);
+    if (getAddress(l.beneficiary) !== me) throw new Error(`Lock #${lockId} doesn't belong to this account`);
     const token = getAddress(l.taxToken);
     const sc: FlapLockSchedule = { start: Number(l.schedule.tgeDate), firstBps: Number(l.schedule.tgeBps), everyDays: Number(l.schedule.cycle) / 86_400, eachBps: Number(l.schedule.cycleBps) };
     return { id: lockId, token, symbol: (await nameOf(ctx.client, token)).symbol, beneficiary: me, locked: l.locked, claimed: l.claimed, claimable, pendingDividends: pending, dividendFeeBps: Number(l.dividendBps), schedule: sc, fullyReleasedAt: releasedAt(sc), transferable: !l.fromCustomFee };
@@ -1613,36 +1638,37 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
 
       let bnbIn: bigint;
       let swap: RouterQuote | undefined;
+      // The paying balance, the coin's balance (to tell what the buy gave) and, for USDC, the router's allowance: one read.
+      const usdcToken = SWAP_TOKENS.USDC.address!;
+      const [paying, before, allowed, reserve] = await Promise.all([
+        p.pay === 'USDC' ? readAt(me, usdcToken) : readAt(me),
+        readAt(me, t.address),
+        p.pay === 'USDC' ? approvalIfShort(ctx, i, usdcToken, ROUTER, p.amount) : Promise.resolve([] as SubWalletCall[]),
+        p.pay === 'USDC' ? Promise.resolve(0n) : ctx.feeReserve(i, 'native'),
+      ]);
       if (p.pay === 'USDC') {
-        const usdc = await ctx.client.readContract({ address: SWAP_TOKENS.USDC.address!, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
-        if (usdc < p.amount) throw new Error(`This sub-wallet has ${fmt(usdc, 6, 2)} USDC`);
+        if (paying < p.amount) throw new Error(`This account has ${fmt(paying, 6, 2)} USDC`);
         swap = await routerQuote(ctx.client, 'USDC', 'BNB', p.amount);
         swapGuard(swap);
-        // Buy with what the swap is sure to give; anything above it stays as gas.
+        // Buy with what the swap is sure to give; anything above it stays in the account.
         bnbIn = minOut(swap.amountOut, 100);
       } else {
-        const bal = await ctx.client.getBalance({ address: me });
-        if (bal < p.amount + GAS_RESERVE) throw new Error(`Not enough BNB: this sub-wallet has ${fmt(bal, 18, 6)} BNB and keeps ${fmt(GAS_RESERVE, 18, 4)} for gas. Pay with USDC instead.`);
+        if (paying < p.amount + reserve) throw new Error(`Not enough BNB: this account has ${fmt(paying, 18, 6)} BNB${reserve > 0n ? ` and keeps ${fmt(reserve, 18, 4)} for network fees` : ''}. Pay with USDC instead.`);
         bnbIn = p.amount;
       }
       const q = await quoteOn(ctx.client, t, 'buy', bnbIn);
       impactGuard(q.impactBps);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? buyIntent(t, p, bnbIn, q.out, slippage, me, q.impactBps, note) };
 
-      const hashes: Hex[] = [];
-      if (swap) {
-        const { call, approve } = swapCall('USDC', 'BNB', p.amount, minOut(swap.amountOut, 100), me);
-        const h = await ensureAllowance(ctx, i, approve!, ROUTER, p.amount, o);
-        if (h) hashes.push(h);
-        hashes.push((await ctx.send(i, call, o)).hash);
-      }
-      // Re-quote after the swap (time passed); keep the impact limit.
-      const fresh = swap ? await quoteOn(ctx.client, t, 'buy', bnbIn) : q;
-      if (swap) impactGuard(fresh.impactBps);
-      const before = await ctx.client.readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
-      hashes.push((await ctx.send(i, tradeCall(t, 'buy', bnbIn, minOut(fresh.out, slippage), me), o)).hash);
+      // ONE transaction: [approve USDC, swap USDC to BNB, buy with that BNB]. The buy's value comes from the BNB the
+      // swap delivers earlier in the same transaction (at least bnbIn, its minimum out); all or nothing.
+      const calls: SubWalletCall[] = [];
+      if (swap) calls.push(...allowed, swapCall('USDC', 'BNB', p.amount, bnbIn, me).call);
+      calls.push(tradeCall(t, 'buy', bnbIn, minOut(q.out, slippage), me));
+      const hashes = await batch(i, calls, o, p.pay === 'USDC' ? [{ token: usdcToken, amount: p.amount }] : [{ token: 'native', amount: bnbIn }]);
+      loaded.delete(t.address);
       await remember('held', i, t.address);
-      const after = await ctx.client.readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
+      const after = await readAt(me, t.address);
       const got = after - before;
       return { hashes, tokensOut: got, detail: `Bought ${fmt(got, FLAP_DECIMALS, 2)} ${t.symbol} for ${fmt(bnbIn, 18, 6)} BNB${swap ? ` (from ${fmt(p.amount, 6, 2)} USDC)` : ''}` };
     },
@@ -1654,31 +1680,30 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       tradable(t);
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
       const bal = await ctx.client.readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
-      if (bal < p.amount) throw new Error(`This sub-wallet has ${fmt(bal, FLAP_DECIMALS, 2)} ${t.symbol}`);
+      if (bal < p.amount) throw new Error(`This account has ${fmt(bal, FLAP_DECIMALS, 2)} ${t.symbol}`);
       const q = await quoteOn(ctx.client, t, 'sell', p.amount, me);
       impactGuard(q.impactBps);
       const back = p.receive === 'USDC' ? await routerQuote(ctx.client, 'BNB', 'USDC', q.out) : undefined;
       if (back) swapGuard(back);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? sellIntent(t, p, q.out, slippage, me, back?.amountOut, q.impactBps) };
 
-      const hashes: Hex[] = [];
       const spender = routeOf(t) === 'pancakeswap' ? ROUTER : FLAP_PORTAL;
-      const h = await ensureAllowance(ctx, i, t.address, spender, p.amount, o);
-      if (h) hashes.push(h);
-      const before = await ctx.client.getBalance({ address: me });
-      const sellTx = await ctx.send(i, tradeCall(t, 'sell', p.amount, minOut(q.out, slippage), me), o);
-      hashes.push(sellTx.hash);
-      // What the sell paid, from its receipt (the balance moved by the payout minus this transaction's gas).
-      const receipt = await ctx.client.getTransactionReceipt({ hash: sellTx.hash });
-      const after = await ctx.client.getBalance({ address: me });
-      const got = after - before + receipt.gasUsed * receipt.effectiveGasPrice;
+      const least = minOut(q.out, slippage);
+      const [allowed, before] = await Promise.all([approvalIfShort(ctx, i, t.address, spender, p.amount), readAt(me)]);
+      // ONE transaction: [approve, sell] and, for USDC, a swap of the BNB the sell is sure to pay (its minimum out) in
+      // the same transaction. Anything the sell pays above that minimum stays as BNB.
+      const calls: SubWalletCall[] = [...allowed, tradeCall(t, 'sell', p.amount, least, me)];
+      const swapIn = back ? least : 0n;
+      if (back) calls.push(swapCall('BNB', 'USDC', swapIn, minOut((back.amountOut * least) / (q.out || 1n), 100), me).call);
+      const hashes = await batch(i, calls, o, [{ token: t.address, amount: p.amount }]);
+      loaded.delete(t.address);
+      // What the sell paid: the BNB the account gained, plus what the swap took, plus the fee when the account sent it itself.
+      const last = hashes.at(-1)!;
+      const [receipt, after] = await Promise.all([ctx.client.getTransactionReceipt({ hash: last }), readAt(me)]);
+      const selfPaid = receipt.from && getAddress(receipt.from) === me ? receipt.gasUsed * receipt.effectiveGasPrice : 0n;
+      const got = after - before + swapIn + selfPaid;
       let detail = `Sold ${fmt(p.amount, FLAP_DECIMALS, 2)} ${t.symbol} for ${fmt(got, 18, 6)} BNB`;
-      if (p.receive === 'USDC') {
-        const rq = await routerQuote(ctx.client, 'BNB', 'USDC', got);
-        const { call } = swapCall('BNB', 'USDC', got, minOut(rq.amountOut, 100), me);
-        hashes.push((await ctx.send(i, call, o)).hash);
-        detail += `, swapped to about ${fmt(rq.amountOut, 6, 2)} USDC`;
-      }
+      if (back) detail += `, swapped ${fmt(swapIn, 18, 6)} BNB of it to about ${fmt((back.amountOut * least) / (q.out || 1n), 6, 2)} USDC`;
       return { hashes, bnbOut: got, detail };
     },
 
@@ -1700,16 +1725,18 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       let bnbIn = 0n;
       if (buy?.pay === 'USDC') {
         const usdc = await ctx.client.readContract({ address: SWAP_TOKENS.USDC.address!, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
-        if (usdc < buy.amount) throw new Error(`This sub-wallet has ${fmt(usdc, 6, 2)} USDC`);
+        if (usdc < buy.amount) throw new Error(`This account has ${fmt(usdc, 6, 2)} USDC`);
         const s = await routerQuote(ctx.client, 'USDC', 'BNB', buy.amount);
         swapGuard(s);
         bnbIn = minOut(s.amountOut, 100);
       } else if (buy) bnbIn = buy.amount;
-      // With automatic gas the fee comes from the gas account: only the BNB the launch sends must be there.
-      const needBnb = (ctx.autoGas?.() ? 0n : gas) + lockFee + (buy?.pay === 'BNB' ? bnbIn : 0n);
+      // When SNAP! pays the fee (or the gas account does), only the BNB the launch sends must be there.
+      const selfPaidGas = ctx.gasless(i) ? 0n : gas;
+      const needBnb = selfPaidGas + lockFee + (buy?.pay === 'BNB' ? bnbIn : 0n);
       if (bal < needBnb) {
+        const parts = [...(selfPaidGas ? [`${fmt(selfPaidGas, 18, 5)} for network fees`] : []), ...(lockFee ? [`${fmt(lockFee, 18, 3)} to reserve the address`] : []), ...(buy?.pay === 'BNB' ? ['the first buy'] : [])];
         throw new Error(
-          `Not enough BNB: this launch needs about ${fmt(needBnb, 18, 5)} BNB (${fmt(gas, 18, 5)} for gas${lockFee ? `, ${fmt(lockFee, 18, 3)} to reserve the address` : ''}${buy?.pay === 'BNB' ? ', the first buy' : ''}) and the sub-wallet has ${fmt(bal, 18, 5)}. Swap some USDC to BNB in the PancakeSwap app, or fund the sub-wallet again.`,
+          `Not enough BNB: this launch needs about ${fmt(needBnb, 18, 5)} BNB (${parts.join(', ')}) and the account has ${fmt(bal, 18, 5)}. Swap some USDC to BNB in the PancakeSwap app, or fund the account again.`,
         );
       }
       const tokensOut = bnbIn > 0n ? freshCurveOut(bnbIn, p.kind === 'tax' ? (p.tax?.buyBps ?? 0) : 0) : 0n;
@@ -1748,7 +1775,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
           { name: 'quoteAmt', value: `${fmt(quoteAmt, 18, 6)} BNB` },
         ],
         value: quoteAmt,
-        fee: plan.gas,
+        ...(ctx.gasless(i) ? {} : { fee: plan.gas }),
       };
       await ctx.confirm(i, draft, o);
 
@@ -1774,20 +1801,18 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         if (!res.ok || !/^[A-Za-z0-9]{20,100}$/.test(metaCid)) throw new Error(`Flap didn't take the image (${j?.errors?.[0]?.message ?? `HTTP ${res.status}`}), so nothing was launched`);
       }
 
-      const hashes: Hex[] = [];
-      if (p.lockSalt) {
-        hashes.push((await ctx.send(i, { address: FLAP_PORTAL, abi: flapPortalAbi, functionName: 'lockSalt', args: [salt, p.kind === 'tax' ? 6 : 7], value: plan.lockFee }, o)).hash);
-      }
+      // ONE transaction: [lockSalt, approve USDC, swap USDC to BNB, launch with the first buy]. The first buy's BNB comes
+      // from the swap earlier in the same transaction (at least quoteAmt, its minimum out).
+      const calls: SubWalletCall[] = [];
+      if (p.lockSalt) calls.push({ address: FLAP_PORTAL, abi: flapPortalAbi, functionName: 'lockSalt', args: [salt, p.kind === 'tax' ? 6 : 7], value: plan.lockFee });
       if (buy?.pay === 'USDC') {
-        const s = await routerQuote(ctx.client, 'USDC', 'BNB', buy.amount);
+        const [s, allowed] = await Promise.all([routerQuote(ctx.client, 'USDC', 'BNB', buy.amount), approvalIfShort(ctx, i, SWAP_TOKENS.USDC.address!, ROUTER, buy.amount)]);
         swapGuard(s);
-        const { call, approve } = swapCall('USDC', 'BNB', buy.amount, quoteAmt, me);
-        const h = await ensureAllowance(ctx, i, approve!, ROUTER, buy.amount, o);
-        if (h) hashes.push(h);
-        hashes.push((await ctx.send(i, call, o)).hash);
+        calls.push(...allowed, swapCall('USDC', 'BNB', buy.amount, quoteAmt, me).call);
       }
-      const { hash } = await ctx.send(i, launchCall(p, salt, metaCid, quoteAmt, me), o);
-      hashes.push(hash);
+      calls.push(launchCall(p, salt, metaCid, quoteAmt, me));
+      const hashes = await batch(i, calls, o, buy?.pay === 'USDC' ? [{ token: SWAP_TOKENS.USDC.address!, amount: buy.amount }, ...(plan.lockFee ? [{ token: 'native' as const, amount: plan.lockFee }] : [])] : undefined);
+      const hash = hashes.at(-1)!;
       await remember('launched', i, token, { at: Date.now(), hash });
       const got = quoteAmt > 0n ? await ctx.client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [me] }) : 0n;
       if (got > 0n) await remember('held', i, token);
@@ -1837,11 +1862,11 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         throw new Error(`The ${fmt(w.amount, 18, 6)} BNB waiting is the holders' share, and nobody holds ${fmt(tax?.minimumShare ?? MIN_SHARE, FLAP_DECIMALS, 0)}+ ${t.symbol} yet: it stays until someone does`);
       }
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? distributeIntent(t, w.amount, tax, me) };
-      const { hash } = await ctx.send(i, { address: w.processor, abi: flapProcessorAbi, functionName: 'dispatch' }, o);
+      const [hash] = await batch(i, [{ address: w.processor, abi: flapProcessorAbi, functionName: 'dispatch' }], o);
       const left = (await waitingTax(t.address))?.amount ?? 0n;
       const passed = w.amount > left ? w.amount - left : 0n;
       const kept = left > 0n ? `; ${fmt(left, 18, 6)} BNB stays for holders until someone holds ${fmt(tax?.minimumShare ?? MIN_SHARE, FLAP_DECIMALS, 0)}+ ${t.symbol}` : '';
-      return { hashes: [hash], waiting: left, detail: `Passed on ${fmt(passed, 18, 6)} BNB of ${t.symbol} tax${kept}` };
+      return { hashes: [hash!], waiting: left, detail: `Passed on ${fmt(passed, 18, 6)} BNB of ${t.symbol} tax${kept}` };
     },
 
     async claimDividends(i, token, opts) {
@@ -1852,11 +1877,14 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       const dispatch = d.waiting > 0n && !!d.processor;
       if (d.pending === 0n && !dispatch) throw new Error('No dividends to claim yet');
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? claimIntent(d, me, dispatch) };
-      const hashes: Hex[] = [];
-      if (dispatch) hashes.push((await ctx.send(i, { address: d.processor!, abi: flapProcessorAbi, functionName: 'dispatch' }, o)).hash);
-      const ready = await ctx.client.readContract({ address: d.dividend, abi: flapDividendAbi, functionName: 'withdrawableDividendOf', args: [me] });
-      if (ready === 0n) return { hashes, amount: 0n, detail: dispatch ? 'Passed on the waiting tax; no dividends for this sub-wallet yet' : 'No dividends to claim yet' };
-      hashes.push((await ctx.send(i, { address: d.dividend, abi: flapDividendAbi, functionName: 'withdrawDividends' }, o)).hash);
+      // ONE transaction: pass the waiting tax on (when there is some), then withdraw. What it paid: the BNB gained.
+      const before = await readAt(me);
+      const calls: SubWalletCall[] = [...(dispatch ? [{ address: d.processor!, abi: flapProcessorAbi, functionName: 'dispatch' }] : []), { address: d.dividend, abi: flapDividendAbi, functionName: 'withdrawDividends' }];
+      const hashes = await batch(i, calls, o);
+      const [receipt, after] = await Promise.all([ctx.client.getTransactionReceipt({ hash: hashes.at(-1)! }), readAt(me)]);
+      const selfPaid = receipt.from && getAddress(receipt.from) === me ? receipt.gasUsed * receipt.effectiveGasPrice : 0n;
+      const ready = after - before + selfPaid > 0n ? after - before + selfPaid : 0n;
+      if (ready === 0n) return { hashes, amount: 0n, detail: dispatch ? 'Passed on the waiting tax; no dividends for this account yet' : 'No dividends to claim yet' };
       return { hashes, amount: ready, detail: `Claimed ${fmt(ready, 18, 6)} BNB of ${d.symbol} dividends` };
     },
 
@@ -1887,14 +1915,12 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         nameOf(ctx.client, token),
         ctx.client.readContract({ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'defaultFee' }),
       ]);
-      if (bal < p.amount) throw new Error(`This sub-wallet has ${fmt(bal, FLAP_DECIMALS, 2)} ${n.symbol}`);
+      if (bal < p.amount) throw new Error(`This account has ${fmt(bal, FLAP_DECIMALS, 2)} ${n.symbol}`);
       const [creationFee, principalBps, dividendBps] = fee;
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockIntent(n.symbol, { ...p, token }, { creationFee: BigInt(creationFee), principalBps: Number(principalBps), dividendBps: Number(dividendBps) }, me) };
-      const hashes: Hex[] = [];
-      const h = await ensureAllowance(ctx, i, token, FLAP_LOCKER, p.amount, o);
-      if (h) hashes.push(h);
-      const { hash } = await ctx.send(i, { address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'lock', args: [{ taxToken: token, beneficiary: me, amount: p.amount, schedule }], value: creationFee > 0n ? BigInt(creationFee) : undefined }, o);
-      hashes.push(hash);
+      const allowed = await approvalIfShort(ctx, i, token, FLAP_LOCKER, p.amount);
+      const hashes = await batch(i, [...allowed, { address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'lock', args: [{ taxToken: token, beneficiary: me, amount: p.amount, schedule }], value: creationFee > 0n ? BigInt(creationFee) : undefined }], o);
+      const hash = hashes.at(-1)!;
       const receipt = await ctx.client.getTransactionReceipt({ hash });
       let lockId = -1;
       for (const log of receipt.logs) {
@@ -1911,16 +1937,16 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       const l = await myLock(i, lockId);
       if (l.claimable === 0n) throw new Error(`Nothing released yet: ${scheduleText(l.schedule)}`);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockActionIntent(l, 'claim', l.beneficiary) };
-      const { hash } = await ctx.send(i, { address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'claim', args: [BigInt(lockId)] }, o);
-      return { hashes: [hash], amount: l.claimable, detail: `Claimed ${fmt(l.claimable, FLAP_DECIMALS, 2)} ${l.symbol} from lock #${lockId}` };
+      const hashes = await batch(i, [{ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'claim', args: [BigInt(lockId)] }], o);
+      return { hashes, amount: l.claimable, detail: `Claimed ${fmt(l.claimable, FLAP_DECIMALS, 2)} ${l.symbol} from lock #${lockId}` };
     },
 
     async collectLock(i, lockId, opts) {
       const l = await myLock(i, lockId);
       if (l.pendingDividends === 0n) throw new Error('No dividends for this lock yet');
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockActionIntent(l, 'collect', l.beneficiary) };
-      const { hash } = await ctx.send(i, { address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'collect', args: [BigInt(lockId)] }, o);
-      return { hashes: [hash], amount: l.pendingDividends, detail: `Collected about ${fmt(l.pendingDividends, 18, 9)} BNB of dividends from lock #${lockId}` };
+      const hashes = await batch(i, [{ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'collect', args: [BigInt(lockId)] }], o);
+      return { hashes, amount: l.pendingDividends, detail: `Collected about ${fmt(l.pendingDividends, 18, 9)} BNB of dividends from lock #${lockId}` };
     },
 
     async transferLock(i, lockId, to, opts) {
@@ -1928,18 +1954,18 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       const target = getAddress(to.trim().toLowerCase());
       const l = await myLock(i, lockId);
       if (!l.transferable) throw new Error('This lock was made with a custom fee: Flap does not allow handing it over');
-      if (target === l.beneficiary) throw new Error('That is this sub-wallet already');
+      if (target === l.beneficiary) throw new Error('That is this account already');
       if (target === zeroAddress) throw new Error('To burn the lock, use Burn');
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockActionIntent(l, 'transfer', l.beneficiary, target) };
-      const { hash } = await ctx.send(i, { address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'transferBeneficiary', args: [BigInt(lockId), target] }, o);
-      return { hashes: [hash], detail: `Handed lock #${lockId} to ${target}` };
+      const hashes = await batch(i, [{ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'transferBeneficiary', args: [BigInt(lockId), target] }], o);
+      return { hashes, detail: `Handed lock #${lockId} to ${target}` };
     },
 
     async renounceLock(i, lockId, opts) {
       const l = await myLock(i, lockId);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? lockActionIntent(l, 'renounce', l.beneficiary) };
-      const { hash } = await ctx.send(i, { address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'renounceBeneficiary', args: [BigInt(lockId)] }, o);
-      return { hashes: [hash], detail: `Burned the ${fmt(l.locked - l.claimed, FLAP_DECIMALS, 2)} ${l.symbol} left in lock #${lockId}` };
+      const hashes = await batch(i, [{ address: FLAP_LOCKER, abi: flapLockerAbi, functionName: 'renounceBeneficiary', args: [BigInt(lockId)] }], o);
+      return { hashes, detail: `Burned the ${fmt(l.locked - l.claimed, FLAP_DECIMALS, 2)} ${l.symbol} left in lock #${lockId}` };
     },
 
     async forget(i, token) {
@@ -1986,7 +2012,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         } catch {}
       }
       const bnb = base.find((b) => b.symbol === 'BNB')?.amount ?? 0n;
-      const alerts = bnb < GAS_RESERVE / 3n ? ['Low on BNB for gas: buy with USDC, which swaps some to BNB first, or fund the sub-wallet again.'] : undefined;
+      const alerts = !ctx.gasless(i) && bnb < GAS_RESERVE / 3n ? [`Low on BNB for network fees (${fmt(bnb, 18, 6)} BNB). Add USDC to this account so SNAP! can pay its fees.`] : undefined;
       return { subWallet: i, address: me, balances: [...base, ...extra], positions, alerts, at: Date.now() };
     },
     actions,

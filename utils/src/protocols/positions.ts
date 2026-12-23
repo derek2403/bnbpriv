@@ -268,7 +268,7 @@ export function positionsOfState(venue: ProtocolKey, state: ProtocolState, inclu
  * address), first line only, at most 160 characters.
  */
 /** "main account" or "sub-wallet 3" (1-based, as the app names them). */
-const whose = (subWallet: number) => (subWallet === MAIN_ACCOUNT ? 'main account' : `sub-wallet ${subWallet + 1}`);
+const whose = (subWallet: number) => (subWallet === MAIN_ACCOUNT ? 'main account' : `account ${subWallet + 1}`);
 
 const errorText = (e: unknown) => {
   const short = (e as { shortMessage?: unknown } | null)?.shortMessage;

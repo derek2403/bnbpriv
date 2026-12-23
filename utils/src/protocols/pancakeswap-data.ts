@@ -61,7 +61,7 @@ export function snapTokens(): PcsToken[] {
   const out: PcsToken[] = [];
   for (const asset of Object.values(ASSETS)) {
     if (asset.symbol === 'BNB') {
-      out.push({ id: 'BNB', symbol: 'BNB', name: 'BNB (pays network fees)', decimals: 18, source: 'snap' });
+      out.push({ id: 'BNB', symbol: 'BNB', name: 'BNB', decimals: 18, source: 'snap' });
       out.push({ id: 'WBNB', symbol: 'WBNB', name: 'Wrapped BNB', address: WBNB, decimals: 18, source: 'snap' });
       continue;
     }

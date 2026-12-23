@@ -31,7 +31,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   DEFAULT_SLIPPAGE_BPS,
-  GAS_RESERVE_WEI,
+  QUOTE_REUSE_MS,
   MAX_IMPACT_BPS,
   PANCAKE_META,
   addLiquidityIntent,
@@ -214,7 +214,12 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
   function grant(i: number, calls: SubWalletCall[]) {
     for (const c of calls) if (c.functionName === 'approve') mem(i).allowance.set(`${c.address}:${(c.args as [Address, bigint])[0]}`, (c.args as [Address, bigint])[1]);
   }
-  const hashesOf = (r: { hash: Hex | string }[]) => r.map((x) => x.hash as Hex);
+  const hashesOf = (r: { hash: Hex | string }[]) => [...new Set(r.map((x) => x.hash as Hex))];
+  /** All of an action's calls as one transaction (one sheet, one demo fee), as live's ctx.sendCalls. */
+  async function send(i: number, calls: SubWalletCall[], o: ActionOptions, spends?: { token: Address | 'native'; amount: bigint }[]): Promise<{ hash: Hex }[]> {
+    const r = await ctx.sendCalls(i, calls, { ...o, spends });
+    return (r.hashes?.length ? r.hashes : [r.hash]).map((hash) => ({ hash }));
+  }
 
   async function resolve(id: TokenId): Promise<PcsToken> {
     const t = allTokens().find((x) => x.id === id) ?? (asAddress(id) ? allTokens().find((x) => x.address === asAddress(id)) : undefined);
@@ -243,7 +248,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     await ctx.sleep(350, signal);
     const [from, to] = await Promise.all([resolve(p.from), resolve(p.to)]);
     const base = { from: p.from, to: p.to, fromToken: from, toToken: to, amountIn: p.amountIn, slippageBps };
-    let q: Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings'>;
+    let q: Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings' | 'at' | 'account'>;
     if (poolAddress(from) === poolAddress(to)) {
       q = { ...base, amountOut: p.amountIn, kind: from.address ? 'unwrap' : 'wrap', impactBps: 0, minOut: p.amountIn, price: 1, route: [from.symbol, to.symbol] };
     } else {
@@ -265,21 +270,23 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
       };
     }
     const bal = balance(i, from);
-    const enough = from.address ? bal >= p.amountIn : bal >= p.amountIn + GAS_RESERVE_WEI;
+    const reserve = from.address ? 0n : await ctx.feeReserve(i, 'native');
+    const enough = bal >= p.amountIn + reserve;
     const warnings = impactWarnings(q.impactBps);
-    if (!from.address && bal >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees.`);
-    return { ...q, needsApproval: !!q.spender && allowanceOf(i, from.address!, q.spender) < p.amountIn, balance: bal, enough, warnings };
+    if (!from.address && bal >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(reserve, 18)} BNB for network fees.`);
+    return { ...q, needsApproval: !!q.spender && allowanceOf(i, from.address!, q.spender) < p.amountIn, balance: bal, enough, warnings, at: Date.now(), account: ctx.address(i) };
   }
 
   async function swap(i: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }> {
     const me = ctx.address(i);
-    const q = await quote(i, p, opts?.signal);
-    if (!q.enough) throw new Error(!q.fromToken.address ? `Not enough BNB: keep about ${fmt(GAS_RESERVE_WEI, 18)} BNB for network fees` : `This sub-wallet holds only ${fmt(q.balance, q.fromToken.decimals)} ${q.fromToken.symbol}`);
+    const reused = p.quote && Date.now() - p.quote.at <= QUOTE_REUSE_MS && p.quote.account === me && p.quote.from === p.from && p.quote.to === p.to && p.quote.amountIn === p.amountIn && (p.slippageBps ?? p.quote.slippageBps) === p.quote.slippageBps;
+    const q = reused ? p.quote! : await quote(i, p, opts?.signal);
+    if (!q.enough) throw new Error(!q.fromToken.address ? `Not enough BNB: this account holds ${fmt(q.balance, 18, 6)} BNB${q.balance >= q.amountIn ? ' and keeps a little for network fees' : ''}` : `This account holds only ${fmt(q.balance, q.fromToken.decimals)} ${q.fromToken.symbol}`);
     if (q.impactBps >= (p.maxImpactBps ?? MAX_IMPACT_BPS)) throw new Error(`Price impact ${(q.impactBps / 100).toFixed(1)}% is too high for this pool. Swap less.`);
     const deadlineMin = p.deadlineMin ?? DEFAULT_SETTINGS.deadlineMin;
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? pancakeIntent(q, { label: p.walletLabel, address: me }, p.approveUnlimited, deadlineMin) };
     const approvals = q.spender ? approveCalls(i, q.fromToken.address, q.spender, p.amountIn, p.approveUnlimited) : [];
-    const r = await ctx.send(i, [...approvals, swapCallFor(q, me, deadlineIn(deadlineMin))], o);
+    const r = await send(i, [...approvals, swapCallFor(q, me, deadlineIn(deadlineMin))], o, [{ token: q.fromToken.address ?? 'native', amount: p.amountIn }]);
     grant(i, approvals);
     if (q.path) applyAlong(q.path, p.amountIn);
     adjust(i, q.fromToken, -p.amountIn);
@@ -294,7 +301,8 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const t = await resolve(from);
     const b = balance(i, t);
     if (t.address) return b;
-    return b > GAS_RESERVE_WEI ? b - GAS_RESERVE_WEI : 0n;
+    const reserve = await ctx.feeReserve(i, 'native');
+    return b > reserve ? b - reserve : 0n;
   }
 
   async function toUsdc(i: number, p: { slippageBps?: number; deadlineMin?: number; walletLabel?: string } = {}, opts?: ActionOptions) {
@@ -312,7 +320,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
         skipped.push(`${t.symbol} (no route to USDC)`);
       }
     }
-    if (!quotes.length) throw new Error(skipped.length ? `Nothing can be swapped to USDC: ${skipped.join(', ')}` : 'Nothing to swap: this sub-wallet holds only USDC and BNB');
+    if (!quotes.length) throw new Error(skipped.length ? `Nothing can be swapped to USDC: ${skipped.join(', ')}` : 'Nothing to swap: this account holds only USDC and BNB');
     const total = quotes.reduce((s, q) => s + q.amountOut, 0n);
     const intent = {
       title: `Swap ${quotes.length} token${quotes.length > 1 ? 's' : ''} to USDC`,
@@ -322,14 +330,13 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
         ...(skipped.length ? [{ label: 'Left as they are', value: skipped.join(', ') }] : []),
         { label: 'From', value: p.walletLabel ? `${p.walletLabel} · ${me}` : me },
       ],
-      private: ['That this sub-wallet is yours: the relay funded it with no on-chain link to you'],
-      public: ['Each swap, at the sub-wallet address'],
-      feePayer: 'Paid by the sub-wallet, in BNB',
+      private: ['That this account is yours: the relay funded it with no on-chain link to you'],
+      public: ['Each swap, at the account address'],
       steps: quotes.flatMap((q) => [approveStep(q.fromToken.address!), { label: `Swap ${q.fromToken.symbol}`, contract: q.spender }]),
     };
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? intent };
     const calls = quotes.flatMap((q) => [...approveCalls(i, q.fromToken.address, q.spender!, q.amountIn), swapCallFor(q, me, deadlineIn(p.deadlineMin))]);
-    const r = await ctx.send(i, calls, o);
+    const r = await send(i, calls, o, quotes.map((q) => ({ token: q.fromToken.address!, amount: q.amountIn })));
     for (const q of quotes) {
       applyAlong(q.path!, q.amountIn);
       adjust(i, q.fromToken, -q.amountIn);
@@ -361,8 +368,9 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     if (p.amountA <= 0n) throw new Error('Enter an amount above zero');
     const amountB = v2Quote(p.amountA, info.reserveA, info.reserveB);
     if (amountB <= 0n) throw new Error('That amount is too small for this pool');
-    if (info.balanceA < (A.address ? p.amountA : p.amountA + GAS_RESERVE_WEI)) throw new Error(`Not enough ${A.symbol}: this sub-wallet holds ${fmt(info.balanceA, A.decimals, 6)}`);
-    if (info.balanceB < (B.address ? amountB : amountB + GAS_RESERVE_WEI)) throw new Error(`Not enough ${B.symbol}: you need ${fmt(amountB, B.decimals, 6)} and hold ${fmt(info.balanceB, B.decimals, 6)}`);
+    const reserve = A.address && B.address ? 0n : await ctx.feeReserve(i, 'native');
+    if (info.balanceA < (A.address ? p.amountA : p.amountA + reserve)) throw new Error(`Not enough ${A.symbol}: this account holds ${fmt(info.balanceA, A.decimals, 6)}`);
+    if (info.balanceB < (B.address ? amountB : amountB + reserve)) throw new Error(`Not enough ${B.symbol}: you need ${fmt(amountB, B.decimals, 6)} and hold ${fmt(info.balanceB, B.decimals, 6)}`);
     const lp = lpMinted(p.amountA, amountB, info.reserveA, info.reserveB, info.totalSupply);
     const share = Number(lp) / Number(info.totalSupply + lp);
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? addLiquidityIntent({ tokenA: A, tokenB: B, amountA: p.amountA, amountB, lp, share, newPool: false, slippageBps }, { label: p.walletLabel, address: me }) };
@@ -372,7 +380,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
       !A.address || !B.address
         ? { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidityETH', args: [(A.address ?? B.address)!, A.address ? p.amountA : amountB, 0n, 0n, me, until], value: A.address ? amountB : p.amountA }
         : { address: PCS.v2Router, abi: v2RouterAbi, functionName: 'addLiquidity', args: [A.address, B.address, p.amountA, amountB, atLeast(p.amountA, slippageBps), atLeast(amountB, slippageBps), me, until] };
-    const r = await ctx.send(i, [...approvals, call], o);
+    const r = await send(i, [...approvals, call], o);
     adjust(i, A, -p.amountA);
     adjust(i, B, -amountB);
     const pl = pool(poolAddress(A), poolAddress(B))!;
@@ -391,7 +399,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     await ctx.sleep(300);
     const [A, B] = await Promise.all([resolve(p.a), resolve(p.b)]);
     const info = pairInfo(i, A, B);
-    if (!info.pair || info.lp === 0n) throw new Error(`This sub-wallet has no ${A.symbol}-${B.symbol} liquidity in its wallet`);
+    if (!info.pair || info.lp === 0n) throw new Error(`This account has no ${A.symbol}-${B.symbol} liquidity in its wallet`);
     const lp = p.percent >= 100 ? info.lp : (info.lp * BigInt(Math.round(p.percent * 100))) / 10_000n;
     const amountA = (lp * info.reserveA) / info.totalSupply;
     const amountB = (lp * info.reserveB) / info.totalSupply;
@@ -399,7 +407,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const approvals = approveCalls(i, info.pair, PCS.v2Router, lp);
     const fn = !A.address || !B.address ? 'removeLiquidityETH' : 'removeLiquidity';
     const args = fn === 'removeLiquidityETH' ? [(A.address ?? B.address)!, lp, 0n, 0n, me, deadlineIn(p.deadlineMin)] : [A.address, B.address, lp, atLeast(amountA, slippageBps), atLeast(amountB, slippageBps), me, deadlineIn(p.deadlineMin)];
-    const r = await ctx.send(i, [...approvals, { address: PCS.v2Router, abi: v2RouterAbi, functionName: fn, args }], o);
+    const r = await send(i, [...approvals, { address: PCS.v2Router, abi: v2RouterAbi, functionName: fn, args }], o);
     const pl = pool(poolAddress(A), poolAddress(B))!;
     if (pl.t0 === poolAddress(A)) [pl.r0, pl.r1] = [pl.r0 - amountA, pl.r1 - amountB];
     else [pl.r0, pl.r1] = [pl.r0 - amountB, pl.r1 - amountA];
@@ -468,7 +476,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
   const position = (i: number, id: bigint) => {
     const v = mem(i).v3.find((x) => x.id === id);
     const s = v3State(i).find((x) => x.tokenId === id);
-    if (!v || !s) throw new Error(`Position #${id} is not this sub-wallet's`);
+    if (!v || !s) throw new Error(`Position #${id} is not this account's`);
     return { v, s };
   };
 
@@ -523,7 +531,8 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     if (!found) throw new Error(`There is no ${A.symbol}-${B.symbol} v3 pool at ${p.fee / 10_000}%`);
     const aIs0 = poolAddress(A).toLowerCase() < poolAddress(B).toLowerCase();
     const sqrt = aIs0 ? sqrtOf(poolAddress(A), poolAddress(B)) : sqrtOf(poolAddress(B), poolAddress(A));
-    return v3AddQuoteFrom({ pool: found.pool, A, B, fee: p.fee, amountA: p.amountA, rangePct: p.rangePct, sqrt, farmPid: found.farmPid, balanceA: balance(i, A), balanceB: balance(i, B) });
+    const reserve = A.address && B.address ? 0n : await ctx.feeReserve(i, 'native');
+    return v3AddQuoteFrom({ pool: found.pool, A, B, fee: p.fee, amountA: p.amountA, rangePct: p.rangePct, sqrt, farmPid: found.farmPid, balanceA: balance(i, A), balanceB: balance(i, B), reserve });
   }
 
   async function addV3(i: number, p: V3AddParams, opts?: ActionOptions): Promise<ActionResult> {
@@ -538,7 +547,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const approvals = [...approveCalls(i, T0.address, PCS.positions, amt0), ...approveCalls(i, T1.address, PCS.positions, amt1)];
     const mint = encodeFunctionData({ abi: positionManagerAbi, functionName: 'mint', args: [{ token0: poolAddress(T0), token1: poolAddress(T1), fee: q.fee, tickLower: q.tickLower, tickUpper: q.tickUpper, amount0Desired: amt0, amount1Desired: amt1, amount0Min: 0n, amount1Min: 0n, recipient: me, deadline: deadlineIn(p.deadlineMin) }] });
     const native = !T0.address ? amt0 : !T1.address ? amt1 : 0n;
-    const r = await ctx.send(i, [...approvals, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [[mint]], value: native }], o);
+    const r = await send(i, [...approvals, { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [[mint]], value: native }], o);
     adjust(i, T0, -amt0);
     adjust(i, T1, -amt1);
     const sqrt = sqrtOf(poolAddress(T0), poolAddress(T1));
@@ -562,7 +571,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const out1 = BigInt(Math.floor(Number(s.amount1) * frac));
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? v3RemoveIntent(s, p.percent, out0, out1, p.slippageBps ?? DEFAULT_SLIPPAGE_BPS, { label: p.walletLabel, address: me }) };
     const calls: SubWalletCall[] = [...(s.staked ? [{ address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: 'withdraw', args: [p.tokenId, me] }] : []), { address: PCS.positions, abi: positionManagerAbi, functionName: 'multicall', args: [[]] }];
-    const r = await ctx.send(i, calls, o);
+    const r = await send(i, calls, o);
     if (s.staked) {
       adjust(i, T('CAKE'), s.pendingCake);
       v.staked = false;
@@ -582,10 +591,10 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const target = s.staked ? PCS.masterChefV3 : PCS.positions;
     const o: ActionOptions = {
       ...opts,
-      intent: opts?.intent ?? simpleIntent(`Collect the fees of v3 position #${id}`, [{ label: 'Fees', value: `${fmt(s.fees0, s.token0.decimals, 8)} ${s.token0.symbol} + ${fmt(s.fees1, s.token1.decimals, 8)} ${s.token1.symbol}` }], { address: me }, [{ label: 'Collect', functionName: 'collect', contract: target }], ['The fees collected, at the sub-wallet address']),
+      intent: opts?.intent ?? simpleIntent(`Collect the fees of v3 position #${id}`, [{ label: 'Fees', value: `${fmt(s.fees0, s.token0.decimals, 8)} ${s.token0.symbol} + ${fmt(s.fees1, s.token1.decimals, 8)} ${s.token1.symbol}` }], { address: me }, [{ label: 'Collect', functionName: 'collect', contract: target }], ['The fees collected, at the account address']),
     };
     const max = 2n ** 128n - 1n;
-    const r = await ctx.send(i, [{ address: target, abi: s.staked ? masterChefV3Abi : positionManagerAbi, functionName: 'collect', args: [{ tokenId: id, recipient: me, amount0Max: max, amount1Max: max }] }], o);
+    const r = await send(i, [{ address: target, abi: s.staked ? masterChefV3Abi : positionManagerAbi, functionName: 'collect', args: [{ tokenId: id, recipient: me, amount0Max: max, amount1Max: max }] }], o);
     adjust(i, s.token0, s.fees0);
     adjust(i, s.token1, s.fees1);
     v.feesSince = Date.now();
@@ -602,9 +611,9 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
       ...opts,
       intent:
         opts?.intent ??
-        simpleIntent(`Stake v3 position #${id} in the farm`, [{ label: 'Farm', value: `MasterChef v3, pool ${s.farmPid}: earns CAKE while in range` }, { label: 'Note', value: 'MasterChef holds the position NFT until you unstake' }], { address: me }, [{ label: 'Stake', functionName: 'safeTransferFrom', contract: PCS.positions }], ['That this sub-wallet farms this position']),
+        simpleIntent(`Stake v3 position #${id} in the farm`, [{ label: 'Farm', value: `MasterChef v3, pool ${s.farmPid}: earns CAKE while in range` }, { label: 'Note', value: 'MasterChef holds the position NFT until you unstake' }], { address: me }, [{ label: 'Stake', functionName: 'safeTransferFrom', contract: PCS.positions }], ['That this account farms this position']),
     };
-    const r = await ctx.send(i, [{ address: PCS.positions, abi: positionManagerAbi, functionName: 'safeTransferFrom', args: [me, PCS.masterChefV3, id] }], o);
+    const r = await send(i, [{ address: PCS.positions, abi: positionManagerAbi, functionName: 'safeTransferFrom', args: [me, PCS.masterChefV3, id] }], o);
     if (s.fees0 > 0n || s.fees1 > 0n) payOut(i, s, s.fees0, s.fees1);
     v.staked = true;
     v.since = Date.now();
@@ -618,8 +627,8 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const { v, s } = position(i, id);
     if (!s.staked) throw new Error('This position is not in the farm');
     const title = fn === 'withdraw' ? `Unstake v3 position #${id}` : `Harvest the CAKE of position #${id}`;
-    const o: ActionOptions = { ...opts, intent: opts?.intent ?? simpleIntent(title, [{ label: 'Earned', value: rewardText(s.pendingCake, 'CAKE') }], { address: me }, [{ label: fn === 'withdraw' ? 'Unstake' : 'Harvest', functionName: fn, contract: PCS.masterChefV3 }], ['The CAKE paid, at the sub-wallet address']) };
-    const r = await ctx.send(i, [{ address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: fn, args: [id, me] }], o);
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? simpleIntent(title, [{ label: 'Earned', value: rewardText(s.pendingCake, 'CAKE') }], { address: me }, [{ label: fn === 'withdraw' ? 'Unstake' : 'Harvest', functionName: fn, contract: PCS.masterChefV3 }], ['The CAKE paid, at the account address']) };
+    const r = await send(i, [{ address: PCS.masterChefV3, abi: masterChefV3Abi, functionName: fn, args: [id, me] }], o);
     adjust(i, T('CAKE'), s.pendingCake);
     v.cakeOwed = 0n;
     v.since = Date.now();
@@ -633,7 +642,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const f = farmState(i).find((x) => x.pid === pid);
     if (!f) throw new Error('No such farm');
     const name = `${f.tokenA.symbol}-${f.tokenB.symbol}`;
-    if (kind === 'stake' && (amount <= 0n || amount > f.lp)) throw new Error(`This sub-wallet holds only ${fmt(f.lp, 18, 8)} ${name} LP. Add liquidity first.`);
+    if (kind === 'stake' && (amount <= 0n || amount > f.lp)) throw new Error(`This account holds only ${fmt(f.lp, 18, 8)} ${name} LP. Add liquidity first.`);
     if (kind === 'unstake' && (amount <= 0n || amount > f.staked)) throw new Error(`Enter up to ${fmt(f.staked, 18, 8)} LP (what is staked)`);
     if (kind === 'harvest' && f.staked === 0n) throw new Error('Nothing staked in this farm');
     const approvals = kind === 'stake' ? approveCalls(i, f.pair, PCS.masterChefV2, amount) : [];
@@ -641,8 +650,8 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const title = kind === 'stake' ? `Stake ${name} LP in the farm` : kind === 'unstake' ? `Unstake ${name} LP from the farm` : `Harvest ${f.reward.symbol} from the ${name} farm`;
     const rows = kind === 'harvest' ? [{ label: 'Earned', value: rewardText(f.pending, f.reward.symbol) }] : [{ label: kind === 'stake' ? 'Stake' : 'Unstake', value: `${fmt(amount, 18, 8)} LP` }, { label: kind === 'stake' ? 'Earns' : 'Also pays', value: kind === 'stake' ? `${f.reward.symbol} (${f.reward.name}); pending rewards are paid now` : rewardText(f.pending, f.reward.symbol) }];
     const steps = [...(kind === 'stake' ? [approveStep(f.pair, 'Allow LP')] : []), { label: kind === 'stake' ? 'Stake' : kind === 'unstake' ? 'Unstake' : 'Harvest', functionName: fn, contract: PCS.masterChefV2 }];
-    const o: ActionOptions = { ...opts, intent: opts?.intent ?? simpleIntent(title, rows, { address: me }, steps, ['The farm action, at the sub-wallet address']) };
-    const r = await ctx.send(i, [...approvals, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: fn, args: [BigInt(pid), kind === 'harvest' ? 0n : amount] }], o);
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? simpleIntent(title, rows, { address: me }, steps, ['The farm action, at the account address']) };
+    const r = await send(i, [...approvals, { address: PCS.masterChefV2, abi: masterChefV2Abi, functionName: fn, args: [BigInt(pid), kind === 'harvest' ? 0n : amount] }], o);
     const paid = settleFarm(i, pid);
     const st = mem(i).farms.get(pid)!;
     if (kind === 'stake') {
@@ -676,7 +685,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     if (!address) throw new Error('Native BNB has no allowance');
     const pl = poolByAddress(address);
     const symbol = pl ? `${byAddr(pl.t0).symbol}-${byAddr(pl.t1).symbol} LP` : byAddr(address).symbol;
-    const r = await ctx.send(i, [{ address, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] }], { ...opts, intent: opts?.intent ?? revokeIntent({ symbol, address }, spender, { address: ctx.address(i) }) });
+    const r = await send(i, [{ address, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] }], { ...opts, intent: opts?.intent ?? revokeIntent({ symbol, address }, spender, { address: ctx.address(i) }) });
     mem(i).allowance.set(`${address}:${spender}`, 0n);
     return { hashes: hashesOf(r), detail: `Removed the ${spenderName(spender)}'s ${symbol} allowance` };
   }
@@ -688,7 +697,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
       const price = token.id === 'USDC' ? 1 : r ? (Number(r.out) / 1e6) * (10 ** token.decimals / Number(10n ** BigInt(token.decimals) / 1000n || 1n)) : null;
       return { token, amount: balance(i, token), price };
     });
-    return pancakeState(i, ctx.address(i), held, o);
+    return pancakeState(i, ctx.address(i), held, o, ctx.gasless(i));
   }
 
   return {

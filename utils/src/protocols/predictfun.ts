@@ -3,8 +3,8 @@ import { erc20Abi, getAddress, hashTypedData, parseAbi, parseUnits, zeroAddress,
 import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '../api.ts';
 import { describeTypedData, type Draft } from '../confirm.ts';
 import { testTokenAbi } from './abis.ts';
-import { approveStep, claimTestToken, ensureAllowance, fmt, NATIVE_BNB, readTokens, testTokenIntent, type TestTokenFaucet, type TokenInfo } from './shared.ts';
-import { ProtocolHttpError, type ActionResult, type KnownContract, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState } from './types.ts';
+import { approvalIfShort, approveStep, claimTestToken, fmt, NATIVE_BNB, readTokens, sendAll, spendsOf, testTokenIntent, type TestTokenFaucet, type TokenInfo } from './shared.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type KnownContract, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
 
 /**
  * Predict.fun on BNB testnet: binary and multi-outcome prediction markets with an off-chain order book and on-chain
@@ -117,10 +117,10 @@ export const PREDICT_META: ProtocolMeta = {
   category: 'prediction',
   tab: 'Bet',
   network: 'BNB testnet',
-  summary: "Bet on Predict.fun's markets from this sub-wallet",
+  summary: "Bet on Predict.fun's markets from this account",
   notes: [
-    'Testnet bets use Predict.fun\'s free test USDT, not your USDC: the sub-wallet mints its own, and winnings can\'t come back through the relay.',
-    'Predict.fun sees this sub-wallet as one trader: its login, orders, fills and positions. It does not see your main account.',
+    'Testnet bets use Predict.fun\'s free test USDT, not your USDC: the account mints its own, and winnings can\'t come back through the relay.',
+    'Predict.fun sees this account as one trader: its login, orders, fills and positions. It does not see your main account.',
     'Most testnet markets are test data. Prices and depth are thin and odd.',
     'A buy must be worth at least 1 USDT. Orders expire after at most 30 days on the new protocol.',
     "Predict.fun's search is down on testnet: a search filters its most traded markets here instead.",
@@ -760,12 +760,11 @@ export function orderIntent(q: PredictOrderQuote, wallet: { label?: string; addr
       ...orderRows(q).map((r) => ({ label: r.name, value: r.value })),
       { label: 'From', value: wallet.label ? `${wallet.label} · ${wallet.address}` : wallet.address },
     ],
-    private: ['That this sub-wallet is yours: the relay funded it, and it minted its own test USDT'],
+    private: ['That this account is yours: the relay funded it, and it minted its own test USDT'],
     public: [
-      'Predict.fun sees the order, and this sub-wallet as its maker (it logs in with a signature)',
-      'A fill settles on-chain: the trade, the shares and the sub-wallet\'s balances are public',
+      'Predict.fun sees the order, and this account as its maker (it logs in with a signature)',
+      'A fill settles on-chain: the trade, the shares and the account\'s balances are public',
     ],
-    feePayer: 'No network fee for the order itself; an approval is paid by the sub-wallet, in BNB',
     steps: orderSteps(q),
   };
 }
@@ -1019,9 +1018,9 @@ function apiError(e: unknown): Error {
     const code = typeof b?.error === 'string' ? b.error : '';
     const map: Record<string, string> = {
       create_order_min_order_value_not_met: 'A buy must be worth at least 1 USDT.',
-      create_order_insufficient_collateral_balance: 'Not enough test USDT in this sub-wallet.',
+      create_order_insufficient_collateral_balance: 'Not enough test USDT in this account.',
       create_order_insufficient_collateral_allowance: 'The exchange is not allowed to take enough test USDT yet.',
-      create_order_insufficient_shares_balance: 'This sub-wallet doesn\'t hold enough shares.',
+      create_order_insufficient_shares_balance: 'This account doesn\'t hold enough shares.',
       create_order_market_not_trading: 'This market is not trading right now.',
       create_order_trading_disabled: 'Matching is off on this market: only post-only limit orders are accepted.',
       create_order_market_orders_disabled: 'Matching is off on this market: market orders are not accepted.',
@@ -1176,8 +1175,8 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       intent: opts?.intent ?? {
         title: 'Log in to Predict.fun',
         rows: [{ label: 'As', value: signer }],
-        private: ['Your main account and other sub-wallets: this logs in one sub-wallet only'],
-        public: ['Predict.fun links its account to this sub-wallet, and records that it accepted its terms'],
+        private: ['Your main account and other accounts: this logs in one account only'],
+        public: ['Predict.fun links its account to this account, and records that it accepted its terms'],
         feePayer: 'Nothing to pay: it is a signature, not a transaction',
         steps: [LOGIN_STEP],
       },
@@ -1286,7 +1285,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         { label: 'From', value: me },
       ],
       private: ['Your main account'],
-      public: ['Predict.fun sees this sub-wallet remove the order'],
+      public: ['Predict.fun sees this account remove the order'],
       feePayer: 'Free: Predict.fun takes it off its book (its signature stays valid on-chain until it expires)',
       steps: [LOGIN_STEP, { label: 'Remove the order', kind: 'message', functionName: 'Remove order' }],
     };
@@ -1295,7 +1294,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       kind: 'message',
       functionName: 'Remove order',
       message: one ? `Remove order ${list[0]!.id} from Predict.fun's book` : `Remove orders ${list.map((x) => x.id).join(', ')} from Predict.fun's book`,
-      notes: ['Nothing is signed: SNAP! asks Predict.fun\'s API, logged in as this sub-wallet, to remove the order.'],
+      notes: ['Nothing is signed: SNAP! asks Predict.fun\'s API, logged in as this account, to remove the order.'],
     };
     await ctx.confirm(sub, draft, o);
     const removed: string[] = [];
@@ -1344,12 +1343,12 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
           { label: 'From', value: me },
         ],
         private: ['Your main account'],
-        public: ['The cancellation, at this sub-wallet\'s address: its signatures can never fill after this'],
-        feePayer: 'Paid by the sub-wallet, in BNB',
+        public: ['The cancellation, at this account\'s address: its signatures can never fill after this'],
         steps: [{ label: 'Cancel on-chain', functionName: 'cancelOrders', repeat: groups.size }],
       },
     };
-    const out: Hex[] = [];
+    // Every exchange's cancelOrders in ONE transaction.
+    const calls: SubWalletCall[] = [];
     for (const [exchange, list] of groups) {
       const predict = exchange === PREDICT_EXCHANGE;
       const orders = list.map((v) => {
@@ -1359,9 +1358,9 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
           ? { salt: b('salt'), maker: me, positionId: b('positionId'), makerAmount: b('makerAmount'), takerAmount: b('takerAmount'), side: Number(m.side), expiration: b('expiration'), builder: ZERO32, signature: v.signature }
           : { salt: b('salt'), maker: me, signer: me, taker: zeroAddress, tokenId: b('tokenId'), makerAmount: b('makerAmount'), takerAmount: b('takerAmount'), expiration: b('expiration'), nonce: b('nonce'), feeRateBps: b('feeRateBps'), side: Number(m.side), signatureType: 0, signature: v.signature };
       });
-      const { hash } = await ctx.send(sub, { address: exchange, abi: predict ? predictExchangeAbi : legacyExchangeAbi, functionName: 'cancelOrders', args: [orders] }, o);
-      out.push(hash);
+      calls.push({ address: exchange, abi: predict ? predictExchangeAbi : legacyExchangeAbi, functionName: 'cancelOrders', args: [orders] });
     }
+    const out = await sendAll(ctx, sub, calls, o);
     return { hashes: out, detail: `Cancelled ${hashes.length === 1 ? 'the order' : `${hashes.length} orders`} on-chain${groups.has(PREDICT_EXCHANGE) ? ' (it takes effect 2 blocks later)' : ''}` };
   }
 
@@ -1375,67 +1374,63 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       if (m) exchanges.add(exchangeOf(m));
     }
     for (const v of Object.values(await loadSigned(sub))) if (v.protocol === 'LEGACY' && Number(v.message.expiration) * 1000 > Date.now()) exchanges.add(v.exchange);
-    if (exchanges.size === 0) throw new Error('This sub-wallet has no legacy order to cancel');
+    if (exchanges.size === 0) throw new Error('This account has no legacy order to cancel');
     const o: ActionOptions = {
       ...opts,
       intent: opts?.intent ?? {
         title: 'Cancel every legacy order on-chain',
         rows: [
           { label: 'Exchanges', value: [...exchanges].map(contractNameOf).join(', ') },
-          { label: 'How', value: 'Raises this sub-wallet\'s nonce: every order it signed there before can never fill' },
+          { label: 'How', value: 'Raises this account\'s nonce: every order it signed there before can never fill' },
           { label: 'From', value: me },
         ],
         private: ['Your main account'],
-        public: ['That this sub-wallet raised its nonce on these exchanges'],
-        feePayer: 'Paid by the sub-wallet, in BNB',
+        public: ['That this account raised its nonce on these exchanges'],
         steps: [{ label: 'Raise the nonce', functionName: 'incrementNonce', repeat: exchanges.size }],
       },
     };
-    const hashes: Hex[] = [];
-    for (const exchange of exchanges) hashes.push((await ctx.send(sub, { address: exchange, abi: legacyExchangeAbi, functionName: 'incrementNonce', args: [] }, o)).hash);
+    // Every exchange's incrementNonce in ONE transaction.
+    const hashes = await sendAll(ctx, sub, [...exchanges].map((exchange) => ({ address: exchange, abi: legacyExchangeAbi, functionName: 'incrementNonce', args: [] })), o);
     // Predict's book drops them when it sees the nonce; remove them through the API too, so the list is clean at once.
     const ids = open.filter((y) => y.protocol === 'LEGACY').map((y) => ({ id: y.id, protocol: y.protocol }));
     if (ids.length) {
       const body = { data: { ids: ids.map((x) => x.id) } };
       await authed(sub, '/v1/orders/remove', body, o).catch(() => undefined);
     }
-    return { hashes, detail: `Every legacy order of this sub-wallet is cancelled on-chain (${exchanges.size} exchange${exchanges.size > 1 ? 's' : ''})` };
+    return { hashes, detail: `Every legacy order of this account is cancelled on-chain (${exchanges.size} exchange${exchanges.size > 1 ? 's' : ''})` };
   }
 
-  /** Approves the exchange for exactly what this order and the open buys on it need, if it isn't already. */
-  async function collateralApproval(sub: number, q: PredictOrderQuote, open: PredictOrder[], opts: ActionOptions, required?: bigint): Promise<Hex | undefined> {
+  /** The approval of the exchange for exactly what this order and the open buys on it need, if it isn't there already. */
+  async function collateralApproval(sub: number, q: PredictOrderQuote, open: PredictOrder[], required?: bigint): Promise<SubWalletCall[]> {
     const me = ctx.address(sub);
     const need = required ?? q.usdt + (q.market.protocol === 'PREDICT' ? q.maxFee : 0n);
     const reserved = open
       .filter((x) => x.side === 'buy' && x.protocol === q.market.protocol)
       .reduce((s, x) => s + toWei(Math.max(0, x.shares - x.filled) * x.price), 0n);
     const target = need + reserved;
-    const balance = await ctx.client.readContract({ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
-    if (balance < need) throw new Error(`This sub-wallet has ${usd(balance)} of test USDT; the order needs ${usd(need)}. Get test USDT first.`);
-    const allowance = await ctx.client.readContract({ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'allowance', args: [me, q.exchange] });
-    if (allowance >= target) return undefined;
-    const { hash } = await ctx.send(sub, { address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'approve', args: [q.exchange, target] }, opts);
-    return hash;
+    const [balance, allowance] = await Promise.all([
+      ctx.client.readContract({ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] }),
+      ctx.client.readContract({ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'allowance', args: [me, q.exchange] }),
+    ]);
+    if (balance < need) throw new Error(`This account has ${usd(balance)} of test USDT; the order needs ${usd(need)}. Get test USDT first.`);
+    if (allowance >= target) return [];
+    return [{ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'approve', args: [q.exchange, target] }];
   }
 
   /** Legacy: the operators that must move the sub-wallet's shares (approved once, as Predict's SDK does). */
-  async function shareOperators(sub: number, ctf: Address, operators: Address[], opts: ActionOptions): Promise<Hex[]> {
+  async function shareOperators(sub: number, ctf: Address, operators: Address[]): Promise<SubWalletCall[]> {
     const me = ctx.address(sub);
-    const hashes: Hex[] = [];
-    for (const operator of operators) {
-      const ok = await ctx.client.readContract({ address: ctf, abi: ctfAbi, functionName: 'isApprovedForAll', args: [me, operator] });
-      if (!ok) hashes.push((await ctx.send(sub, { address: ctf, abi: ctfAbi, functionName: 'setApprovalForAll', args: [operator, true] }, opts)).hash);
-    }
-    return hashes;
+    const ok = await Promise.all(operators.map((operator) => ctx.client.readContract({ address: ctf, abi: ctfAbi, functionName: 'isApprovedForAll', args: [me, operator] })));
+    return operators.filter((_, k) => !ok[k]).map((operator) => ({ address: ctf, abi: ctfAbi, functionName: 'setApprovalForAll', args: [operator, true] }));
   }
 
   /** Legacy sells: the exchange (and a neg-risk market's adapter) may move the sub-wallet's shares. */
-  async function shareApprovals(sub: number, q: PredictOrderQuote, opts: ActionOptions): Promise<Hex[]> {
+  async function shareApprovals(sub: number, q: PredictOrderQuote): Promise<SubWalletCall[]> {
     const held = await sharesOf(sub, q.market, q.outcome.tokenId);
-    if (held < q.makerAmount) throw new Error(`This sub-wallet holds ${fmt(held, 18, 2)} ${q.outcome.name} shares`);
+    if (held < q.makerAmount) throw new Error(`This account holds ${fmt(held, 18, 2)} ${q.outcome.name} shares`);
     if (q.market.protocol === 'PREDICT') return [];
     const set = legacySet(q.market);
-    return shareOperators(sub, set.ctf, [set.exchange, set.adapter].filter((x): x is Address => !!x), opts);
+    return shareOperators(sub, set.ctf, [set.exchange, set.adapter].filter((x): x is Address => !!x));
   }
 
   async function sharesOf(sub: number, m: Pick<PredictMarket, 'protocol' | 'isNegRisk' | 'isYieldBearing'>, tokenId: string) {
@@ -1449,6 +1444,20 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     return ctx.client.readContract({ address: PREDICT_USDT.address, abi: erc20Abi, functionName: 'balanceOf', args: [ctx.address(sub)] });
   }
 
+  /**
+   * Predict.fun's new-protocol Exchange checks a maker that has code with ERC-1271 only, and SnapSubAccount (the
+   * EIP-7702 code an account runs once SNAP! has sent a transaction for it) has no isValidSignature: checked on chain
+   * 97 with eth_call, a correct signature from a delegated maker is refused. Until the account code answers ERC-1271,
+   * a new-protocol order from such an account could never fill, so SNAP! refuses it up front. Legacy exchanges check
+   * ECDSA only and are not affected.
+   */
+  const PREDICT_DELEGATED_OK = false;
+  const DELEGATED_REFUSAL = "Predict.fun's new markets can't check signatures from an account that runs SNAP!'s account code yet (it gets it with its first transaction through SNAP!). Use a legacy market from this account, or your main account.";
+  async function delegated(sub: number): Promise<boolean> {
+    const code = await ctx.client.getCode({ address: ctx.address(sub) }).catch(() => undefined);
+    return !!code && code !== '0x';
+  }
+
   async function placeOrder(sub: number, input: PredictOrderInput, opts?: ActionOptions) {
     const me = ctx.address(sub);
     const m0 = await market(input.marketId, opts?.signal);
@@ -1460,6 +1469,8 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const q = computeQuote(m0, input, book, exchangeOf(m0));
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? orderIntent(q, { address: me }) };
     const hashes: Hex[] = [];
+    const newProtocol = q.market.protocol === 'PREDICT' && !PREDICT_DELEGATED_OK && sub !== MAIN_ACCOUNT;
+    if (newProtocol && (await delegated(sub))) throw new Error(DELEGATED_REFUSAL);
 
     // Log in first (the first signature carries the whole plan), then approvals, then the order.
     await ensureLogin(sub, o);
@@ -1479,10 +1490,13 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         const est = await authed<{ data?: { requiredCollateral?: string } }>(sub, `/v2/orders/fee-estimate?${params}`, undefined, o).catch(() => undefined);
         if (est?.data?.requiredCollateral) required = BigInt(est.data.requiredCollateral) > q.usdt ? BigInt(est.data.requiredCollateral) : q.usdt + q.maxFee;
       }
-      const h = await collateralApproval(sub, q, open, o, required);
-      if (h) hashes.push(h);
+      // The approval set goes out as ONE transaction (nothing when it's all there already). On the new protocol that
+      // transaction would give the account its code, after which its order can't be checked: refused (see above).
+      const approvals = await collateralApproval(sub, q, open, required);
+      if (newProtocol && approvals.length) throw new Error(DELEGATED_REFUSAL);
+      hashes.push(...(await sendAll(ctx, sub, approvals, o)));
     } else {
-      hashes.push(...(await shareApprovals(sub, q, o)));
+      hashes.push(...(await sendAll(ctx, sub, await shareApprovals(sub, q), o)));
     }
 
     // A legacy order carries the sub-wallet's nonce on its exchange (raised by "cancel every legacy order").
@@ -1491,7 +1505,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const raw = describeTypedData(def, me);
     const signature = await ctx.signTypedData(sub, def, o, {
       args: [...orderRows(q), ...(raw.args ?? []).map((a) => ({ name: `signed ${a.name}`, value: a.value }))],
-      notes: ['Predict.fun matches the order off-chain; a match settles on-chain from this sub-wallet.'],
+      notes: ['Predict.fun matches the order off-chain; a match settles on-chain from this account.'],
     });
     const hash = hashTypedData(def);
     const msg = def.message as Record<string, bigint | number | string>;
@@ -1596,18 +1610,21 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   }
 
   /** A Gateway call with Predict's authorization: the sheet first, then authorize and send at once (it lives ~10 s). */
-  async function gateway(sub: number, o: ActionOptions, title: string, functionName: string, draftArgs: { name: string; value: string }[], authorize: () => Promise<GatewayAuth>, args: (auth: { validFrom: bigint; refBlock: bigint; nonce: bigint; signature: Hex }) => readonly unknown[]): Promise<Hex> {
+  async function gateway(sub: number, o: ActionOptions, title: string, functionName: string, draftArgs: { name: string; value: string }[], authorize: () => Promise<GatewayAuth>, args: (auth: { validFrom: bigint; refBlock: bigint; nonce: bigint; signature: Hex }) => readonly unknown[], pre: SubWalletCall[] = []): Promise<Hex> {
     await ctx.confirm(sub, { kind: 'transaction', contract: { address: PREDICT_GATEWAY, name: 'Predict.fun Gateway' }, functionName, args: draftArgs }, o);
+    // `pre` (an approval) rides in the same transaction, before the Gateway call: one transaction, all or nothing.
+    const preSteps = pre.map((c) => ({ label: c.functionName, functionName: c.functionName, contract: c.address, repeat: 3 }));
     for (let attempt = 0; ; attempt++) {
       const a = await authorize();
       try {
-        const { hash } = await ctx.send(sub, {
+        const call: SubWalletCall = {
           address: PREDICT_GATEWAY,
           abi: predictGatewayAbi,
           functionName,
           args: args({ validFrom: BigInt(a.validFrom), refBlock: BigInt(a.refBlock), nonce: BigInt(a.nonce), signature: a.signature }),
-        }, { ...o, intent: { title, preConfirmed: true, steps: [{ label: title, functionName, contract: PREDICT_GATEWAY, repeat: 3 }] } });
-        return hash;
+        };
+        const hashes = await sendAll(ctx, sub, [...pre, call], { ...o, spends: spendsOf(pre), intent: { title, preConfirmed: true, steps: [...preSteps, { label: title, functionName, contract: PREDICT_GATEWAY, repeat: 3 }] } });
+        return hashes.at(-1)!;
       } catch (e) {
         // The authorization expired on the way (Nym is slow): ask again, at most twice.
         if (attempt < 2 && /Authorizer|InvalidTimestamp|InvalidBlock|InvalidNonce|expired/i.test(String((e as Error).message))) continue;
@@ -1631,18 +1648,23 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         : [{ label: 'Redeem', functionName: 'redeemPositions', contract: set!.ctf }];
   }
 
-  /** One legacy redemption (the caller's intent covers it). */
-  async function redeemLegacy(sub: number, p: PredictPosition, amount: bigint, o: ActionOptions): Promise<Hex[]> {
+  /** One legacy redemption's calls: the adapter's share approval when a neg-risk market needs it, then redeem. */
+  async function redeemLegacyCalls(sub: number, p: PredictPosition, amount: bigint): Promise<SubWalletCall[]> {
     const set = legacySet(p);
-    const hashes: Hex[] = [];
     if (p.isNegRisk) {
-      hashes.push(...(await shareOperators(sub, set.ctf, [set.adapter!], o)));
       const amounts = p.indexSet === 1 ? [amount, 0n] : [0n, amount];
-      hashes.push((await ctx.send(sub, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'redeemPositions', args: [p.conditionId, amounts] }, o)).hash);
-    } else {
-      hashes.push((await ctx.send(sub, { address: set.ctf, abi: ctfAbi, functionName: 'redeemPositions', args: [PREDICT_USDT.address, ZERO32, p.conditionId, [BigInt(p.indexSet)]] }, o)).hash);
+      return [...(await shareOperators(sub, set.ctf, [set.adapter!])), { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'redeemPositions', args: [p.conditionId, amounts] }];
     }
-    return hashes;
+    return [{ address: set.ctf, abi: ctfAbi, functionName: 'redeemPositions', args: [PREDICT_USDT.address, ZERO32, p.conditionId, [BigInt(p.indexSet)]] }];
+  }
+
+  /** Legacy redemptions as ONE transaction (the caller's intent covers it). */
+  async function redeemLegacy(sub: number, list: { p: PredictPosition; amount: bigint }[], o: ActionOptions): Promise<Hex[]> {
+    const parts = await Promise.all(list.map(({ p, amount }) => redeemLegacyCalls(sub, p, amount)));
+    // A neg-risk market's share approval is asked once even when two of its positions redeem.
+    const seen = new Set<string>();
+    const calls = parts.map((g) => g.filter((c) => c.functionName !== 'setApprovalForAll' || (!seen.has(`${c.address}:${String(c.args?.[0])}`) && !!seen.add(`${c.address}:${String(c.args?.[0])}`))));
+    return sendAll(ctx, sub, calls.flat(), { ...o, groups: calls.map((g) => g.length) });
   }
 
   /** Predict-protocol positions in one Gateway.redeem, grouped by engine (bits 240-247 of the position id). */
@@ -1679,13 +1701,12 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
             { label: 'Market', value: list[0]!.p.question },
             { label: 'Outcome', value: `${list[0]!.p.outcome}${list[0]!.p.won === true ? ' (won)' : list[0]!.p.won === false ? ' (lost: pays nothing)' : ''}` },
             { label: 'Shares', value: fmt(list[0]!.amount, 18, 4) },
-            { label: 'Pays', value: `${pays(list[0]!.p, list[0]!.amount)}, to this sub-wallet` },
+            { label: 'Pays', value: `${pays(list[0]!.p, list[0]!.amount)}, to this account` },
             { label: 'From', value: me },
           ]
         : [...list.map(({ p, amount }) => ({ label: `${p.outcome}: ${p.question}`, value: `${fmt(amount, 18, 2)} shares, pays ${pays(p, amount)}` })), { label: 'From', value: me }],
-      private: ['That this sub-wallet is yours'],
-      public: ['The redemption and the payout, at this sub-wallet\'s address'],
-      feePayer: 'Paid by the sub-wallet, in BNB',
+      private: ['That this account is yours'],
+      public: ['The redemption and the payout, at this account\'s address'],
       steps: list.some(({ p }) => p.protocol === 'PREDICT')
         ? [LOGIN_STEP, ...list.filter(({ p }) => p.protocol === 'LEGACY').flatMap(({ p }) => redeemSteps(p)), { label: 'Redeem', functionName: 'redeem', contract: PREDICT_GATEWAY }]
         : list.flatMap(({ p }) => redeemSteps(p)),
@@ -1695,10 +1716,10 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   async function redeem(sub: number, p: PredictPosition, opts?: ActionOptions): Promise<ActionResult> {
     if (!p.resolved) throw new Error('This market has not resolved yet');
     const amount = await sharesOf(sub, p, p.tokenId);
-    if (amount === 0n) throw new Error('This sub-wallet holds none of these shares');
+    if (amount === 0n) throw new Error('This account holds none of these shares');
     const title = `Redeem ${fmt(amount, 18, 2)} ${p.outcome} shares`;
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? redeemIntent(sub, [{ p, amount }], title) };
-    const hashes = p.protocol === 'PREDICT' ? [await redeemPredict(sub, [{ p, amount }], o, title)] : await redeemLegacy(sub, p, amount, o);
+    const hashes = p.protocol === 'PREDICT' ? [await redeemPredict(sub, [{ p, amount }], o, title)] : await redeemLegacy(sub, [{ p, amount }], o);
     return { hashes, detail: `Redeemed ${fmt(amount, 18, 2)} ${p.outcome} shares` };
   }
 
@@ -1714,7 +1735,8 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const title = `Redeem ${list.length} resolved positions`;
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? redeemIntent(sub, list, title) };
     const hashes: Hex[] = [];
-    for (const x of list.filter(({ p }) => p.protocol === 'LEGACY')) hashes.push(...(await redeemLegacy(sub, x.p, x.amount, o)));
+    const legacy = list.filter(({ p }) => p.protocol === 'LEGACY');
+    if (legacy.length) hashes.push(...(await redeemLegacy(sub, legacy, o)));
     const predict = list.filter(({ p }) => p.protocol === 'PREDICT');
     if (predict.length) hashes.push(await redeemPredict(sub, predict, o, title));
     return { hashes, detail: `Redeemed ${list.length} positions` };
@@ -1738,9 +1760,8 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     return {
       title,
       rows: [...rows, { label: 'From', value: me }],
-      private: ['That this sub-wallet is yours: the relay funded it, and it minted its own test USDT'],
-      public: [extraPublic ?? 'The transaction, its amounts and the sub-wallet\'s new balances, at its address', 'Predict.fun lists it in the sub-wallet\'s activity'],
-      feePayer: 'Paid by the sub-wallet, in BNB',
+      private: ['That this account is yours: the relay funded it, and it minted its own test USDT'],
+      public: [extraPublic ?? 'The transaction, its amounts and the account\'s new balances, at its address', 'Predict.fun lists it in the account\'s activity'],
       steps,
     };
   }
@@ -1752,7 +1773,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     if (m.status === 'RESOLVED') throw new Error('This market has resolved: redeem instead');
     const { yes, no } = outcomesOf(m);
     const balance = await usdtOf(sub);
-    if (balance < amount) throw new Error(`This sub-wallet has ${usd(balance)} of test USDT`);
+    if (balance < amount) throw new Error(`This account has ${usd(balance)} of test USDT`);
     const title = `Split ${fmt(amount, 18, 2)} test USDT into ${yes.name} and ${no.name}`;
     const rows = [
       { label: 'Market', value: m.question },
@@ -1763,23 +1784,19 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     if (m.protocol === 'PREDICT') {
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [LOGIN_STEP, approveStep(PREDICT_USDT.address, 'Allow the Gateway to take the test USDT'), { label: 'Split', functionName: 'split', contract: PREDICT_GATEWAY }]) };
       await ensureLogin(sub, o);
-      if (!(await canSplit(sub, opts?.signal))) throw new Error("Predict.fun lets only allowlisted wallets split on its new protocol, and this sub-wallet isn't one. Buy both outcomes instead.");
-      const h = await ensureAllowance(ctx, sub, PREDICT_USDT.address, PREDICT_GATEWAY, amount, o);
-      if (h) hashes.push(h);
+      if (!(await canSplit(sub, opts?.signal))) throw new Error("Predict.fun lets only allowlisted wallets split on its new protocol, and this account isn't one. Buy both outcomes instead.");
+      const pre = await approvalIfShort(ctx, sub, PREDICT_USDT.address, PREDICT_GATEWAY, amount);
       const id = BigInt(m.conditionId);
-      hashes.push(await gateway(sub, o, title, 'split', rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, 'SPLIT', id, amount), (auth) => [id, amount, auth]));
+      hashes.push(await gateway(sub, o, title, 'split', rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, 'SPLIT', id, amount), (auth) => [id, amount, auth], pre));
     } else {
       const set = legacySet(m);
       const spender = m.isNegRisk ? set.adapter! : set.ctf;
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [approveStep(PREDICT_USDT.address, `Allow the ${m.isNegRisk ? 'adapter' : 'ConditionalTokens'} to take the test USDT`), { label: 'Split', functionName: 'splitPosition', contract: spender }]) };
-      const h = await ensureAllowance(ctx, sub, PREDICT_USDT.address, spender, amount, o);
-      if (h) hashes.push(h);
-      hashes.push(
-        (m.isNegRisk
-          ? await ctx.send(sub, { address: spender, abi: negRiskAdapterAbi, functionName: 'splitPosition', args: [m.conditionId, amount] }, o)
-          : await ctx.send(sub, { address: spender, abi: ctfAbi, functionName: 'splitPosition', args: [PREDICT_USDT.address, ZERO32, m.conditionId, [1n, 2n], amount] }, o)
-        ).hash,
-      );
+      const pre = await approvalIfShort(ctx, sub, PREDICT_USDT.address, spender, amount);
+      const call: SubWalletCall = m.isNegRisk
+        ? { address: spender, abi: negRiskAdapterAbi, functionName: 'splitPosition', args: [m.conditionId, amount] }
+        : { address: spender, abi: ctfAbi, functionName: 'splitPosition', args: [PREDICT_USDT.address, ZERO32, m.conditionId, [1n, 2n], amount] };
+      hashes.push(...(await sendAll(ctx, sub, [...pre, call], { ...o, spends: [{ token: PREDICT_USDT.address, amount }] })));
     }
     return { hashes, detail: `Split ${fmt(amount, 18, 2)} test USDT into ${fmt(amount, 18, 2)} ${yes.name} and ${fmt(amount, 18, 2)} ${no.name}` };
   }
@@ -1791,7 +1808,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const { yes, no } = outcomesOf(m);
     const [y, nn] = [await sharesOf(sub, m, yes.tokenId), await sharesOf(sub, m, no.tokenId)];
     const most = y < nn ? y : nn;
-    if (most < amount) throw new Error(`This sub-wallet can merge at most ${fmt(most, 18, 2)}: it holds ${fmt(y, 18, 2)} ${yes.name} and ${fmt(nn, 18, 2)} ${no.name}`);
+    if (most < amount) throw new Error(`This account can merge at most ${fmt(most, 18, 2)}: it holds ${fmt(y, 18, 2)} ${yes.name} and ${fmt(nn, 18, 2)} ${no.name}`);
     const title = `Merge ${fmt(amount, 18, 2)} ${yes.name} + ${no.name} into test USDT`;
     const rows = [
       { label: 'Market', value: m.question },
@@ -1808,11 +1825,11 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       const set = legacySet(m);
       if (m.isNegRisk) {
         const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [{ label: 'Allow the adapter to move your shares', functionName: 'setApprovalForAll', contract: set.ctf, optional: true }, { label: 'Merge', functionName: 'mergePositions', contract: set.adapter }]) };
-        hashes.push(...(await shareOperators(sub, set.ctf, [set.adapter!], o)));
-        hashes.push((await ctx.send(sub, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'mergePositions', args: [m.conditionId, amount] }, o)).hash);
+        const pre = await shareOperators(sub, set.ctf, [set.adapter!]);
+        hashes.push(...(await sendAll(ctx, sub, [...pre, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'mergePositions', args: [m.conditionId, amount] }], o)));
       } else {
         const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [{ label: 'Merge', functionName: 'mergePositions', contract: set.ctf }]) };
-        hashes.push((await ctx.send(sub, { address: set.ctf, abi: ctfAbi, functionName: 'mergePositions', args: [PREDICT_USDT.address, ZERO32, m.conditionId, [1n, 2n], amount] }, o)).hash);
+        hashes.push(...(await sendAll(ctx, sub, [{ address: set.ctf, abi: ctfAbi, functionName: 'mergePositions', args: [PREDICT_USDT.address, ZERO32, m.conditionId, [1n, 2n], amount] }], o)));
       }
     }
     return { hashes, detail: `Merged ${fmt(amount, 18, 2)} ${yes.name} + ${no.name} into ${fmt(amount, 18, 2)} test USDT` };
@@ -1830,7 +1847,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     if (chosen.some((m) => m.status === 'RESOLVED')) throw new Error('A picked market has resolved: redeem instead');
     for (const m of chosen) {
       const held = await sharesOf(sub, m, outcomesOf(m).no.tokenId);
-      if (held < amount) throw new Error(`This sub-wallet holds ${fmt(held, 18, 2)} No shares of "${m.title}"`);
+      if (held < amount) throw new Error(`This account holds ${fmt(held, 18, 2)} No shares of "${m.title}"`);
     }
     const others = c.markets.filter((m) => !chosen.includes(m));
     const hashes: Hex[] = [];
@@ -1862,8 +1879,8 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         { label: 'Fee', value: feeBips > 0n ? `${Number(feeBips) / 100}% of what you get` : 'None' },
       ];
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, [{ label: 'Allow the adapter to move your shares', functionName: 'setApprovalForAll', contract: set.ctf, optional: true }, { label: 'Convert', functionName: 'convertPositions', contract: set.adapter }]) };
-      hashes.push(...(await shareOperators(sub, set.ctf, [set.adapter!], o)));
-      hashes.push((await ctx.send(sub, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'convertPositions', args: [c.negRiskOnChainId, indexSet, amount] }, o)).hash);
+      const pre = await shareOperators(sub, set.ctf, [set.adapter!]);
+      hashes.push(...(await sendAll(ctx, sub, [...pre, { address: set.adapter!, abi: negRiskAdapterAbi, functionName: 'convertPositions', args: [c.negRiskOnChainId, indexSet, amount] }], o)));
     }
     return { hashes, detail: `Converted ${fmt(amount, 18, 2)} No of ${chosen.map((m) => `"${m.title}"`).join(', ')}` };
   }
@@ -1886,11 +1903,11 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
       for (const m of legs) {
         const t = yes ? outcomesOf(m).yes : outcomesOf(m).no;
         const held = await sharesOf(sub, m, t.tokenId);
-        if (held < amount) throw new Error(`This sub-wallet holds ${fmt(held, 18, 2)} ${yes ? 'Yes' : 'No'} shares of "${m.title}"; the set needs ${fmt(amount, 18, 2)} of every market`);
+        if (held < amount) throw new Error(`This account holds ${fmt(held, 18, 2)} ${yes ? 'Yes' : 'No'} shares of "${m.title}"; the set needs ${fmt(amount, 18, 2)} of every market`);
       }
     } else {
       const balance = await usdtOf(sub);
-      if (balance < usdt) throw new Error(`This sub-wallet has ${usd(balance)} of test USDT; the set costs ${usd(usdt)}`);
+      if (balance < usdt) throw new Error(`This account has ${usd(balance)} of test USDT; the set costs ${usd(usdt)}`);
     }
     const title = `${SET_WORDS[input.op]}: ${fmt(amount, 18, 2)} each`;
     const rows = [
@@ -1901,14 +1918,10 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     const steps: PlannedSignature[] = [LOGIN_STEP, ...(splitting ? [approveStep(PREDICT_USDT.address, 'Allow the Gateway to take the test USDT')] : []), { label: 'Set operation', functionName: fn, contract: PREDICT_GATEWAY }];
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? setIntent(sub, title, rows, steps) };
     await ensureLogin(sub, o);
-    if (splitting && !(await canSplit(sub, opts?.signal))) throw new Error("Predict.fun lets only allowlisted wallets split on its new protocol, and this sub-wallet isn't one.");
-    const hashes: Hex[] = [];
-    if (splitting) {
-      const h = await ensureAllowance(ctx, sub, PREDICT_USDT.address, PREDICT_GATEWAY, usdt, o);
-      if (h) hashes.push(h);
-    }
+    if (splitting && !(await canSplit(sub, opts?.signal))) throw new Error("Predict.fun lets only allowlisted wallets split on its new protocol, and this account isn't one.");
+    const pre = splitting ? await approvalIfShort(ctx, sub, PREDICT_USDT.address, PREDICT_GATEWAY, usdt) : [];
     const id = BigInt(c.negRiskOnChainId);
-    hashes.push(await gateway(sub, o, title, fn, rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, input.op, id, amount), (auth) => [id, amount, auth]));
+    const hashes = [await gateway(sub, o, title, fn, rows.map((r) => ({ name: r.label, value: r.value })), authorizeOp(sub, o, input.op, id, amount), (auth) => [id, amount, auth], pre)];
     return { hashes, detail: title };
   }
 
@@ -1925,27 +1938,26 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   async function toggleExclusion(sub: number, on: boolean, opts?: ActionOptions): Promise<ActionResult> {
     const me = ctx.address(sub);
     const state = await selfExclusion(sub);
-    if (on && state.fromBlock > 0n) throw new Error('This sub-wallet is already self-excluded');
-    if (!on && state.fromBlock === 0n) throw new Error('This sub-wallet is not self-excluded');
+    if (on && state.fromBlock > 0n) throw new Error('This account is already self-excluded');
+    if (!on && state.fromBlock === 0n) throw new Error('This account is not self-excluded');
     const fn = on ? 'selfExclude' : 'cancelSelfExclusion';
-    const title = on ? 'Stop this sub-wallet trading on Predict.fun' : 'Let this sub-wallet trade on Predict.fun again';
+    const title = on ? 'Stop this account trading on Predict.fun' : 'Let this account trade on Predict.fun again';
     const o: ActionOptions = {
       ...opts,
       intent: opts?.intent ?? {
         title,
         rows: [
-          { label: 'What', value: on ? 'A self-exclusion on Predict.fun\'s Exchange: none of this sub-wallet\'s orders can fill there, a few blocks from now, until you lift it' : 'Lifts the self-exclusion on Predict.fun\'s Exchange' },
+          { label: 'What', value: on ? 'A self-exclusion on Predict.fun\'s Exchange: none of this account\'s orders can fill there, a few blocks from now, until you lift it' : 'Lifts the self-exclusion on Predict.fun\'s Exchange' },
           { label: 'Applies to', value: 'Markets on Predict.fun\'s new protocol (legacy exchanges have no such switch)' },
           { label: 'From', value: me },
         ],
         private: ['Your main account'],
-        public: [on ? 'That this sub-wallet excluded itself from trading' : 'That this sub-wallet lifted its self-exclusion'],
-        feePayer: 'Paid by the sub-wallet, in BNB',
+        public: [on ? 'That this account excluded itself from trading' : 'That this account lifted its self-exclusion'],
         steps: [{ label: on ? 'Self-exclude' : 'Lift the self-exclusion', functionName: fn, contract: PREDICT_EXCHANGE }],
       },
     };
     const { hash } = await ctx.send(sub, { address: PREDICT_EXCHANGE, abi: predictExchangeAbi, functionName: fn, args: [] }, o);
-    return { hashes: [hash], detail: on ? 'Self-excluded: this sub-wallet\'s orders on the new protocol can\'t fill' : 'Self-exclusion lifted' };
+    return { hashes: [hash], detail: on ? 'Self-excluded: this account\'s orders on the new protocol can\'t fill' : 'Self-exclusion lifted' };
   }
 
   // ---------------------------------------------------------------- history

@@ -170,7 +170,7 @@ export function createAsterMock(ctx: MockProtocolContext): ProtocolAdapter<Aster
       functionName: 'Message',
       contract: { address: zeroAddress, name: `Aster API ${path} (off-chain, no contract)` },
       args: [{ name: 'for', value: 'AsterSignTransaction' }, ...Object.entries(params).map(([name, value]) => ({ name, value }))],
-      notes: [`Signed by this sub-wallet's Aster trading key ${agentOf(i)}, which holds no funds and cannot withdraw.`],
+      notes: [`Signed by this account's Aster trading key ${agentOf(i)}, which holds no funds and cannot withdraw.`],
     });
     o.onProgress?.({ step: 'sending' });
     await ctx.sleep(700, o.signal);
@@ -686,7 +686,7 @@ export function createAsterMock(ctx: MockProtocolContext): ProtocolAdapter<Aster
         }
         if (wei <= 0n) throw new Error('Enter an amount above zero');
         const held = (await chainOf(i)).find((x) => x.asset === asset)!.amount;
-        if (wei > held) throw new Error(`This sub-wallet holds ${formatUnits(held, t.decimals)} ${asset} on BNB testnet`);
+        if (wei > held) throw new Error(`This account holds ${formatUnits(held, t.decimals)} ${asset} on BNB testnet`);
         const o: ActionOptions = { ...opts, intent: opts?.intent ?? depositIntent(t, amount.trim(), ctx.address(i)) };
         const calls = t.address
           ? [
@@ -700,7 +700,7 @@ export function createAsterMock(ctx: MockProtocolContext): ProtocolAdapter<Aster
         else ctx.wallet.spendGas(i, wei);
         b.wallet[asset] = (b.wallet[asset] ?? 0) + a;
         record(i, 'transfers', { label: `Deposit of ${a} ${asset}`, detail: 'success, BNB testnet, perp', amount: a, asset, hash: sent.at(-1)?.hash });
-        return { hashes: sent.map((s) => s.hash), detail: `Deposited ${amount.trim()} ${asset} to Aster. It shows in the perps account once Aster sees the transaction` };
+        return { hashes: [...new Set(sent.map((s) => s.hash))], detail: `Deposited ${amount.trim()} ${asset} to Aster. It shows in the perps account once Aster sees the transaction` };
       },
       async withdrawInfo(i) {
         need(i);
@@ -726,7 +726,7 @@ export function createAsterMock(ctx: MockProtocolContext): ProtocolAdapter<Aster
         if (asset === 'BNB') b.chain.BNB = 0;
         else b.chain[asset] = (b.chain[asset] ?? 0) + a - fee;
         record(i, 'transfers', { label: `Withdrawal of ${a} ${asset}`, detail: 'success, BNB testnet, perp', amount: -a, asset });
-        return { hashes: [], detail: `Withdrawal of ${a} ${asset} sent: it arrives in this sub-wallet on BNB testnet in about a minute`, ids: [String(orderSeq++)] };
+        return { hashes: [], detail: `Withdrawal of ${a} ${asset} sent: it arrives in this account on BNB testnet in about a minute`, ids: [String(orderSeq++)] };
       },
       async revokeAgent(i, agent, opts) {
         need(i);

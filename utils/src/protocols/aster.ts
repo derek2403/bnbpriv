@@ -3,8 +3,8 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
 import type { Draft } from '../confirm.ts';
-import { addr, approveStep } from './shared.ts';
-import { ProtocolHttpError, type ActionResult, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState } from './types.ts';
+import { addr, approvalIfShort, approveStep, balancesAt, sendAll } from './shared.ts';
+import { ProtocolHttpError, type ActionResult, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
 
 /**
  * Aster, on Aster's testnet, from a sub-wallet: perpetual futures, spot, and moving funds between Aster and the
@@ -377,12 +377,12 @@ export const ASTER_META: ProtocolMeta = {
   category: 'perps',
   tab: 'Trade',
   network: 'BNB testnet',
-  summary: "Trade perpetual futures and spot on Aster's testnet from this sub-wallet",
+  summary: "Trade perpetual futures and spot on Aster's testnet from this account",
   notes: [
     "Margin is Aster's free test USDT and ASTER from its faucet, not your USDC. It has no value; Aster does not accept SNAP!'s test USDC.",
     'Testnet prices are not real market prices.',
     'Smallest order: 5 USDT of value. Limit prices must sit within about 2% of the mark price.',
-    'Trading needs no gas: the sub-wallet and its trading key only sign. Deposits to Aster are BNB testnet transactions.',
+    'Trading needs no gas: the account and its trading key only sign. Deposits to Aster are BNB testnet transactions.',
   ],
   contracts: [
     { address: ASTER_VAULT, name: "Aster's vault (deposits)", abi: asterVaultAbi },
@@ -630,11 +630,11 @@ export function orderIntent(m: AsterMarket, o: AsterOrderInput, qty: string, pri
       ...(o.reduceOnly ? [{ label: 'Reduce only', value: 'Yes: it can only shrink the position' }] : []),
       ...exits.map((e) => ({ label: e.label.startsWith('Take') ? 'Take profit' : 'Stop loss', value: `${e.label.replace(/^(Take profit|Stop loss) at /, '')}, closes the whole position at market` })),
     ],
-    private: ["Any link to you: the sub-wallet trades with test margin from Aster's faucet, and the request names only this sub-wallet"],
+    private: ["Any link to you: the account trades with test margin from Aster's faucet, and the request names only this account"],
     public: [
       tif === 'HIDDEN'
-        ? "Aster sees the order under this sub-wallet's address; it stays off the public order book"
-        : "Aster sees the order under this sub-wallet's address and records it on Aster Chain, its own ledger",
+        ? "Aster sees the order under this account's address; it stays off the public order book"
+        : "Aster sees the order under this account's address and records it on Aster Chain, its own ledger",
     ],
     feePayer: 'No network fee. Aster takes its trading fee from the test margin',
     steps,
@@ -646,7 +646,7 @@ export function changeIntent(title: string, rows: { label: string; value: string
   return {
     title,
     rows,
-    public: ["Aster sees the change under this sub-wallet's address"],
+    public: ["Aster sees the change under this account's address"],
     feePayer: 'No network fee: the trading key signs, nothing goes on BNB Chain',
     steps: [{ label, kind: 'typed-data', functionName: 'Message' }],
     ...extra,
@@ -660,7 +660,7 @@ function agentDraft(path: string, params: Record<string, string>, agent: Address
     functionName: 'Message',
     contract: { address: zeroAddress, name: `Aster API ${path} (off-chain, no contract)` },
     args: [{ name: 'for', value: 'AsterSignTransaction' }, ...Object.entries(params).map(([name, value]) => ({ name, value }))],
-    notes: [note ?? `Signed by this sub-wallet's Aster trading key ${agent}, which holds no funds and cannot withdraw.`],
+    notes: [note ?? `Signed by this account's Aster trading key ${agent}, which holds no funds and cannot withdraw.`],
   };
 }
 
@@ -741,13 +741,13 @@ export const claimIntent = (approve: boolean, usdt = 1000, aster = 1000): SignIn
     { label: 'From', value: "Aster's testnet faucet (once an hour)" },
     ...(approve
       ? [
-          { label: 'First', value: 'Approve a trading key for this sub-wallet: perps and spot, no withdrawals' },
+          { label: 'First', value: 'Approve a trading key for this account: perps and spot, no withdrawals' },
           { label: 'Privacy', value: "Turn on Aster Chain account privacy: balances and positions off its public explorer" },
         ]
       : []),
   ],
   private: ["Any link to you: the margin comes from Aster's faucet, not from your wallet, and nothing goes on BNB Chain"],
-  public: ["Aster sees this sub-wallet's address and credits the test margin to its Aster account"],
+  public: ["Aster sees this account's address and credits the test margin to its Aster account"],
   feePayer: 'No network fee: these are signatures, not transactions',
   steps: [
     ...(approve ? [{ label: 'Approve trading key', kind: 'typed-data' as const, functionName: 'ApproveAgent', optional: true, repeat: 2 }, privacyStep] : []),
@@ -764,8 +764,8 @@ export const agentIntent = (agent: Address): SignIntent => ({
     { label: 'Valid for', value: `${AGENT_DAYS} days` },
     { label: 'Privacy', value: 'Also turns on Aster Chain account privacy' },
   ],
-  private: ['Any link to you: the key is derived on this device for this sub-wallet only'],
-  public: ["Aster sees this sub-wallet's address and its trading key, and opens an Aster account for it"],
+  private: ['Any link to you: the key is derived on this device for this account only'],
+  public: ["Aster sees this account's address and its trading key, and opens an Aster account for it"],
   feePayer: 'No network fee: this is a signature, not a transaction',
   steps: [{ label: 'Approve trading key', kind: 'typed-data', functionName: 'ApproveAgent', repeat: 2 }, privacyStep],
 });
@@ -773,16 +773,16 @@ export const agentIntent = (agent: Address): SignIntent => ({
 export function withdrawIntent(asset: string, amount: string, fee: number, to: Address): SignIntent {
   const get = Math.max(0, num(amount) - fee);
   return {
-    title: `Withdraw ${amount} ${asset} from Aster to this sub-wallet`,
+    title: `Withdraw ${amount} ${asset} from Aster to this account`,
     rows: [
       { label: 'Amount', value: `${amount} test ${asset}` },
       { label: 'Fee', value: `${fee} ${asset} (Aster's)` },
       { label: 'You receive', value: `≈ ${get.toLocaleString('en-US', { maximumFractionDigits: 6 })} ${asset} on BNB testnet` },
-      { label: 'To', value: `${to} (this sub-wallet only)` },
+      { label: 'To', value: `${to} (this account only)` },
       { label: 'How', value: "Aster only lets a withdrawal key work from one IP: a throwaway key locked to the mixnet exit's IP sends it, then is revoked" },
     ],
-    private: ["Your IP: Aster sees the mixnet exit's IP, which other Nym users share", 'Your main account and other sub-wallets'],
-    public: [`Aster's transfer of ${asset} to this sub-wallet on BNB testnet`, 'The withdrawal on Aster Chain'],
+    private: ["Your IP: Aster sees the mixnet exit's IP, which other Nym users share", 'Your main account and other accounts'],
+    public: [`Aster's transfer of ${asset} to this account on BNB testnet`, 'The withdrawal on Aster Chain'],
     feePayer: `No BNB: Aster takes ${fee} ${asset} from the amount`,
     steps: [
       { label: 'Approve a one-time withdrawal key', kind: 'typed-data', functionName: 'ApproveAgent' },
@@ -798,13 +798,12 @@ export function depositIntent(t: AsterChainToken, amount: string, from: Address)
     title: `Deposit ${amount} ${t.asset} to Aster`,
     rows: [
       { label: 'Amount', value: `${amount} ${t.asset === 'BNB' ? 'tBNB' : `test ${t.asset}`}` },
-      { label: 'From', value: `${from} (this sub-wallet)` },
+      { label: 'From', value: `${from} (this account)` },
       { label: 'To', value: `Aster's vault ${ASTER_VAULT}` },
-      { label: 'Credited', value: "To this sub-wallet's Aster perps account, once Aster sees the transaction" },
+      { label: 'Credited', value: "To this account's Aster perps account, once Aster sees the transaction" },
     ],
-    private: ['Your main account: the sub-wallet was funded through the relay'],
-    public: [`That this sub-wallet deposited ${amount} ${t.asset} to Aster, on BNB testnet`],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    private: ['Your main account: the account was funded through the relay'],
+    public: [`That this account deposited ${amount} ${t.asset} to Aster, on BNB testnet`],
     steps: [...(t.address ? [approveStep(t.address)] : []), { label: 'Deposit', functionName: t.asset === 'BNB' ? 'depositNative' : 'deposit', contract: ASTER_VAULT }],
   };
 }
@@ -812,7 +811,7 @@ export function depositIntent(t: AsterChainToken, amount: string, from: Address)
 export function seenLines(address: Address, agent: Address): Pick<AsterSeen, 'sees' | 'hidden'> {
   return {
     sees: [
-      `This sub-wallet's address ${address}: Aster's account is under it`,
+      `This account's address ${address}: Aster's account is under it`,
       `Its trading key ${agent}, allowed to trade perps and spot`,
       'Every order, position, balance, transfer and faucet claim of this account',
       'Orders and fills, which Aster writes to Aster Chain, its own ledger (hidden from its public explorer when account privacy is on)',
@@ -820,8 +819,8 @@ export function seenLines(address: Address, agent: Address): Pick<AsterSeen, 'se
       'The network address each request comes from: a Nym exit node when Nym routing is on',
     ],
     hidden: [
-      'Your main account and your other sub-wallets: each request names this sub-wallet only',
-      "Where the money came from: the margin is from Aster's own faucet, and the sub-wallet was funded through the relay",
+      'Your main account and your other accounts: each request names this account only',
+      "Where the money came from: the margin is from Aster's own faucet, and the account was funded through the relay",
     ],
   };
 }
@@ -862,7 +861,7 @@ export function positionsOf(positions: AsterPosition[], orders: AsterOrder[]): P
 
 export function stateOf(subWallet: number, a: AsterAccount): ProtocolState {
   const alerts: string[] = [];
-  if (!a.agentApproved) alerts.push("Get test margin to open this sub-wallet's Aster account");
+  if (!a.agentApproved) alerts.push("Get test margin to open this account's Aster account");
   for (const p of a.positions) if (p.liquidationPrice && Math.abs(p.markPrice - p.liquidationPrice) / p.markPrice < 0.05) alerts.push(`${p.symbol} ${p.side} is within 5% of liquidation`);
   if (a.summary && a.summary.marginRatio >= 0.8) alerts.push(`Margin ratio ${pctText(a.summary.marginRatio)}: at 100% Aster liquidates. Add margin or reduce positions`);
   return {
@@ -1201,10 +1200,10 @@ export function spotIntent(m: AsterSpotMarket, o: AsterSpotOrderInput, qty: numb
       { label: 'Amount', value: `${amount} ≈ ${usdText(notional)}` },
       { label: 'Price', value: hasLimitPrice(o.type) ? `Limit ${priceText(num(o.price))}` : o.type === 'market' ? `Market, about ${priceText(price)}` : 'Market, when it triggers' },
       ...(o.timeInForce && o.timeInForce !== 'GTC' ? [{ label: 'Time in force', value: TIF_TEXT[o.timeInForce] }] : []),
-      { label: 'Account', value: "This sub-wallet's Aster spot account (test assets)" },
+      { label: 'Account', value: "This account's Aster spot account (test assets)" },
     ],
-    private: ['Any link to you: the request names only this sub-wallet'],
-    public: [o.timeInForce === 'HIDDEN' ? "Aster sees the order under this sub-wallet's address; it stays off the public order book" : "Aster sees the order under this sub-wallet's address and records it on Aster Chain"],
+    private: ['Any link to you: the request names only this account'],
+    public: [o.timeInForce === 'HIDDEN' ? "Aster sees the order under this account's address; it stays off the public order book" : "Aster sees the order under this account's address and records it on Aster Chain"],
     feePayer: 'No network fee. Aster takes its trading fee from the traded asset',
     steps: [{ label: 'Place order', kind: 'typed-data', functionName: 'Message' }],
   };
@@ -1468,7 +1467,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     if (!rec) await approveAgent(i, o);
     if (!faucet) {
       faucet = await faucetInfo(i);
-      if (!faucet) throw new Error("Aster didn't open an account for this sub-wallet. Try again in a minute.");
+      if (!faucet) throw new Error("Aster didn't open an account for this account. Try again in a minute.");
     }
     if (!faucet.enabled) throw new Error("Aster's faucet is closed for this account");
     if (!faucet.usdt && !faucet.aster) throw new Error(`Already claimed. ${cooldown(faucet)}`);
@@ -1571,9 +1570,9 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
             label: 'Effect',
             value: hidden
               ? "Balances and positions leave Aster Chain's public explorer; each trade uses a one-time address there"
-              : "Every trade, balance and position of this sub-wallet becomes public on Aster Chain's explorer",
+              : "Every trade, balance and position of this account becomes public on Aster Chain's explorer",
           },
-        ], 'Change account privacy', { public: ['Aster itself still sees everything under this sub-wallet'] }),
+        ], 'Change account privacy', { public: ['Aster itself still sees everything under this account'] }),
     };
     await privacyRequest(i, hidden, o);
     return { hashes: [], detail: hidden ? 'Account privacy is on' : 'Account privacy is off' };
@@ -1723,7 +1722,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
       intent: opts?.intent ?? {
         title: 'Let the trading key trade spot on Aster',
         rows: [{ label: 'Trading key', value: agent }, { label: 'Can', value: 'Perps and spot' }, { label: 'Cannot', value: 'Withdraw' }],
-        public: ["Aster sees the key's new permission under this sub-wallet's address"],
+        public: ["Aster sees the key's new permission under this account's address"],
         feePayer: 'No network fee: this is a signature, not a transaction',
         steps: [{ label: 'Update trading key', kind: 'typed-data', functionName: 'UpdateAgent' }],
       },
@@ -1788,14 +1787,10 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     }
   }
 
+  /** The account's BNB-testnet balances of Aster's tokens, in one unbatched multicall (it names this account only). */
   async function chainBalances(i: number): Promise<AsterChainBalance[]> {
-    const owner = ctx.address(i);
-    return Promise.all(
-      ASTER_CHAIN_TOKENS.map(async (t) => ({
-        ...t,
-        amount: t.address ? await ctx.client.readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [owner] }) : await ctx.client.getBalance({ address: owner }),
-      })),
-    );
+    const amounts = await balancesAt(ctx.client, ctx.address(i), ASTER_CHAIN_TOKENS);
+    return ASTER_CHAIN_TOKENS.map((t, k) => ({ ...t, amount: amounts[k]! }));
   }
 
   async function deposit(i: number, asset: string, amount: string, opts?: ActionOptions): Promise<ActionResult> {
@@ -1809,16 +1804,13 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     }
     if (wei <= 0n) throw new Error('Enter an amount above zero');
     const held = (await chainBalances(i)).find((b) => b.asset === asset)!.amount;
-    if (wei > held) throw new Error(`This sub-wallet holds ${formatUnits(held, t.decimals)} ${asset} on BNB testnet`);
+    if (wei > held) throw new Error(`This account holds ${formatUnits(held, t.decimals)} ${asset} on BNB testnet`);
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? depositIntent(t, amount.trim(), ctx.address(i)) };
-    const hashes: `0x${string}`[] = [];
-    if (t.address) {
-      const allowance = await ctx.client.readContract({ address: t.address, abi: erc20Abi, functionName: 'allowance', args: [ctx.address(i), ASTER_VAULT] });
-      if (allowance < wei) hashes.push((await ctx.send(i, { address: t.address, abi: erc20Abi, functionName: 'approve', args: [ASTER_VAULT, wei] }, o)).hash);
-      hashes.push((await ctx.send(i, { address: ASTER_VAULT, abi: asterVaultAbi, functionName: 'deposit', args: [t.address, wei, 0n] }, o)).hash);
-    } else {
-      hashes.push((await ctx.send(i, { address: ASTER_VAULT, abi: asterVaultAbi, functionName: 'depositNative', args: [0n], value: wei }, o)).hash);
-    }
+    // ONE transaction: the approval (when the allowance is short) and the deposit.
+    const calls: SubWalletCall[] = t.address
+      ? [...(await approvalIfShort(ctx, i, t.address, ASTER_VAULT, wei)), { address: ASTER_VAULT, abi: asterVaultAbi, functionName: 'deposit', args: [t.address, wei, 0n] }]
+      : [{ address: ASTER_VAULT, abi: asterVaultAbi, functionName: 'depositNative', args: [0n], value: wei }];
+    const hashes = await sendAll(ctx, i, calls, { ...o, spends: [{ token: t.address ?? 'native', amount: wei }] });
     return { hashes, detail: `Deposited ${amount.trim()} ${asset} to Aster. It shows in the perps account once Aster sees the transaction` };
   }
 
@@ -1878,7 +1870,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
       const revoked = await revoke();
       return {
         hashes: [],
-        detail: `Withdrawal of ${amt} ${asset} sent: it arrives in this sub-wallet on BNB testnet in about a minute${revoked ? '' : ". The one-time key wasn't revoked; it only works from that exit's IP and nobody holds it"}`,
+        detail: `Withdrawal of ${amt} ${asset} sent: it arrives in this account on BNB testnet in about a minute${revoked ? '' : ". The one-time key wasn't revoked; it only works from that exit's IP and nobody holds it"}`,
         ids: [r.withdrawId],
       };
     } catch (e) {
@@ -1897,9 +1889,9 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
         title: ours ? "Revoke this device's Aster trading key" : `Revoke Aster key ${target}`,
         rows: [
           { label: 'Key', value: target },
-          { label: 'Effect', value: ours ? 'It can no longer trade or read. Open orders stay; approve a key again to trade' : 'It can no longer act for this sub-wallet' },
+          { label: 'Effect', value: ours ? 'It can no longer trade or read. Open orders stay; approve a key again to trade' : 'It can no longer act for this account' },
         ],
-        public: ["Aster sees the revocation under this sub-wallet's address"],
+        public: ["Aster sees the revocation under this account's address"],
         feePayer: 'No network fee: this is a signature, not a transaction',
         steps: [{ label: 'Revoke key', kind: 'typed-data', functionName: 'DelAgent' }],
       },

@@ -1,7 +1,8 @@
-import { BaseError, erc20Abi, getAddress, isAddress, maxUint256, type Abi, type PublicClient } from 'viem';
+import { BaseError, erc20Abi, getAddress, isAddress, maxUint256, multicall3Abi, type Abi, type PublicClient } from 'viem';
 
 import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '../api.ts';
-import { approveStep, fmt, plainError } from './shared.ts';
+import { MULTICALL3 } from '../live/quickList.ts';
+import { approveStep, fmt, passThrough, plainError, sendAll, spendsOf } from './shared.ts';
 import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 import {
   ACTION,
@@ -80,7 +81,10 @@ export * from './venus-data.ts';
 export const MIN_HEALTH = 1.1;
 /** Health under which the panel warns. */
 export const WARN_HEALTH = 1.2;
-/** BNB kept back for gas when supplying or wrapping BNB (about one borrow and one repay). */
+/**
+ * BNB kept back for gas when supplying or wrapping BNB (about one borrow and one repay), only by an account that pays
+ * its own network fees in BNB. VenusAccount.gasReserve carries what applies (0 when SNAP! pays its fees).
+ */
 export const GAS_RESERVE = 200_000_000_000_000n; // 0.0002 BNB
 
 export const VENUS_META: ProtocolMeta = {
@@ -89,11 +93,11 @@ export const VENUS_META: ProtocolMeta = {
   category: 'lending',
   tab: 'Lend',
   network: 'BNB testnet',
-  summary: 'Lend, borrow, earn XVS and mint VAI on Venus from this sub-wallet',
+  summary: 'Lend, borrow, earn XVS and mint VAI on Venus from this account',
   notes: [
     "Venus on testnet uses its own test tokens (USDC, USDT, stocks, BNB tokens), minted free from public faucets. They are worthless and can't go back through the relay.",
     'Testnet prices are odd: Venus prices its test USDT at $0.50, and some markets are supply-only or closed for borrowing.',
-    'Keep some BNB for gas: a borrow costs about 0.00015 BNB.',
+    'Each action is one transaction: SNAP! pays its network fee and the account pays it back in USDC (or WBNB), so it needs no BNB.',
     `SNAP! refuses a borrow, withdrawal, collateral or E-mode change that would leave the health factor under ${MIN_HEALTH}. Below 1, Venus liquidates part of the position, and nobody watches it while the app is closed.`,
   ],
   contracts: [
@@ -191,8 +195,10 @@ export interface VenusAccount {
   address: Address;
   pool: VenusPoolId;
   markets: VenusMarket[];
-  /** BNB for gas. */
+  /** Native BNB in the wallet. */
   gas: bigint;
+  /** BNB to keep back for network fees (0 when SNAP! pays this account's fees; undefined: GAS_RESERVE). */
+  gasReserve?: bigint;
   suppliedUsd: number;
   /** Debt, VAI included. */
   borrowedUsd: number;
@@ -225,7 +231,7 @@ export function summarize(
   gas: bigint,
   shortfallUsd = 0,
   at = Date.now(),
-  extra: { pool?: VenusPoolId; vaiDebt?: bigint; eMode?: number; eModeGroups?: VenusEModeGroup[] } = {},
+  extra: { pool?: VenusPoolId; vaiDebt?: bigint; eMode?: number; eModeGroups?: VenusEModeGroup[]; gasReserve?: bigint } = {},
 ): VenusAccount {
   let suppliedUsd = 0;
   let borrowedUsd = VAI_USD(extra.vaiDebt ?? 0n);
@@ -246,6 +252,7 @@ export function summarize(
     pool: extra.pool ?? markets[0]?.pool ?? 'core',
     markets,
     gas,
+    ...(extra.gasReserve !== undefined ? { gasReserve: extra.gasReserve } : {}),
     suppliedUsd,
     borrowedUsd,
     borrowLimitUsd,
@@ -259,7 +266,9 @@ export function summarize(
   };
 }
 
-const extraOf = (a: VenusAccount) => ({ pool: a.pool, vaiDebt: a.vaiDebt, eMode: a.eMode, eModeGroups: a.eModeGroups });
+const extraOf = (a: VenusAccount) => ({ pool: a.pool, vaiDebt: a.vaiDebt, eMode: a.eMode, eModeGroups: a.eModeGroups, gasReserve: a.gasReserve });
+/** The BNB this account keeps back for network fees: 0 when SNAP! pays them. */
+export const reserveOf = (a: Pick<VenusAccount, 'gasReserve'>) => a.gasReserve ?? GAS_RESERVE;
 
 /** A market's factors and borrowability under an E-mode group (0 = none), as Venus's getLiquidationParams does it. */
 export function inGroup(m: VenusMarketData & { vToken: Address }, group: VenusEModeGroup | undefined): Pick<VenusMarketData, 'collateralFactor' | 'liquidationThreshold' | 'canBorrow'> {
@@ -324,8 +333,8 @@ export interface VenusPreview {
 
 export const healthText = (h: number) => (Number.isFinite(h) ? h.toFixed(2) : 'No debt');
 
-/** What the sub-wallet can put in for a supply: its tokens, plus BNB it can wrap (keeping gas) for WBNB markets. */
-export const supplyRoom = (a: VenusAccount, m: VenusMarket) => m.wallet + (m.wrapped && a.gas > GAS_RESERVE ? a.gas - GAS_RESERVE : 0n);
+/** What the account can put in for a supply: its tokens, plus BNB it can wrap (keeping any fee reserve) for WBNB markets. */
+export const supplyRoom = (a: VenusAccount, m: VenusMarket) => m.wallet + (m.wrapped && a.gas > reserveOf(a) ? a.gas - reserveOf(a) : 0n);
 
 /** VAI-specific facts preview() needs for a VAI mint (from vai()). */
 export interface VaiLimits {
@@ -354,8 +363,8 @@ export function preview(a: VenusAccount, change: VenusChange, vai?: VaiLimits): 
       if (m.illiquid) refusal = `Venus's ${m.symbol} market here can't pay out withdrawals right now (lent out past its cash on testnet), so SNAP! won't supply to it`;
       else if (!m.canSupply) refusal = `Venus isn't taking ${m.symbol} supply right now (paused or at its cap)`;
       else if (m.supplyCapLeft !== null && change.amount > m.supplyCapLeft) refusal = `Venus's supply cap leaves room for only ${fmt(m.supplyCapLeft, m.decimals)} ${m.symbol}`;
-      else if (!m.underlying && m.wallet - change.amount < GAS_RESERVE) refusal = m.wallet <= GAS_RESERVE ? `Keep at least ${fmt(GAS_RESERVE, 18)} BNB for gas` : `Keep at least ${fmt(GAS_RESERVE, 18)} BNB for gas: you can supply up to ${fmt(m.wallet - GAS_RESERVE, 18)} BNB`;
-      else if (change.amount > room) refusal = m.wrapped ? `This sub-wallet has only ${fmt(room, m.decimals)} ${m.symbol} and BNB to wrap (keeping gas)` : `This sub-wallet has only ${fmt(m.wallet, m.decimals)} ${m.symbol}`;
+      else if (!m.underlying && reserveOf(a) > 0n && m.wallet - change.amount < reserveOf(a)) refusal = m.wallet <= reserveOf(a) ? `Keep at least ${fmt(reserveOf(a), 18)} BNB for network fees` : `Keep at least ${fmt(reserveOf(a), 18)} BNB for network fees: you can supply up to ${fmt(m.wallet - reserveOf(a), 18)} BNB`;
+      else if (change.amount > room) refusal = m.wrapped ? `This account has only ${fmt(room, m.decimals)} ${m.symbol} and BNB to wrap${reserveOf(a) > 0n ? ' (keeping some for network fees)' : ''}` : `This account has only ${fmt(m.wallet, m.decimals)} ${m.symbol}`;
       break;
     }
     case 'withdraw':
@@ -370,7 +379,7 @@ export function preview(a: VenusAccount, change: VenusChange, vai?: VaiLimits): 
       else if (after.borrowedUsd > a.borrowLimitUsd) refusal = `Over Venus's borrow limit of $${a.borrowLimitUsd.toFixed(2)}`;
       break;
     case 'repay':
-      if (change.amount > m.wallet) refusal = `This sub-wallet has only ${fmt(m.wallet, m.decimals)} ${m.symbol}`;
+      if (change.amount > m.wallet) refusal = `This account has only ${fmt(m.wallet, m.decimals)} ${m.symbol}`;
       break;
     case 'collateral':
       if (!change.enabled && after.borrowedUsd > after.borrowLimitUsd) refusal = 'Your borrow needs this collateral: repay first';
@@ -418,7 +427,7 @@ function previewVai(a: VenusAccount, change: { kind: 'vai-mint' | 'vai-repay'; a
     else if (after.health < MIN_HEALTH) refusal = `That would leave the health factor at ${healthText(after.health)}. SNAP! keeps it at ${MIN_HEALTH} or more.`;
   } else {
     if (a.vaiDebt === 0n) refusal = 'No VAI to repay';
-    else if (vai && change.amount > vai.wallet) refusal = `This sub-wallet has only ${fmt(vai.wallet, 18)} VAI`;
+    else if (vai && change.amount > vai.wallet) refusal = `This account has only ${fmt(vai.wallet, 18)} VAI`;
   }
   return { after, refusal, warning: warningOf(refusal, after) };
 }
@@ -561,7 +570,7 @@ export function alertsOf(a: VenusAccount): string[] {
   const alerts: string[] = [];
   if (a.shortfallUsd > 0) alerts.push(`Venus can liquidate this position now (short by $${a.shortfallUsd.toFixed(2)}): repay or add collateral`);
   else if (a.borrowedUsd > 0 && a.health < WARN_HEALTH) alerts.push(`Health ${healthText(a.health)}: repay or add collateral`);
-  if (a.gas < GAS_RESERVE) alerts.push('Low on BNB for gas: fund this sub-wallet again before the next action');
+  if (reserveOf(a) > 0n && a.gas < reserveOf(a)) alerts.push(`Low on BNB for network fees (${fmt(a.gas, 18, 6)} BNB). Add USDC to this account so SNAP! can pay its fees.`);
   return alerts;
 }
 
@@ -706,8 +715,7 @@ export const GAS: Record<string, bigint> = {
 
 type Wallet = { label?: string; address: Address };
 const fromRow = (w: Wallet) => ({ label: 'From', value: w.label ? `${w.label} · ${w.address}` : w.address });
-const PRIVATE = ['That this sub-wallet is yours: the relay funded it with no on-chain link to you'];
-const FEE = 'Paid by the sub-wallet, in BNB';
+const PRIVATE = ['That this account is yours: the relay funded it with no on-chain link to you'];
 const healthRow = (before: VenusAccount, after: VenusAccount) => ({ label: 'Health factor', value: `${healthText(before.health)} → ${healthText(after.health)} (liquidation below 1)` });
 const poolText = (m: VenusMarketInfo) => (m.pool === 'core' ? 'Venus' : `Venus's ${VENUS_POOLS[m.pool].name} pool`);
 const testTag = (m: VenusMarketInfo) => (m.faucet ? ' (Venus test token)' : '');
@@ -721,9 +729,8 @@ export function faucetIntent(m: VenusMarketInfo, amount: bigint, w: Wallet): Sig
       { label: 'Amount', value: what },
       { label: 'To', value: w.label ? `${w.label} · ${w.address}` : w.address },
     ],
-    private: ['Any link to you: the sub-wallet mints them itself, from a public faucet anyone can call'],
-    public: [`That this sub-wallet minted ${what} from Venus's test faucet`],
-    feePayer: FEE,
+    private: ['Any link to you: the account mints them itself, from a public faucet anyone can call'],
+    public: [`That this account minted ${what} from Venus's test faucet`],
     steps: [{ label: 'Get test tokens', functionName: m.faucet!, contract: m.underlying! }],
   };
 }
@@ -744,15 +751,14 @@ export function supplyIntent(a: VenusAccount, asset: VenusAsset, amount: bigint,
     rows: [
       { label: 'Supply', value: `${what}${testTag(m)}` },
       ...(opts.wrap ? [{ label: 'Wrap first', value: `${fmt(opts.wrap, 18)} BNB into WBNB` }] : []),
-      ...(behalf ? [{ label: 'For', value: `${behalf}: the supply and its interest are theirs, not this sub-wallet's` }] : []),
+      ...(behalf ? [{ label: 'For', value: `${behalf}: the supply and its interest are theirs, not this account's` }] : []),
       { label: 'Earning', value: `${(cur?.supplyApy ?? 0).toFixed(2)}% APY` },
       ...(collateral && !behalf ? [{ label: 'Collateral', value: `On: borrow up to ${Math.round((cur?.collateralFactor ?? 0) * 100)}% of its value` }] : []),
       ...(!behalf && after.borrowedUsd > 0 ? [healthRow(a, after)] : []),
       fromRow(w),
     ],
-    private: behalf ? ['That this sub-wallet is yours'] : PRIVATE,
-    public: behalf ? [`That this sub-wallet supplied ${what} for ${behalf}, which links the two addresses on chain`] : [`That this sub-wallet supplied ${what} to ${poolText(m)}${collateral ? ' as collateral' : ''}`],
-    feePayer: FEE,
+    private: behalf ? ['That this account is yours'] : PRIVATE,
+    public: behalf ? [`That this account supplied ${what} for ${behalf}, which links the two addresses on chain`] : [`That this account supplied ${what} to ${poolText(m)}${collateral ? ' as collateral' : ''}`],
     steps,
   };
 }
@@ -765,8 +771,7 @@ export function withdrawIntent(a: VenusAccount, asset: VenusAsset, amount: bigin
     title: `Withdraw ${all ? 'all ' : ''}${what} from ${poolText(m)}`,
     rows: [{ label: 'Withdraw', value: all ? `${what} (everything supplied, with interest)` : what }, ...(a.borrowedUsd > 0 ? [healthRow(a, after)] : []), fromRow(w)],
     private: PRIVATE,
-    public: [`That this sub-wallet withdrew ${what} from ${poolText(m)}`],
-    feePayer: FEE,
+    public: [`That this account withdrew ${what} from ${poolText(m)}`],
     steps: [{ label: 'Withdraw', functionName: all ? 'redeem' : 'redeemUnderlying', contract: m.vToken }],
   };
 }
@@ -785,8 +790,7 @@ export function collateralIntent(a: VenusAccount, asset: VenusAsset, enabled: bo
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet ${enabled ? 'uses' : 'stopped using'} ${m.symbol} as collateral on ${poolText(m)}`],
-    feePayer: FEE,
+    public: [`That this account ${enabled ? 'uses' : 'stopped using'} ${m.symbol} as collateral on ${poolText(m)}`],
     steps: [enabled ? { label: 'Use as collateral', functionName: 'enterMarkets', contract: comptroller } : { label: 'Stop using as collateral', functionName: 'exitMarket', contract: comptroller }],
   };
 }
@@ -805,8 +809,7 @@ export function borrowIntent(a: VenusAccount, asset: VenusAsset, amount: bigint,
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet borrowed ${what} from ${poolText(m)}, and its collateral`],
-    feePayer: FEE,
+    public: [`That this account borrowed ${what} from ${poolText(m)}, and its collateral`],
     steps: [{ label: 'Borrow', functionName: 'borrow', contract: m.vToken }],
   };
 }
@@ -823,14 +826,13 @@ export function repayIntent(a: VenusAccount, asset: VenusAsset, amount: bigint, 
     title: onBehalfOf ? `Repay ${all ? 'all ' : ''}${what} of ${short(onBehalfOf)}'s debt to ${poolText(m)}` : `Repay ${all ? 'all ' : ''}${what} to ${poolText(m)}`,
     rows: [
       { label: 'Repay', value: all ? `${what} (the whole debt, with interest to the block)` : what },
-      ...(onBehalfOf ? [{ label: 'Their debt', value: `${onBehalfOf} owes it; this sub-wallet pays` }] : []),
+      ...(onBehalfOf ? [{ label: 'Their debt', value: `${onBehalfOf} owes it; this account pays` }] : []),
       ...(topUp > 0n ? [{ label: 'Interest top-up', value: `${fmt(topUp, m.decimals)} ${m.symbol} from Venus's test faucet` }] : []),
       ...(onBehalfOf ? [] : [healthRow(a, after)]),
       fromRow(w),
     ],
-    private: onBehalfOf ? ['That this sub-wallet is yours'] : PRIVATE,
-    public: onBehalfOf ? [`That this sub-wallet paid ${what} of ${onBehalfOf}'s debt, which links the two addresses on chain`] : [`That this sub-wallet repaid ${what} to ${poolText(m)}`],
-    feePayer: FEE,
+    private: onBehalfOf ? ['That this account is yours'] : PRIVATE,
+    public: onBehalfOf ? [`That this account paid ${what} of ${onBehalfOf}'s debt, which links the two addresses on chain`] : [`That this account repaid ${what} to ${poolText(m)}`],
     steps,
   };
 }
@@ -844,8 +846,7 @@ export function unwrapIntent(amount: bigint, w: Wallet): SignIntent {
     title: `Unwrap ${what} into BNB`,
     rows: [{ label: 'Unwrap', value: `${what} → ${fmt(amount, 18)} BNB` }, fromRow(w)],
     private: PRIVATE,
-    public: [`That this sub-wallet unwrapped ${what}`],
-    feePayer: FEE,
+    public: [`That this account unwrapped ${what}`],
     steps: [{ label: 'Unwrap', functionName: 'withdraw', contract: WBNB }],
   };
 }
@@ -863,8 +864,7 @@ export function eModeIntent(a: VenusAccount, group: number, w: Wallet): SignInte
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet ${group === 0 ? 'left E-mode' : `chose the ${g?.label} E-mode group`} on Venus`],
-    feePayer: FEE,
+    public: [`That this account ${group === 0 ? 'left E-mode' : `chose the ${g?.label} E-mode group`} on Venus`],
     steps: [{ label, functionName: 'enterPool', contract: VENUS_COMPTROLLER }],
   };
 }
@@ -909,8 +909,7 @@ export function claimIntent(r: VenusRewards, w: Wallet): SignIntent {
       fromRow(w),
     ],
     private: PRIVATE,
-    public: ['That this sub-wallet claimed its Venus rewards, and how much'],
-    feePayer: FEE,
+    public: ['That this account claimed its Venus rewards, and how much'],
     steps: pool.isolated ? [{ label: 'Claim', functionName: 'claimRewardToken', repeat: Math.max(1, items.length) }] : [{ label: 'Claim XVS', functionName: 'claimVenus', contract: VENUS_COMPTROLLER }],
   };
 }
@@ -927,8 +926,7 @@ export function vaiMintIntent(a: VenusAccount, amount: bigint, feePct: number, w
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet minted ${what} against its Venus collateral`],
-    feePayer: FEE,
+    public: [`That this account minted ${what} against its Venus collateral`],
     steps: [{ label: 'Mint VAI', functionName: 'mintVAI', contract: VENUS_VAI_CONTROLLER }],
   };
 }
@@ -940,8 +938,7 @@ export function vaiRepayIntent(a: VenusAccount, amount: bigint, all: boolean, w:
     title: `Repay ${all ? 'all ' : ''}${what} to Venus`,
     rows: [{ label: 'Repay', value: all ? `${what} (the whole VAI debt, with interest)` : what }, healthRow(a, after), fromRow(w)],
     private: PRIVATE,
-    public: [`That this sub-wallet repaid ${what}`],
-    feePayer: FEE,
+    public: [`That this account repaid ${what}`],
     steps: [approveStep(VENUS_VAI, `Allow Venus to take up to ${fmt(amount + (all ? repayBuffer(amount) : 0n), 18)} VAI`), { label: 'Repay VAI', functionName: 'repayVAI', contract: VENUS_VAI_CONTROLLER }],
   };
 }
@@ -959,8 +956,7 @@ export function psmIntent(direction: 'toVai' | 'toUsdt', usdt: bigint, vai: bigi
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet swapped ${direction === 'toVai' ? `${u} for VAI` : `VAI for ${u}`}`],
-    feePayer: FEE,
+    public: [`That this account swapped ${direction === 'toVai' ? `${u} for VAI` : `VAI for ${u}`}`],
     steps: [
       approveStep(direction === 'toVai' ? VENUS_MARKETS.USDT!.underlying! : VENUS_VAI, 'Allow the Peg Stability Module'),
       { label: 'Swap', functionName: direction === 'toVai' ? 'swapStableForVAI' : 'swapVAIForStable', contract: VENUS_PSM },
@@ -1065,8 +1061,7 @@ export function vaultStakeIntent(v: VenusVault, amount: bigint, w: Wallet): Sign
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet staked ${what} in Venus's ${v.name}`],
-    feePayer: FEE,
+    public: [`That this account staked ${what} in Venus's ${v.name}`],
     steps: [approveStep(v.token.address, `Allow the ${v.name} to take ${what}`), { label: 'Stake', functionName: 'deposit', contract: xvs ? VENUS_XVS_VAULT : VENUS_VAI_VAULT }],
   };
 }
@@ -1084,8 +1079,7 @@ export function vaultWithdrawIntent(v: VenusVault, amount: bigint, mode: 'reques
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet ${mode === 'request' ? 'asked to withdraw' : 'withdrew'} ${what} from Venus's ${v.name}`],
-    feePayer: FEE,
+    public: [`That this account ${mode === 'request' ? 'asked to withdraw' : 'withdrew'} ${what} from Venus's ${v.name}`],
     steps: [{ label: mode === 'request' ? 'Request withdrawal' : 'Withdraw', functionName: fn, contract: v.id === 'vai' ? VENUS_VAI_VAULT : VENUS_XVS_VAULT }],
   };
 }
@@ -1096,23 +1090,21 @@ export function vaultClaimIntent(v: VenusVault, w: Wallet): SignIntent {
     title: `Claim ${what} from the ${v.name}`,
     rows: [{ label: 'Claim', value: what }, fromRow(w)],
     private: PRIVATE,
-    public: [`That this sub-wallet claimed ${what} from Venus's ${v.name}`],
-    feePayer: FEE,
+    public: [`That this account claimed ${what} from Venus's ${v.name}`],
     steps: [{ label: 'Claim XVS', functionName: 'claim', contract: v.id === 'vai' ? VENUS_VAI_VAULT : VENUS_XVS_VAULT }],
   };
 }
 
 export function delegateIntent(to: Address, self: boolean, power: bigint, w: Wallet): SignIntent {
   return {
-    title: self ? 'Use this sub-wallet’s XVS votes itself' : `Delegate this sub-wallet’s XVS votes to ${short(to)}`,
+    title: self ? 'Use this account’s XVS votes itself' : `Delegate this account’s XVS votes to ${short(to)}`,
     rows: [
-      { label: 'Delegate to', value: self ? `${to} (this sub-wallet)` : to },
+      { label: 'Delegate to', value: self ? `${to} (this account)` : to },
       { label: 'Voting power', value: `${fmt(power, 18)} XVS staked (votes count from the next proposal)` },
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [self ? 'That this sub-wallet votes with its own XVS' : `That this sub-wallet delegates its votes to ${to}`],
-    feePayer: FEE,
+    public: [self ? 'That this account votes with its own XVS' : `That this account delegates its votes to ${to}`],
     steps: [{ label: 'Delegate', functionName: 'delegate', contract: VENUS_XVS_VAULT }],
   };
 }
@@ -1127,16 +1119,15 @@ export function primeIntent(kind: 'start' | 'claim' | 'interest', w: Wallet, det
         label: 'Prime',
         value:
           kind === 'start'
-            ? 'Tells Prime about the XVS this sub-wallet staked, so the staking period starts counting'
+            ? 'Tells Prime about the XVS this account staked, so the staking period starts counting'
             : kind === 'claim'
-              ? 'Mints this sub-wallet a Prime token: a share of Venus income on the markets it uses, and VAI minting'
+              ? 'Mints this account a Prime token: a share of Venus income on the markets it uses, and VAI minting'
               : 'Pays out the Prime rewards earned on this market',
       },
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [kind === 'claim' ? 'That this sub-wallet holds Venus Prime' : kind === 'start' ? 'That this sub-wallet staked enough XVS for Prime' : 'That this sub-wallet claimed Prime interest'],
-    feePayer: FEE,
+    public: [kind === 'claim' ? 'That this account holds Venus Prime' : kind === 'start' ? 'That this account staked enough XVS for Prime' : 'That this account claimed Prime interest'],
     steps: [{ label: kind === 'start' ? 'Start countdown' : 'Claim', functionName: kind === 'start' ? 'xvsUpdated' : kind === 'claim' ? 'claim' : 'claimInterest', contract: VENUS_PRIME }],
   };
 }
@@ -1152,8 +1143,7 @@ export function voteIntent(p: VenusProposal, support: 0 | 1 | 2, power: bigint, 
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet voted ${choice} on proposal ${p.id}, with its voting power`],
-    feePayer: FEE,
+    public: [`That this account voted ${choice} on proposal ${p.id}, with its voting power`],
     steps: [{ label: 'Vote', functionName: 'castVote', contract: VENUS_GOVERNOR }],
   };
 }
@@ -1173,7 +1163,7 @@ export function previewBoost(a: VenusAccount, asset: VenusAsset, seed: bigint, f
   if (a.pool !== 'core') refusal = 'Boost is in the core pool only';
   else if (!m.underlying) refusal = "Venus's Boost doesn't take native BNB: use WBNB";
   else if (flash <= 0n) refusal = 'Enter how much to borrow into the position';
-  else if (seed > m.wallet) refusal = `This sub-wallet has only ${fmt(m.wallet, m.decimals)} ${m.symbol}`;
+  else if (seed > m.wallet) refusal = `This account has only ${fmt(m.wallet, m.decimals)} ${m.symbol}`;
   else if (!m.canSupply) refusal = `Venus isn't taking ${m.symbol} supply right now`;
   else if (!m.canBorrow) refusal = `Venus doesn't allow borrowing ${m.symbol} right now${a.eMode ? ' in this E-mode group' : ''}`;
   else if (m.collateralFactor <= 0) refusal = `${m.symbol} isn't collateral here, so it can't back a Boost`;
@@ -1224,7 +1214,7 @@ export function boostIntent(a: VenusAccount, asset: VenusAsset, seed: bigint, fl
   const am = after.markets.find((x) => x.id === asset)!;
   const f = (x: bigint) => `${fmt(x, m.decimals)} ${m.symbol}`;
   const steps: PlannedSignature[] = [];
-  if (need.delegate) steps.push({ label: "Let Venus's leverage manager borrow for this sub-wallet", functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, optional: true });
+  if (need.delegate) steps.push({ label: "Let Venus's leverage manager borrow for this account", functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, optional: true });
   if (seed > 0n) steps.push(approveStep(m.underlying!, `Allow the leverage manager to take ${f(seed)}`));
   steps.push({ label: 'Boost', functionName: 'enterSingleAssetLeverage', contract: VENUS_LEVERAGE });
   return {
@@ -1235,12 +1225,11 @@ export function boostIntent(a: VenusAccount, asset: VenusAsset, seed: bigint, fl
       { label: `${m.symbol} after`, value: `${f(am.supplied)} supplied, ${f(am.borrowed)} borrowed (${leverageOf(am).toFixed(2)}x)` },
       { label: 'Net yield', value: `${m.supplyApy.toFixed(2)}% earned on the supply, ${m.borrowApy.toFixed(2)}% paid on the borrow` },
       healthRow(a, after),
-      ...(need.delegate ? [{ label: 'Permission', value: "Lets Venus's leverage manager borrow and supply for this sub-wallet when it calls it, until you revoke it" }] : []),
+      ...(need.delegate ? [{ label: 'Permission', value: "Lets Venus's leverage manager borrow and supply for this account when it calls it, until you revoke it" }] : []),
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet holds a ${leverageOf(am).toFixed(1)}x ${m.symbol} position on Venus`, ...(need.delegate ? ["That it lets Venus's leverage manager act for it"] : [])],
-    feePayer: FEE,
+    public: [`That this account holds a ${leverageOf(am).toFixed(1)}x ${m.symbol} position on Venus`, ...(need.delegate ? ["That it lets Venus's leverage manager act for it"] : [])],
     steps,
   };
 }
@@ -1259,10 +1248,9 @@ export function unboostIntent(a: VenusAccount, asset: VenusAsset, w: Wallet, nee
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet closed its ${m.symbol} Boost on Venus`],
-    feePayer: FEE,
+    public: [`That this account closed its ${m.symbol} Boost on Venus`],
     steps: [
-      ...(need.delegate ? [{ label: "Let Venus's leverage manager act for this sub-wallet", functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, optional: true }] : []),
+      ...(need.delegate ? [{ label: "Let Venus's leverage manager act for this account", functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, optional: true }] : []),
       { label: 'Close Boost', functionName: 'exitSingleAssetLeverage', contract: VENUS_LEVERAGE },
     ],
   };
@@ -1283,8 +1271,7 @@ export function hubDepositIntent(a: VenusAccount, asset: VenusAsset, assets: big
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet put ${what} in Venus's Liquidity Hub`],
-    feePayer: FEE,
+    public: [`That this account put ${what} in Venus's Liquidity Hub`],
     steps: [
       approveStep(h.asset, `Allow the Collateral Gateway to take ${what}`),
       { label: 'Deposit and supply', functionName: 'supplyFromWallet', contract: VENUS_COLLATERAL_GATEWAY },
@@ -1303,14 +1290,13 @@ export function hubWithdrawIntent(a: VenusAccount, asset: VenusAsset, shares: bi
       { label: 'Withdraw', value: `${fmt(shares, m.decimals)} Hub shares from the core pool${all ? ' (all of them)' : ''}` },
       { label: 'You get', value: `About ${fmt(assets, h.decimals)} ${h.symbol}` },
       ...(a.borrowedUsd > 0 ? [healthRow(a, after)] : []),
-      ...(need.delegate ? [{ label: 'Permission', value: "Lets Venus's Collateral Gateway withdraw for this sub-wallet when it calls it, until you revoke it" }] : []),
+      ...(need.delegate ? [{ label: 'Permission', value: "Lets Venus's Collateral Gateway withdraw for this account when it calls it, until you revoke it" }] : []),
       fromRow(w),
     ],
     private: PRIVATE,
-    public: [`That this sub-wallet took ${h.symbol} out of Venus's Liquidity Hub`],
-    feePayer: FEE,
+    public: [`That this account took ${h.symbol} out of Venus's Liquidity Hub`],
     steps: [
-      ...(need.delegate ? [{ label: "Let Venus's Collateral Gateway withdraw for this sub-wallet", functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, optional: true }] : []),
+      ...(need.delegate ? [{ label: "Let Venus's Collateral Gateway withdraw for this account", functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, optional: true }] : []),
       { label: 'Withdraw and redeem', functionName: 'withdrawPosition', contract: VENUS_COLLATERAL_GATEWAY },
     ],
   };
@@ -1325,11 +1311,10 @@ export interface VenusPermissions {
 export function revokeIntent(p: VenusPermissions, w: Wallet): SignIntent {
   const names = [p.leverage && "the leverage manager (Boost)", p.gateway && 'the Collateral Gateway (Liquidity Hub)'].filter(Boolean) as string[];
   return {
-    title: 'Revoke Venus helpers’ permission to act for this sub-wallet',
+    title: 'Revoke Venus helpers’ permission to act for this account',
     rows: [{ label: 'Revoke', value: names.join(' and ') }, fromRow(w)],
     private: PRIVATE,
-    public: ['That this sub-wallet revoked them'],
-    feePayer: FEE,
+    public: ['That this account revoked them'],
     steps: [{ label: 'Revoke', functionName: 'updateDelegate', contract: VENUS_COMPTROLLER, repeat: names.length }],
   };
 }
@@ -1598,25 +1583,41 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
     const list = marketsOf(p);
     const comptroller = VENUS_POOLS[p].comptroller;
     const core = p === 'core';
-    const [{ data, groups }, balances, assetsIn, liquidity, userPool, vaiDebt, gas] = await Promise.all([
-      pool(p),
+    // Everything naming the account in ONE eth_call (Multicall3 on the unbatched client: it names this account only),
+    // so the preview needs one round trip through the mixnet instead of six.
+    const multicall3 = (ctx.client.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
+    const contracts = [
       core
-        ? ctx.client.readContract({ address: VENUS_LENS, abi: venusLensAbi, functionName: 'vTokenBalancesAll', args: [list.map((x) => x.vToken), me] })
-        : ctx.client.readContract({ address: VENUS_POOL_LENS, abi: poolLensAbi, functionName: 'vTokenBalancesAll', args: [list.map((x) => x.vToken), me] }),
-      ctx.client.readContract({ address: comptroller, abi: comptrollerAbi, functionName: 'getAssetsIn', args: [me] }),
-      ctx.client.readContract({ address: comptroller, abi: comptrollerAbi, functionName: 'getAccountLiquidity', args: [me] }),
-      core ? ctx.client.readContract({ address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'userPoolId', args: [me] }) : Promise.resolve(0n),
-      core ? ctx.client.readContract({ address: VENUS_VAI_CONTROLLER, abi: vaiControllerAbi, functionName: 'getVAIRepayAmount', args: [me] }) : Promise.resolve(0n),
-      core ? Promise.resolve(-1n) : ctx.client.getBalance({ address: me }),
+        ? { address: VENUS_LENS, abi: venusLensAbi, functionName: 'vTokenBalancesAll', args: [list.map((x) => x.vToken), me] }
+        : { address: VENUS_POOL_LENS, abi: poolLensAbi, functionName: 'vTokenBalancesAll', args: [list.map((x) => x.vToken), me] },
+      { address: comptroller, abi: comptrollerAbi, functionName: 'getAssetsIn', args: [me] },
+      { address: comptroller, abi: comptrollerAbi, functionName: 'getAccountLiquidity', args: [me] },
+      { address: multicall3, abi: multicall3Abi, functionName: 'getEthBalance', args: [me] },
+      ...(core
+        ? [
+            { address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'userPoolId', args: [me] },
+            { address: VENUS_VAI_CONTROLLER, abi: vaiControllerAbi, functionName: 'getVAIRepayAmount', args: [me] },
+          ]
+        : []),
+    ];
+    const [{ data, groups }, res, gasReserve] = await Promise.all([
+      pool(p),
+      ctx.client.multicall({ allowFailure: false, batchSize: 0, contracts } as never) as Promise<unknown[]>,
+      ctx.feeReserve(subWallet, 'native').catch(() => GAS_RESERVE),
     ]);
+    type LensRow = { tokenBalance: bigint; balanceOfUnderlying: bigint; balanceOf: bigint; borrowBalanceCurrent: bigint; tokenAllowance: bigint };
+    const balances = res[0] as readonly LensRow[];
+    const assetsIn = res[1] as readonly Address[];
+    const liquidity = res[2] as readonly [bigint, bigint, bigint];
+    const gas = res[3] as bigint;
+    const userPool = core ? (res[4] as bigint) : 0n;
+    const vaiDebt = core ? (res[5] as bigint) : 0n;
     const entered = new Set(assetsIn.map((x) => x.toLowerCase()));
     const eMode = Number(userPool);
     const group = groups.find((g) => g.id === eMode);
-    let bnb = gas;
     const markets: VenusMarket[] = list.map((info, i) => {
       const b = balances[i]!;
       const d = data[i]!;
-      if (!info.underlying) bnb = b.tokenBalance;
       return {
         ...info,
         ...d,
@@ -1629,20 +1630,22 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         collateral: entered.has(info.vToken.toLowerCase()),
       };
     });
-    if (bnb < 0n) bnb = await ctx.client.getBalance({ address: me });
-    return summarize(me, markets, bnb, Number(liquidity[2]) / 1e18, Date.now(), { pool: p, vaiDebt, eMode, eModeGroups: groups });
+    return summarize(me, markets, gas, Number(liquidity[2]) / 1e18, Date.now(), { pool: p, vaiDebt, eMode, eModeGroups: groups, gasReserve });
   }
 
-  /** Refuses before the sheet when the sub-wallet's BNB can't pay for `calls`' gas (plus `value`). */
-  async function checkGas(have: bigint, names: string[], value = 0n) {
-    // With automatic gas the write path tops the sub-wallet up first: only BNB it sends must already be there.
-    if (ctx.autoGas?.()) {
-      if (have < value) throw new Error(`This needs ${fmt(value, 18, 6)} BNB in the sub-wallet and it has ${fmt(have, 18, 6)}.`);
+  /** Refuses before the sheet when the account's BNB can't pay for `calls`' gas (plus `value`). */
+  async function checkGas(subWallet: number, known: bigint | null, names: string[], value = 0n) {
+    // SNAP! pays the fee (the account pays it back in USDC or WBNB), or the gas account does: only BNB it sends must be there.
+    const gasless = ctx.gasless(subWallet);
+    if (gasless && value === 0n) return;
+    const have = known ?? (await bnbOf(subWallet));
+    if (gasless) {
+      if (have < value) throw new Error(`This needs ${fmt(value, 18, 6)} BNB in the account and it has ${fmt(have, 18, 6)}.`);
       return;
     }
     const price = (await ctx.client.getGasPrice()) * 2n;
     const need = names.reduce((s, n) => s + (GAS[n] ?? 300_000n), 0n) * price + value;
-    if (have < need) throw new Error(`Not enough BNB for gas: this needs about ${fmt(need, 18, 6)} BNB and the sub-wallet has ${fmt(have, 18, 6)}. Fund it again first.`);
+    if (have < need) throw new Error(`Not enough BNB for gas: this needs about ${fmt(need, 18, 6)} BNB and the account has ${fmt(have, 18, 6)}. Fund it again first.`);
   }
   const bnbOf = (subWallet: number) => ctx.client.getBalance({ address: ctx.address(subWallet) });
 
@@ -1675,16 +1678,20 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
     });
   }
 
+  /** Every call of the action as ONE transaction (one sheet, one fee), through ctx.sendCalls. */
   async function run(subWallet: number, calls: SubWalletCall[], intent: SignIntent, opts?: ActionOptions): Promise<Hex[]> {
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? intent };
-    const hashes: Hex[] = [];
-    for (const c of calls) hashes.push((await ctx.send(subWallet, c, o)).hash);
-    return hashes;
+    try {
+      return await sendAll(ctx, subWallet, calls, { ...o, spends: spendsOf(calls) });
+    } catch (e) {
+      if (passThrough(e)) throw e;
+      throw new Error(plainError(e), { cause: e });
+    }
   }
 
-  /** Check gas, dry-run, then one sheet for every call. */
-  async function go(subWallet: number, have: bigint, calls: SubWalletCall[], intent: SignIntent, opts?: ActionOptions, value = 0n) {
-    await checkGas(have, calls.map((c) => (c.functionName === 'mint' && c.value ? 'mintBNB' : c.functionName)), value);
+  /** Check gas, dry-run, then one sheet and one transaction for every call. */
+  async function go(subWallet: number, have: bigint | null, calls: SubWalletCall[], intent: SignIntent, opts?: ActionOptions, value = 0n) {
+    await checkGas(subWallet, have, calls.map((c) => (c.functionName === 'mint' && c.value ? 'mintBNB' : c.functionName)), value);
     await dryRun(ctx.address(subWallet), calls);
     return run(subWallet, calls, intent, opts);
   }
@@ -1708,7 +1715,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
   };
   const checkAddress = (a: Address, me: Address) => {
     if (!isAddress(a, { strict: false })) throw new Error('Enter a valid address (0x followed by 40 hex characters)');
-    if (getAddress(a) === getAddress(me)) throw new Error('That is this sub-wallet: use the normal form');
+    if (getAddress(a) === getAddress(me)) throw new Error('That is this account: use the normal form');
     return getAddress(a);
   };
 
@@ -1878,7 +1885,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         m.faucet === 'allocateTo'
           ? { address: m.underlying, abi: faucetTokenAbi, functionName: 'allocateTo', args: [me, p.amount] }
           : { address: m.underlying, abi: faucetTokenAbi, functionName: 'faucet', args: [p.amount] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], faucetIntent(m, p.amount, wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], faucetIntent(m, p.amount, wallet(subWallet)), opts);
       return { hashes, detail: `Got ${fmt(p.amount, m.decimals)} ${m.symbol} (Venus test tokens)` };
     },
 
@@ -1968,7 +1975,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       if (m.underlying) {
         const need = all ? amount + repayBuffer(amount) : amount;
         if (cur.wallet < need) {
-          if (!m.faucet || !all) throw new Error(`This sub-wallet has only ${fmt(cur.wallet, m.decimals)} ${m.symbol}`);
+          if (!m.faucet || !all) throw new Error(`This account has only ${fmt(cur.wallet, m.decimals)} ${m.symbol}`);
           topUp = need - cur.wallet;
           calls.push(
             m.faucet === 'allocateTo'
@@ -1984,7 +1991,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         );
       } else {
         // vBNB refunds nothing, so repay exactly what is owed now.
-        if (cur.wallet < amount) throw new Error(`This sub-wallet has only ${fmt(cur.wallet, 18)} BNB`);
+        if (cur.wallet < amount) throw new Error(`This account has only ${fmt(cur.wallet, 18)} BNB`);
         calls.push(behalf ? { address: m.vToken, abi: vBnbAbi, functionName: 'repayBorrowBehalf', args: [behalf], value: amount } : { address: m.vToken, abi: vBnbAbi, functionName: 'repayBorrow', value: amount });
       }
       const hashes = await go(subWallet, a.gas, calls, repayIntent(a, p.asset, amount, all, topUp, wallet(subWallet), behalf), opts, m.underlying ? 0n : amount);
@@ -2003,9 +2010,9 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
       const me = ctx.address(subWallet);
       const have = await ctx.client.readContract({ address: WBNB, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
-      if (p.amount > have) throw new Error(`This sub-wallet has only ${fmt(have, 18)} WBNB`);
+      if (p.amount > have) throw new Error(`This account has only ${fmt(have, 18)} WBNB`);
       const call: SubWalletCall = { address: WBNB, abi: wethAbi, functionName: 'withdraw', args: [p.amount] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], unwrapIntent(p.amount, wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], unwrapIntent(p.amount, wallet(subWallet)), opts);
       return { hashes, detail: `Unwrapped ${fmt(p.amount, 18)} WBNB` };
     },
 
@@ -2052,7 +2059,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         p.pool === 'core'
           ? [{ address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'claimVenus', args: [me, claimMarkets(due[0]!.markets, await account(subWallet, 'core'))] }]
           : due.map((x) => ({ address: x.distributor, abi: rewardsDistributorAbi, functionName: 'claimRewardToken', args: [me] }));
-      const hashes = await go(subWallet, await bnbOf(subWallet), calls, claimIntent(r, wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, calls, claimIntent(r, wallet(subWallet)), opts);
       const paid = due.filter((x) => x.funded);
       return { hashes, detail: paid.length ? `Claimed ${paid.map((x) => `${tiny(x.amount, x.decimals)} ${x.symbol}`).join(', ')}` : "Claimed: Venus's testnet reward pot is empty, so nothing was paid" };
     },
@@ -2073,7 +2080,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       const all = p.amount === 'all' || p.amount >= v.debt;
       const amount = all ? v.debt : (p.amount as bigint);
       const need = all ? amount + repayBuffer(amount) : amount;
-      if (v.wallet < (all ? amount : need)) throw new Error(`This sub-wallet has only ${fmt(v.wallet, 18)} VAI: get more from the Peg Stability Module`);
+      if (v.wallet < (all ? amount : need)) throw new Error(`This account has only ${fmt(v.wallet, 18)} VAI: get more from the Peg Stability Module`);
       const pay = all ? (v.wallet < need ? v.wallet : need) : amount;
       const me = ctx.address(subWallet);
       const allowance = await ctx.client.readContract({ address: VENUS_VAI, abi: erc20Abi, functionName: 'allowance', args: [me, VENUS_VAI_CONTROLLER] });
@@ -2093,7 +2100,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       let vai: bigint;
       const calls: SubWalletCall[] = [];
       if (p.direction === 'toVai') {
-        if (p.usdt > v.usdt) throw new Error(`This sub-wallet has only ${fmt(v.usdt, 6)} USDT: get test USDT first`);
+        if (p.usdt > v.usdt) throw new Error(`This account has only ${fmt(v.usdt, 6)} USDT: get test USDT first`);
         vai = await ctx.client.readContract({ address: VENUS_PSM, abi: psmAbi, functionName: 'previewSwapStableForVAI', args: [p.usdt] });
         if (vai > v.psm.roomVai) throw new Error(`The module can mint only ${fmt(v.psm.roomVai, 18)} more VAI`);
         const allowance = await ctx.client.readContract({ address: usdtToken, abi: erc20Abi, functionName: 'allowance', args: [me, VENUS_PSM] });
@@ -2101,12 +2108,12 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         calls.push({ address: VENUS_PSM, abi: psmAbi, functionName: 'swapStableForVAI', args: [me, p.usdt] });
       } else {
         vai = await ctx.client.readContract({ address: VENUS_PSM, abi: psmAbi, functionName: 'previewSwapVAIForStable', args: [p.usdt] });
-        if (vai > v.wallet) throw new Error(`That needs ${fmt(vai, 18)} VAI and this sub-wallet has ${fmt(v.wallet, 18)}`);
+        if (vai > v.wallet) throw new Error(`That needs ${fmt(vai, 18)} VAI and this account has ${fmt(v.wallet, 18)}`);
         const allowance = await ctx.client.readContract({ address: VENUS_VAI, abi: erc20Abi, functionName: 'allowance', args: [me, VENUS_PSM] });
         if (allowance < vai) calls.push({ address: VENUS_VAI, abi: erc20Abi, functionName: 'approve', args: [VENUS_PSM, vai] });
         calls.push({ address: VENUS_PSM, abi: psmAbi, functionName: 'swapVAIForStable', args: [me, p.usdt] });
       }
-      const hashes = await go(subWallet, await bnbOf(subWallet), calls, psmIntent(p.direction, p.usdt, vai, p.direction === 'toVai' ? v.psm.feeInPct : v.psm.feeOutPct, wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, calls, psmIntent(p.direction, p.usdt, vai, p.direction === 'toVai' ? v.psm.feeInPct : v.psm.feeOutPct, wallet(subWallet)), opts);
       return { hashes, detail: p.direction === 'toVai' ? `Swapped ${fmt(p.usdt, 6)} USDT for ${fmt(vai, 18)} VAI` : `Swapped ${fmt(vai, 18)} VAI for ${fmt(p.usdt, 6)} USDT` };
     },
 
@@ -2115,14 +2122,14 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
     async vaultStake(subWallet, p, opts) {
       const { v } = await vaultOf(subWallet, p.vault);
       if (p.amount <= 0n) throw new Error('Enter an amount above zero');
-      if (p.amount > v.wallet) throw new Error(`This sub-wallet has only ${fmt(v.wallet, v.token.decimals)} ${v.token.symbol}`);
+      if (p.amount > v.wallet) throw new Error(`This account has only ${fmt(v.wallet, v.token.decimals)} ${v.token.symbol}`);
       const me = ctx.address(subWallet);
       const target = v.id === 'vai' ? VENUS_VAI_VAULT : VENUS_XVS_VAULT;
       const allowance = await ctx.client.readContract({ address: v.token.address, abi: erc20Abi, functionName: 'allowance', args: [me, target] });
       const calls: SubWalletCall[] = [];
       if (allowance < p.amount) calls.push({ address: v.token.address, abi: erc20Abi, functionName: 'approve', args: [target, p.amount] });
       calls.push(v.id === 'vai' ? { address: VENUS_VAI_VAULT, abi: vaiVaultAbi, functionName: 'deposit', args: [p.amount] } : { address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'deposit', args: [VENUS_XVS, pidOf(v), p.amount] });
-      const hashes = await go(subWallet, await bnbOf(subWallet), calls, vaultStakeIntent(v, p.amount, wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, calls, vaultStakeIntent(v, p.amount, wallet(subWallet)), opts);
       return { hashes, detail: `Staked ${fmt(p.amount, v.token.decimals)} ${v.token.symbol} in the ${v.name}` };
     },
 
@@ -2134,7 +2141,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       const call: SubWalletCall = vai
         ? { address: VENUS_VAI_VAULT, abi: vaiVaultAbi, functionName: 'withdraw', args: [p.amount] }
         : { address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'requestWithdrawal', args: [VENUS_XVS, pidOf(v), p.amount] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], vaultWithdrawIntent(v, p.amount, vai ? 'withdraw' : 'request', wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], vaultWithdrawIntent(v, p.amount, vai ? 'withdraw' : 'request', wallet(subWallet)), opts);
       return { hashes, detail: vai ? `Withdrew ${fmt(p.amount, 18)} VAI from the VAI Vault` : `Requested ${fmt(p.amount, v.token.decimals)} ${v.token.symbol}: withdraw it in ${durationText(v.lockSeconds)}` };
     },
 
@@ -2146,7 +2153,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         throw new Error(next ? `Nothing unlocked yet: the next request unlocks in ${durationText(Math.max(0, next - Math.floor(Date.now() / 1000)))}` : 'No withdrawal requested');
       }
       const call: SubWalletCall = { address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'executeWithdrawal', args: [VENUS_XVS, pidOf(v)] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], vaultWithdrawIntent(v, v.withdrawable, 'execute', wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], vaultWithdrawIntent(v, v.withdrawable, 'execute', wallet(subWallet)), opts);
       return { hashes, detail: `Withdrew ${fmt(v.withdrawable, v.token.decimals)} ${v.token.symbol} from the ${v.name}` };
     },
 
@@ -2155,7 +2162,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       if (v.pending === 0n) throw new Error('No XVS earned yet');
       const me = ctx.address(subWallet);
       const call: SubWalletCall = v.id === 'vai' ? { address: VENUS_VAI_VAULT, abi: vaiVaultAbi, functionName: 'claim' } : { address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'claim', args: [me, VENUS_XVS, pidOf(v)] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], vaultClaimIntent(v, wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], vaultClaimIntent(v, wallet(subWallet)), opts);
       return { hashes, detail: `Claimed ${tiny(v.pending, 18)} XVS` };
     },
 
@@ -2165,28 +2172,28 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       const to = getAddress(p.to);
       const power = await ctx.client.readContract({ address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'getCurrentVotes', args: [me] });
       const call: SubWalletCall = { address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'delegate', args: [to] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], delegateIntent(to, to === getAddress(me), BigInt(power), wallet(subWallet)), opts);
-      return { hashes, detail: to === getAddress(me) ? 'This sub-wallet now votes with its own XVS' : `Votes delegated to ${short(to)}` };
+      const hashes = await go(subWallet, null, [call], delegateIntent(to, to === getAddress(me), BigInt(power), wallet(subWallet)), opts);
+      return { hashes, detail: to === getAddress(me) ? 'This account now votes with its own XVS' : `Votes delegated to ${short(to)}` };
     },
 
     async primeStart(subWallet, opts) {
       const s = await vaultsState(subWallet);
-      if (s.prime.holder) throw new Error('This sub-wallet already holds Prime');
-      if (s.prime.staked < s.prime.minimum) throw new Error(`Prime needs ${fmt(s.prime.minimum, 18)} XVS staked in the XVS Vault; this sub-wallet has ${fmt(s.prime.staked, 18)}`);
+      if (s.prime.holder) throw new Error('This account already holds Prime');
+      if (s.prime.staked < s.prime.minimum) throw new Error(`Prime needs ${fmt(s.prime.minimum, 18)} XVS staked in the XVS Vault; this account has ${fmt(s.prime.staked, 18)}`);
       if (s.prime.stakedAt) throw new Error('The Prime countdown is already running');
       const call: SubWalletCall = { address: VENUS_PRIME, abi: primeAbi, functionName: 'xvsUpdated', args: [ctx.address(subWallet)] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], primeIntent('start', wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], primeIntent('start', wallet(subWallet)), opts);
       return { hashes, detail: `Prime countdown started: claim it in ${durationText(s.prime.periodSeconds)}` };
     },
 
     async primeClaim(subWallet, opts) {
       const s = await vaultsState(subWallet);
-      if (s.prime.holder) throw new Error('This sub-wallet already holds Prime');
+      if (s.prime.holder) throw new Error('This account already holds Prime');
       if (!s.prime.stakedAt) throw new Error(`Stake ${fmt(s.prime.minimum, 18)} XVS in the XVS Vault first, then start the countdown`);
       if (s.prime.remaining > 0) throw new Error(`Prime can be claimed in ${durationText(s.prime.remaining)}`);
       const call: SubWalletCall = { address: VENUS_PRIME, abi: primeAbi, functionName: 'claim' };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], primeIntent('claim', wallet(subWallet)), opts);
-      return { hashes, detail: 'This sub-wallet now holds Venus Prime' };
+      const hashes = await go(subWallet, null, [call], primeIntent('claim', wallet(subWallet)), opts);
+      return { hashes, detail: 'This account now holds Venus Prime' };
     },
 
     async primeClaimInterest(subWallet, p, opts) {
@@ -2194,7 +2201,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       const r = s.prime.pending.find((x) => x.vToken.toLowerCase() === p.vToken.toLowerCase());
       if (!r) throw new Error('No Prime interest on that market');
       const call: SubWalletCall = { address: VENUS_PRIME, abi: primeAbi, functionName: 'claimInterest', args: [getAddress(p.vToken)] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], primeIntent('interest', wallet(subWallet), { symbol: r.symbol, amount: fmt(r.amount, r.decimals, 6) }), opts);
+      const hashes = await go(subWallet, null, [call], primeIntent('interest', wallet(subWallet), { symbol: r.symbol, amount: fmt(r.amount, r.decimals, 6) }), opts);
       return { hashes, detail: `Claimed ${fmt(r.amount, r.decimals, 6)} ${r.symbol} of Prime interest` };
     },
 
@@ -2243,11 +2250,11 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
       const prop = list.find((x) => x.id === p.proposalId);
       if (!prop) throw new Error('Unknown proposal');
       if (prop.state !== 'Active') throw new Error(`Proposal ${prop.id} is ${prop.state.toLowerCase()}: only active proposals take votes`);
-      if (prop.voted) throw new Error('This sub-wallet already voted on it');
+      if (prop.voted) throw new Error('This account already voted on it');
       const me = ctx.address(subWallet);
       const power = await ctx.client.readContract({ address: VENUS_XVS_VAULT, abi: xvsVaultAbi, functionName: 'getCurrentVotes', args: [me] });
       const call: SubWalletCall = { address: VENUS_GOVERNOR, abi: governorAbi, functionName: 'castVote', args: [BigInt(p.proposalId), p.support] };
-      const hashes = await go(subWallet, await bnbOf(subWallet), [call], voteIntent(prop, p.support, BigInt(power), wallet(subWallet)), opts);
+      const hashes = await go(subWallet, null, [call], voteIntent(prop, p.support, BigInt(power), wallet(subWallet)), opts);
       return { hashes, detail: `Voted ${['Against', 'For', 'Abstain'][p.support]} on proposal ${p.proposalId}` };
     },
 
@@ -2325,7 +2332,7 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
         ctx.client.readContract({ address: m.hub.asset, abi: erc20Abi, functionName: 'allowance', args: [me, VENUS_COLLATERAL_GATEWAY] }),
         actions.hubQuote(p.asset, { assets: p.amount }),
       ]);
-      if (p.amount > have) throw new Error(`This sub-wallet has only ${fmt(have, m.hub.decimals)} ${m.hub.symbol}`);
+      if (p.amount > have) throw new Error(`This account has only ${fmt(have, m.hub.decimals)} ${m.hub.symbol}`);
       // Venus's supply rules for the shares the hub will mint (they never sit in the wallet).
       refuse(preview({ ...a, markets: a.markets.map((x) => (x.id === p.asset ? { ...x, wallet: x.wallet + shares } : x)) }, { kind: 'supply', asset: p.asset, amount: shares }));
       const enter = !!p.collateral && !cur.collateral;
@@ -2369,12 +2376,12 @@ export function createVenus(ctx: ProtocolContext): ProtocolAdapter<VenusActions>
 
     async revokePermissions(subWallet, opts) {
       const p = await actions.permissions(subWallet);
-      if (!p.leverage && !p.gateway) throw new Error('No Venus helper can act for this sub-wallet');
+      if (!p.leverage && !p.gateway) throw new Error('No Venus helper can act for this account');
       const calls: SubWalletCall[] = [];
       if (p.leverage) calls.push({ address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'updateDelegate', args: [VENUS_LEVERAGE, false] });
       if (p.gateway) calls.push({ address: VENUS_COMPTROLLER, abi: comptrollerAbi, functionName: 'updateDelegate', args: [VENUS_COLLATERAL_GATEWAY, false] });
-      const hashes = await go(subWallet, await bnbOf(subWallet), calls, revokeIntent(p, wallet(subWallet)), opts);
-      return { hashes, detail: 'Venus helpers can no longer act for this sub-wallet' };
+      const hashes = await go(subWallet, null, calls, revokeIntent(p, wallet(subWallet)), opts);
+      return { hashes, detail: 'Venus helpers can no longer act for this account' };
     },
 
     async history(subWallet, p = 'core') {

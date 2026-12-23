@@ -1,11 +1,71 @@
-import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, maxUint256, type PublicClient } from 'viem';
+import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, maxUint256, type Hex, type PublicClient } from 'viem';
 
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
 import { readBalancesOnce } from '../live/quickList.ts';
 import { testTokenAbi } from './abis.ts';
-import type { ActionResult, ProtocolContext, TokenAmount } from './types.ts';
+import type { ActionResult, CallSpend, ProtocolContext, SendCallsOpts, SubWalletCall, TokenAmount } from './types.ts';
 
 /** Helpers every live adapter can use. All reads go through ctx.client (unbatched): they name a sub-wallet. */
+
+// ------------------------------------------------------------------ sending: one action, one transaction
+
+/** What one token of an action spends (ctx.sendCalls `spends`). */
+export type TokenSpend = CallSpend;
+
+/** BNB a self-paying account keeps back when it spends native BNB (the demo's and older callers' fallback). */
+export const SELF_PAID_BNB_KEEP = 300_000_000_000_000n; // 0.0003 BNB
+
+/**
+ * Sends every call of one action as ONE transaction (one sheet, one fee: ctx.sendCalls, which SNAP!'s sponsor pays and
+ * the account pays back in USDC or WBNB). Returns the transaction hashes: one, unless the core had to split a batch
+ * over the sponsor's limits (or MAIN_ACCOUNT, whose calls the core sends one by one from the main key).
+ */
+export async function sendAll(ctx: ProtocolContext, subWallet: number, calls: SubWalletCall[], opts?: SendCallsOpts): Promise<Hex[]> {
+  if (!calls.length) return [];
+  try {
+    const r = await ctx.sendCalls(subWallet, calls, opts);
+    return r.hashes?.length ? [...new Set(r.hashes)] : [r.hash];
+  } catch (e) {
+    // The sponsor's simulation names the call and the contract's reason: keep the reason, for the adapters' mappers.
+    if (e instanceof Error && /^The batch would fail: /i.test(e.message)) e.message = unbatched(e.message);
+    throw e;
+  }
+}
+
+/** True when this account's network fees need none of its BNB (SNAP! pays them, or the gas account does). */
+export const gasless = (ctx: ProtocolContext, subWallet: number): boolean => ctx.gasless(subWallet);
+
+/** How much of `token` a "Max" should leave for the network fee: 0 unless it is the only way this account can pay. */
+export const feeReserve = (ctx: ProtocolContext, subWallet: number, token: Address | 'native' = 'native'): Promise<bigint> => ctx.feeReserve(subWallet, token);
+
+/**
+ * Errors an adapter must not rewrite into its own words: a cancel, a locked wallet, and the core's "nobody can pay the
+ * network fee" (the panel shows its own buttons for it, by name).
+ */
+export const passThrough = (e: unknown) => e instanceof Error && ['UserRejectedError', 'AbortError', 'LockedError', 'NoFeePayerError'].includes(e.name);
+
+/** An exact (or unlimited) ERC-20 approval, as a call to put in an action's batch. */
+export const approveCall = (token: Address, spender: Address, amount: bigint): SubWalletCall => ({ address: token, abi: erc20Abi, functionName: 'approve', args: [spender, amount] });
+
+/**
+ * What a batch spends, read off its calls: each exact approval's amount (the spender takes it in the same transaction)
+ * and the BNB the calls send. Unlimited approvals say nothing. Good enough for the core's fee choice (spec §1.3).
+ */
+export function spendsOf(calls: readonly SubWalletCall[]): TokenSpend[] {
+  const by = new Map<string, bigint>();
+  for (const c of calls) {
+    const amount = (c.args as readonly unknown[] | undefined)?.[1];
+    if (c.functionName === 'approve' && typeof amount === 'bigint' && amount > 0n && amount < maxUint256 / 2n) by.set(c.address, (by.get(c.address) ?? 0n) + amount);
+    if (c.value && c.value > 0n) by.set('native', (by.get('native') ?? 0n) + c.value);
+  }
+  return [...by].map(([token, amount]) => ({ token: token as Address | 'native', amount }));
+}
+
+/** The approval to put first in a batch when the account's allowance is short (one read), or nothing. */
+export async function approvalIfShort(ctx: ProtocolContext, subWallet: number, token: Address, spender: Address, amount: bigint): Promise<SubWalletCall[]> {
+  const allowance = await ctx.client.readContract({ address: token, abi: erc20Abi, functionName: 'allowance', args: [ctx.address(subWallet), spender] });
+  return allowance >= amount ? [] : [approveCall(token, spender, amount === maxUint256 ? maxUint256 : amount)];
+}
 
 /** A token an adapter shows or moves. `address` undefined means native BNB. */
 export interface TokenInfo {
@@ -38,31 +98,26 @@ export async function balancesAt(client: PublicClient, owner: Address, tokens: r
   return raw.map((r) => r ?? 0n);
 }
 
-/** Balances of `tokens` at the sub-wallet, one unbatched read each. */
+/** Balances of `tokens` at the account, in one unbatched multicall (one round trip through the mixnet). */
 export async function readTokens(ctx: ProtocolContext, subWallet: number, tokens: readonly TokenInfo[], usd?: (t: TokenInfo, amount: bigint) => number | null): Promise<TokenAmount[]> {
   const owner = ctx.address(subWallet);
-  return Promise.all(
-    tokens.map(async (t): Promise<TokenAmount> => {
-      const amount = t.address
-        ? await ctx.client.readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [owner] })
-        : await ctx.client.getBalance({ address: owner });
-      return { symbol: t.symbol, token: t.address, decimals: t.decimals, amount, usd: usd ? usd(t, amount) : null, testOnly: t.testOnly };
-    }),
-  );
+  const amounts = await balancesAt(ctx.client, owner, tokens);
+  return tokens.map((t, i): TokenAmount => {
+    const amount = amounts[i]!;
+    return { symbol: t.symbol, token: t.address, decimals: t.decimals, amount, usd: usd ? usd(t, amount) : null, testOnly: t.testOnly };
+  });
 }
 
 /** The planned step for an approval that is skipped when the allowance is already enough. */
 export const approveStep = (token: Address, label = 'Allow'): PlannedSignature => ({ label, functionName: 'approve', contract: token, optional: true });
 
 /**
- * Approves `spender` for exactly `amount` (not unlimited) when the sub-wallet's allowance is below it. Returns the
- * hash when it sent one. Pass the same opts (intent) as the action, with approveStep(token) in its steps.
+ * Approves `spender` for exactly `amount` (not unlimited) when the account's allowance is below it, as a transaction
+ * of its own. Returns the hash when it sent one. Prefer approvalIfShort + sendAll: the approval then rides in the
+ * action's own transaction.
  */
 export async function ensureAllowance(ctx: ProtocolContext, subWallet: number, token: Address, spender: Address, amount: bigint, opts?: ActionOptions): Promise<`0x${string}` | undefined> {
-  const owner = ctx.address(subWallet);
-  const allowance = await ctx.client.readContract({ address: token, abi: erc20Abi, functionName: 'allowance', args: [owner, spender] });
-  if (allowance >= amount) return undefined;
-  const { hash } = await ctx.send(subWallet, { address: token, abi: erc20Abi, functionName: 'approve', args: [spender, amount === maxUint256 ? maxUint256 : amount] }, opts);
+  const [hash] = await sendAll(ctx, subWallet, await approvalIfShort(ctx, subWallet, token, spender, amount), opts);
   return hash;
 }
 
@@ -85,9 +140,8 @@ export function testTokenIntent(f: TestTokenFaucet, amount: bigint, wallet: { la
       { label: 'Amount', value: what },
       { label: 'To', value: wallet.label ? `${wallet.label} · ${wallet.address}` : wallet.address },
     ],
-    private: ['Any link to you: the sub-wallet mints them itself, from a public faucet anyone can call'],
-    public: [`That this sub-wallet minted ${what} from ${f.protocol}'s test faucet`],
-    feePayer: 'Paid by the sub-wallet, in BNB',
+    private: ['Any link to you: the account mints them itself, from a public faucet anyone can call'],
+    public: [`That this account minted ${what} from ${f.protocol}'s test faucet`],
     steps: [{ label: 'Get test tokens', functionName: f.method, contract: f.address }],
   };
 }
@@ -96,8 +150,8 @@ export function testTokenIntent(f: TestTokenFaucet, amount: bigint, wallet: { la
 export async function claimTestToken(ctx: ProtocolContext, subWallet: number, f: TestTokenFaucet, amount: bigint, opts?: ActionOptions): Promise<ActionResult> {
   const to = ctx.address(subWallet);
   const o: ActionOptions = { ...opts, intent: opts?.intent ?? testTokenIntent(f, amount, { address: to }) };
-  const { hash } = await ctx.send(subWallet, { address: f.address, abi: testTokenAbi, functionName: f.method, args: [to, amount] }, o);
-  return { hashes: [hash], detail: `Got ${fmt(amount, f.decimals)} ${f.symbol} (test tokens)` };
+  const hashes = await sendAll(ctx, subWallet, [{ address: f.address, abi: testTokenAbi, functionName: f.method, args: [to, amount] }], o);
+  return { hashes, detail: `Got ${fmt(amount, f.decimals)} ${f.symbol} (test tokens)` };
 }
 
 /** A unix deadline `seconds` from now. */
@@ -112,10 +166,13 @@ export function plainError(e: unknown): string {
     const revert = e.walk((x) => x instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null;
     if (revert?.reason) return revert.reason;
     if (revert?.data?.errorName) return revert.data.errorName;
-    return e.shortMessage;
+    return unbatched(e.shortMessage);
   }
-  return e instanceof Error ? e.message : String(e);
+  return unbatched(e instanceof Error ? e.message : String(e));
 }
+
+/** The reason inside the sponsor's "The batch would fail: call N reverted: <reason>" (the action itself would fail). */
+export const unbatched = (message: string) => message.replace(/^The batch would fail: (?:call \d+ reverted: )?/i, '') || message;
 
 /** Checksums an address typed in any case (addresses copied from docs are often all lower case). */
 export const addr = (a: string): Address => getAddress(a.toLowerCase());
