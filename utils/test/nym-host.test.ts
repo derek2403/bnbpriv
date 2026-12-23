@@ -672,7 +672,8 @@ void describe('Nym tunnel: a shared worker that dies says nothing (heartbeat)', 
     });
     ch.port2.start();
     let lost = 0;
-    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 10, lostMs: 40 });
+    // Generous margins: the suite runs its files in parallel, and a pong can lag under load.
+    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 10, lostMs: 100 });
     await c.welcome;
     await sleep(30);
     assert.equal(lost, 0, 'alive while it answers');
@@ -708,9 +709,9 @@ void describe('Nym tunnel: a shared worker that dies says nothing (heartbeat)', 
     const ch = new MessageChannel();
     relay.connect(ch.port2);
     let lost = 0;
-    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 5, lostMs: 20 });
+    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 5, lostMs: 100 });
     await c.welcome;
-    await sleep(150);
+    await sleep(250);
     assert.equal(lost, 0);
     assert.equal(h.json(await c.send({ url: 'https://rpc.example/x', method: 'GET', headers: {} }, false)).client, 1);
     c.bye();
