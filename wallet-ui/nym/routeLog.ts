@@ -12,7 +12,7 @@ import { createStore } from "./store";
  */
 export type Via = "mixnet" | "local" | "direct" | "blocked";
 /** Requests made by the wallet's own plumbing rather than by a feature; left out of the latency stats and counts. */
-export type RouteTag = "probe" | "warm-up" | "self-test";
+export type RouteTag = "probe" | "warm-up" | "keepalive" | "self-test";
 
 export interface RouteEntry {
   id: number;
