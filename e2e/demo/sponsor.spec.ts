@@ -169,7 +169,8 @@ test("no one can pay: the action says so with Add USDC, and no sheet opens", asy
   await expect(swap.getByText("Route", { exact: true })).toBeVisible();
   const before = (await sheetsShown(page)).length;
   await swap.getByRole("button", { name: /^(Allow NVDA and swap|Swap)$/ }).click();
-  const error = swap.getByRole("alert").filter({ hasText: /can't pay the network fee: add USDC to/ });
+  // The core's words say what can help: with the switch off, not the gas account.
+  const error = swap.getByRole("alert").filter({ hasText: /can't pay the network fee: add USDC or BNB to Broke, or turn on "Cover network fees automatically"/ });
   await expect(error).toBeVisible();
   // With the switch off, topping up the gas account wouldn't help: the button turns the switch on instead.
   await expect(error.getByRole("button", { name: "Turn on Cover network fees automatically" })).toBeVisible();

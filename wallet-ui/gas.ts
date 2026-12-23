@@ -104,9 +104,9 @@ export const mainGasWei = () => mainGas?.wei;
  * amount: this line never guesses that it will.
  */
 export function mainFeePayer(): string {
-  // This line shows only when the core planned the fee as the main account's own BNB, or didn't plan it (requests,
-  // perps, markets, access grants): after the sheet the core can then only have the station send BNB first, never top
-  // the gas account up from private USDC (a planned top-up gets its own line, ConfirmSheet.tsx).
+  // This line shows only when the core planned the fee as the main account's own BNB, or didn't plan it (perps,
+  // markets, access grants): after the sheet the core can then only have the station send BNB first, never top the
+  // gas account up from private USDC (a planned drip or top-up replaces this line, ConfirmSheet.tsx).
   if (!autoGasEnabled()) return "Paid by your main account, in BNB";
   return "Paid by your main account, in BNB (your gas account sends BNB first if it runs short)";
 }

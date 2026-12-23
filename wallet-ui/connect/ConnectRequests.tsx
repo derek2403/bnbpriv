@@ -9,7 +9,7 @@ import { contractName, type DappConnection, type DappFeeEstimate } from "@snap/u
 import { useAccountList } from "../accountStore";
 import { autoGasEnabled } from "../gas";
 import { subscribeNetworkMode } from "../nym/mode";
-import { accountVia, fetchVia, getSnap, RPC_URL } from "../snap";
+import { accountVia, coreMode, fetchVia, getSnap, RPC_URL } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
 
 const useBridge = () => useSyncExternalStore(subscribe, getState, getServerState);
@@ -129,13 +129,14 @@ const useAccountNym = () => useSyncExternalStore(subscribeNetworkMode, () => acc
 
 /**
  * Whether the account runs code (it does once SNAP! has sent one sponsored transaction for it: EIP-7702 delegation to
- * SnapSubAccount, which has no ERC-1271 isValidSignature). Read once per address, through the account's route.
+ * SnapSubAccount, which has no ERC-1271 isValidSignature). Read once per address, through the account's route; live
+ * only (demo mode asks no RPC).
  */
 const codeChecks = new Map<string, Promise<boolean>>();
 function useDelegated(address?: string): boolean {
   const [yes, setYes] = useState(false);
   useEffect(() => {
-    if (!address) return;
+    if (!address || coreMode() !== "live") return;
     const key = address.toLowerCase();
     let p = codeChecks.get(key);
     if (!p) {

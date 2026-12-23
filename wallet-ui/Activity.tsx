@@ -29,6 +29,7 @@ const icons: Record<ActivityItem["kind"], typeof ArrowUpRight> = {
   perp: TrendingUp,
   prediction: Vote,
   request: FileText,
+  gas: Fuel,
 };
 
 function when(at: number) {
@@ -47,8 +48,7 @@ const ZERO = /^0x0{40}$/i;
  * (`outgoing`), else the words say it.
  */
 function incoming(a: ActivityItem): boolean {
-  const outgoing = (a as ActivityItem & { outgoing?: boolean }).outgoing;
-  if (outgoing !== undefined) return !outgoing;
+  if (a.outgoing !== undefined) return !a.outgoing;
   return /^Payment received/.test(a.description);
 }
 
@@ -162,15 +162,16 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
           <ul className="actList">
             {m.items.map((a) => {
               const gift = a.kind === "shield" && !!a.hash && gifts.has(a.hash);
-              // A confidential transfer to the gas station is a gas-account top-up (the index lists it as a send).
-              const topUp = a.kind === "send" && isGasStation(a.counterparty);
+              // A confidential transfer to the gas station is a gas-account top-up: kind "gas" from the index, or a
+              // "send" to the station's address from a server that doesn't mark it yet.
+              const topUp = a.kind === "gas" || (a.kind === "send" && isGasStation(a.counterparty));
               const Icon = gift ? Gift : topUp ? Fuel : (icons[a.kind] ?? ArrowLeftRight);
               // Money in shows "+", money out "−"; moves within the wallet (swaps, relay, shield) show no sign. A
               // request is either: a payment to your request comes in.
               const sign =
                 a.kind === "receive" || gift || (a.kind === "request" && incoming(a))
                   ? "in"
-                  : a.kind === "send" || a.kind === "request"
+                  : a.kind === "send" || a.kind === "request" || topUp
                     ? "out"
                     : "move";
               // A shield is minted from no one: the zero address means nothing to the reader; the gas station neither.

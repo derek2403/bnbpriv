@@ -13,6 +13,7 @@ import {
   ASSETS,
   MAIN_ACCOUNT,
   isAssetSymbol,
+  relayOf,
   type ActionOptions,
   type AssetSymbol,
   type Progress,
@@ -226,25 +227,11 @@ export function Cancelled({ show }: { show: boolean }) {
 }
 
 /**
- * The adapters' notes are written for an account funded through the relay. Used from the main account (in public),
- * the lines about the relay, "it doesn't see your main account" and an account's sponsored fees are not true: they
- * are reworded here for the main address, and any other line that names the relay or the Accounts page is left out.
+ * Plain-language notes (meta.notes): test tokens, odd testnet prices, minimums. `mode` "main": the adapter's notes for
+ * the main address (meta.mainNotes: no relay, no sponsored fees), or its plain notes when it has none.
  */
-function forMain(note: string): string | null {
-  if (/does not see your main account/.test(note)) return note.replace(/^([^:]+?) sees this account as one trader: (.+?)\. It does not see your main account\./, "$1 sees your main address as one trader, in public: $2.");
-  if (/so it needs no BNB/.test(note)) return "Each action is one transaction from your main address: its network fee is paid in BNB, or by your gas account.";
-  if (/goes back to your private balance from the Accounts page/.test(note))
-    return note.replace(/goes back to your private balance from the Accounts page/, "goes back to your private balance with Shield");
-  const out = note
-    .replace(/the account mints its own/g, "your main address mints its own")
-    .replace(/,? and winnings can't come back through the relay/g, "")
-    .replace(/ and can't go back through the relay/g, "");
-  return /relay|Accounts page/.test(out) ? null : out;
-}
-
-/** Plain-language notes (meta.notes): test tokens, odd testnet prices, minimums. `mode` "main": worded for the main address. */
-export function Notes({ notes: given, mode = "private" }: { notes?: string[]; mode?: "private" | "main" }) {
-  const notes = mode === "main" ? given?.map(forMain).filter((n): n is string => !!n) : given;
+export function Notes({ notes: given, mainNotes, mode = "private" }: { notes?: string[]; mainNotes?: string[]; mode?: "private" | "main" }) {
+  const notes = mode === "main" ? (mainNotes ?? given) : given;
   if (!notes?.length) return null;
   return (
     <details className="ppAbout">
@@ -595,17 +582,19 @@ export const fromAssetUnits = (amount: bigint, decimals: number, asset: AssetSym
 
 /**
  * The chosen account lacks a token for this action: say so plainly, with "Add funds", which opens the Accounts
- * page's fund form for this account with the missing amount filled in (rounded up). Apps never top up by themselves.
+ * page's fund form for this account with the missing amount plus the relay fee filled in (rounded up). Apps never top up by themselves.
  * For the main account: what it holds in public, no button. `need` and `have` are in the asset's units (6 decimals);
  * `have` defaults to the shared read.
  */
 export function NeedFunds({ appId, appName, wallet, asset, need, have, hidden = false }: { appId: string; appName: string; wallet: SubWallet; asset: AssetSymbol; need: bigint; have?: bigint; hidden?: boolean }) {
   const held = have ?? heldOf(wallet, asset);
   const d = ASSETS[asset]?.decimals ?? 6;
-  // Shown to 2 decimals for USDC and up to 6 for the rest; the missing part rounded up at that precision.
+  // Shown to 2 decimals for USDC and up to 6 for the rest; the missing part plus the relay's fee (the relay pays out
+  // less its fee), rounded up at that precision.
   const shown = asset === "USDC" ? 2 : 6;
   const step = 10n ** BigInt(Math.max(0, d - shown));
-  const missing = need > held ? ((need - held + step - 1n) / step) * step : 0n;
+  const gap = need > held ? need - held + (relayOf(asset)?.fee ?? 0n) : 0n;
+  const missing = ((gap + step - 1n) / step) * step;
   const text = (x: bigint) => mask(hidden, fmtUnits(x, d, shown));
   if (wallet.index === MAIN_ACCOUNT)
     return (

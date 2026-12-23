@@ -1,6 +1,6 @@
 "use client";
 // The Accounts page: the user's accounts (HD sub-wallets with a name, e.g. "Trading"), each a separate public address
-// that nothing on the chain links to the main account. Here the user creates and renames them, adds funds from the
+// with no direct transfer from the main account on the chain. Here the user creates and renames them, adds funds from the
 // private balance (several tokens at once, each through its own relay, under one confirmation sheet) and moves
 // funds back. Apps never create or fund accounts: they pick one (AccountPicker.tsx) and send the user here when it
 // lacks a token (accountsNav.ts openAccounts).
@@ -23,6 +23,7 @@ import {
   type ReturnQuote,
   parseAmount,
   RELAY_ASSETS,
+  relayOf,
   type AssetSymbol,
   type Balance,
   type FundQuote,
@@ -625,7 +626,9 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
   const notSent = batch.lines.filter((l) => l.error);
   const elapsed = Math.max(0, now - batch.startedAt);
   const minutes = Math.floor(elapsed / 60_000);
-  const summary = itemList(batch.lines.map((l) => ({ asset: l.asset, amount: shown(l.amount, l.asset) })));
+  // What arrived: funding pays out less the relay's fee (moving back has none).
+  const arrived = (l: Line) => (fund ? l.amount - (relayOf(l.asset)?.fee ?? 0n) : l.amount);
+  const summary = itemList(batch.lines.map((l) => ({ asset: l.asset, amount: shown(arrived(l), l.asset) })));
   const dismiss = () => patchBatch(batch.key, (b) => ({ ...b, dismissed: true }));
   const crowdHeld = batch.lines.find((l) => l.status?.state === "waiting-bucket" && l.status.crowd && l.status.crowd.have < l.status.crowd.need);
   // Withdrawals that can't go on their own (RelayStatus.blocked): the real reason, that the funds are safe, and a button.

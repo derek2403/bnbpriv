@@ -179,7 +179,7 @@ export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mo
           ))}
         {/* SNAP!'s tokens in this account, from the shared balance read (Aster takes its own test tokens). */}
         <Balances balances={holdingsOf(wallet)} hidden={hidden} wallet={wallet} />
-        <Notes notes={aster?.meta.notes} mode={mode} />
+        <Notes notes={aster?.meta.notes} mainNotes={aster?.meta.mainNotes} mode={mode} />
       </Card>
 
       {ready && (

@@ -41,9 +41,8 @@ function priceInput(text: string): number | undefined {
  * crypto 1% and 0.05%, stocks 2% and 0.08%.
  */
 function termsOf(market: PerpMarket): { maintenance: number; fee: number } {
-  const m = market as PerpMarket & { maintenanceRate?: number; tradingFeeRate?: number };
   const stock = (STOCK_SYMBOLS as readonly string[]).includes(market.symbol);
-  return { maintenance: m.maintenanceRate ?? (stock ? 0.02 : 0.01), fee: m.tradingFeeRate ?? (stock ? 0.0008 : 0.0005) };
+  return { maintenance: market.maintenanceRate ?? (stock ? 0.02 : 0.01), fee: market.tradingFeeRate ?? (stock ? 0.0008 : 0.0005) };
 }
 
 /**
@@ -58,7 +57,10 @@ const liquidation = (side: "long" | "short", entry: number, move: number) => (si
 
 /** SnapPerps' smallest margin (utils live/perps.ts MIN_MARGIN): 10 USDC. */
 const MIN_MARGIN = 10_000_000n;
-/** BNB sent with each order for the keepers (2 × SnapPerps.keeperFee, 0.0005 BNB), back if it's cancelled before it fills. */
+/**
+ * BNB sent with each order for the keepers (2 × SnapPerps.keeperFee, 0.0005 BNB), back if it's cancelled before it
+ * fills: the core's PerpMarket.keeperFeeWei when it passes it, else the deployed figure.
+ */
 const KEEPER_FEES_WEI = 1_000_000_000_000_000n;
 
 /** Checks a stop-loss and take-profit against a reference price; returns plain-words problems. */
@@ -508,7 +510,7 @@ function Ticket({
 
   // The keeper fees go with the order as BNB from the main address: the gas station pays network fees, never this.
   const bnb = mainGasWei();
-  const noKeeperBnb = bnb !== undefined && bnb <= KEEPER_FEES_WEI;
+  const noKeeperBnb = bnb !== undefined && bnb <= (market.keeperFeeWei ?? KEEPER_FEES_WEI);
   const missing = !marginText.trim()
     ? "Enter margin"
     : limit && limitPrice === undefined

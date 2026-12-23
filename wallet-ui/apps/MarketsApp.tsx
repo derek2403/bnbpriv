@@ -23,8 +23,9 @@ const POLL_MS = 30_000;
 type Status = "open" | "closed" | "resolved";
 type Filter = "all" | "open" | "settled";
 
+// A cancelled market takes no stakes, whenever it was meant to close: it shows as closed, with its refund note.
 const statusOf = (m: PredictionMarket, now: number): Status =>
-  m.winner !== undefined ? "resolved" : m.closesAt <= now ? "closed" : "open";
+  m.winner !== undefined ? "resolved" : m.status === "cancelled" || m.closesAt <= now ? "closed" : "open";
 
 /** "40 days", "5 hours", "12 minutes". */
 function span(ms: number) {
@@ -336,7 +337,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
                 >
                   <span className="pmCardTop">
                     <span className={`pmStatus ${status}`}>
-                      {status === "open" ? "Open" : status === "closed" ? "Closed" : `Settled: ${m.outcomes[m.winner!] ?? "?"} won`}
+                      {status === "open" ? "Open" : status === "closed" ? (m.status === "cancelled" ? "Cancelled" : "Closed") : `${m.status === "resolved" ? "Result" : "Settled"}: ${m.outcomes[m.winner!] ?? "?"} won`}
                     </span>
                     {mine.length > 0 && <span className="pmYours">You staked</span>}
                     <time className="pmWhen" dateTime={new Date(m.closesAt).toISOString()} title={dateText(m.closesAt)}>
@@ -491,13 +492,13 @@ function MarketPanel({
 }) {
   const live = coreMode() === "live";
   // A market cancelled on-chain refunds every stake (SnapMarkets Cancelled), when the core says so.
-  const cancelled = (market as PredictionMarket & { status?: string }).status === "cancelled";
+  const cancelled = market.status === "cancelled";
   const balanceText = balance === null ? "…" : mask(hidden, `${formatAmount(balance, 6, 2)} USDC`);
   const quick = [10, 25, 50, 100];
 
   return (
     <>
-      <span className="pmLabel">{status === "open" ? "Stake" : status === "resolved" ? "Settled" : "Closed"}</span>
+      <span className="pmLabel">{status === "open" ? "Stake" : status === "resolved" ? (market.status === "resolved" ? "Result" : "Settled") : cancelled ? "Cancelled" : "Closed"}</span>
       <h3 className="pmPanelQuestion">{market.question}</h3>
       <p className="pmPanelWhen">
         <Clock size={13} /> {closesText(market, now)} · {dateText(market.closesAt)}
@@ -600,7 +601,7 @@ function MarketPanel({
             <Trophy size={18} />
             <span>
               <b>{market.outcomes[market.winner!]} won</b>
-              <small>Pool totals are public now. Your stake and payout stay private.</small>
+              <small>{market.status === "resolved" ? "The pool totals are posted shortly." : "Pool totals are public now."} Your stake and payout stay private.</small>
             </span>
           </div>
           {/* Live, the SNAP! backend claims settled markets for every staker (backend jobs/markets.ts), as private swap

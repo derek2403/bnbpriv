@@ -592,7 +592,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
           ? "Flap sees your main address and every trade or launch it makes, in public, tied to everything else that address does."
           : <>Flap sees this account&apos;s address and every trade or launch it makes, in public. It doesn&apos;t see you: the relay funded the account, with no on-chain link to your main account.</>}
       </p>
-      <Notes notes={meta?.notes} mode={mode} />
+      <Notes notes={meta?.notes} mainNotes={meta?.mainNotes} mode={mode} />
       <Segmented<View>
         ariaLabel="Flap section"
         value={view}

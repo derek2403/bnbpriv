@@ -100,7 +100,7 @@ test("A token the account lacks: it says so, and Add funds opens the Accounts pa
   await swap.getByRole("button", { name: "Add funds" }).click();
 
   await expect(page.getByText("Add funds to Empty")).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Amount of USDC to add" })).toHaveValue("5");
+  await expect(page.getByRole("textbox", { name: "Amount of USDC to add" })).toHaveValue("6");
   expect(await sheetsShown(page)).toEqual([]);
 });
 

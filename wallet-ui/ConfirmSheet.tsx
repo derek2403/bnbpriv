@@ -165,7 +165,7 @@ function feeText(r: SignRequest, fee?: NetworkFee): { value: string; payer?: str
       : `Paid from your gas account: the SNAP! gas station sends up to ${bnb(gas.wei)} BNB to your main account first; what's left stays there`;
     // The gas account is charged in dollars: the BNB it sends (up to a few times the fee), the station's transfer and
     // its fee. The core passes that charge (MainGasPlan.costUsd) when it has it; else the fee alone, in BNB.
-    const cost = (gas as { wei: bigint; costUsd?: number }).costUsd;
+    const cost = gas.costUsd;
     if (cost !== undefined) return { value: `About ${usdText(cost)} from your gas account`, payer };
     return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer };
   }

@@ -76,7 +76,7 @@ test("add two tokens under one sheet, and they arrive", async ({ page }) => {
   const moving = trading.getByRole("region", { name: "Adding funds to Trading" });
   await expect(moving.getByRole("listitem")).toHaveCount(2);
   await expect(moving.getByText("Arrived", { exact: true })).toHaveCount(2, { timeout: 30_000 });
-  await expect(moving.getByRole("status")).toContainText("Arrived in Trading: 50 USDC and 0.1 BNB");
+  await expect(moving.getByRole("status")).toContainText("Arrived in Trading: 49 USDC and 0.0977 BNB");
   const holdings = trading.getByRole("table");
   await expect(holdings.getByRole("row", { name: /USDC.* 49 / })).toBeVisible();
   await expect(holdings.getByRole("row", { name: /BNB.* 0\.0977\d* / })).toBeVisible();
@@ -144,7 +144,7 @@ test("the whole journey: create, add two tokens, use it in PancakeSwap, move it 
   await expect(form.getByText(/^Relay fee 0\.0023 BNB · 0\.0977 BNB arrives/)).toBeVisible();
   await form.getByRole("button", { name: "Add funds", exact: true }).click();
   await confirmSheet(page, "Add 50 USDC and 0.1 BNB to Trading");
-  await expect(trading.getByRole("status").filter({ hasText: "Arrived in Trading: 50 USDC and 0.1 BNB" })).toBeVisible({ timeout: 30_000 });
+  await expect(trading.getByRole("status").filter({ hasText: "Arrived in Trading: 49 USDC and 0.0977 BNB" })).toBeVisible({ timeout: 30_000 });
 
   // PancakeSwap: pick Trading in the account picker; its holdings are what arrived.
   await nav(page, "Apps").click();
@@ -212,7 +212,7 @@ test("moving two tokens back is one sheet and one transaction, and the private b
   await form.getByRole("textbox", { name: "Amount of NVDA to add" }).fill("1");
   await form.getByRole("button", { name: "Add funds", exact: true }).click();
   await confirmSheet(page, "Add 20 USDC and 1 NVDA to Trading");
-  await expect(trading.getByRole("status").filter({ hasText: "Arrived in Trading: 20 USDC and 1 NVDA" })).toBeVisible({ timeout: 30_000 });
+  await expect(trading.getByRole("status").filter({ hasText: "Arrived in Trading: 19 USDC and 0.9926 NVDA" })).toBeVisible({ timeout: 30_000 });
 
   const usdcBefore = await privateUsdc(page);
   const nvdaBefore = await privateOf(page, "NVIDIA", "NVDA");
@@ -311,7 +311,7 @@ test("Max moves BNB dust too: it is listed, never 'holds nothing to move', and w
   await fund.getByRole("textbox", { name: "Amount of BNB to add" }).fill("0.0026");
   await fund.getByRole("button", { name: "Add funds", exact: true }).click();
   await confirmSheet(page, "Add 0.0026 BNB to Dust");
-  await expect(dust.getByRole("status").filter({ hasText: /Arrived in Dust: / })).toBeVisible({ timeout: 30_000 });
+  await expect(dust.getByRole("status").filter({ hasText: "Arrived in Dust: 0.0003 BNB" })).toBeVisible({ timeout: 30_000 });
 
   // The account pays its own fee in BNB and holds about what that costs: before, Max kept 0.002 BNB back and the
   // form said it held nothing to move.
@@ -323,9 +323,12 @@ test("Max moves BNB dust too: it is listed, never 'holds nothing to move', and w
   await expect(back.getByRole("textbox", { name: "Amount of BNB to move" })).toHaveValue("0.0003");
   // The core says what Max really moves (the rest pays the network fee), or why it can't (its words, not ours).
   await expect(back).toContainText(/Moves 0\.000\d+ BNB: the rest stays for the network fee|about what moving it costs/);
-  if (await back.getByText(/^Moves 0\.000\d+ BNB/).count()) {
+  const moves = back.getByText(/^Moves 0\.000\d+ BNB/);
+  if (await moves.count()) {
+    // The sheet names what really moves (accounts-7): the core's Max amount, not the 0.0003 in the field.
+    const amount = /^Moves (0\.000\d+) BNB/.exec((await moves.textContent()) ?? "")![1]!;
     await back.getByRole("button", { name: "Move to private balance" }).click();
-    await confirmSheet(page, /^Move 0\.0003 BNB from Dust to your private balance$/);
+    await confirmSheet(page, `Move ${amount} BNB from Dust to your private balance`);
     await expect(dust.getByRole("status").filter({ hasText: /Back in your private balance: 0\.000[1-9]\d* BNB/ })).toBeVisible({ timeout: 30_000 });
   }
 });

@@ -159,7 +159,7 @@ export default function VenusPanel({ subWallet, wallet, changed, hidden, mode: h
 
   return (
     <div className="ppPanel">
-      <Notes notes={meta?.notes} mode={holder} />
+      <Notes notes={meta?.notes} mainNotes={meta?.mainNotes} mode={holder} />
       <Segmented<PoolId>
         ariaLabel="Venus pool"
         value={pool}

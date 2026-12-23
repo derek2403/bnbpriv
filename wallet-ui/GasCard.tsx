@@ -321,7 +321,7 @@ function advanceText(info: GasInfo | null): string {
  */
 function addedText(value: bigint, r: GasTopUpResult, beforeUsd: number | undefined): string {
   const amount = r.amount ?? value;
-  let repaid = (r as GasTopUpResult & { repaid?: bigint }).repaid ?? 0n;
+  let repaid = r.repaid ?? 0n;
   if (!repaid && beforeUsd !== undefined && r.balanceUsd !== undefined) {
     const added = BigInt(Math.max(0, Math.round((r.balanceUsd - beforeUsd) * 1e6)));
     // Only a clear shortfall (over a cent) counts: rounding is not an advance.

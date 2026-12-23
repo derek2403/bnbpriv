@@ -468,7 +468,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
           on-chain link to your main account, and it mints its own test USDT from Predict&apos;s public faucet.
         </p>
       )}
-      <Notes notes={meta?.notes} mode={mode} />
+      <Notes notes={meta?.notes} mainNotes={meta?.mainNotes} mode={mode} />
       <div className="ppCols">
         <Card title="Markets" extra={<Reload onClick={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />}>
           <div className="prField">

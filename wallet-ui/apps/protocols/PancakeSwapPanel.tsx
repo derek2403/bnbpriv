@@ -206,7 +206,7 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, a
           )}
         </Card>
       </div>
-      <Notes notes={meta?.notes} mode={mode} />
+      <Notes notes={meta?.notes} mainNotes={meta?.mainNotes} mode={mode} />
     </div>
   );
 }
@@ -226,6 +226,8 @@ interface Common {
 
 /** The SNAP! asset a PancakeSwap token is (USDC and the stocks as themselves, BNB and WBNB as BNB), or null. */
 const assetOf = (t: Token | undefined): AssetSymbol | null => (t && t.source === "snap" ? snapAssetOf(t) : null);
+/** "Price" when both tokens are SNAP!'s (their pools trade near the oracle price), else "Test price". */
+const priceLabel = (a: Token | undefined, b: Token | undefined) => (a?.source === "snap" && b?.source === "snap" ? "Price" : "Test price");
 /** What a swap moved, in SNAP!'s units, for the shared balances (applyMoved): its quote's amounts. */
 function moved(q: Quote): { asset: AssetSymbol; amount: bigint }[] {
   const out: { asset: AssetSymbol; amount: bigint }[] = [];
@@ -355,7 +357,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
           ? []
           : [
               { label: "At least", value: `${fmtUnits(quote.minOut, T.decimals, 6)} ${T.symbol}` },
-              { label: "Test price", value: `1 ${quote.fromToken.symbol} = ${price(quote.price)} ${T.symbol}` },
+              { label: priceLabel(quote.fromToken, T), value: `1 ${quote.fromToken.symbol} = ${price(quote.price)} ${T.symbol}` },
               { label: "Price impact", value: <span style={quote.impactBps >= WARN_IMPACT_BPS ? { color: "var(--red, #d33)" } : undefined}>{pct(quote.impactBps)}</span> },
               { label: "Route", value: quote.route.join(" → ") },
               { label: "Pool", value: quote.kind === "v3" ? `v3, ${(quote.fee ?? 0) / 10_000}% fee` : `v2, 0.25% fee${quote.route.length > 2 ? " per hop" : ""}` },
@@ -458,10 +460,10 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
         <PasteToken onAdded={async (id) => { await onTokenAdded(); setTo(id); }} />
         <p className="prHint">
           {mode === "main" ? (
-            <>The swap is public at your main address: PancakeSwap and anyone reading the chain see the tokens and amounts, and that they are yours. Prices here are test prices from thin testnet pools.</>
+            <>The swap is public at your main address: PancakeSwap and anyone reading the chain see the tokens and amounts, and that they are yours. Pools are thin: large swaps move the price.</>
           ) : (
             <>The swap is public at {wallet.label}&apos;s address: PancakeSwap and anyone reading the chain see the tokens and amounts.
-            Nothing on chain links the account to you, since the relay funded it. Prices here are test prices from thin testnet pools.</>
+            Nothing on chain links the account to you, since the relay funded it. Pools are thin: large swaps move the price.</>
           )}
         </p>
       </div>
@@ -658,7 +660,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
   const pairRows = pair
     ? [
         { label: "Pool", value: pair.pair ? `${TA?.symbol}-${TB?.symbol} v2 · ${short(pair.pair)}` : "No pool yet: you would create it" },
-        ...(pair.pair && pair.price > 0 ? [{ label: "Test price", value: `1 ${TA?.symbol} = ${price(pair.price)} ${TB?.symbol}` }] : []),
+        ...(pair.pair && pair.price > 0 ? [{ label: priceLabel(TA, TB), value: `1 ${TA?.symbol} = ${price(pair.price)} ${TB?.symbol}` }] : []),
         ...(neededB !== null && TB ? [{ label: `${TB.symbol} needed`, value: `${fmtUnits(neededB, TB.decimals, 6)} ${TB.symbol}` }] : []),
         ...(pair.lp > 0n ? [{ label: "Your LP in the wallet", value: mask(hidden, `${fmtUnits(pair.lp, 18, 8)} LP`) }] : []),
       ]
@@ -666,7 +668,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
   const v3Rows = v3q
     ? [
         { label: `${v3q.tokenB.symbol} needed`, value: `${fmtUnits(v3q.amountB, v3q.tokenB.decimals, 6)} ${v3q.tokenB.symbol}` },
-        { label: "Test price", value: `1 ${v3q.tokenA.symbol} = ${price(v3q.price)} ${v3q.tokenB.symbol}` },
+        { label: priceLabel(v3q.tokenA, v3q.tokenB), value: `1 ${v3q.tokenA.symbol} = ${price(v3q.price)} ${v3q.tokenB.symbol}` },
         { label: "Range", value: range === "0" ? "Full range" : `${price(v3q.priceLower)} – ${price(v3q.priceUpper)} ${v3q.tokenB.symbol}` },
         { label: "Farm", value: v3q.farmPid ? "This pool's positions can be staked for CAKE" : "None (fees only)" },
       ]
