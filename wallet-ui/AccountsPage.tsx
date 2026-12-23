@@ -145,6 +145,8 @@ function lineText(l: Line, now: number): string {
     case "waiting-delay":
       return s.readyAt ? `Random wait · about ${Math.max(1, Math.round((s.readyAt - now) / 1000))} s` : "Random wait";
     case "withdrawing":
+      // Held (RelayStatus.blocked): the block below says why and what to do; never just "Withdrawing…" forever.
+      if (s.blocked) return s.blocked.action === "top-up" ? "Waiting for the network fee" : "Not withdrawn yet";
       return "Withdrawing…";
     case "unwrapping":
       return "Arriving…";
@@ -612,6 +614,33 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
   const summary = itemList(batch.lines.map((l) => ({ asset: l.asset, amount: shown(l.amount, l.asset) })));
   const dismiss = () => patchBatch(batch.key, (b) => ({ ...b, dismissed: true }));
   const crowdHeld = batch.lines.find((l) => l.status?.state === "waiting-bucket" && l.status.crowd && l.status.crowd.have < l.status.crowd.need);
+  // Withdrawals that can't go on their own (RelayStatus.blocked): the real reason, that the funds are safe, and a button.
+  const held = batch.lines.filter((l) => l.ticket && l.status?.blocked && !lineFinal(l));
+  const block = held.find((l) => l.status?.blocked?.action === "top-up")?.status?.blocked ?? held[0]?.status?.blocked;
+  // A withdrawal that keeps failing says its last error once it is slow (the core retries it meanwhile).
+  const lastError = batch.lines.map((l) => l.status?.detail).find((d) => !!d && /^Not withdrawn yet/.test(d));
+  const [retrying, setRetrying] = useState("");
+  const [retryError, setRetryError] = useState("");
+  async function retry() {
+    setRetryError("");
+    setRetrying("Checking the network fee…");
+    try {
+      const snap = await getSnap();
+      if (!snap.subWallets.retryWithdrawals) throw new Error("Retry isn't available here");
+      const list = held.map((l) => l.ticket!);
+      // The user asked: a network fee the gas account can't pay gets its own sheet (a top-up first), then each goes.
+      const out = await snap.subWallets.retryWithdrawals(list, { onProgress: (p: Progress) => setRetrying(p.detail ?? (p.step === "encrypting" ? "Hiding the amount…" : "Withdrawing…")) });
+      patchBatch(batch.key, (b) => ({ ...b, lines: b.lines.map((l) => {
+        const i = list.findIndex((t) => t.id === l.ticket?.id);
+        return i >= 0 && out[i] ? { ...l, status: out[i] } : l;
+      }) }));
+    } catch (e) {
+      setRetryError(rejected(e) ? "Cancelled. Nothing was sent." : errorText(e, "Couldn't withdraw it. Nothing was sent."));
+    } finally {
+      setRetrying("");
+    }
+  }
+  const heldText = itemList(held.map((l) => ({ asset: l.asset, amount: shown(l.amount, l.asset) })));
   return (
     <section className="acctBatch" aria-label={fund ? `Adding funds to ${name}` : `Moving to your private balance from ${name}`}>
       <h3>{fund ? `Adding funds to ${name}` : `Moving to your private balance from ${name}`}</h3>
@@ -650,6 +679,24 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
           }}
         />
       )}
+      {block && (
+        <div className="acctError acctOnHold" role="alert" aria-label="Withdrawal on hold">
+          <span>
+            {block.reason}. {heldText} {held.length === 1 ? "is" : "are"} safe in the relay, locked to your wallet: nothing is lost.
+          </span>
+          <span className="acctNoticeButtons">
+            <button type="button" className="asSmallButton dark" disabled={!!retrying} onClick={() => void retry()}>
+              {retrying || (block.action === "top-up" ? "Top up and retry" : "Retry")}
+            </button>
+            {block.action === "top-up" && (
+              <button type="button" className="asSmallButton" onClick={openGasAccount}>
+                Gas account
+              </button>
+            )}
+          </span>
+          {retryError && <span className="acctRetryError">{retryError}</span>}
+        </div>
+      )}
       {notSent.map((l) => (
         <p key={l.asset} className="acctError" role="alert">
           {l.asset}: not sent ({l.error}). The rest is on its way.
@@ -659,7 +706,8 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
         <>
           <p className="acctMuted">
             {minutes < 1 ? "Less than 1 min" : `${minutes} min`} so far · {usually()}
-            {elapsed > SLOW_MS ? ". Slower than usual." : ""}
+            {/* Never an endless "slower than usual": a held withdrawal says why above; a failing one, its last error. */}
+            {!block && elapsed > SLOW_MS ? (lastError ? `. Slower than usual: ${lastError.replace(/^Not withdrawn yet[^:]*: /, "")}` : ". Slower than usual.") : ""}
           </p>
           <p className="acctMuted">You can leave this page. SNAP! keeps moving it while the wallet is open.</p>
           {back && (

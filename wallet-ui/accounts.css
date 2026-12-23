@@ -575,6 +575,10 @@ div.acctError {
 div.acctError .acctNoticeButtons {
   margin-left: 0;
 }
+/* A withdrawal on hold (RelayStatus.blocked): the reason, the funds safe, Top up and retry; a retry's error below. */
+div.acctOnHold .acctRetryError {
+  flex-basis: 100%;
+}
 /* Funds left at an account in private form. */
 .dkCard p.acctHeld {
   color: var(--text);

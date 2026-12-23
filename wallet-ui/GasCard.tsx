@@ -4,7 +4,7 @@
 // shows one row in the balance card that opens the top-up.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Fuel, Info, LoaderCircle, Plus } from "lucide-react";
-import { ASSETS, formatAmount, parseAmount, type GasAccountView, type GasInfo, type GasTopUpResult, type Progress } from "@snap/utils/mock";
+import { ASSETS, formatAmount, parseAmount, type GasAccountView, type GasHistoryItem, type GasInfo, type GasTopUpResult, type Progress } from "@snap/utils/mock";
 
 import { isCancel } from "./ConfirmSheet";
 import Dialog from "./Dialog";
@@ -17,8 +17,11 @@ import { quickList } from "./apps/fastOpen";
 import { reloadPlans } from "./accountStore";
 
 const USDC = ASSETS.USDC;
-/** A typical transaction's fee on BNB testnet at the network's ~0.2 gwei, for "about N transactions". */
-const TYPICAL_FEE_BNB = 0.00016;
+/**
+ * Gas of a typical main-account transaction (an encrypted transfer or relay deposit, ~600k to 700k on testnet) plus the
+ * station's own transfer for its drip, for "about N transactions" at the network's price when the history has no fees.
+ */
+const TYPICAL_GAS = 700_000 + 100_000;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 const STEP: Partial<Record<Progress["step"], string>> = {
@@ -206,8 +209,9 @@ let lastGas: bigint | undefined;
  * The main account's public BNB (native tBNB, plus any WBNB), which pays its own network fees: undefined until read.
  * Never throws; a failed read keeps the last value.
  */
-function useMainGas(refresh = 0, ready = true): bigint | undefined {
+function useMainGas(refresh = 0, ready = true): { amount: bigint | undefined; error: boolean } {
   const [amount, setAmount] = useState<bigint | undefined>(lastGas);
+  const [error, setError] = useState(false);
   useEffect(() => {
     if (!ready) return;
     let live = true;
@@ -217,27 +221,33 @@ function useMainGas(refresh = 0, ready = true): bigint | undefined {
         const bnb = list.find((b) => b.asset === "BNB")?.amount ?? 0n;
         lastGas = bnb;
         noteMainGas(toWei(bnb));
-        if (live) setAmount(bnb);
+        if (live) {
+          setAmount(bnb);
+          setError(false);
+        }
       })
-      .catch(() => undefined);
+      // A failed read keeps the last value; with none, the line says it couldn't be read (never blank).
+      .catch(() => live && setError(true));
     return () => {
       live = false;
     };
   }, [refresh, ready]);
-  return amount;
+  return { amount, error };
 }
 
 /** The two things that pay network fees, side by side: what each is and how much there is. */
-function GasSources({ bnb, credit, available }: { bnb: bigint | undefined; credit: string; available: boolean }) {
+function GasSources({ bnb, bnbError, credit, available }: { bnb: bigint | undefined; bnbError?: boolean; credit: string; available: boolean }) {
   const { hidden } = useHideBalances();
   const low = bnb !== undefined && toWei(bnb) < LOW_GAS_WEI;
+  // Always a value: the amount, "reading…" while it is read, or "couldn't be read just now" (never a blank line).
+  const bnbShown = bnb !== undefined ? mask(hidden, bnbText(bnb)) : bnbError ? "couldn't be read just now" : "reading…";
   return (
     // A column (Profile's card lays its rows out side by side), in the hint's own style.
     <div className="gasSources" style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 8 }}>
       <p className="gasHint">
         <Info size={13} aria-hidden />
         <span>
-          <b>BNB at your address{bnb !== undefined ? `: ${mask(hidden, bnbText(bnb))}` : ""}.</b> Public tBNB in your main account (the free test tokens
+          <b>BNB at your address: {bnbShown}.</b> Public tBNB in your main account (the free test tokens
           include some). Your main account pays its own fees with it first{low ? ", but it is running low" : ""}.
         </span>
       </p>
@@ -253,12 +263,44 @@ function GasSources({ bnb, credit, available }: { bnb: bigint | undefined; credi
   );
 }
 
-/** "About 40 transactions" from the balance and the station's BNB price and fee. */
-function coverage(balanceUsd: number, info: GasInfo | null): string | null {
-  if (!info?.bnbUsd || balanceUsd <= 0) return null;
-  const perTx = TYPICAL_FEE_BNB * info.bnbUsd * (1 + info.feeBps / 10_000);
+/**
+ * What one transaction really costs the gas account, in USD: the median of its recent network fees (drips and
+ * sponsored transactions, from its own history), else a typical main-account transaction at the network's gas price
+ * now (GasInfo.gasPriceWei) with the station's fee. Null when neither is known.
+ */
+export function perTransactionUsd(history: readonly GasHistoryItem[], info: Pick<GasInfo, "bnbUsd" | "feeBps" | "gasPriceWei"> | null): number | null {
+  const recent = history.filter((h) => h.kind === "drip" || h.kind === "sponsor").slice(0, 10).map((h) => h.usd).filter((u) => u > 0).sort((a, b) => a - b);
+  if (recent.length >= 2) return recent[Math.floor(recent.length / 2)]!;
+  if (!info?.bnbUsd || !info.gasPriceWei) return null;
+  return (Number(info.gasPriceWei) * TYPICAL_GAS * info.bnbUsd * (1 + info.feeBps / 10_000)) / 1e18;
+}
+
+/** "About 40 transactions at recent costs" from the balance and the real per-transaction cost. */
+export function coverage(balanceUsd: number, history: readonly GasHistoryItem[], info: Pick<GasInfo, "bnbUsd" | "feeBps" | "gasPriceWei"> | null): string | null {
+  const perTx = perTransactionUsd(history, info);
+  if (!perTx || balanceUsd <= 0) return null;
   const n = Math.floor(balanceUsd / perTx);
-  return n >= 1 ? `About ${n.toLocaleString("en-US")} transaction${n === 1 ? "" : "s"}` : null;
+  return n >= 1 ? `About ${n.toLocaleString("en-US")} transaction${n === 1 ? "" : "s"} at ${usd(perTx)} each` : null;
+}
+
+/** A history entry in plain words: what it was, and its amount ("+$5.00 · $1.38 repaid the advance"). */
+export function historyText(h: GasHistoryItem, who: string | undefined): { title: string; detail?: string; amount: string; gain: boolean } {
+  const dollars = usd(h.usd);
+  switch (h.kind) {
+    case "topup":
+      return {
+        title: "Top up",
+        ...(h.repaid ? { detail: `${usd(Number(h.repaid) / 1e6)} repaid the advance` } : {}),
+        amount: `+${dollars}${h.repaid ? ` · ${usd(Number(h.repaid) / 1e6)} repaid the advance` : ""}`,
+        gain: true,
+      };
+    case "advance":
+      return { title: "Advance for your first top-up", detail: "BNB the gas station sent your main account for the top-up's own fee, repaid from it", amount: `−${dollars}`, gain: false };
+    case "sponsor":
+      return { title: `Network fee for ${who ?? "an account"}`, detail: "A transaction SNAP! sent for it, paid from your gas account", amount: `−${dollars}`, gain: false };
+    default:
+      return { title: `Network fee for ${who ?? "an account"}`, detail: "BNB the gas station sent it first", amount: `−${dollars}`, gain: false };
+  }
 }
 
 /** The top-up form: an amount of private USDC sent to the station. */
@@ -387,7 +429,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
 export default function GasCard({ refresh = 0, changed }: { refresh?: number; changed?: () => void }) {
   const { hidden } = useHideBalances();
   const { account, info, error, available, updating, awaitingCredit } = useGasAccount(refresh);
-  const bnb = useMainGas(refresh);
+  const { amount: bnb, error: bnbError } = useMainGas(refresh);
   const [topping, setTopping] = useState(false);
   const [auto, setAuto] = useState(true);
   const [labels, setLabels] = useState<Record<string, string>>({});
@@ -418,8 +460,8 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
   }, [refresh, historyOpen]);
 
   const balance = account?.balanceUsd ?? 0;
-  const cover = coverage(balance, info);
   const history = [...(account?.history ?? [])].sort((a, b) => b.at - a.at);
+  const cover = coverage(balance, history, info);
 
   return (
     <section id="gas-account" className="dkCard dkSettings gasCard" aria-label="Gas account">
@@ -443,7 +485,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
           <Plus size={14} aria-hidden /> Top up
         </button>
       </div>
-      <GasSources bnb={bnb} credit={account ? mask(hidden, usd(balance)) : "…"} available={available} />
+      <GasSources bnb={bnb} bnbError={bnbError} credit={account ? mask(hidden, usd(balance)) : "…"} available={available} />
       {error && <p className="asError" role="alert">{error}</p>}
       {account && account.pending > 0 && (
         <p className="gasHint" role="status">
@@ -487,15 +529,18 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
         ) : (
           <ul>
             {history.map((h) => {
-              const amount = h.usd;
-              const who = h.to ? (labels[h.to.toLowerCase()] ?? h.account?.label ?? short(h.to)) : undefined;
+              const who = h.to ? (labels[h.to.toLowerCase()] ?? (h.account?.kind === "main" ? "Main account" : h.account?.label) ?? short(h.to)) : undefined;
+              const t = historyText(h, who);
               return (
-                <li key={`${h.hash}:${h.at}`}>
+                <li key={`${h.hash}:${h.at}`} data-kind={h.kind}>
                   <span>
-                    <b>{h.kind === "topup" ? "Top up" : `Network fee${who ? ` for ${who}` : ""}`}</b>
-                    <small>{new Date(h.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</small>
+                    <b>{t.title}</b>
+                    <small>
+                      {new Date(h.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                      {t.detail && h.kind !== "topup" ? ` · ${t.detail}` : ""}
+                    </small>
                   </span>
-                  <em className={h.kind === "topup" ? "gain" : ""}>{mask(hidden, `${h.kind === "topup" ? "+" : "−"}${usd(amount)}`)}</em>
+                  <em className={t.gain ? "gain" : ""}>{mask(hidden, t.amount)}</em>
                 </li>
               );
             })}
@@ -514,7 +559,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
 export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: number; changed?: () => void; ready?: boolean }) {
   const { hidden } = useHideBalances();
   const { account, info, available, error, updating, awaitingCredit } = useGasAccount(refresh, ready);
-  const bnb = useMainGas(refresh, ready);
+  const { amount: bnb, error: bnbError } = useMainGas(refresh, ready);
   const [open, setOpen] = useState(false);
   if (!available && bnb === undefined) return null;
   // Not read yet (or the station can't be reached right now): no credit shown, just the way to top up. Never a
@@ -548,7 +593,7 @@ export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: numbe
       </button>
       {open && (
         <Dialog title="Gas for network fees" close={() => setOpen(false)}>
-          <GasSources bnb={bnb} credit={credit ?? "…"} available={available} />
+          <GasSources bnb={bnb} bnbError={bnbError} credit={credit ?? "…"} available={available} />
           {available && <TopUpForm info={info} done={() => changed?.()} />}
         </Dialog>
       )}

@@ -1,8 +1,8 @@
 // Accounts: the user's named accounts (the old per-app sub-wallets among them), creating one, adding several tokens
 // to it under one confirmation sheet, cancelling, and moving funds back to the private balance (one sheet and one
 // transaction for every token; its network fee, 0.02 USDC in demo mode, is paid in the account's USDC, so a Max of
-// USDC leaves the most it could cost, 0.04 USDC, behind). Demo mode: a relay transfer arrives about 11 s after it is
-// confirmed.
+// USDC leaves exactly that fee behind and no dust; live re-quotes the real batch and leaves that fee + 2%). Demo mode:
+// a relay transfer arrives about 11 s after it is confirmed.
 import { type Page } from "@playwright/test";
 
 import { amountIn, cancelSheet, confirmSheet, expect, nav, openApp, openWallet, sheet, sheetsShown, test } from "../support/fixtures";
@@ -112,8 +112,8 @@ test("move an account's USDC back to the private balance", async ({ page }) => {
   await expect(form.getByText(/^Network fee: about 0\.02 USDC from Aster perps/)).toBeVisible();
   await form.getByRole("button", { name: "Move to private balance" }).click();
   await confirmSheet(page, "Move 310 USDC from Aster perps to your private balance");
-  await expect(aster.getByRole("status").filter({ hasText: "Back in your private balance: 309.96 USDC" })).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 309.96, 2);
+  await expect(aster.getByRole("status").filter({ hasText: "Back in your private balance: 309.98 USDC" })).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 309.98, 2);
 });
 
 test("the whole journey: create, add two tokens, use it in PancakeSwap, move it back", async ({ page }) => {
@@ -153,8 +153,8 @@ test("the whole journey: create, add two tokens, use it in PancakeSwap, move it 
   await expect(back.getByRole("textbox", { name: "Amount of USDC to move" })).toHaveValue("50");
   await back.getByRole("button", { name: "Move to private balance" }).click();
   await confirmSheet(page, "Move 50 USDC from Trading to your private balance");
-  await expect(trading.getByRole("status").filter({ hasText: "Back in your private balance: 49.96 USDC" })).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 49.96, 2);
+  await expect(trading.getByRole("status").filter({ hasText: "Back in your private balance: 49.98 USDC" })).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 49.98, 2);
   expect(await sheetsShown(page)).toEqual(["Add 50 USDC and 0.1 BNB to Trading", "Move 50 USDC from Trading to your private balance"]);
 });
 
@@ -224,7 +224,7 @@ test("moving two tokens back is one sheet and one transaction, and the private b
   expect((await sheetsShown(page)).filter((t) => t.startsWith("Move"))).toEqual(["Move 20 USDC and 1 NVDA from Trading to your private balance"]);
   // Home shows both, without a reload.
   await expect.poll(() => privateOf(page, "NVIDIA", "NVDA"), { timeout: 15_000 }).toBeCloseTo(nvdaBefore + 1, 4);
-  await expect.poll(() => privateUsdc(page), { timeout: 15_000 }).toBeCloseTo(usdcBefore + 19.96, 2);
+  await expect.poll(() => privateUsdc(page), { timeout: 15_000 }).toBeCloseTo(usdcBefore + 19.98, 2);
 });
 
 test("the add-funds sheet opens at once", async ({ page }) => {
