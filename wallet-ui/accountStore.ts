@@ -239,6 +239,14 @@ export function loadPlan(index: number): Promise<void> {
   return flight;
 }
 
+/**
+ * Reads every fee plan already shown again (the "Cover network fees automatically" switch or the gas account changed):
+ * a card never keeps saying the gas account pays after the switch went off.
+ */
+export function reloadPlans(): void {
+  for (const index of [...planFor.keys()]) void loadPlan(index);
+}
+
 /** Account `index`'s fee plan (its card's "Network fees: …" line), read again whenever its balances were. */
 export function useFeePlan(index: number | null): FeePlan | undefined {
   useSyncExternalStore(subscribeAccounts, getVersion, getServerVersion);

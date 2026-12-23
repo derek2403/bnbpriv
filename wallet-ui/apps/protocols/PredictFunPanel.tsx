@@ -5,7 +5,7 @@
 // snap.protocols.get("predictfun"): Nym in live mode, the demo otherwise. Every action shows one confirmation sheet.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LogIn, LogOut, Search } from "lucide-react";
-import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
+import { MAIN_ACCOUNT, type ProtocolAdapters, type ProtocolPosition } from "@snap/utils/mock";
 
 import {
   Alerts,
@@ -413,6 +413,10 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden }: 
   const o = selected?.outcomes[outcome];
   const matchingOff = selected?.tradingStatus === "MATCHING_NOT_ENABLED";
   const tradable = selected?.tradingStatus === "OPEN" || matchingOff;
+  // Predict.fun's new-protocol Exchange checks a maker that has code with ERC-1271 only, and the account code SNAP! gives
+  // an account (EIP-7702, with its first transaction) has none: its orders there could never fill, and the adapter
+  // refuses them (predictfun.ts PREDICT_DELEGATED_OK). Said up front instead of after a sheet.
+  const accountBlocked = subWallet !== MAIN_ACCOUNT && selected?.protocol === "PREDICT";
   const quoteRows = quote
     ? [
         { label: kind === "limit" || matchingOff ? "Price" : "Average price", value: `${cents(Number(quote.pricePerShare) / 1e18)} per share` },
@@ -606,8 +610,13 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden }: 
               <Rows rows={quoteRows} />
               <ErrorText text={quoteError} />
               {usdtBalance === 0n && side === "buy" && state && <p className="prHint">This account has no test USDT yet. Get some below: Predict&apos;s faucet is free and public.</p>}
+              {accountBlocked && (
+                <p className="prHint" role="note">
+                  Orders on Predict.fun&apos;s new markets can&apos;t be placed from a SNAP! account yet: Predict.fun can&apos;t check signatures from accounts running SNAP!&apos;s account code (it gets it with its first transaction). Use a legacy market from this account, or your main account.
+                </p>
+              )}
               {busy && action.busy === "order" && <ProgressSteps progress={action.progress} />}
-              <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !input || !quote}>
+              <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !input || !quote || accountBlocked}>
                 {action.busy === "order" ? "Placing…" : side === "buy" ? `Buy ${o.name}` : `Sell ${o.name}`}
               </button>
               {loggedIn === false && <p className="prHint">Your first order also logs this account in to Predict.fun (a signed message, on the same sheet).</p>}

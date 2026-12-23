@@ -14,6 +14,7 @@ import { autoGasEnabled, LOW_GAS_WEI, noteMainGas, setAutoGas } from "./gas";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, getSnap } from "./snap";
 import { quickList } from "./apps/fastOpen";
+import { reloadPlans } from "./accountStore";
 
 const USDC = ASSETS.USDC;
 /** A typical transaction's fee on BNB testnet, for "about N transactions". */
@@ -334,6 +335,8 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
           const next = !auto;
           setAuto(next);
           setAutoGas(next);
+          // Each account's "Network fees: …" line may change with it (the gas account pays, or no one).
+          reloadPlans();
         }}
       >
         <span className="gasSwitchText">

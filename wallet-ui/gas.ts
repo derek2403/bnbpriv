@@ -47,11 +47,12 @@ export const planOf = (index: number): FeePlan | undefined => plans.get(index);
  * Whether this account's network fees are covered without the screens warning about BNB: the core can pay them some
  * way (snap.sponsor.plan: its USDC or WBNB through SNAP!'s sponsor, the gas account, or its own BNB), or the gas
  * station switch is on (the main account, and an account whose plan isn't known yet). With it true, the screens never
- * warn "Low on BNB" nor keep BNB back for fees.
+ * warn "Low on BNB" nor keep BNB back for fees. A plan already read that says no one can pay counts as not covered
+ * (it took the switch, the station and the gas account's balance into account already).
  */
 export function gasCoveredFor(account?: { index: number; gas?: bigint }): boolean {
   const plan = account && account.index >= 0 ? plans.get(account.index) : undefined;
-  if (plan && plan.payer !== "none") return true;
+  if (plan) return plan.payer !== "none";
   return autoGasEnabled();
 }
 
