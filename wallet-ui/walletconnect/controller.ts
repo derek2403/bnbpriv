@@ -3,21 +3,13 @@ import { subscribeNetworkMode } from "../nym/mode";
 import { coreMode, getSnap, routeVia } from "../snap";
 import { checkOutgoing, recordSpend } from "../limits";
 import { isCancel } from "../ConfirmSheet";
-import { validateProposal, validateRequest, validateUri } from "./policy";
+import { accountFor, relayAllowed as allowed, RELAY_BLOCKED, validateProposal, validateRequest, validateUri, type AccountChoice } from "./policy";
 import type { Proposal, RequestData, Sdk, Session, State, WalletEvent } from "./types";
 
-/**
- * Whether the WalletConnect relay may be used now. Its traffic names the connected account (the session's address, the
- * requests), so it is on the account route (utils/src/routing.ts), which goes through Nym in Balanced and Maximum. The
- * relay is a WebSocket the mixnet can't carry, so live WalletConnect runs only where an account's requests go direct:
- * Fast. The offline demo has no relay.
- */
-export const relayAllowed = () => coreMode() === "demo" || routeVia("account") === "direct";
-export const RELAY_BLOCKED =
-  "WalletConnect's relay sees the address of the account you connect, and it can't go through Nym yet. It works only in the Fast network mode (Profile > Network privacy).";
+export { RELAY_BLOCKED, type AccountChoice };
 
-/** What the app sees: a new account made for it, or one of the user's accounts (its index and address, as listed). */
-export type AccountChoice = "new" | { index: number; address: string };
+/** Whether the WalletConnect relay may be used now: demo, or Fast (policy.ts relayAllowed). Read at each start and mode switch. */
+export const relayAllowed = () => allowed(coreMode(), routeVia("account"));
 
 const initial: State = { status: "off", busy: false, sessions: [], error: "", notice: "" };
 let state = initial;
@@ -208,18 +200,14 @@ export async function approve(account: AccountChoice = "new") {
     if (!active() || !snap.dapps || !snap.keys.isUnlocked()) throw new Error();
     if (item.kind === "proposal") {
       const grant = validateProposal(item.data);
-      let wallet: { index: number; address: string };
-      if (account === "new") {
-        // Always a new one, kept as the app's own: never one of the user's accounts unless picked.
-        wallet = await snap.subWallets.create("WC · " + new URL(grant.origin).host.slice(0, 40), "other");
-        void reloadAccounts();
-      } else {
-        // The account picked, as the list showed it: its signer must be that very address.
-        if (!Number.isSafeInteger(account.index) || account.index < 0) throw new Error();
-        const address = snap.dapps.signer(account.index).address;
-        if (address.toLowerCase() !== account.address.toLowerCase()) throw new Error();
-        wallet = { index: account.index, address };
-      }
+      // "new": always a new account, kept as the app's own (listed under the site accounts); else the account picked,
+      // checked against its signer.
+      const dapps = snap.dapps;
+      const wallet = await accountFor(account, grant.origin, {
+        create: (label) => snap.subWallets.create(label, "other"),
+        addressOf: (index) => dapps.signer(index).address,
+      });
+      if (wallet.created) void reloadAccounts();
       if (!active()) return;
       const session = await sdk.approve(item.data.id, wallet.address, grant.methods, grant.events);
       if (!active()) { await sdk.disconnect(session.topic); return; }
@@ -244,6 +232,9 @@ export async function approve(account: AccountChoice = "new") {
         const usd = contractCall || (amount && !(price > 0)) ? NaN : Number(amount) / 1e18 * price;
         checkOutgoing(session.address, usd);
         if (!active()) return;
+        // The same signer as the extension's website transactions (utils/src/live/dapp.ts signerFor): an account with
+        // too little BNB sends it as a sponsored call (sendCalls, one sheet, fee from its USDC or the gas account), and
+        // the app gets that transaction's hash.
         result = (await signer.sendTransaction(action.tx, opts)).hash;
         recordSpend(session.address, usd);
       }

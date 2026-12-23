@@ -131,6 +131,7 @@ function AccountPick({ value, choose }: { value: string; choose: (v: string) => 
       {value === "new" ? "The app sees only this new account's address, never your main account or your private balance."
         : "Using the same account here and in other apps links that activity together."}
     </p>
+    <p className="cnNote">To send from it, add BNB or USDC to it on the Accounts page: SNAP!&apos;s relay funds it from your private balance, so the chain shows no direct transfer from your main account.</p>
   </>;
 }
 

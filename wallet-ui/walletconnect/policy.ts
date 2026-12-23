@@ -72,6 +72,40 @@ export function validateProposal(p: Proposal) {
   return { origin, methods: [...methods], events: [...events], verified: trusted };
 }
 
+/**
+ * Whether the WalletConnect relay may be used. Its traffic names the connected account (the session's address, every
+ * request), so it is on the account route (utils/src/routing.ts): through Nym in Balanced and Maximum, direct in Fast.
+ * WalletKit (Core 2.26) opens the relay WebSocket itself, with the page's own WebSocket, and takes no other transport,
+ * so it can't go through Nym: live WalletConnect runs only where an account's requests go direct. The demo has no relay.
+ * `accountRoute`: how a request naming an account travels now (wallet-ui/snap.ts routeVia("account")).
+ */
+export const relayAllowed = (mode: "demo" | "live", accountRoute: "direct" | "nym") => mode === "demo" || accountRoute === "direct";
+export const RELAY_BLOCKED =
+  "WalletConnect's relay can't go through Nym yet: switch to Fast in Profile (Privacy > Network privacy) to use it, which lets the relay see your IP address and the account you connect.";
+
+/** Which account the app sees: a new account made for it, or one of the user's accounts (its index and address, as listed). */
+export type AccountChoice = "new" | { index: number; address: string };
+
+/**
+ * The account a session is approved with. "new" always makes a new account, kept as the app's own (named after its
+ * host): never one of the user's accounts, and never one an app had before. A picked account must still have the
+ * address the list showed (the index is checked against its signer).
+ */
+export async function accountFor(
+  choice: AccountChoice,
+  origin: string,
+  wallet: { create(label: string): Promise<{ index: number; address: string }>; addressOf(index: number): string },
+): Promise<{ index: number; address: string; created: boolean }> {
+  if (choice === "new") {
+    const made = await wallet.create("WC · " + new URL(origin).host.slice(0, 40));
+    return { index: made.index, address: made.address, created: true };
+  }
+  if (!record(choice) || !Number.isSafeInteger(choice.index) || choice.index < 0 || !address(choice.address)) throw new Error("No such account.");
+  const actual = wallet.addressOf(choice.index);
+  if (actual.toLowerCase() !== choice.address.toLowerCase()) throw new Error("That account changed. Pick it again.");
+  return { index: choice.index, address: actual, created: false };
+}
+
 export function validateRequest(r: RequestData, session: Session): ValidatedAction {
   if (!session.topic || r.topic !== session.topic || !Number.isSafeInteger(session.expiry)) throw new Error("Unknown wallet session.");
   fresh(session.expiry);

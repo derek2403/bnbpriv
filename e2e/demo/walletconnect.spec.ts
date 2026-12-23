@@ -14,7 +14,12 @@ test("WalletConnect offline peer: decline, connect, verify a local signature, di
   await expect(card).toContainText("Request declined.");
   await card.getByRole("button", { name: "Stop" }).click();
   await start.click();
+  // A new account for the app by default: it sees only that address, funded on the Accounts page.
+  await expect(proposal.getByRole("combobox", { name: "Account" })).toHaveValue("new");
+  await expect(proposal).toContainText("never your main account");
+  await expect(proposal).toContainText("Accounts page");
   await proposal.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(card).toContainText("Connected with a new account.");
   const address = await card.locator("code").innerText();
   expect(address).toMatch(/^0x[0-9a-f]{40}$/i);
   const message = page.getByRole("dialog", { name: "Review message" });

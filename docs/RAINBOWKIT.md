@@ -9,7 +9,7 @@ Ship the Chrome extension integration first. A person who installed SNAP! should
 | Desired outcome | Who controls it | Requirement |
 | --- | --- | --- |
 | Installed users see SNAP! | Extension and dapp | Extension enabled with site access, page reloaded after installation, EIP-6963 discovery enabled and displayed |
-| Users actually transact | Extension, dapp and user | Shared chain, supported RPC methods, user consent, funded site sub-wallet and gas |
+| Users actually transact | Extension, dapp and user | Shared chain, supported RPC methods, user consent, funded site account and gas |
 | Uninstalled users see an install option | Partner dapp | Include a named custom wallet and a verified install URL in its wallet list |
 | Listed in Popular or More by default | RainbowKit maintainers and each dapp | Separate upstream adoption or dapp configuration. SNAP! cannot guarantee placement or ordering |
 | Mobile or QR connections | Separate wallet transport | Plan pairing, session permissions, wallet routing and privacy independently |
@@ -29,13 +29,13 @@ wallet-ui/connect    bridge.ts ↔ ConnectRequests.tsx (user approval)
                          ↓
 Wallet core          snap.dapps → utils/src/live/dapp.ts or utils/src/mock-dapp.ts
                          ↓
-                     Per-origin sub-wallet → result back to the dapp
+                     The site's account (its own, or one the user picked) → result back to the dapp
 ```
 
 1. The page provider announces itself at document start and again on discovery requests. It leaves another wallet's existing `window.ethereum` in place. Keep the same provider and UUID for repeat announcements within the page.
 2. The background derives the origin from the browser's top-frame sender. It answers chain and cached account queries. A fresh origin receives an empty account list before approval. Never trust an origin supplied by page JavaScript.
-3. On first connect, show the site and explain that it gets a dedicated public address. On approval, return only that site's sub-wallet. A previously authorized origin can reconnect. Revoke access in Profile, then require fresh approval before reusing its address.
-4. A connection grants address access. Each signing or sending action still goes through the existing approval flow. Keep key access in the wallet, preserve request limits, the approval delay, and private routing for wallet reads in live mode. The site can still detect the installed provider, see its own traffic and observe the site's public address. Dapp-owned RPC calls are outside SNAP!'s routing.
+3. On first connect, show the site and explain that it gets a dedicated public address. On approval, return only the account the user picked for it: a new account for the site by default, or one of the user's own accounts. A previously authorized origin can reconnect. Revoke access in Profile, then require fresh approval before reusing its address.
+4. A connection grants address access. Each signing or sending action still goes through the existing approval flow. Keep key access in the wallet, preserve request limits, the approval delay, and private routing for wallet reads in live mode (a site's account requests go through Nym in Balanced, the default, and Maximum; direct in Fast). The site can still detect the installed provider, see its own traffic and observe the site's public address. Dapp-owned RPC calls are outside SNAP!'s routing.
 
 See [extension internals](../apps/ext/README.md), [EIP-6963](https://eips.ethereum.org/EIPS/eip-6963) and [EIP-1193](https://eips.ethereum.org/EIPS/eip-1193).
 
@@ -53,8 +53,8 @@ See [extension internals](../apps/ext/README.md), [EIP-6963](https://eips.ethere
 - [x] A click on a website now opens the side panel. [Chrome requires user interaction](https://developer.chrome.com/docs/extensions/reference/api/sidePanel#method-open), and the page's click counts only while its message is being handled. The background used to read its storage first and lost it, so the panel stayed closed. It now opens the panel before any `await`. Tested open, closed and locked.
 - [x] The badge stays, and the icon's tooltip names the waiting site. The request comes up in the sheet after unlocking. The test page explains how to open and pin the extension. A separate approval window isn't needed while the panel opens by itself.
 - [x] Checked against Wagmi's sequence: `wallet_requestPermissions`, then `eth_requestAccounts`, shown as one approval. Three gaps fixed. After Chrome stopped the idle background, disconnecting a site in the wallet didn't reach its open tabs until they asked something: the background now wakes them. A request nobody answered ended with 4100, on which Wagmi asked again and waited another two minutes: it now ends with 4001. A request whose tab closed while the wallet was still loading could come up afterwards: it is now dropped.
-- [x] The connect sheet shows the network and explains that the site's address needs tBNB from a testnet faucet. Connected sites copies the full address. README corrected: 4902 for an unsupported switch, 4200 for an unsupported add. Chain 97 stays the only one.
-- [x] **Found while testing:** the wallet told people to fund a website's sub-wallet through the relay, but only the built-in apps had a screen for that. Done since: every account, a site's included, is funded through the relay on the Accounts page, and the connect sheet lets the user pick which account a site sees.
+- [x] The connect sheet shows the network and explains how to fund the site's account (BNB or USDC on the Accounts page, through the relay). Connected sites copies the full address. README corrected: 4902 for an unsupported switch, 4200 for an unsupported add. Chain 97 stays the only one.
+- [x] **Found while testing:** the wallet told people to fund a website's account through the relay, but only the built-in apps had a screen for that. Done since: every account, a site's included, is funded through the relay on the Accounts page, and the connect sheet lets the user pick which account a site sees.
 
 ### P0 — Prove compatibility with a real consumer
 

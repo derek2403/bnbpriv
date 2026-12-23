@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateProposal, validateRequest, validateUri } from "../../wallet-ui/walletconnect/policy.ts";
+import { accountFor, relayAllowed, RELAY_BLOCKED, validateProposal, validateRequest, validateUri } from "../../wallet-ui/walletconnect/policy.ts";
+import { NETWORK_MODES, viaFor } from "../src/routing.ts";
 import type { Proposal, RequestData, Session } from "../../wallet-ui/walletconnect/types.ts";
 
 const address = "0x" + "ab".repeat(20);
@@ -65,4 +66,32 @@ test("typed data and transactions validate their inner chain, sender and payload
   for (const delta of [{ from: other }, { to: "0x" }, { input: "0xa" }, { data: "0x34" }, { chainId: 56 }, { value: "-1" }]) {
     assert.throws(() => validateRequest({ ...send, params: [{ ...tx, ...delta }] }, session));
   }
+});
+
+test("the relay names the account: allowed only where account requests go direct (Fast) or in the offline demo", () => {
+  const allowed = Object.fromEntries(NETWORK_MODES.map(mode => [mode, relayAllowed("live", viaFor(mode, "account"))]));
+  assert.deepEqual(allowed, { balanced: false, maximum: false, fast: true });
+  for (const route of ["direct", "nym"] as const) assert.equal(relayAllowed("demo", route), true);
+  assert.match(RELAY_BLOCKED, /can't go through Nym/);
+  assert.match(RELAY_BLOCKED, /Fast/);
+  assert.match(RELAY_BLOCKED, /IP address/);
+});
+
+test("a new account for the app is always made, never reused; a picked account must match its signer", async () => {
+  const made: string[] = [];
+  const wallet = {
+    async create(label: string) { made.push(label); return { index: 10 + made.length, address: "0x" + String(made.length).repeat(40) }; },
+    addressOf: (index: number) => (index === 3 ? address : other),
+  };
+  const first = await accountFor("new", origin, wallet);
+  const second = await accountFor("new", origin, wallet);
+  assert.deepEqual(made, ["WC · example.org", "WC · example.org"]);
+  assert.equal(first.created, true);
+  assert.notEqual(first.index, second.index);
+  assert.notEqual(first.address, second.address);
+  assert.deepEqual(await accountFor({ index: 3, address: address.toUpperCase().replace("0X", "0x") }, origin, wallet), { index: 3, address, created: false });
+  for (const bad of [{ index: 3, address: other }, { index: 4, address }, { index: -1, address }, { index: 1.5, address }, { index: 3, address: "0x12" }]) {
+    await assert.rejects(accountFor(bad, origin, wallet));
+  }
+  assert.equal(made.length, 2);
 });
