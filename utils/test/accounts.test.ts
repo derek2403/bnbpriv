@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 
 import { erc20Abi, getAddress, parseAbi } from 'viem';
 
-import { BNB_GAS_KEEP, UserRejectedError, type RelayStatus, type RelayTicket, type SignRequest, type Snap } from '../src/api.ts';
+import { UserRejectedError, type RelayStatus, type RelayTicket, type SignRequest, type Snap } from '../src/api.ts';
 import { ASSETS, relayOf } from '../src/chain.ts';
 import { createGate, PLACEHOLDER_HANDLE } from '../src/confirm.ts';
 import { fundManySteps, returnManySteps, runMany, withSentTicket } from '../src/funding.ts';
@@ -84,14 +84,15 @@ void describe('accounts (demo)', () => {
     const items = [{ asset: 'USDC', amount: unit(50) }, { asset: 'BNB', amount: unit(0.1) }];
     const quotes = await snap.subWallets.quoteFund(w.index, items);
     assert.deepEqual(quotes.map((q) => [q.asset, q.fee, q.receive, q.least, q.bringsGas, q.problem]), [
-      ['USDC', 0n, unit(50), 1n, true, undefined],
-      ['BNB', 0n, unit(0.1), 1n, true, undefined],
+      ['USDC', 0n, unit(50), 1n, false, undefined],
+      ['BNB', 0n, unit(0.1), 1n, false, undefined],
     ]);
     assert.equal(quotes[0]!.available, usdcBefore);
+    assert.ok(quotes.every((q) => typeof q.at === 'number' && Date.now() - q.at < 5_000));
 
     const progress = new Set<number>();
     const intent = { title: 'Add 50 USDC and 0.1 BNB to Trading', steps: fundManySteps(items) };
-    const r = await snap.subWallets.fundMany(w.index, items, { intent, onItemProgress: (i) => progress.add(i) });
+    const r = await snap.subWallets.fundMany(w.index, items, { intent, quotes, onItemProgress: (i) => progress.add(i) });
     assert.equal(s.shown.length, 1, 'one sheet for both deposits');
     assert.equal(s.shown[0]!.intent?.title, intent.title);
     assert.ok(s.shown[0]!.later?.length, 'the sheet says what the relay does afterwards');
@@ -107,11 +108,9 @@ void describe('accounts (demo)', () => {
     const after = await snap.subWallets.balancesOf(w.index);
     const of = (a: string) => after.balances.find((b) => b.asset === a)?.amount;
     assert.equal(of('USDC'), unit(50));
-    // 0.1 BNB, plus 0.001 BNB of gas from each relay's first payout to it.
-    assert.equal(of('BNB'), unit(0.102));
-    assert.equal(after.gas, 102_000_000_000_000_000n);
-    // A second payout from the same relay brings no more gas.
-    assert.equal((await snap.subWallets.quoteFund(w.index, [{ asset: 'USDC', amount: 1n }]))[0]!.bringsGas, false);
+    // Exactly what was sent: demo accounts get no first-payout BNB (the demo sponsor pays their fees).
+    assert.equal(of('BNB'), unit(0.1));
+    assert.equal(after.gas, 100_000_000_000_000_000n);
   });
 
   void it('a cancelled sheet sends nothing', async () => {
@@ -135,11 +134,11 @@ void describe('accounts (demo)', () => {
     assert.match(q[1]!.problem!, /More than your private NVDA \(3\.2/);
     assert.match(q[2]!.problem!, /Enter an amount/);
     await assert.rejects(snap.subWallets.fundMany(2, [{ asset: 'USDC', amount: unit(1) }, { asset: 'NVDA', amount: unit(1_000) }]), /More than your private NVDA/);
-    await assert.rejects(snap.subWallets.fundMany(99, [{ asset: 'USDC', amount: unit(1) }]), /No account 100|No sub-wallet 99/);
+    await assert.rejects(snap.subWallets.fundMany(99, [{ asset: 'USDC', amount: unit(1) }]), /No account (100|99)/);
     assert.equal(s.shown.length, 0);
   });
 
-  void it('moves several tokens back to the private balance under one sheet, keeping BNB for fees', async () => {
+  void it('moves several tokens back to the private balance under one sheet and one transaction, the fee in USDC', async () => {
     const s = sheets();
     const snap = await demo(s.confirm);
     const before = await privateOf(snap, 'USDC');
@@ -147,19 +146,52 @@ void describe('accounts (demo)', () => {
     const items = [{ asset: 'USDC' }, { asset: 'BNB' }];
     const r = await snap.subWallets.returnMany(0, items, { intent: { title: 'Move 310 USDC and BNB from Aster perps to your private balance', steps: returnManySteps(items) } });
     assert.equal(s.shown.length, 1);
-    assert.equal(s.shown[0]!.account.kind, 'sub-wallet');
-    assert.deepEqual(r.tickets.map((t) => [t.asset, t.amount, t.direction]), [['USDC', unit(310), 'to-main'], ['BNB', unit(0.004) - BNB_GAS_KEEP, 'to-main']]);
+    const sheet = s.shown[0]!;
+    assert.equal(sheet.account.kind, 'sub-wallet');
+    assert.match(sheet.networkFee!.text, /^About 0\.02 USDC from Aster perps \(estimate\) · at most 0\.04 USDC$/);
+    assert.match(sheet.networkFee!.detail, /SNAP! sends this and pays the BNB; Aster perps pays it back in USDC/);
+    assert.equal((await sheet.networkFeeLater)!.estimate, false);
+    assert.deepEqual(sheet.calls!.map((c) => c.functionName), ['approve', 'wrap', 'setOperator', 'deposit', 'deposit', 'approve', 'wrap', 'setOperator', 'deposit']);
+    assert.ok(sheet.later?.length, 'the sheet says what the relay does afterwards');
+    // Max moves everything: USDC leaves the fee's 0.04 cap behind (0.02 is taken), BNB goes whole.
+    assert.deepEqual(r.tickets.map((t) => [t.asset, t.amount, t.direction]), [['USDC', unit(309.96), 'to-main'], ['BNB', unit(0.004), 'to-main']]);
+    assert.equal(new Set(r.tickets.map((t) => t.hash)).size, 1, 'one transaction for both');
     const now = await snap.subWallets.balancesOf(0);
-    assert.equal(now.balances.find((b) => b.asset === 'USDC')!.amount, 0n);
-    assert.equal(now.balances.find((b) => b.asset === 'BNB')!.amount, BNB_GAS_KEEP, 'keeps 0.002 BNB for network fees');
+    assert.equal(now.balances.find((b) => b.asset === 'USDC')!.amount, unit(0.02));
+    assert.equal(now.balances.find((b) => b.asset === 'BNB'), undefined, 'no BNB kept back');
     await untilDone(snap, r.tickets);
-    assert.equal(await privateOf(snap, 'USDC'), before + unit(310));
-    assert.equal(await privateOf(snap, 'BNB'), bnbBefore + unit(0.002));
+    assert.equal(await privateOf(snap, 'USDC'), before + unit(309.96));
+    assert.equal(await privateOf(snap, 'BNB'), bnbBefore + unit(0.004));
     // A part of it, and nothing left to move.
     await snap.subWallets.fundMany(1, [{ asset: 'USDC', amount: unit(20) }]).then((x) => untilDone(snap, x.tickets));
     const part = await snap.subWallets.returnMany(1, [{ asset: 'USDC', amount: unit(5) }]);
     assert.equal(part.tickets[0]!.amount, unit(5));
+    assert.equal((await snap.subWallets.balancesOf(1)).balances.find((b) => b.asset === 'USDC')!.amount, unit(14.98));
     await assert.rejects(snap.subWallets.returnMany(1, [{ asset: 'NVDA' }]), /holds no NVDA/);
+  });
+
+  void it('an account with no USDC and no BNB: the gas account pays when allowed, else nothing is asked or sent', async () => {
+    let auto = false;
+    const s = sheets();
+    const snap = createMockSnap({ mockSpeed: 0.01, confirm: s.confirm, autoGas: () => auto });
+    await snap.keys.restore(PHRASE, 'pass1234');
+    const w = await snap.subWallets.create('Stocks');
+    await snap.subWallets.fundMany(w.index, [{ asset: 'NVDA', amount: unit(1) }]).then((x) => untilDone(snap, x.tickets));
+    assert.equal((await snap.subWallets.balancesOf(w.index)).gas, 0n, 'demo accounts hold no BNB');
+    assert.deepEqual(await snap.sponsor.plan(w.index), { payer: 'none', text: "Stocks can't pay network fees yet" });
+    const shown = s.shown.length;
+    await assert.rejects(snap.subWallets.returnMany(w.index, [{ asset: 'NVDA' }]), (e: Error) => e.name === 'NoFeePayerError' && /Stocks can't pay the network fee: add USDC to Stocks, or top up your gas account/.test(e.message));
+    assert.equal(s.shown.length, shown, 'no sheet');
+    const q = await snap.subWallets.quoteReturn(w.index, [{ asset: 'NVDA' }]);
+    assert.deepEqual([q.items[0]!.amount, q.networkFee], [unit(1), null]);
+    auto = true;
+    assert.equal((await snap.sponsor.plan(w.index)).text, 'Network fees: paid by your gas account');
+    const gasBefore = (await snap.gas.account()).balance;
+    await snap.subWallets.returnMany(w.index, [{ asset: 'NVDA' }]);
+    const sheet = s.shown.at(-1)!;
+    assert.match(sheet.networkFee!.text, /^About \$0\.02 from your gas account/);
+    assert.match(sheet.networkFee!.detail, /The SNAP! server learns that Stocks is yours/);
+    assert.equal((await snap.gas.account()).balance, gasBefore - 20_000n);
   });
 
   void it('records the apps an account acts in; the legacy tag stays first', async () => {

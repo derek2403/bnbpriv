@@ -66,7 +66,7 @@ describe('recovered sub-wallets', () => {
       list.map((r) => [r.index, r.label, r.protocol, r.recovered]),
       [
         [0, 'Venus savings', 'venus', undefined],
-        [2, 'Sub-wallet 3', undefined, true],
+        [2, 'Account 3', undefined, true],
       ],
     );
     assert.equal(await records.load('recovery', true), false, 'the scan is done');
@@ -77,7 +77,7 @@ describe('recovered sub-wallets', () => {
     const { records, base } = await setup([]);
     await records.save('subwallets', [
       { index: 0, label: 'Aster', protocol: 'aster', createdAt: 1 },
-      { index: 3, label: 'Sub-wallet 4', createdAt: 2, recovered: true },
+      { index: 3, label: 'Account 4', createdAt: 2, recovered: true },
     ]);
     let started = 0;
     // A scan that never finishes (a stuck mixnet): the list must not wait for it.
@@ -93,7 +93,7 @@ describe('recovered sub-wallets', () => {
     assert.deepEqual(after.map((w) => [w.index, w.protocol, w.recovered]), [[0, 'aster', undefined], [3, 'pancakeswap', undefined]]);
     await relay.setApp(3, null);
     assert.equal((await relay.list()).find((w) => w.index === 3)!.protocol, undefined);
-    await assert.rejects(relay.setApp(9, 'venus'), /No sub-wallet 9/);
+    await assert.rejects(relay.setApp(9, 'venus'), /No account 9/);
   });
 
   it('the quick listing offers recovered sub-wallets with no app, with no chain read, and starts a pending scan', async () => {
@@ -101,7 +101,7 @@ describe('recovered sub-wallets', () => {
     await records.save('subwallets', [
       { index: 0, label: 'Aster', protocol: 'aster', createdAt: 1 },
       { index: 1, label: 'Sub-wallet 2', createdAt: 2, recovered: true },
-      { index: 2, label: 'Sub-wallet 3', protocol: 'venus', createdAt: 3, recovered: true },
+      { index: 2, label: 'Account 3', protocol: 'venus', createdAt: 3, recovered: true },
       { index: 4, label: 'Spare', createdAt: 4 },
     ]);
     let started = 0;

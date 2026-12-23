@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 
 import { encodeEventTopics, getAddress, type Hex, type PublicClient } from 'viem';
 
-import { BNB_GAS_KEEP, type Balance, type RelayTicket } from '../src/api.ts';
+import { BNB_GAS_KEEP, type Balance, type NetworkFee, type RelayTicket } from '../src/api.ts';
 import { ASSETS, RELAY_ASSETS, RELAY_LIST, relayAt, relayOf, relaysFrom } from '../src/chain.ts';
 import { fundingAmountText, fundingDeposit, fundingStep } from '../src/funding.ts';
 import deployment from '../src/generated/deployment-97.json' with { type: 'json' };
@@ -153,14 +153,14 @@ void describe('on-demand funding of any token', () => {
 
   void it('the top-up sheet names the BNB relay and the fee in BNB', () => {
     const intent = fundingIntent(plan, 0);
-    assert.equal(intent.title, 'Top up sub-wallet 1 privately with 0.054 BNB');
+    assert.equal(intent.title, 'Top up account 1 privately with 0.054 BNB');
     assert.ok(intent.rows!.some((r) => r.label === 'Relay fee' && r.value.startsWith('0.0023 BNB')));
     assert.equal(intent.steps![0]!.contract, relaysFile.relay.BNB.address);
   });
 });
 
 /** The live relay module over fake clients that log every read. */
-async function liveRelay(opts: { wbnb?: bigint; gasSent?: boolean; privateBnb?: bigint; native?: bigint; privateBalances?: Balance[] | 'fails' } = {}) {
+async function liveRelay(opts: { wbnb?: bigint; usdc?: bigint; gasSent?: boolean; privateBnb?: bigint; native?: bigint; privateBalances?: Balance[] | 'fails'; fee?: Partial<NetworkFee> } = {}) {
   const keys = createKeys(memoryStore());
   await keys.restore(PHRASE, 'pass1234');
   const session = keys.session();
@@ -186,7 +186,7 @@ async function liveRelay(opts: { wbnb?: bigint; gasSent?: boolean; privateBnb?: 
       case 'gasSent':
         return opts.gasSent ?? false;
       case 'balanceOf':
-        return getAddress(c.address) === getAddress(ASSETS.BNB!.underlying) ? (opts.wbnb ?? 0n) : 0n;
+        return getAddress(c.address) === getAddress(ASSETS.BNB!.underlying) ? (opts.wbnb ?? 0n) : getAddress(c.address) === getAddress(ASSETS.USDC!.underlying) ? (opts.usdc ?? 0n) : 0n;
       case 'allowance':
         return 0n;
       case 'isOperator':
@@ -220,11 +220,15 @@ async function liveRelay(opts: { wbnb?: bigint; gasSent?: boolean; privateBnb?: 
     reads.push(`solo:multicall(${p.contracts.length})`);
     return p.contracts.map((c) => ({
       status: 'success',
-      result: c.functionName === 'getEthBalance' ? 1_000_000_000_000_000n : getAddress(c.address) === getAddress(ASSETS.BNB!.underlying) ? (opts.wbnb ?? 0n) : 0n,
+      result: c.functionName === 'getEthBalance' ? (opts.native ?? 1_000_000_000_000_000n) : c.functionName === 'isOperator' ? false : c.functionName === 'confidentialBalanceOf' ? `0x${'0'.repeat(64)}` : c.functionName === 'allowance' ? 0n : getAddress(c.address) === getAddress(ASSETS.BNB!.underlying) ? (opts.wbnb ?? 0n) : getAddress(c.address) === getAddress(ASSETS.USDC!.underlying) ? (opts.usdc ?? 0n) : 0n,
     }));
   };
   const getBalance = async () => (reads.push('solo:getBalance'), opts.native ?? 0n);
   const client = (who: string) => ({ readContract: read(who), getBlockNumber: async () => 9n, getTransactionReceipt: receipt, multicall, getBalance, chain: undefined }) as unknown as PublicClient;
+  const sheets: { calls: number; extra: unknown }[] = [];
+  const fees: { calls: number; o: unknown }[] = [];
+  const batches: { account: string; calls: { address: string; functionName: string; args: readonly unknown[]; value?: bigint }[]; opts: Record<string, unknown> }[] = [];
+  const fee: NetworkFee = { payer: 'account', token: 'USDC', amount: 30_000n, max: 60_000n, usd: 0.03, text: 'About 0.03 USDC from Venus', detail: '', estimate: true, gas: 1_000_000n, transactions: 1, ...opts.fee };
   const privateBalances = async (): Promise<Balance[]> => {
     if (opts.privateBalances === 'fails') throw new Error('no');
     return opts.privateBalances ?? [{ asset: 'USDC', amount: 0n, usd: 0 }, { asset: 'BNB', amount: opts.privateBnb ?? 0n, usd: 0 }];
@@ -235,10 +239,26 @@ async function liveRelay(opts: { wbnb?: bigint; gasSent?: boolean; privateBnb?: 
     records,
     publicClient: client('batched'),
     soloClient: client('solo'),
-    gate: { isAhead: () => true, ahead: async (_a: unknown, _c: unknown, o: unknown) => o },
     zama: {
       encrypt: async (relay: string, user: string, values: bigint[]) => (reads.push(`encrypt@${relay.toLowerCase()} by ${user}: ${values[0]}`), { handles: [HANDLE, HANDLE], inputProof: '0x' }),
       decrypt: async () => [opts.privateBnb ?? 0n],
+    },
+    gate: { isAhead: () => true, ahead: async (_a: unknown, _c: unknown, o: unknown) => o, batch: async (_a: unknown, calls: unknown[], _o: unknown, extra: unknown) => void sheets.push({ calls: calls.length, extra }) },
+    feeFor: async (_a: unknown, calls: unknown[], o: unknown) => (fees.push({ calls: calls.length, o }), fee),
+    sendCalls: async (account: { address: string }, calls: { address: string; functionName?: string; args?: readonly unknown[]; value?: bigint }[], o: { intent?: { title: string }; onSent?: (h: Hex) => unknown; onReceipt?: (r: unknown) => unknown; leaveFee?: (f: NetworkFee) => unknown[] } & Record<string, unknown>) => {
+      const list = (o.leaveFee ? o.leaveFee(fee) : calls) as typeof calls;
+      batches.push({ account: account.address, calls: list.map((c) => ({ address: c.address.toLowerCase(), functionName: c.functionName ?? '', args: c.args ?? [], value: c.value })), opts: o });
+      await o.onSent?.(HASH);
+      const deposits = list.filter((c) => c.functionName === 'deposit' && relayAt(c.address));
+      await o.onReceipt?.({
+        status: 'success', blockNumber: 10n, transactionHash: HASH,
+        logs: deposits.map((c, k) => ({
+          address: c.address.toLowerCase(),
+          topics: encodeEventTopics({ abi: snapRelayAbi, eventName: 'Deposited', args: { index: BigInt(k), depositor: account.address as Hex } }),
+          data: '0x', blockNumber: 10n, transactionHash: HASH, logIndex: k, blockHash: HASH, transactionIndex: 0, removed: false,
+        })),
+      });
+      return { hash: HASH, hashes: [HASH] };
     },
     write: async (account: { address: string }, call: { address: string; functionName: string; args: readonly unknown[]; value?: bigint }, o: { intent?: { title: string } } | undefined, onHash?: (h: Hex) => unknown) => {
       writes.push({ account: account.address, address: call.address.toLowerCase(), functionName: call.functionName, args: call.args, value: call.value, intent: o?.intent?.title });
@@ -251,7 +271,9 @@ async function liveRelay(opts: { wbnb?: bigint; gasSent?: boolean; privateBnb?: 
       return { hash: HASH };
     },
   } as unknown as LiveModuleDeps;
-  return { relay: createRelay({ ...deps, privateBalances }), reads, writes, store, session, sub };
+  const relayFailing = (i: number, items: { asset: string }[]) =>
+    createRelay({ ...deps, privateBalances, sendCalls: async () => Promise.reject(new Error('refused')) } as never).returnMany(i, items);
+  return { relay: createRelay({ ...deps, privateBalances }), relayFailing, reads, writes, store, session, sub, sheets, fees, batches };
 }
 
 const symbolAt = (address: string) => RELAY_LIST.find((r) => r.address.toLowerCase() === address.toLowerCase())?.symbol;
@@ -274,7 +296,7 @@ void describe('the live core moves any token through its own relay', () => {
 
   void it('a first BNB payout must reach the relay\'s gas minimum', async () => {
     const { relay } = await liveRelay({ privateBnb: 1_000_000n });
-    await assert.rejects(relay.fund(0, 'BNB', 10_000n), /Send at least 0\.0133 BNB: the relay takes a 0\.0023 BNB fee, and a new sub-wallet needs at least 0\.011 BNB/);
+    await assert.rejects(relay.fund(0, 'BNB', 10_000n), /Send at least 0\.0133 BNB: the relay takes a 0\.0023 BNB fee, and an account's first payout from this relay must be at least 0\.011 BNB/);
   });
 
   void it('funds a sub-wallet with BNB: the deposit goes into the BNB relay, locked to the sub-wallet', async () => {
@@ -289,22 +311,26 @@ void describe('the live core moves any token through its own relay', () => {
     assert.equal(saved.depositIndex, '0');
   });
 
-  void it('returns BNB: wraps whole units of the sub-wallet\'s WBNB and deposits them into the BNB relay for the main account', async () => {
+  void it('returns BNB: wraps whole units of the sub-wallet\'s WBNB and deposits them into the BNB relay, in one batch', async () => {
     // 0.0500004 WBNB: the 0.0000004 below one confidential unit stays behind.
-    const { relay, writes, reads, session, sub } = await liveRelay({ wbnb: 50_000_400_000_000_000n });
+    const { relay, writes, batches, reads, session, sub } = await liveRelay({ wbnb: 50_000_400_000_000_000n });
     const t = await relay.returnFunds(0, 'BNB');
     assert.equal(t.direction, 'to-main');
     assert.equal(t.amount, 50_000n);
-    assert.deepEqual(writes.map((w) => w.functionName), ['approve', 'wrap', 'deposit']);
-    assert.ok(writes.every((w) => w.account === sub));
-    assert.equal(writes[1]!.address, ASSETS.BNB!.confidential.toLowerCase());
-    assert.deepEqual(writes[1]!.args, [sub, 50_000n * wrapRate('BNB')]);
-    assert.equal(writes[2]!.address, bnbRelay);
+    assert.equal(writes.length, 0, 'nothing sent by the account itself');
+    assert.equal(batches.length, 1);
+    const calls = batches[0]!.calls;
+    assert.deepEqual(calls.map((c) => c.functionName), ['approve', 'wrap', 'setOperator', 'deposit']);
+    assert.equal(batches[0]!.account, sub);
+    assert.deepEqual(calls[0]!.args, [ASSETS.BNB!.confidential, 50_000n * wrapRate('BNB')], 'an exact approval');
+    assert.equal(calls[1]!.address, ASSETS.BNB!.confidential.toLowerCase());
+    assert.deepEqual(calls[1]!.args, [sub, 50_000n * wrapRate('BNB')]);
+    assert.equal(calls[3]!.address, bnbRelay);
     assert.ok(reads.some((r) => r.startsWith(`encrypt@${bnbRelay} by ${sub}: 50000`)));
     assert.notEqual(session.main.address, sub);
     await assert.rejects((await liveRelay({ wbnb: 0n })).relay.returnFunds(0, 'BNB'), /holds no BNB/);
     await assert.rejects((await liveRelay({ wbnb: 1_000n })).relay.returnFunds(0, 'BNB'), /too little BNB/);
-    await assert.rejects((await liveRelay({ wbnb: 1n })).relay.returnFunds(3, 'BNB'), /No sub-wallet 3/);
+    await assert.rejects((await liveRelay({ wbnb: 1n })).relay.returnFunds(3, 'BNB'), /No account 3/);
   });
 
   void it('lists a sub-wallet\'s every token in one request naming it alone', async () => {
@@ -320,6 +346,43 @@ void describe('the live core moves any token through its own relay', () => {
   });
 });
 
+void describe('the relay\'s random wait counts from when the bucket filled', () => {
+  void it('reads the block of the bucket\'s last deposit once and keeps readyAt from it', async () => {
+    const keys = createKeys(memoryStore());
+    await keys.restore(PHRASE, 'pass1234');
+    const session = keys.session();
+    const bnb = relayOf('BNB')!;
+    const t: StoredTicket = {
+      id: 'relay-1', direction: 'to-main', subWallet: 0, asset: 'BNB', amount: '1000', createdAt: 1, relay: getAddress(bnb.address),
+      recipient: session.main.address, voucher: 1, depositIndex: '3', depositBlock: '100',
+    };
+    const store = new Map<string, unknown>([['relay', [t]]]);
+    const records = {
+      load: async <T>(name: string, fallback: T) => (store.has(name) ? (store.get(name) as T) : fallback),
+      update: async <T>(name: string, fallback: T, change: (v: T) => T) => {
+        const next = change(store.has(name) ? (store.get(name) as T) : fallback);
+        store.set(name, next);
+        return next;
+      },
+    };
+    const asked: unknown[] = [];
+    const filled = 1_700_000_000; // seconds
+    const publicClient = {
+      readContract: async (c: { functionName: string }) => (c.functionName === 'depositCount' ? 8n : 0n),
+      getBlockNumber: async () => 5_000n,
+      getContractEvents: async (q: { args: { index: bigint }; fromBlock: bigint }) => (asked.push([q.args.index, q.fromBlock]), q.fromBlock <= 120n ? [{ blockNumber: 120n }] : []),
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => (asked.push(['block', blockNumber]), { timestamp: BigInt(filled) }),
+    };
+    const relay = createRelay({ session: () => session, records, ready: async () => {}, publicClient, soloClient: publicClient, delayMs: { min: 5_000, max: 5_000 }, minCrowd: 1 } as unknown as LiveModuleDeps);
+    const ticket = { id: t.id, direction: t.direction, asset: t.asset, amount: 1000n, createdAt: 1 } as RelayTicket;
+    const s = await relay.relayStatus(ticket);
+    assert.equal(s.state, 'withdrawing', 'the wait ended long ago: it goes on to withdraw at once (no zama here, so it says it will retry)');
+    assert.deepEqual(asked.slice(0, 2), [[7n, 100n], ['block', 120n]], 'the deposit at index (bucket+1)*size-1, from the ticket\'s own block');
+    const saved = (store.get('relay') as StoredTicket[])[0]!;
+    assert.deepEqual([saved.filledAt, saved.readyAt], [filled * 1000, filled * 1000 + 5_000]);
+  });
+});
+
 void describe('accounts, live: several tokens at once, back again, BNB as BNB', () => {
   const bnbRelay = relaysFile.relay.BNB.address.toLowerCase();
   const usdcRelay = relaysFile.relay.USDC.address.toLowerCase();
@@ -329,13 +392,13 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     const { relay, reads } = await liveRelay({ privateBalances: enough });
     const q = await relay.quoteFund(0, [{ asset: 'BNB', amount: 20_000n }, { asset: 'BNB', amount: 10_000n }, { asset: 'USDC', amount: 200_000_000n }]);
     assert.deepEqual([q[0]!.fee, q[0]!.receive, q[0]!.least, q[0]!.bringsGas, q[0]!.available, q[0]!.problem], [2_300n, 17_700n, 13_300n, true, 1_000_000n, undefined]);
-    assert.match(q[1]!.problem!, /^At least 0\.0133 BNB: the relay takes a 0\.0023 BNB fee, and the first payout/);
+    assert.match(q[1]!.problem!, /^At least 0\.0133 BNB: the relay takes a 0\.0023 BNB fee, and an account's first payout from this relay must be at least 0\.011 BNB$/);
     assert.equal(q[2]!.problem, 'More than your private USDC (100)');
     assert.equal(reads.filter((r) => r.startsWith('solo:gasSent')).length, 2, 'one gasSent read per relay, alone');
     const blind = await liveRelay({ privateBalances: 'fails', gasSent: true });
     assert.equal((await blind.relay.quoteFund(0, [{ asset: 'USDC', amount: 10_000_000n }]))[0]!.available, null);
     await assert.rejects(blind.relay.fundMany(0, [{ asset: 'USDC', amount: 10_000_000n }]), /Couldn't read your private balance/);
-    await assert.rejects(relay.quoteFund(7, [{ asset: 'USDC', amount: 1n }]), /No sub-wallet 7/);
+    await assert.rejects(relay.quoteFund(7, [{ asset: 'USDC', amount: 1n }]), /No account 7/);
   });
 
   void it('funds USDC and BNB: one deposit into each relay, one after the other, sharing a batch', async () => {
@@ -354,28 +417,56 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     assert.equal(again.writes.length, 0);
   });
 
-  void it('moves BNB back with the native part, keeping 0.002 BNB for fees', async () => {
-    // 0.01 WBNB and 0.005 BNB: 0.013 can go (0.002 stays for fees).
-    const { relay, writes, sub } = await liveRelay({ wbnb: 10n ** 16n, native: 5n * 10n ** 15n });
-    const r = await relay.returnMany(0, [{ asset: 'BNB' }]);
-    assert.equal(r.tickets[0]!.amount, 13_000n);
-    assert.equal(r.tickets[0]!.direction, 'to-main');
-    assert.deepEqual(writes.map((w) => w.functionName), ['deposit', 'approve', 'wrap', 'deposit']);
-    assert.equal(writes[0]!.address, ASSETS.BNB!.underlying.toLowerCase(), 'native BNB into WBNB first');
-    assert.equal(writes[0]!.value, 3n * 10n ** 15n);
-    assert.deepEqual(writes[2]!.args, [sub, 13_000n * wrapRate('BNB')]);
-    assert.equal(writes[3]!.address, bnbRelay);
-    assert.equal(BNB_GAS_KEEP, 2_000n);
+  void it('moves USDC and BNB back in ONE sponsored batch: one sheet first, two tickets from one receipt', async () => {
+    // 0.01 WBNB and 0.005 BNB, 20 USDC; the fee is paid in WBNB (the account keeps no USDC after a Max).
+    const { relay, writes, batches, sheets, store, sub } = await liveRelay({ wbnb: 10n ** 16n, native: 5n * 10n ** 15n, usdc: 20_000_000n, fee: { payer: 'account', token: 'USDC', amount: 30_000n, max: 60_000n } });
+    const r = await relay.returnMany(0, [{ asset: 'USDC' }, { asset: 'BNB' }]);
+    assert.equal(sheets.length, 1, 'one sheet, asked before the encryption');
+    assert.equal((sheets[0]!.extra as { networkFee: NetworkFee }).networkFee.text, 'About 0.03 USDC from Venus');
+    assert.equal(writes.length, 0);
+    assert.equal(batches.length, 1, 'one transaction for both tokens');
+    const b = batches[0]!;
+    assert.deepEqual(b.calls.map((c) => c.functionName), ['approve', 'wrap', 'setOperator', 'deposit', 'deposit', 'approve', 'wrap', 'setOperator', 'deposit']);
+    assert.deepEqual(b.opts.groups, [4, 5]);
+    assert.equal((b.opts.confirmedFee as NetworkFee).text, 'About 0.03 USDC from Venus', 'no second sheet');
+    // USDC at Max pays the fee: its 0.06 cap stays behind. BNB at Max: everything, native too (nothing kept for gas).
+    assert.deepEqual(r.tickets.map((t) => [t.asset, t.amount, t.direction]), [['USDC', 19_940_000n, 'to-main'], ['BNB', 15_000n, 'to-main']]);
+    assert.equal(b.calls[4]!.address, ASSETS.BNB!.underlying.toLowerCase(), 'native BNB into WBNB first');
+    assert.equal(b.calls[4]!.value, 5n * 10n ** 15n);
+    assert.deepEqual(b.calls[6]!.args, [sub, 15_000n * wrapRate('BNB')]);
+    const saved = store.get('relay') as StoredTicket[];
+    assert.deepEqual(saved.map((t) => [t.asset, t.hash, t.depositIndex]).sort(), [['BNB', HASH, '1'], ['USDC', HASH, '0']]);
+    assert.ok(saved.every((t) => t.batch === r.batch));
+    assert.deepEqual(r.failed, []);
     // A part of it: WBNB only, no native touched.
     const part = await liveRelay({ wbnb: 10n ** 16n, native: 5n * 10n ** 15n });
     await part.relay.returnMany(0, [{ asset: 'BNB', amount: 4_000n }]);
-    assert.deepEqual(part.writes.map((w) => w.functionName), ['approve', 'wrap', 'deposit']);
+    assert.deepEqual(part.batches[0]!.calls.map((c) => c.functionName), ['approve', 'wrap', 'setOperator', 'deposit']);
+    // Paying its own fee in BNB, Max keeps BNB_GAS_KEEP.
+    const self = await liveRelay({ wbnb: 10n ** 16n, native: 5n * 10n ** 15n, fee: { payer: 'account-bnb', token: undefined, amount: 10n ** 14n, max: 2n * 10n ** 14n } });
+    const s2 = await self.relay.returnMany(0, [{ asset: 'BNB' }]);
+    assert.equal(s2.tickets[0]!.amount, 15_000n - BNB_GAS_KEEP);
     await assert.rejects((await liveRelay({ wbnb: 0n, native: 0n })).relay.returnMany(0, [{ asset: 'BNB' }]), /holds no BNB/);
-    await assert.rejects((await liveRelay({ wbnb: 10n ** 16n })).relay.returnMany(0, [{ asset: 'BNB', amount: 20_000n }]), /holds 0\.01 BNB it can move/);
+    await assert.rejects((await liveRelay({ wbnb: 10n ** 16n, native: 0n })).relay.returnMany(0, [{ asset: 'BNB', amount: 20_000n }]), /holds 0\.01 BNB it can move/);
   });
 
-  void it('turns a BNB payout into BNB once it has arrived, without a sheet, then reports done', async () => {
-    const { relay, writes, store, sub } = await liveRelay({ wbnb: 50n * 10n ** 15n });
+  void it('quoteReturn resolves Max and the fee without sending; a failed batch leaves no tickets', async () => {
+    const { relay, batches, sheets, store } = await liveRelay({ wbnb: 10n ** 16n, native: 0n, usdc: 5_000_000n });
+    const q = await relay.quoteReturn(0, [{ asset: 'USDC' }, { asset: 'BNB' }]);
+    assert.deepEqual(q.items.map((x) => [x.asset, x.amount, x.problem]), [['USDC', 4_940_000n, undefined], ['BNB', 10_000n, undefined]]);
+    assert.equal(q.networkFee?.text, 'About 0.03 USDC from Venus');
+    assert.equal(batches.length + sheets.length, 0);
+    const none = await relay.quoteReturn(0, [{ asset: 'NVDA' }]);
+    assert.equal(none.items[0]!.problem, 'This account holds no NVDA');
+    assert.equal(none.networkFee, null);
+    // An atomic batch that fails before sending changes nothing: its tickets go.
+    const failing = await liveRelay({ usdc: 5_000_000n });
+    await assert.rejects(failing.relayFailing(0, [{ asset: 'USDC' }]), /refused/);
+    assert.equal((failing.store.get('relay') as StoredTicket[] | undefined)?.length ?? 0, 0, 'no ticket left behind');
+  });
+
+  void it('turns a BNB payout into BNB once it has arrived as a sponsored batch, without a sheet, then reports done', async () => {
+    const { relay, writes, batches, store, sub } = await liveRelay({ wbnb: 50n * 10n ** 15n, fee: { payer: 'account', token: 'WBNB', amount: 10n ** 13n, max: 2n * 10n ** 13n } });
     const t: StoredTicket = {
       id: 'relay-9', direction: 'to-sub-wallet', subWallet: 0, asset: 'BNB', amount: '20000', createdAt: 1, relay: getAddress(bnbRelay),
       recipient: sub, voucher: 9, depositIndex: '0', depositBlock: '10', withdrawHash: HASH,
@@ -384,9 +475,14 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     const ticket = { id: t.id, direction: t.direction, asset: t.asset, amount: 20_000n, createdAt: 1 } as RelayTicket;
     assert.deepEqual(await relay.relayStatus(ticket), { state: 'unwrapping', detail: 'Turning WBNB into BNB' });
     for (let i = 0; i < 50 && !(store.get('relay') as StoredTicket[])[0]!.nativeHash; i++) await new Promise((r) => setTimeout(r, 5));
-    const w = writes.at(-1)!;
-    assert.deepEqual([w.account, w.address, w.functionName, w.args], [sub, ASSETS.BNB!.underlying.toLowerCase(), 'withdraw', [(20_000n - 2_300n) * wrapRate('BNB')]]);
-    assert.match(w.intent!, /WBNB that arrived into BNB/);
+    assert.equal(writes.length, 0);
+    const b = batches.at(-1)!;
+    const payout = (20_000n - 2_300n) * wrapRate('BNB');
+    // Paid in WBNB: the fee's cap stays as WBNB, the rest becomes BNB.
+    assert.deepEqual([b.account, b.calls[0]!.address, b.calls[0]!.functionName, b.calls[0]!.args], [sub, ASSETS.BNB!.underlying.toLowerCase(), 'withdraw', [payout - 2n * 10n ** 13n]]);
+    assert.match((b.opts.intent as { title: string }).title, /WBNB that arrived into BNB/);
+    assert.equal((b.opts.intent as { preConfirmed?: boolean }).preConfirmed, true, 'no sheet');
+    assert.deepEqual(b.opts.spends, [{ token: getAddress(ASSETS.BNB!.underlying), amount: payout }]);
     assert.deepEqual(await relay.relayStatus(ticket), { state: 'done' });
   });
 
@@ -404,6 +500,6 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     assert.deepEqual((store.get('subwallets') as { apps?: string[] }[])[0]!.apps, ['pancakeswap'], 'once, never other, never the legacy tag again');
     const one = await relay.balancesOf(0);
     assert.deepEqual([one.protocol, one.apps], ['venus', ['venus', 'pancakeswap']]);
-    await assert.rejects(relay.balancesOf(9), /No sub-wallet 9/);
+    await assert.rejects(relay.balancesOf(9), /No account 9/);
   });
 });

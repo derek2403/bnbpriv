@@ -157,6 +157,38 @@ void describe('clear signing', () => {
     assert.equal(asked, 1, 'a second withdrawal under the same confirmation asks');
   });
 
+  void it('asks ONE sheet for a batch of calls, listing each, and lets a planned batch of a confirmed action through', async () => {
+    const shown: SignRequest[] = [];
+    const gate = createGate({ confirm: async (r) => (shown.push(r), true), accountOf: async (a) => ({ kind: 'sub-wallet', address: a.address, index: 0, label: 'Trading' }) });
+    const account = { address: deriveAccount(PHRASE, 'subWallet', 0).address };
+    const usdc = getAddress(ASSETS.USDC.underlying);
+    const cUsdc = getAddress(ASSETS.USDC.confidential);
+    const approve = { address: usdc, abi: erc20Abi, functionName: 'approve', args: [cUsdc, 5n] } as const;
+    const wrap = { address: cUsdc, abi: confidentialAssetAbi, functionName: 'wrap', args: [account.address, 5n] } as const;
+    const intent: SignIntent = { title: 'Make 5 USDC private', steps: [{ label: 'Allow', functionName: 'approve', optional: true }, { label: 'Wrap', functionName: 'wrap' }] };
+    const networkFee = { payer: 'account', token: 'USDC', amount: 1n, max: 2n, usd: 0, text: 'About 0.01 USDC from Trading', detail: '', estimate: true, gas: 1n, transactions: 1 } as const;
+    await gate.batch(account, [approve, wrap], { intent }, { networkFee });
+    assert.equal(shown.length, 1);
+    const r = shown[0]!;
+    assert.deepEqual(r.calls!.map((c) => [c.contract.address, c.functionName]), [[usdc, 'approve'], [cUsdc, 'wrap']]);
+    assert.equal(r.functionName, 'wrap', 'the main call is the last one that is not an approval');
+    assert.equal(r.networkFee?.text, 'About 0.01 USDC from Trading');
+    assert.equal(r.planned, true);
+    // The plan is used up: the same calls again ask again.
+    await gate.batch(account, [approve, wrap], { intent });
+    assert.equal(shown.length, 2);
+    assert.equal(shown[1]!.planned, false);
+    // A follow-up the user already confirmed (a relay unwrap) goes through without a sheet.
+    await gate.batch(account, [wrap], followUp('Unwrap', { label: 'Wrap', functionName: 'wrap' }));
+    assert.equal(shown.length, 2);
+    // A raw call (a website's) is listed with its data.
+    await gate.batch(account, [{ address: VIEWER, data: '0x12345678', value: 3n }]);
+    assert.equal(shown[2]!.calls![0]!.data, '0x12345678');
+    assert.equal(shown[2]!.value, 3n);
+    const no = createGate({ confirm: async () => false, accountOf: async (a) => ({ kind: 'other', address: a.address }) });
+    await assert.rejects(no.batch(account, [wrap]), UserRejectedError);
+  });
+
   void it('asks in demo mode with the same requests, and changes nothing on a cancel', async () => {
     const asked: SignRequest[] = [];
     let answer = false;

@@ -227,7 +227,8 @@ void describe('sub-wallet approvals', () => {
     if (checks[2]!.kind === 'erc20') assert.equal(list[1]!.allowance, 5n);
   });
 
-  void it('lists a sub-wallet approval and revokes it from the sub-wallet, only with BNB for the fee', async () => {
+  void it('lists a sub-wallet approval and revokes it from the account as a sponsored batch, with no BNB', async () => {
+    const HASH0 = `0x${'01'.repeat(32)}` as Hex;
     const t = await setup();
     await t.records.save('subwallets', [{ index: 0, label: 'Pancake 1', createdAt: 1 }]);
     const sub = t.session().subWallet(0).address;
@@ -239,7 +240,7 @@ void describe('sub-wallet approvals', () => {
     t.chain.operators.add(t.key(cUsdc, sub, relay));
     const api = createApprovals({ ...t.deps, known: async () => [0] });
 
-    await assert.rejects(api.approvals(3), /No sub-wallet 3/);
+    await assert.rejects(api.approvals(3), /No account 3/);
     const list = await api.approvals(0);
     assert.deepEqual(
       list.map((a) => [a.tokenSymbol, a.spenderName, a.allowance]),
@@ -250,11 +251,21 @@ void describe('sub-wallet approvals', () => {
       ],
     );
 
-    await assert.rejects(api.revokeApproval(0, usdc, CONTRACTS.pancakeRouter), /no BNB to pay the network fee/);
-    t.chain.native.set(sub.toLowerCase(), 1000n);
-    await assert.rejects(api.revokeApproval(0, usdc, CONTRACTS.pancakeRouter), /not enough for the network fee/);
+    // With no BNB at all: each revoke is one sponsored batch from the account (no BNB checks any more).
+    const batches: { from: Address; calls: { address: Address; functionName: string; args?: readonly unknown[] }[] }[] = [];
+    const sponsored = createApprovals({
+      ...t.deps,
+      known: async () => [0],
+      sendCalls: async (a: { address: Address }, calls: never[]) => (batches.push({ from: a.address, calls }), { hash: HASH0, hashes: [HASH0] }),
+    } as never);
+    await sponsored.revokeApproval(0, usdc, CONTRACTS.pancakeRouter);
+    await sponsored.revokeApproval(0, cUsdc, relay);
+    assert.deepEqual(
+      batches.map((b) => [b.from, b.calls.length, b.calls[0]!.address, b.calls[0]!.functionName]),
+      [[sub, 1, usdc, 'approve'], [sub, 1, cUsdc, 'setOperator']],
+    );
     assert.equal(t.sent.length, 0);
-    t.chain.native.set(sub.toLowerCase(), 10n ** 15n);
+    // Without the sponsor (hand-made deps): write(), which hands an account's call to sendCalls in the core.
     await api.revokeApproval(0, usdc, CONTRACTS.pancakeRouter);
     await api.revokeApproval(0, cUsdc, relay);
     assert.deepEqual(

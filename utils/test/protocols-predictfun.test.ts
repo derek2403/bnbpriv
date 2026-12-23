@@ -128,9 +128,10 @@ test('JWT expiry is read from its payload', () => {
 function liveCtx() {
   const requests: { url: string; r: JsonRequest }[] = [];
   const sent: SubWalletCall[] = [];
+  const batches: SubWalletCall[][] = [];
   const sheets: string[] = [];
   const store: Record<string, unknown> = {};
-  const chain = { usdt: 20n * E, allowance: 0n, approvedForAll: false, nonce: 0n };
+  const chain = { usdt: 20n * E, allowance: 0n, approvedForAll: false, nonce: 0n, code: undefined as Hex | undefined };
   const apiMarket = {
     id: 443, title: 'Ron Paul', question: 'Will Trump nominate Ron Paul as the next Fed chair?', categorySlug: 'fed-chair', tradingStatus: 'OPEN', status: 'REGISTERED',
     isNegRisk: true, isYieldBearing: false, feeRateBps: 200, decimalPrecision: 2, conditionId: `0x${'ab'.repeat(32)}`,
@@ -148,6 +149,7 @@ function liveCtx() {
       throw new Error(`unexpected read ${functionName}`);
     },
     getBalance: async () => parseEther('0.001'),
+    getCode: async () => chain.code,
   } as unknown as PublicClient;
   const ctx: ProtocolContext = {
     key: 'predictfun',
@@ -160,6 +162,15 @@ function liveCtx() {
       if (call.functionName === 'approve') chain.allowance = (call.args as [string, bigint])[1];
       return { hash: `0x${String(sent.length).padStart(64, '0')}` as Hex };
     },
+    // One transaction: one sheet (unless pre-confirmed) for all its calls.
+    async sendCalls(i, calls, opts) {
+      batches.push(calls);
+      let hash: Hex = '0x';
+      for (const [k, call] of calls.entries()) hash = (await ctx.send(i, call, k === 0 || !opts?.intent ? opts : { ...opts, intent: { ...opts.intent, preConfirmed: true } })).hash;
+      return { hash, hashes: [hash] };
+    },
+    gasless: () => true,
+    feeReserve: async () => 0n,
     async signTypedData(_i, def: TypedDataDefinition, opts) {
       sheets.push(`typed:${opts?.intent?.title}`);
       return account.signTypedData(def);
@@ -206,7 +217,7 @@ function liveCtx() {
       update: async <T>(name: string, fallback: T, change: (v: T) => T) => (store[name] = change((store[name] as T | undefined) ?? fallback)) as T,
     },
   };
-  return { ctx, requests, sent, sheets, chain, routes, apiMarket };
+  return { ctx, requests, sent, batches, sheets, chain, routes, apiMarket };
 }
 
 test('live: a first buy logs in, approves exactly, signs and posts the order under one intent', async () => {
@@ -244,6 +255,22 @@ test('live: a first buy logs in, approves exactly, signs and posts the order und
   assert.equal(await recoverTypedDataAddress({ ...(def as object), signature: o.signature as Hex } as never), ME);
   // The JWT is kept for the next order.
   assert.equal(await pf.actions.isLoggedIn(0), true);
+});
+
+test('live: a new-protocol order from an account with SNAP!\'s account code is refused before anything is signed', async () => {
+  // Predict's new Exchange checks a maker with code through ERC-1271 only (SnapSubAccount has none), so it would never fill.
+  const { ctx, sent, sheets, chain, routes } = liveCtx();
+  routes.extra['/v1/categories/fed-chair'] = () => ({ success: true, data: { protocol: 'PREDICT' } });
+  chain.code = `0xef0100${'f1004f8d9884a8208b11ae06ad32a9685581449d'}`;
+  const pf = createPredictFun(ctx);
+  const order = { marketId: 443, outcome: 0, side: 'buy', type: 'limit', price: 0.3, shares: 4, postOnly: true } as const;
+  await assert.rejects(pf.actions.placeOrder(0, order), /can't check signatures from an account that runs SNAP!'s account code/);
+  assert.deepEqual(sheets, []);
+  assert.equal(sent.length, 0);
+  // No code yet, but the approval it needs would give it the code: refused before that transaction.
+  chain.code = undefined;
+  await assert.rejects(pf.actions.placeOrder(0, order), /account code/);
+  assert.equal(sent.length, 0, 'no approval sent');
 });
 
 test('live: cancel asks the sheet, then removes through the API with the JWT', async () => {
@@ -306,8 +333,8 @@ test('live: a legacy order signs the nonce the exchange holds for the sub-wallet
   assert.equal(body.data.order.nonce, '1');
 });
 
-test('live: split and merge on a neg-risk legacy market go through its adapter, one sheet each', async () => {
-  const { ctx, sent, sheets } = liveCtx();
+test('live: split and merge on a neg-risk legacy market go through its adapter, one sheet and one transaction each', async () => {
+  const { ctx, sent, sheets, batches } = liveCtx();
   const pf = createPredictFun(ctx);
   const split = await pf.actions.split(0, { marketId: 443, amount: 2n * E });
   assert.match(split.detail!, /Split 2 test USDT into 2 Yes and 2 No/);
@@ -320,7 +347,8 @@ test('live: split and merge on a neg-risk legacy market go through its adapter, 
   await pf.actions.merge(0, { marketId: 443, amount: E });
   assert.deepEqual(sent.map((c) => c.functionName), ['setApprovalForAll', 'mergePositions']);
   assert.deepEqual(sent[0]!.args, [LEGACY_SETS.negRisk.adapter, true]);
-  assert.deepEqual(sheets, ['tx:Split 2 test USDT into Yes and No', 'tx:Split 2 test USDT into Yes and No', 'tx:Merge 1 Yes + No into test USDT', 'tx:Merge 1 Yes + No into test USDT']);
+  assert.deepEqual(sheets, ['tx:Split 2 test USDT into Yes and No', 'tx:Merge 1 Yes + No into test USDT']);
+  assert.deepEqual(batches.map((x) => x.map((c) => c.functionName)), [['approve', 'splitPosition'], ['setApprovalForAll', 'mergePositions']], 'each action is one transaction');
   await assert.rejects(pf.actions.merge(0, { marketId: 443, amount: 50n * E }), /merge at most 20/);
 });
 
@@ -407,6 +435,12 @@ function mockCtx() {
       if (opts?.intent) titles.push(opts.intent.title);
       return calls.map((_, i) => ({ hash: `0x${String(i + 1).padStart(64, '0')}` as Hex }));
     },
+    async sendCalls(i, calls, opts) {
+      const r = await ctx.send(i, calls, opts);
+      return { hash: r.at(-1)!.hash, hashes: [...new Set(r.map((x) => x.hash))] };
+    },
+    gasless: () => true,
+    feeReserve: async () => 0n,
     signTypedData: async (_i, def) => account.signTypedData(def),
     signMessage: async (_i, message) => account.signMessage({ message }),
     ensureFunds: () => Promise.reject(new Error('no funding in this test')),

@@ -89,6 +89,36 @@ void describe('websites (dapps)', () => {
     assert.equal(await recoverTransactionAddress({ serializedTransaction: raw! as never }), account.address);
   });
 
+  void it('sends a site transaction as a sponsored call when the account has too little BNB, and itself when it has enough', async () => {
+    const account = deriveAccount(PHRASE, 'subWallet', 1);
+    let balance = 0n;
+    let raw = 0;
+    const client = {
+      getTransactionCount: async () => 3,
+      getGasPrice: async () => 1_000_000_000n,
+      estimateGas: async () => 50_000n,
+      getBalance: async () => balance,
+      sendRawTransaction: async () => (raw++, '0xabc'),
+    } as unknown as PublicClient;
+    const sent: unknown[][] = [];
+    const sponsor = {
+      sendCalls: async (_a: unknown, calls: unknown[]) => (sent.push(calls), { hash: '0xfeed' as const, hashes: ['0xfeed' as const] }),
+      feeFor: async () => ({ payer: 'account', token: 'USDC', amount: 30_000n, max: 60_000n, usd: 0.03, text: 'About 0.03 USDC from Site', detail: '', estimate: true, gas: 300_000n, transactions: 1 }) as never,
+    };
+    const signer = signerFor(account, client, undefined, sponsor as never);
+    const to = '0x1111111111111111111111111111111111111111';
+    const est = await signer.estimate({ to, data: '0x1234' });
+    assert.equal(est.networkFee?.text, 'About 0.03 USDC from Site');
+    assert.equal((await signer.sendTransaction({ to, data: '0x1234', value: '0x5' })).hash, '0xfeed');
+    assert.deepEqual(sent[0], [{ address: to, data: '0x1234', value: 5n }]);
+    assert.equal(raw, 0);
+    // 1.5x the fee (50k gas at 2 gwei) plus the value: the account sends it itself, as before.
+    balance = 150_000n * 1_000_000_000n + 5n;
+    assert.equal((await signer.sendTransaction({ to, data: '0x1234', value: '0x5' })).hash, '0xabc');
+    assert.equal(raw, 1);
+    assert.equal((await signer.estimate({ to })).networkFee, undefined);
+  });
+
   void it('gives each origin its own sub-wallet and reuses it after a disconnect', async () => {
     const store = memoryStore();
     const keys = createKeys(store);

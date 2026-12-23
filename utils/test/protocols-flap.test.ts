@@ -50,6 +50,12 @@ function fakeCtx() {
       sent.push(...calls);
       return calls.map(() => ({ hash: `0x${(++n).toString(16).padStart(64, '0')}` as Hex }));
     },
+    async sendCalls(i, calls, opts) {
+      const r = await ctx.send(i, calls, opts);
+      return { hash: r.at(-1)!.hash, hashes: [...new Set(r.map((x) => x.hash))] };
+    },
+    gasless: () => true,
+    feeReserve: async () => 0n,
     signTypedData: async () => '0x',
     signMessage: async () => '0x',
     ensureFunds: () => Promise.reject(new Error('no funding in this test')),
@@ -364,7 +370,7 @@ test('demo: lock tokens (one sheet), list, claim when released, hand over', asyn
   const [t] = await flap.actions.tokens();
   const b = await flap.actions.buy(0, { token: t!.address, pay: 'USDC', amount: 2_000_000n });
   const start = Math.floor(Date.now() / 1000) + 3600;
-  await assert.rejects(flap.actions.lockTokens(0, { token: t!.address, amount: b.tokensOut * 2n, schedule: { start, firstBps: 10_000, everyDays: 0, eachBps: 0 } }), /This sub-wallet has/);
+  await assert.rejects(flap.actions.lockTokens(0, { token: t!.address, amount: b.tokensOut * 2n, schedule: { start, firstBps: 10_000, everyDays: 0, eachBps: 0 } }), /This account has/);
   const l = await flap.actions.lockTokens(0, { token: t!.address, amount: b.tokensOut, schedule: { start, firstBps: 10_000, everyDays: 0, eachBps: 0 } });
   assert.deepEqual(f.sent.slice(-2).map((c) => c.functionName), ['approve', 'lock']);
   assert.match(f.titles.at(-1)!, new RegExp(`^Lock [\\d,.]+ ${t!.symbol}$`));

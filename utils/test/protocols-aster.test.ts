@@ -146,9 +146,12 @@ function fakeAster() {
   const mem: Record<string, unknown> = {};
   const sent: { functionName: string; address: string; args: readonly unknown[]; value?: bigint }[] = [];
   const balances: Record<string, bigint> = { native: 10n ** 16n, '0x7037bf0500e9f5e277c6562ff593f0f9ab432bf7': 2n * 10n ** 18n };
+  const read = ({ address, functionName }: { address: string; functionName: string }) => (functionName === 'getEthBalance' ? balances.native : functionName === 'allowance' ? 0n : (balances[address.toLowerCase()] ?? 0n));
   const client = {
-    readContract: async ({ address, functionName }: { address: string; functionName: string }) => (functionName === 'allowance' ? 0n : (balances[address.toLowerCase()] ?? 0n)),
+    readContract: async (x: { address: string; functionName: string }) => read(x),
     getBalance: async () => balances.native,
+    chain: { contracts: { multicall3: { address: '0xcA11bde05977b3631167028862bE2a173976CA11' } } },
+    multicall: async ({ contracts }: { contracts: { address: string; functionName: string }[] }) => contracts.map((x) => ({ status: 'success', result: read(x) })),
   };
   const ctx = {
     client,
@@ -157,6 +160,15 @@ function fakeAster() {
       sent.push({ functionName: call.functionName, address: call.address, args: call.args ?? [], value: call.value });
       return { hash: `0x${String(sent.length).padStart(64, '0')}` };
     },
+    // One transaction, one sheet (gate.batch), as the core's sendCalls.
+    async sendCalls(_i: number, calls: { address: string; functionName: string; args?: readonly unknown[]; value?: bigint; abi: unknown }[], opts?: Parameters<ProtocolContext['sendCalls']>[2]) {
+      await gate.batch(sub, calls as Parameters<typeof gate.batch>[1], opts);
+      for (const call of calls) sent.push({ functionName: call.functionName, address: call.address, args: call.args ?? [], value: call.value });
+      const hash = `0x${String(sent.length).padStart(64, '0')}`;
+      return { hash, hashes: [hash] };
+    },
+    gasless: () => true,
+    feeReserve: async () => 0n,
     key: 'aster',
     address: () => sub.address,
     agent: () => agent,
@@ -259,6 +271,9 @@ function mockCtx() {
     address: () => sub.address,
     sleep: async () => {},
     send: async () => [],
+    sendCalls: async () => ({ hash: '0x', hashes: [] }),
+    gasless: () => true,
+    feeReserve: async () => 0n,
     async signTypedData(_i, _def, opts) {
       if (opts?.intent && titles.at(-1) !== opts.intent.title) titles.push(opts.intent.title);
       return '0x';
@@ -395,7 +410,7 @@ test('live: a withdrawal locks a one-time key to the exit IP, sends the signed w
   f.sheets.length = 0;
   const r = await aster.actions.withdraw(0, 'USDT', '1.50');
   assert.equal(f.sheets.length, 1);
-  assert.match(f.sheets[0]!.intent!.title, /Withdraw 1\.5 USDT from Aster to this sub-wallet/);
+  assert.match(f.sheets[0]!.intent!.title, /Withdraw 1\.5 USDT from Aster to this account/);
   const approvals = f.requests.filter((x) => x.url.pathname === '/fapi/v3/approveAgent').map((x) => x.url.searchParams);
   const temp = approvals.at(-1)!;
   assert.equal(temp.get('ipWhitelist'), '198.51.100.23');
@@ -415,7 +430,7 @@ test('live: a withdrawal locks a one-time key to the exit IP, sends the signed w
   assert.deepEqual(r.ids, ['77']);
 });
 
-test('live: a deposit approves exactly the amount, then deposits to the vault: one sheet', async () => {
+test('live: a deposit approves exactly the amount, then deposits to the vault: one sheet, one transaction', async () => {
   const f = fakeAster();
   const aster = createAster(f.ctx);
   const r = await aster.actions.deposit(0, 'USDT', '0.5');
@@ -424,7 +439,7 @@ test('live: a deposit approves exactly the amount, then deposits to the vault: o
   assert.equal(f.sent[0]!.args[0], ASTER_VAULT);
   assert.equal(f.sent[0]!.args[1], 5n * 10n ** 17n);
   assert.equal(f.sent[1]!.address, ASTER_VAULT);
-  assert.equal(r.hashes.length, 2);
+  assert.equal(r.hashes.length, 1, 'approve and deposit in one transaction');
   await assert.rejects(aster.actions.deposit(0, 'USDT', '3'), /holds 2 USDT/);
   await assert.rejects(aster.actions.deposit(0, 'USDC', '1'), /doesn't take USDC/);
 });

@@ -17,6 +17,7 @@ import {
   VENUS_POOLS,
   VENUS_PSM,
   VENUS_XVS_VAULT,
+  alertsOf,
   applyChange,
   boostIntent,
   borrowIntent,
@@ -146,7 +147,11 @@ test('borrow and supply refusals: closed markets, no collateral, gas, illiquid m
   assert.match(preview(acct({ supplied: 100n * U, collateral: true }), { kind: 'borrow', asset: 'BNB', amount: 1n }).refusal!, /doesn't allow borrowing BNB/);
   assert.match(preview(acct({ supplied: 100n * U }), { kind: 'borrow', asset: 'USDT', amount: 1n * U }).refusal!, /collateral first/);
   assert.match(preview(acct(), { kind: 'borrow', asset: 'USDT', amount: 0n }).refusal!, /above zero/);
-  assert.match(preview(acct(), { kind: 'supply', asset: 'BNB', amount: parseEther('0.0009') }).refusal!, /for gas/);
+  assert.match(preview(acct(), { kind: 'supply', asset: 'BNB', amount: parseEther('0.0009') }).refusal!, /for network fees/);
+  // SNAP! pays this account's fees: nothing is kept back, and no low-BNB alert.
+  assert.equal(preview({ ...acct(), gasReserve: 0n }, { kind: 'supply', asset: 'BNB', amount: parseEther('0.0009') }).refusal, null);
+  assert.ok(!alertsOf({ ...acct(), gas: 0n, gasReserve: 0n }).some((x) => /BNB/.test(x)));
+  assert.ok(alertsOf({ ...acct(), gas: 0n }).some((x) => /^Low on BNB for network fees \(0 BNB\)\. Add USDC to this account so SNAP! can pay its fees\.$/.test(x)));
   const stuck = summarize(ME, [market('USDC', { wallet: 10n * U, illiquid: true })], 0n);
   assert.match(preview(stuck, { kind: 'supply', asset: 'USDC', amount: U }).refusal!, /can't pay out withdrawals/);
 });
@@ -340,6 +345,12 @@ function fakeCtx() {
       sent.push(...calls);
       return calls.map(() => ({ hash: `0x${(++n).toString(16).padStart(64, '0')}` as Hex }));
     },
+    async sendCalls(i, calls, opts) {
+      const r = await ctx.send(i, calls, opts);
+      return { hash: r.at(-1)!.hash, hashes: [...new Set(r.map((x) => x.hash))] };
+    },
+    gasless: () => true,
+    feeReserve: async () => 0n,
     signTypedData: async () => '0x',
     signMessage: async () => '0x',
     ensureFunds: () => Promise.reject(new Error('no funding in this test')),
@@ -390,7 +401,7 @@ test('demo: faucet, supply as collateral, borrow, refuse, repay all, withdraw al
     'Repay all 50 USDT to Venus',
     'Withdraw all 100 USDC from Venus',
   ]);
-  await assert.rejects(v.actions.supply(0, { asset: 'BNB', amount: 1n }), /demo keeps BNB for gas/);
+  await assert.rejects(v.actions.supply(0, { asset: 'BNB', amount: 1n }), /demo lends test tokens only/);
   assert.deepEqual(unplanned, []);
   const h = await v.actions.history(0);
   assert.ok(h.find((r) => r.id === 'USDC')!.events.length >= 2);
@@ -425,7 +436,7 @@ test('demo: isolated pool, E-mode, rewards, on-behalf, PSM, vaults, Prime gate a
   await A.repay(0, { asset: 'USDT', amount: 'all', onBehalfOf: THEM });
   assert.equal(await A.debtOf(THEM, 'USDT'), 0n);
   await A.supply(0, { asset: 'USDT', amount: U, onBehalfOf: THEM });
-  await assert.rejects(A.repay(0, { asset: 'USDT', amount: U, onBehalfOf: ME }), /this sub-wallet/);
+  await assert.rejects(A.repay(0, { asset: 'USDT', amount: U, onBehalfOf: ME }), /this account/);
   // PSM, then the vaults.
   await A.swapPsm(0, { direction: 'toVai', usdt: 20n * U });
   const vai = await A.vai(0);

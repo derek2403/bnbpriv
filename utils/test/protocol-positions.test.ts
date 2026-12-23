@@ -358,7 +358,7 @@ test('withProtocolPositions adds platform positions and leaves test money out of
   assert.deepEqual(s.exposure, [{ asset: 'BTC', usd: 1000 }], 'test-money perps add no exposure');
   const alerts = await p.alerts();
   assert.equal(alerts.length, 1);
-  assert.match(alerts[0]!.message, /BTCUSDT long \(sub-wallet 1\)/);
+  assert.match(alerts[0]!.message, /BTCUSDT long \(account 1\)/);
   assert.equal((await reader.errors())[0]!.venue, 'venus');
 });
 

@@ -313,7 +313,7 @@ void describe('on-demand funding', () => {
     assert.equal(res.funded, true);
     assert.equal(states.at(-1), 'done');
     assert.equal(asked.length, 1, 'one sheet: the relay deposit');
-    assert.match(asked[0]!.intent!.title, /^Top up sub-wallet 3 privately with 51 USDC/);
+    assert.match(asked[0]!.intent!.title, /^Top up account 3 privately with 51 USDC/);
     const sub = (await snap.subWallets.list()).find((w) => w.index === 2)!;
     assert.equal(sub.balances.find((b) => b.asset === 'USDC')!.amount, 201_000_000n);
     assert.equal((await snap.protocols.ensureFunds(2, 'USDC', 200_000_000n)).funded, false, 'enough now: nothing moves');
@@ -353,7 +353,7 @@ void describe('main-account mode for platforms', () => {
     assert.equal((asked[1]!.account as { public?: boolean }).public, undefined);
     // Its own agent key, different from every sub-wallet's.
     assert.notEqual(ctx.agent(MAIN_ACCOUNT).address, ctx.agent(0).address);
-    assert.throws(() => ctx.address(-2), /No such sub-wallet/);
+    assert.throws(() => ctx.address(-2), /No such account/);
     await assert.rejects(ctx.ensureFunds(MAIN_ACCOUNT, 'USDC', 1n), /main account/);
   });
 
