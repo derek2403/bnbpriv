@@ -11,6 +11,7 @@ import { TokenIcon } from "./Icons";
 import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap } from "./snap";
+import TxLink from "./TxLink";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
@@ -76,12 +77,14 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
   const [balanceError, setBalanceError] = useState("");
   const [own, setOwn] = useState(false);
   const [progress, setProgress] = useState("");
+  // Sent, not confirmed yet: the payment's transaction (live).
+  const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
   /** The error was that nothing can pay the network fee: the ways out, as buttons. */
   const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
-  const [done, setDone] = useState<{ amount: string; to: string } | null>(null);
+  const [done, setDone] = useState<{ amount: string; to: string; hashes: string[] } | null>(null);
 
   // Read the link, then the balance: the cached one at once, the fresh one when it has decrypted.
   useEffect(() => {
@@ -143,9 +146,20 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
       // The same spending limits as a private send (snap.ts sendPrivately).
       const dollars = worthOf(request.amount, (await snap.balances.prices())[request.asset]);
       checkOutgoing(payer, dollars);
-      await snap.payments.payRequest(request.id, request.amount, { onProgress: (p) => setProgress(stepText(p)), intent: payIntent(request) });
+      // Every transaction it sends (a network-fee top-up may come first), each linked when done.
+      const sent: string[] = [];
+      const r = await snap.payments.payRequest(request.id, request.amount, {
+        onProgress: (p) => {
+          setProgress(stepText(p));
+          if (p.hash) {
+            sent.push(p.hash);
+            setPending(p.hash);
+          }
+        },
+        intent: payIntent(request),
+      });
       recordSpend(payer, dollars);
-      setDone({ amount: `${formatAmount(request.amount)} ${request.asset}`, to: request.payee });
+      setDone({ amount: `${formatAmount(request.amount)} ${request.asset}`, to: request.payee, hashes: [...sent, r.hash] });
       paid();
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
@@ -156,6 +170,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
       }
     }
     setProgress("");
+    setPending(undefined);
   }
 
   if (done)
@@ -171,6 +186,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
             The amount stays hidden on-chain; your address shows as the sender.
             {demo && " This is the demo wallet, so no real funds moved."}
           </p>
+          <TxLink hashes={done.hashes} showHash className="txBlock" />
           <footer className="sndFoot">
             <button type="button" className="primary" onClick={back}>
               Done
@@ -282,6 +298,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
           </>
         )}
 
+        {progress && <TxLink hash={pending} label="Sent: view it on BscScan" className="txBlock" />}
         <footer className="sndFoot">
           <button className="primary" disabled={!ready} aria-live="polite">
             {progress ||

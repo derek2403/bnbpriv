@@ -531,7 +531,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
   const feedback = (
     <>
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
       <Cancelled show={action.cancelled} />
       {busy && action.busy !== "order" && action.busy !== "login" && <ProgressSteps progress={action.progress} />}
     </>

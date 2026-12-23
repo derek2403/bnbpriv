@@ -8,11 +8,12 @@
 // history go through Nym, and a failure there shows in its own card with a Retry while the markets stay on screen.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Eye, LoaderCircle } from "lucide-react";
-import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
+import { CHAIN_ID, type ProtocolAdapters, type ProtocolPosition } from "@snap/utils/mock";
 
 import { usd } from "../../data";
 import { bnbReserveFor } from "../../gas";
 import { mask } from "../../privacy";
+import TxLink, { useExplorerLinks } from "../../TxLink";
 import { useStaleWhileRevalidate } from "../fastOpen";
 import { pollEvery } from "../pacing";
 import {
@@ -253,7 +254,7 @@ function Setup({ account, action, subWallet, claimed, ownFunds }: { account: Acc
       </button>
       {action.busy === "setup" && <ProgressSteps progress={action.progress} />}
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
       <Cancelled show={action.cancelled} />
       <Rows
         rows={[
@@ -509,7 +510,7 @@ function Ticket({ aster, markets, account, action, subWallet, hidden, claim, sta
         </button>
         {action.busy === "order" && <ProgressSteps progress={action.progress} />}
         <ErrorText text={action.busy === null ? action.error : ""} />
-        <Notice text={action.notice} />
+        <Notice text={action.notice} hashes={action.hashes} />
         <Cancelled show={action.cancelled} />
       </div>
     </Card>
@@ -784,7 +785,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
           </button>
           {action.busy === "spot" && <ProgressSteps progress={action.progress} />}
           <ErrorText text={action.error} />
-          <Notice text={action.notice} />
+          <Notice text={action.notice} hashes={action.hashes} />
           <Cancelled show={action.cancelled} />
         </div>
       </Card>
@@ -954,7 +955,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
       </Card>
       {busy && <ProgressSteps progress={action.progress} />}
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
       <Cancelled show={action.cancelled} />
     </>
   );
@@ -977,6 +978,7 @@ function History({ aster, subWallet, hidden }: { aster: Aster; subWallet: number
   const [symbol, setSymbol] = useState("ETHUSDT");
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [error, setError] = useState("");
+  const useLinks = useExplorerLinks();
   const k = HISTORY.find((h) => h.value === kind)!;
   const symbols = k.symbol === "spot" ? ["ASTERUSDT", "BTCUSDT", "ETHUSDT"] : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "ASTERUSDT"];
   const load = useCallback(async () => {
@@ -1006,7 +1008,8 @@ function History({ aster, subWallet, hidden }: { aster: Aster; subWallet: number
                 <span>
                   <b>{mask(hidden, r.label)}</b> · {r.detail}
                   {r.amount !== undefined ? ` · ${mask(hidden, `${r.amount > 0 ? "+" : ""}${amountText(r.amount)} ${r.asset ?? ""}`)}` : ""} · {when(r.time)}
-                  {r.hash ? ` · ${short(r.hash)}` : ""}
+                  {/* A BNB testnet deposit or withdrawal links to BscScan (live); an Aster Chain record has no link here. */}
+                  {r.hash && r.chainId === CHAIN_ID && useLinks ? <TxLink hash={r.hash} showHash before=" · " /> : r.hash ? ` · ${short(r.hash)}` : ""}
                 </span>
               </li>
             ))}
@@ -1101,7 +1104,7 @@ function SettingsCard({ aster, account, markets, subWallet, after, changed }: { 
           {s.fees && <Rows rows={[{ label: "Trading fees", value: `${pct(s.fees.taker, 3)} taker, ${pct(s.fees.maker, 3)} maker` }]} />}
           {busy && <ProgressSteps progress={action.progress} />}
           <ErrorText text={action.error} />
-          <Notice text={action.notice} />
+          <Notice text={action.notice} hashes={action.hashes} />
           <Cancelled show={action.cancelled} />
         </div>
       </Card>

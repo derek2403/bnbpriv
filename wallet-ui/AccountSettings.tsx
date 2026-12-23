@@ -38,6 +38,7 @@ import { useFeePlan } from "./accountStore";
 import { errorText } from "./errors";
 import { autoGasEnabled, mainFeePayer } from "./gas";
 import { AccountFeeActions, accountFeeHelpText } from "./GasActions";
+import TxLink from "./TxLink";
 
 const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -153,6 +154,7 @@ function Transfers({ items, hidden, empty }: { items: ActivityItem[]; hidden: bo
             <small>
               {t.counterparty && !/^0x0{40}$/i.test(t.counterparty) ? `${shortAddress(t.counterparty)} · ` : ""}
               {date(t.at)}
+              <TxLink hash={t.hash} before=" · " />
             </small>
           </span>
           <span className="asValue">
@@ -515,6 +517,7 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
   // What is running: "grant", or the viewer being revoked, with its progress.
   const [busy, setBusy] = useState<{ what: string; text: string } | null>(null);
   const [notice, setNotice] = useState("");
+  const [noticeHash, setNoticeHash] = useState<string>();
   const [accessError, setAccessError] = useState("");
   const [error, setError] = useState("");
 
@@ -543,16 +546,18 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
     e.preventDefault();
     setAccessError("");
     setNotice("");
+    setNoticeHash(undefined);
     if (!isAddress(viewer)) return setAccessError("Enter the accountant's full 0x address");
     setBusy({ what: "grant", text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.access.grant(viewer.trim() as `0x${string}`, days, "Accountant", {
+      const r = await snap.access.grant(viewer.trim() as `0x${string}`, days, "Accountant", {
         onProgress: (p) => setBusy({ what: "grant", text: stepText(p) }),
         intent: grantIntent(viewer.trim(), days),
       });
       setViewer("");
       setNotice("Access given. It can take a few minutes before they can read it.");
+      setNoticeHash(r.hash);
       await loadGrants();
     } catch (err) {
       // Cancelled in the confirmation sheet: nothing went out, and the address stays filled in to try again.
@@ -566,11 +571,13 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
     const who = g.viewer;
     setAccessError("");
     setNotice("");
+    setNoticeHash(undefined);
     setBusy({ what: who, text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.access.revoke(who, { onProgress: (p) => setBusy({ what: who, text: stepText(p) }), intent: revokeAccessIntent(g) });
+      const r = await snap.access.revoke(who, { onProgress: (p) => setBusy({ what: who, text: stepText(p) }), intent: revokeAccessIntent(g) });
       setNotice("Access ended.");
+      setNoticeHash(r.hash);
       await loadGrants();
     } catch (err) {
       if (isCancel(err)) setNotice(CANCELLED);
@@ -594,6 +601,7 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
               <strong>{g.label ?? "Viewer"}</strong>
               <small>
                 {shortAddress(g.viewer)} · until {date(g.until)}
+                <TxLink hash={g.hash} before=" · " />
               </small>
             </span>
             <button className="asSmallButton" disabled={!!busy} onClick={() => revoke(g)}>
@@ -618,7 +626,12 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
           Giving and ending access are public on-chain: anyone can see that your address shared with theirs, and until when, but not what
           they see. The list shows access given from this device.
         </p>
-        {notice && <p className="asNote">{notice}</p>}
+        {notice && (
+          <p className="asNote">
+            {notice}
+            <TxLink hash={noticeHash} before=" " />
+          </p>
+        )}
         {accessError && <p className="asError">{accessError}</p>}
       </Section>
       )}
@@ -645,6 +658,16 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
   );
 }
 
+/** What a revoke or cancel did, with its transaction on BscScan (live only; the words alone in demo mode). */
+function SentNote({ text, hash }: { text: string; hash: string }) {
+  return (
+    <p className="asNote" role="status">
+      {text}
+      <TxLink hash={hash} before=" " />
+    </p>
+  );
+}
+
 function SubSections({ index, settings, save, close }: { index: number; settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; close: () => void }) {
   const { hidden } = useHideBalances();
   const [wallet, setWallet] = useState<SubWallet | null>(null);
@@ -655,6 +678,8 @@ function SubSections({ index, settings, save, close }: { index: number; settings
   const [approvalError, setApprovalError] = useState("");
   // Where the user last cancelled a confirmation sheet, to say so calmly next to it.
   const [cancelled, setCancelled] = useState<"approvals" | "rules" | null>(null);
+  // The last revoke or cancel that went through, with its transaction (a BscScan link, live).
+  const [sent, setSent] = useState<{ where: "approvals" | "rules"; text: string; hash: string } | null>(null);
   /** Funding and moving back happen on the Accounts page (several tokens under one sheet): close and open it there. */
   const manage = (req: AccountsRequest) => {
     close();
@@ -685,14 +710,16 @@ function SubSections({ index, settings, save, close }: { index: number; settings
   async function revoke(a: Approval) {
     setApprovalError("");
     setCancelled(null);
+    setSent(null);
     const id = `${a.token}-${a.spender}`;
     setRevoking({ id, text: "Starting…" });
     try {
       const snap = await getSnap();
-      await snap.subWallets.revokeApproval(index, a.token, a.spender, {
+      const r = await snap.subWallets.revokeApproval(index, a.token, a.spender, {
         onProgress: (p) => setRevoking({ id, text: stepText(p) }),
         intent: revokeApprovalIntent(wallet, a),
       });
+      setSent({ where: "approvals", text: `Revoked ${a.spenderName ?? shortAddress(a.spender)}.`, hash: r.hash });
       setApprovals((list) => list?.filter((x) => !(x.token === a.token && x.spender === a.spender)) ?? null);
     } catch (e) {
       if (isCancel(e)) setCancelled("approvals");
@@ -704,9 +731,11 @@ function SubSections({ index, settings, save, close }: { index: number; settings
   async function cancel(rule: SubWalletRule) {
     setError("");
     setCancelled(null);
+    setSent(null);
     try {
       const snap = await getSnap();
-      await snap.subWallets.cancelRule?.(index, rule.ruleId, { intent: cancelRuleIntent(wallet, rule) });
+      const r = await snap.subWallets.cancelRule?.(index, rule.ruleId, { intent: cancelRuleIntent(wallet, rule) });
+      if (r) setSent({ where: "rules", text: `Cancelled rule ${String(rule.ruleId)}.`, hash: r.hash });
       await load();
     } catch (e) {
       if (isCancel(e)) setCancelled("rules");
@@ -769,6 +798,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
         ))}
         {revoking && <p className="asNote">{revoking.text}</p>}
         {cancelled === "approvals" && <p className="asNote">{CANCELLED}</p>}
+        {sent?.where === "approvals" && <SentNote text={sent.text} hash={sent.hash} />}
         {approvalError && <p className="asError">{approvalError}</p>}
       </Section>
       )}
@@ -786,6 +816,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
                   <strong>Rule {String(r.ruleId)}</strong>
                   <small>
                     Market {r.marketId} · {r.below ? "at or below" : "at or above"} {mask(hidden, `$${r.price}`)}
+                    <TxLink hash={r.hash} before=" · " />
                   </small>
                 </span>
                 <button className="asSmallButton" onClick={() => cancel(r)}>
@@ -795,6 +826,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
             ))
           )}
           {cancelled === "rules" && <p className="asNote">{CANCELLED}</p>}
+          {sent?.where === "rules" && <SentNote text={sent.text} hash={sent.hash} />}
         </div>
       </Section>
       {error && <p className="asError">{error}</p>}

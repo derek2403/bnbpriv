@@ -14,6 +14,7 @@ import { mask, useHideBalances } from "./privacy";
 import Qr from "./Qr";
 import { ShareButton, useCopy } from "./ReceivePage";
 import { coreMode, getSnap } from "./snap";
+import TxLink from "./TxLink";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS, displayName } from "./stocks";
 import { errorText } from "./errors";
@@ -111,6 +112,7 @@ function RequestRow({
           {request.memo && <small className="reqRowMemo">{request.memo}</small>}
           <small>
             {request.privateReceive ? "Private" : "Normal"} · {when(request.createdAt)}
+            <TxLink hash={request.hash} before=" · " />
           </small>
         </span>
         {request.privateReceive && (
@@ -282,6 +284,7 @@ export default function RequestPanel() {
           {demo && (
             <p className="sndNote">Demo wallet: this link only opens in this browser until you reload, and no real funds move.</p>
           )}
+          <TxLink hash={created.hash} label="Request on BscScan" className="txBlock" />
           <button type="button" className="rcvLink" onClick={startOver}>
             New request
           </button>

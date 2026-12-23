@@ -38,6 +38,7 @@ import Dropdown, { type DropdownOption } from "../../Dropdown";
 import { usd } from "../../data";
 import { mask } from "../../privacy";
 import { getSnap } from "../../snap";
+import TxLink from "../../TxLink";
 import type { AppEntry } from "../catalog";
 import { agoText, useStaleWhileRevalidate } from "../fastOpen";
 import { errorText } from "../../errors";
@@ -146,6 +147,8 @@ export function useAction(after?: () => unknown) {
   const [progress, setProgress] = useState<Progress | undefined>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // The transactions the last action sent (ActionResult.hashes), for its notice's BscScan links.
+  const [hashes, setHashes] = useState<string[]>([]);
   const [cancelled, setCancelled] = useState(false);
   const afterRef = useRef(after);
   afterRef.current = after;
@@ -154,11 +157,13 @@ export function useAction(after?: () => unknown) {
     setProgress(undefined);
     setError("");
     setNotice("");
+    setHashes([]);
     setCancelled(false);
     try {
       const result = await fn({ onProgress: setProgress });
       // Done: every step chip checked (none spinning) while the balances are read again below.
       setProgress(DONE);
+      setHashes(hashesOf(result));
       const text = done?.(result);
       if (text) setNotice(text);
       await afterRef.current?.();
@@ -175,9 +180,10 @@ export function useAction(after?: () => unknown) {
   const clear = useCallback(() => {
     setError("");
     setNotice("");
+    setHashes([]);
     setCancelled(false);
   }, []);
-  return { busy, progress, error, notice, cancelled, run, clear, setError, setNotice };
+  return { busy, progress, error, notice, hashes, cancelled, run, clear, setError, setNotice };
 }
 
 /** Options with an intent added: `opts` from useAction plus the action's one confirmation sheet. */
@@ -210,11 +216,24 @@ export function ErrorText({ text }: { text?: string }) {
   );
 }
 
-export function Notice({ text }: { text?: string }) {
+/**
+ * The on-chain transactions an action resolved with: ActionResult.hashes, a sponsored batch's hashes, or a TxResult's
+ * hash. Off-chain actions (an Aster order, a Predict.fun order) have none, so they get no explorer link.
+ */
+export function hashesOf(result: unknown): string[] {
+  if (!result || typeof result !== "object") return [];
+  const r = result as { hashes?: unknown; hash?: unknown };
+  const list = Array.isArray(r.hashes) ? r.hashes : [];
+  return [...list, r.hash].filter((h): h is string => typeof h === "string");
+}
+
+/** A done line, with the BscScan link of each transaction it sent (live only). */
+export function Notice({ text, hashes }: { text?: string; hashes?: readonly string[] }) {
   if (!text) return null;
   return (
     <div className="prNotice" role="status">
       <Check size={15} /> {text}
+      <TxLink hashes={hashes} before=" " />
     </div>
   );
 }
@@ -285,6 +304,8 @@ export function ProgressSteps({ progress }: { progress?: Progress }) {
         ))}
       </ol>
       {progress?.detail && <small>{progress.detail}</small>}
+      {/* Sent, not confirmed yet: its transaction on BscScan (live). Once done, the notice links it instead. */}
+      {progress !== DONE && <TxLink hash={progress?.hash} label="Sent: view it on BscScan" />}
     </div>
   );
 }

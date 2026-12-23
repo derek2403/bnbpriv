@@ -13,6 +13,7 @@ import { errorText } from "./errors";
 import { autoGasEnabled, LOW_GAS_WEI, noteGasCredit, noteGasInfo, noteMainGas, setAutoGas } from "./gas";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, getSnap } from "./snap";
+import TxLink from "./TxLink";
 import { quickList } from "./apps/fastOpen";
 import { reloadPlans } from "./accountStore";
 
@@ -342,6 +343,9 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
   const [error, setError] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const [notice, setNotice] = useState("");
+  const [noticeHash, setNoticeHash] = useState<string>();
+  // Sent, not confirmed yet: the top-up's transaction (live).
+  const [pending, setPending] = useState<string>();
   const min = info?.minTopUp ?? 0n;
 
   const [read, setRead] = useState(0);
@@ -359,6 +363,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
   async function submit() {
     setError("");
     setNotice("");
+    setNoticeHash(undefined);
     setCancelled(false);
     let value: bigint;
     try {
@@ -376,9 +381,15 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
     try {
       const { gas } = await getSnap();
       // The core gives the top-up its own confirmation sheet.
-      const r = await gas.topUp(value, { onProgress: (p: Progress) => setStep(p.detail ?? STEP[p.step] ?? "Working…") });
+      const r = await gas.topUp(value, {
+        onProgress: (p: Progress) => {
+          setStep(p.detail ?? STEP[p.step] ?? "Working…");
+          if (p.hash) setPending(p.hash);
+        },
+      });
       setAmount("");
       setRead((n) => n + 1);
+      setNoticeHash(r.hash);
       setNotice(
         r.credited
           ? addedText(value, r, before)
@@ -393,6 +404,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
     } finally {
       setBusy(false);
       setStep("");
+      setPending(undefined);
     }
   }
 
@@ -442,8 +454,10 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       {notice && (
         <p className="gasDone" role="status">
           {notice}
+          <TxLink hash={noticeHash} before=" " />
         </p>
       )}
+      {busy && <TxLink hash={pending} label="Sent: view it on BscScan" />}
       <button type="submit" className="asSmallButton dark gasSubmit" disabled={busy || !amount.trim()}>
         {busy ? (
           <>
@@ -574,6 +588,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
                     <small>
                       {new Date(h.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
                       {t.detail && h.kind !== "topup" ? ` · ${t.detail}` : ""}
+                      <TxLink hash={h.hash} before=" · " />
                     </small>
                   </span>
                   <em className={t.gain ? "gain" : ""}>{mask(hidden, t.amount)}</em>

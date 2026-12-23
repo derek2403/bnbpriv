@@ -8,6 +8,7 @@ import { formatAmount, parseAmount, type Position, type PredictionMarket, type S
 
 import { isCancel } from "../ConfirmSheet";
 import { coreMode, getSnap } from "../snap";
+import TxLink from "../TxLink";
 import { pollEvery, startPoll } from "./pacing";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
@@ -57,6 +58,8 @@ interface Action {
   marketId: number;
   step?: Step;
   detail?: string;
+  /** Sent, not confirmed yet: its transaction. */
+  hash?: string;
   seen: Step[];
 }
 
@@ -65,6 +68,8 @@ interface Done {
   kind: "stake" | "claim";
   staked?: bigint;
   side?: string;
+  /** Its transactions, for the BscScan links. */
+  hashes: string[];
 }
 
 const CANCELLED = "Cancelled. Nothing was sent.";
@@ -197,8 +202,13 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
   const stakesIn = (m: PredictionMarket) => positions?.filter((p) => p.market === m.question) ?? [];
   const busy = action !== null;
 
-  const progress = (p: { step: Step; detail?: string }) =>
-    setAction((a) => a && { ...a, step: p.step, detail: p.detail, seen: a.seen.includes(p.step) ? a.seen : [...a.seen, p.step] });
+  const progress = (p: { step: Step; detail?: string; hash?: string }) =>
+    setAction((a) => a && { ...a, step: p.step, detail: p.detail, hash: p.hash ?? a.hash, seen: a.seen.includes(p.step) ? a.seen : [...a.seen, p.step] });
+  /** The progress callback, also keeping every transaction sent in `sent` (an operator approval may come before the stake). */
+  const tracked = (sent: string[]) => (p: { step: Step; detail?: string; hash?: string }) => {
+    if (p.hash) sent.push(p.hash);
+    progress(p);
+  };
 
   // Live check of the amount typed.
   let parsed: bigint | null = null;
@@ -224,10 +234,11 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
     setAction({ kind: "stake", marketId: market.id, seen: [] });
     try {
       const snap = await getSnap();
-      await snap.markets.stake(market.id, outcome, staked, { onProgress: progress, intent: stakeIntent(market, side, staked) });
+      const sent: string[] = [];
+      const r = await snap.markets.stake(market.id, outcome, staked, { onProgress: tracked(sent), intent: stakeIntent(market, side, staked) });
       changed();
       if (alive.current) {
-        setDone({ marketId: market.id, kind: "stake", staked, side });
+        setDone({ marketId: market.id, kind: "stake", staked, side, hashes: [...sent, r.hash] });
         setAmount("");
         setOutcome(null);
       }
@@ -252,11 +263,12 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
     setAction({ kind: "claim", marketId: market.id, seen: [] });
     try {
       const snap = await getSnap();
-      await snap.markets.claim(market.id, { onProgress: progress, intent: claimIntent(market) });
+      const sent: string[] = [];
+      const r = await snap.markets.claim(market.id, { onProgress: tracked(sent), intent: claimIntent(market) });
       changed();
       if (alive.current) {
         setClaimed((c) => [...c, market.id]);
-        setDone({ marketId: market.id, kind: "claim" });
+        setDone({ marketId: market.id, kind: "claim", hashes: [...sent, r.hash] });
       }
     } catch (e) {
       if (alive.current) {
@@ -644,6 +656,7 @@ function MarketPanel({
           {done.kind === "stake"
             ? `Staked ${mask(hidden, formatAmount(done.staked ?? 0n, 6, 2))} USDC on ${done.side}. Only you can see it.`
             : "Claimed. Any winnings are in your private USDC balance."}
+          <TxLink hashes={done.hashes} before=" " />
         </p>
       )}
     </>
@@ -665,6 +678,7 @@ function Steps({ action }: { action: Action }) {
             <span>
               {stepLabels[s]}
               {state === "active" && action.detail && <small>{action.detail}</small>}
+              {state === "active" && <TxLink hash={action.hash} label="Sent: view it on BscScan" />}
             </span>
           </li>
         );

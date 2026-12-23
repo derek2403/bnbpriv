@@ -43,6 +43,7 @@ import {
 import { autoGasEnabled, gasCoveredFor, planOf } from "../../gas";
 import { accountVia } from "../../snap";
 import { mask } from "../../privacy";
+import TxLink from "../../TxLink";
 
 type Flap = ProtocolAdapters["flap"];
 type A = Flap["actions"];
@@ -583,7 +584,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
     <>
       {action.busy && <ProgressSteps progress={action.progress} />}
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
       <Cancelled show={action.cancelled} />
     </>
   );
@@ -848,6 +849,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                       </small>
                       <small className="prMuted" style={{ whiteSpace: "nowrap" }}>
                         {short(t.trader)} · {ago(t.time)}
+                        <TxLink hash={t.tx} before=" · " />
                       </small>
                     </li>
                   ))}
@@ -1016,7 +1018,19 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                       { label: "Market cap", value: `${fmtUnits(l.token.marketCap, 18, 3)} BNB` },
                       { label: "Tax", value: l.token.buyTaxBps || l.token.sellTaxBps ? `${pct(l.token.buyTaxBps)} buy, ${pct(l.token.sellTaxBps)} sell` : "None" },
                       ...(l.earned !== undefined ? [{ label: "Tax paid to you", value: mask(hidden, `${fmtUnits(l.earned, 18, 6)} BNB`) }] : []),
-                      ...(l.at ? [{ label: "Launched", value: ago(Math.floor(l.at / 1000)) }] : []),
+                      ...(l.at
+                        ? [
+                            {
+                              label: "Launched",
+                              value: (
+                                <>
+                                  {ago(Math.floor(l.at / 1000))}
+                                  <TxLink hash={l.hash} before=" · " />
+                                </>
+                              ),
+                            },
+                          ]
+                        : []),
                     ].map((r) => (
                       <div key={r.label}>
                         <dt>{r.label}</dt>

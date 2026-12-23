@@ -632,7 +632,7 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
       {action.busy?.startsWith("act:") ? <ProgressSteps progress={action.progress} /> : null}
       <Cancelled show={action.cancelled} />
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
       <p className="prHint">
         {behalf
           ? "Paying for another address links it to this account on chain: Venus and everyone can see who paid."

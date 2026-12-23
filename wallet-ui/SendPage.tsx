@@ -12,6 +12,7 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { linkFrom } from "./payLinks";
+import TxLink from "./TxLink";
 import { cachedBalances, coreMode, getSnap, sendIntent, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 import { SaveContact } from "./AddressBook.tsx";
@@ -341,6 +342,8 @@ export default function SendPage({
   const [to, setTo] = useState("");
   const [chosen, setChosen] = useState<AssetSymbol>();
   const [text, setText] = useState("");
+  // The finished send's transaction, for its BscScan link (kept apart from `done` to keep this change small).
+  const [sentHash, setSentHash] = useState<string>();
   const [inDollars, setInDollars] = useState(false);
   const [progress, setProgress] = useState("");
   /** The core's step while a send runs, and when it started (for the seconds on the slow one). */
@@ -380,7 +383,7 @@ export default function SendPage({
     setProgress("Waiting for you to confirm…");
     const text = formatAmount(amount);
     try {
-      await sendPrivately(
+      const r = await sendPrivately(
         token.symbol,
         to,
         text,
@@ -390,6 +393,7 @@ export default function SendPage({
         },
         sendIntent(token.symbol, to, text, contact?.name),
       );
+      setSentHash(r.hash);
       rememberToken(token.symbol);
       const demo = (await getSnap()).config.mode === "mock";
       setDone({ amount: `${text} ${token.symbol}`, to, demo });
@@ -421,6 +425,8 @@ export default function SendPage({
           <p className="sndNote">
             Only you and the recipient can see the amount.{done.demo && " This is the demo wallet, so no real funds moved."}
           </p>
+          {/* Merging the send animation (SentTicket): keep this link, passing sentHash into the ticket. */}
+          <TxLink hash={sentHash} showHash className="txBlock" />
           <footer className="sndFoot">
             <button type="button" className="primary" onClick={back}>
               Done

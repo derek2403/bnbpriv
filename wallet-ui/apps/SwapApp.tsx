@@ -24,6 +24,7 @@ import { signedPct, tokens, usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { coreMode, getSnap } from "../snap";
+import TxLink from "../TxLink";
 import { pollEvery, startPoll, usePoll } from "./pacing";
 import { isCancel } from "../ConfirmSheet";
 import { priceText, type Quotes } from "../quotes";
@@ -169,7 +170,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [seen, setSeen] = useState<Step[]>([]);
-  const [message, setMessage] = useState<{ kind: "ok" | "error" | "note"; text: string } | null>(null);
+  const [message, setMessage] = useState<{ kind: "ok" | "error" | "note"; text: string; hash?: string } | null>(null);
 
   const [rows, setRows] = useState<Row[] | null>(null);
   const [historyError, setHistoryError] = useState("");
@@ -396,6 +397,8 @@ export default function SwapApp({ app, changed }: AppViewProps) {
       setMessage({
         kind: "ok",
         text: `You joined batch #${ticket.batchId}. It trades in about a minute; follow it under Your swaps.`,
+        // A swap's id is the hash of its transaction into the batch.
+        hash: ticket.id,
       });
       changedRef.current();
       void refreshBalances();
@@ -676,6 +679,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
                     <div>
                       <span>{STEP_LABEL[s]}</span>
                       {state === "now" && progress?.detail && <small>{progress.detail}</small>}
+                      {state === "now" && <TxLink hash={progress?.hash} label="Sent: view it on BscScan" />}
                     </div>
                   </li>
                 );
@@ -690,7 +694,10 @@ export default function SwapApp({ app, changed }: AppViewProps) {
               style={message.kind === "note" ? NOTE_STYLE : undefined}
             >
               {message.kind === "ok" ? <Check size={16} /> : message.kind === "note" ? <Info size={16} /> : <CircleAlert size={16} />}
-              <span>{message.text}</span>
+              <span>
+                {message.text}
+                <TxLink hash={message.hash} before=" " />
+              </span>
             </div>
           )}
         </section>
@@ -988,6 +995,14 @@ function TicketRow({
           </span>
           <small>
             Batch #{ticket.batchId.toString()} · {ago(ticket.createdAt, now)}
+            {/* Its id is the hash of its transaction into the batch; the payout's comes with its status. */}
+            <TxLink
+              before=" · "
+              links={[
+                { hash: ticket.id, label: "Swap" },
+                { hash: status.claimHash, label: "Payout" },
+              ]}
+            />
           </small>
         </div>
         <span className={`swState ${s}`}>

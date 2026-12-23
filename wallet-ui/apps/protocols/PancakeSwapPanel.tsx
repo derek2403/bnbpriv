@@ -457,7 +457,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
         )}
         <Cancelled show={action.cancelled} />
         <ErrorText text={action.error} />
-        <Notice text={action.notice} />
+        <Notice text={action.notice} hashes={action.hashes} />
         <PasteToken onAdded={async (id) => { await onTokenAdded(); setTo(id); }} />
         <p className="prHint">
           {mode === "main" ? (
@@ -551,7 +551,7 @@ function ToUsdc({ subWallet, wallet, settings, refresh }: { subWallet: number; w
       )}
       <Cancelled show={action.cancelled} />
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
     </div>
   );
 }
@@ -769,7 +769,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
         )}
         <Cancelled show={action.cancelled} />
         <ErrorText text={action.error} />
-        <Notice text={action.notice} />
+        <Notice text={action.notice} hashes={action.hashes} />
         <p className="prHint">
           Liquidity is public at this account&apos;s address. Remove it before moving funds back to your private balance: only the tokens themselves go back through the relay.
         </p>
@@ -848,7 +848,7 @@ function LiquidityPositions({ subWallet, wallet, hidden, settings, refresh, over
       {action.busy && <ProgressSteps progress={action.progress} />}
       <Cancelled show={action.cancelled} />
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
     </div>
   );
 }
@@ -939,7 +939,7 @@ function FarmsCard({ subWallet, hidden, refresh, overview, overviewError }: Comm
         {action.busy && <ProgressSteps progress={action.progress} />}
         <Cancelled show={action.cancelled} />
         <ErrorText text={action.error} />
-        <Notice text={action.notice} />
+        <Notice text={action.notice} hashes={action.hashes} />
         <p className="prHint">
           Testnet farms really pay, but tiny amounts: v2 farms pay the older testnet CAKE (CAKE.old), v3 farms pay CAKE.
           Staking is public at this account&apos;s address. The CAKE pool (Syrup) is not offered: PancakeSwap deprecated it,
@@ -1000,7 +1000,7 @@ function ApprovalsCard({ subWallet, refresh }: Common) {
         {action.busy && <ProgressSteps progress={action.progress} />}
         <Cancelled show={action.cancelled} />
         <ErrorText text={action.error} />
-        <Notice text={action.notice} />
+        <Notice text={action.notice} hashes={action.hashes} />
         <p className="prHint">Swaps here approve the exact amount unless you chose unlimited. The list covers allowances this account gave through SNAP!, and SNAP!&apos;s own tokens for the v2 router.</p>
       </div>
     </Card>

@@ -121,5 +121,8 @@ test("every tab and every app opens without a page error", async ({ page, proble
   }
   await nav(page, "Activity").click();
   await expect(page.getByRole("heading", { level: 1, name: "Activity" })).toBeVisible();
+  // The sample activity has made-up hashes: its rows show no BscScan link (links are live only).
+  await expect(page.locator(".actRow").first()).toBeVisible();
+  await expect(page.locator('a[href*="bscscan.com"]')).toHaveCount(0);
   expect(problems.pageErrors).toEqual([]);
 });

@@ -6,13 +6,16 @@ import { useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, X } from "lucide-react";
 
 import { BACKEND_URL, fetchVia, getSnap } from "./snap";
+import TxLink from "./TxLink";
 
 const mainFetch = fetchVia("main");
 import { errorText } from "./errors";
 
 interface FaucetStatus {
   state: "none" | "queued" | "sending" | "done" | "failed";
-  steps: { label: string; state: string }[];
+  steps: { id?: string; label: string; state: string }[];
+  /** The faucet's transactions, per step (mint, approve, wrap or transfer). */
+  txs?: { step: string; action: string; hash: string; ok: boolean }[];
   error?: string;
   nextAllowedAt: number | null;
 }
@@ -127,6 +130,8 @@ export default function TestTokens({ done, close }: { done: () => void; /** Clos
           <li key={s.label} data-state={s.state}>
             <i>{s.state === "done" ? <Check size={13} strokeWidth={3} /> : s.state === "failed" ? <X size={13} strokeWidth={3} /> : s.state === "sending" ? <LoaderCircle size={13} className="ttSpin" /> : null}</i>
             {friendly(s.label)}
+            {/* The step's last transaction: the one that brought it into the wallet. */}
+            <TxLink hash={status?.txs?.filter((t) => t.ok && "id" in s && t.step === s.id).at(-1)?.hash} className="ttTx" />
           </li>
         ))}
       </ul>
