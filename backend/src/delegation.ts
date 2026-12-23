@@ -78,7 +78,10 @@ export async function checkAuthorization(a: unknown, address: Address): Promise<
   }
   if (authorization.yParity !== 0 && authorization.yParity !== 1) throw new RequestError('Malformed authorization');
   const nonce = await publicClient.getTransactionCount({ address });
-  if (authorization.nonce !== nonce) throw new RequestError(`The authorization is for nonce ${authorization.nonce}, the address is at ${nonce}`);
+  if (authorization.nonce !== nonce) {
+    // Machine-readable: the app signs the authorization again for the nonce the address is at now.
+    throw new RequestError(`The authorization is for nonce ${authorization.nonce}, the address is at ${nonce}`, 400, { code: 'authorization-nonce', nonce });
+  }
   const signer = await recoverAuthorizationAddress({ authorization }).catch(() => zeroAddress);
   if (!isAddressEqual(signer, address)) throw new RequestError('The authorization is not signed by this address');
   return authorization;
