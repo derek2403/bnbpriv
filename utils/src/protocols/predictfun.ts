@@ -172,8 +172,12 @@ export interface PredictMarket {
   conditionId: Hex;
   outcomes: PredictOutcome[];
   volume24hUsd: number | null;
+  /** Since the market opened (null when Predict sent no stats). */
+  volumeTotalUsd?: number | null;
   liquidityUsd: number | null;
   imageUrl?: string;
+  /** Its category's title, end and tags, when they were read with it (markets(), market()). */
+  category?: PredictCategoryInfo;
   /** The winning outcome's indexSet once resolved. */
   winner?: number;
   /** Its place in a negative-risk category (bit `questionIndex` of a legacy convert). */
@@ -181,6 +185,15 @@ export interface PredictMarket {
   /** What one share of each outcome pays once resolved (1, 0, or 0.5 on a 50-50), by indexSet. */
   payouts?: Record<number, number>;
   resolvedAt?: string | null;
+}
+
+/** What a list of markets shows of their category. */
+export interface PredictCategoryInfo {
+  title: string;
+  endsAt: string | null;
+  /** DEFAULT, CRYPTO_UP_DOWN, UP_DOWN, SPORTS_MATCH… */
+  variant: string | null;
+  tags: PredictTag[];
 }
 
 /** A category: one question (a binary market) or several linked ones (a negative-risk category). */
@@ -198,6 +211,7 @@ export interface PredictCategory {
   tags: PredictTag[];
   markets: PredictMarket[];
   endsAt: string | null;
+  variant?: string | null;
 }
 
 export interface PredictTag {
@@ -818,7 +832,7 @@ interface ApiMarket {
   conditionId: Hex;
   resolution?: { indexSet?: number; name?: string } | null;
   outcomes: ApiOutcome[];
-  stats?: { volume24hUsd?: number; totalLiquidityUsd?: number } | null;
+  stats?: { volume24hUsd?: number; volumeTotalUsd?: number; totalLiquidityUsd?: number } | null;
   questionIndex?: number | null;
   resolvedAt?: string | null;
 }
@@ -832,6 +846,7 @@ interface ApiCategory {
   negRiskOnChainId?: Hex | null;
   status: string;
   endsAt?: string | null;
+  marketVariant?: string | null;
   tags?: { id: string; name: string; parentId?: string | null }[];
   markets: ApiMarket[];
 }
@@ -941,6 +956,7 @@ export function toMarket(a: ApiMarket, protocol: PredictProtocol): PredictMarket
     conditionId: a.conditionId,
     outcomes: a.outcomes.map((o) => ({ name: o.name, indexSet: o.indexSet, tokenId: String((protocol === 'PREDICT' ? o.positionId : o.onChainId) ?? o.onChainId ?? o.positionId), bestBid: o.bestBid?.price ?? null, bestAsk: o.bestAsk?.price ?? null })),
     volume24hUsd: n(a.stats?.volume24hUsd),
+    volumeTotalUsd: n(a.stats?.volumeTotalUsd),
     liquidityUsd: n(a.stats?.totalLiquidityUsd),
     imageUrl: a.imageUrl,
     winner: winner ?? undefined,
@@ -949,6 +965,8 @@ export function toMarket(a: ApiMarket, protocol: PredictProtocol): PredictMarket
     resolvedAt: a.resolvedAt ?? null,
   };
 }
+
+const toTags = (c: Pick<ApiCategory, 'tags'>): PredictTag[] => (c.tags ?? []).map((t) => ({ id: String(t.id), name: t.name, parentId: t.parentId ?? null }));
 
 export function toCategory(c: ApiCategory): PredictCategory {
   const protocol: PredictProtocol = c.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY';
@@ -961,9 +979,10 @@ export function toCategory(c: ApiCategory): PredictCategory {
     isYieldBearing: !!c.isYieldBearing,
     negRiskOnChainId: c.negRiskOnChainId ?? null,
     status: c.status,
-    tags: (c.tags ?? []).map((t) => ({ id: String(t.id), name: t.name, parentId: t.parentId ?? null })),
+    tags: toTags(c),
     markets: (c.markets ?? []).map((m) => toMarket({ ...m, categorySlug: m.categorySlug ?? c.slug }, protocol)),
     endsAt: c.endsAt ?? null,
+    variant: c.marketVariant ?? null,
   };
 }
 
@@ -1113,18 +1132,33 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
     }
   };
 
-  // A market's protocol comes from its category; cached for this session (it changes only at a migration).
-  const protocols = new Map<string, Promise<PredictProtocol>>();
-  const protocolOf = (slug: string, signal?: AbortSignal) => {
-    let p = protocols.get(slug);
+  // A market's protocol comes from its category; cached for this session (it changes only at a migration), with the
+  // category's title, end and tags from the same read.
+  type CategoryHead = Pick<ApiCategory, 'protocol'> & Partial<ApiCategory>;
+  interface CategoryFacts {
+    protocol: PredictProtocol;
+    info?: PredictCategoryInfo;
+  }
+  const facts = (c: CategoryHead): CategoryFacts => ({
+    protocol: c.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY',
+    info: c.title ? { title: c.title, endsAt: c.endsAt ?? null, variant: c.marketVariant ?? null, tags: toTags(c) } : undefined,
+  });
+  const categoryFacts = new Map<string, Promise<CategoryFacts>>();
+  const keepFacts = (c: ApiCategory) => void categoryFacts.set(c.slug, Promise.resolve(facts(c)));
+  const factsOf = (slug: string, signal?: AbortSignal) => {
+    let p = categoryFacts.get(slug);
     if (!p) {
-      p = get<{ protocol?: string }>(`/v1/categories/${encodeURIComponent(slug)}`, signal).then((r) => (r.data.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY'));
-      p.catch(() => protocols.delete(slug));
-      protocols.set(slug, p);
+      p = get<CategoryHead>(`/v1/categories/${encodeURIComponent(slug)}`, signal).then((r) => facts(r.data));
+      p.catch(() => categoryFacts.delete(slug));
+      categoryFacts.set(slug, p);
     }
     return p;
   };
-  const withProtocol = async (a: ApiMarket, signal?: AbortSignal) => toMarket(a, await protocolOf(a.categorySlug, signal));
+  const withProtocol = async (a: ApiMarket, signal?: AbortSignal): Promise<PredictMarket> => {
+    const { protocol, info } = await factsOf(a.categorySlug, signal);
+    const m = toMarket(a, protocol);
+    return info ? { ...m, category: info } : m;
+  };
 
   const names = new Map<number, Promise<PredictMarket>>();
   const marketName = (id: number, signal?: AbortSignal) => {
@@ -1146,7 +1180,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
   async function category(slug: string, signal?: AbortSignal): Promise<PredictCategory> {
     const r = await get<ApiCategory>(`/v1/categories/${encodeURIComponent(slug)}?includeHidden=true`, signal);
     const c = toCategory(r.data);
-    protocols.set(c.slug, Promise.resolve(c.protocol));
+    keepFacts(r.data);
     return c;
   }
 
@@ -2086,7 +2120,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
             throw apiError(e);
           });
           if (s?.data) {
-            for (const c of s.data.categories ?? []) if (c.protocol) protocols.set(c.slug, Promise.resolve(c.protocol === 'PREDICT' ? 'PREDICT' : 'LEGACY'));
+            for (const c of s.data.categories ?? []) if (c.protocol) keepFacts(c);
             const markets: PredictMarket[] = [];
             for (const a of (s.data.markets ?? []).filter(keep)) markets.push(await withProtocol(a, o?.signal));
             return { markets };
@@ -2118,7 +2152,7 @@ export function createPredictFun(ctx: ProtocolContext): ProtocolAdapter<PredictF
         if (o?.tagId) params.set('tagIds', o.tagId);
         const r = await get<ApiCategory[]>(`/v1/categories?${params}`, o?.signal);
         const categories = (r.data ?? []).map(toCategory);
-        for (const c of categories) protocols.set(c.slug, Promise.resolve(c.protocol));
+        (r.data ?? []).forEach(keepFacts);
         return { categories, cursor: r.cursor ?? undefined };
       },
       category,

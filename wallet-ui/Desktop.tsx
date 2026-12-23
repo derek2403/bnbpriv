@@ -63,6 +63,7 @@ import { agoText, type QuickWallet } from "./apps/fastOpen";
 import { useAfterBalance } from "./apps/pacing";
 import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
+import { takeMarketFromLocation } from "./apps/marketLinks";
 import { publicPart, usePublicBalances } from "./publicBalances";
 import GasCard, { GasRow } from "./GasCard";
 import { isGasStation, loadGasInfo } from "./gas";
@@ -1002,6 +1003,13 @@ export default function Desktop({
   const [payLink, setPayLink] = useState("");
   useEffect(() => {
     const take = () => {
+      // A shared Predict.fun market (/#predict=<slug>) opens the app, which then shows that market.
+      if (takeMarketFromLocation()) {
+        clearBack();
+        setLaunchApp("predictfun");
+        setPage("Apps");
+        return;
+      }
       const link = takeLinkFromLocation();
       if (!link) return;
       clearBack();

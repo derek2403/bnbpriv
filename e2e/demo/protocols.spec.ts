@@ -153,22 +153,23 @@ test("Venus: get test USDC, supply it as collateral, then borrow against it", as
 
 test("Predict.fun: get test USDT, then buy Yes at market (login, approval and order on one sheet)", async ({ page }) => {
   const panel = await openPanel(page, "Predict.fun", "Predict.fun bets");
-  const markets = panel.getByRole("list", { name: "Predict.fun markets" });
-  await markets.getByRole("button", { name: /Will the Fed cut rates/ }).click();
-  const bets = panel.getByRole("region", { name: "Your bets" });
-  await bets.getByRole("button", { name: "Get 100 test USDT" }).click();
-  await confirmSheet(page);
-  await expect(notice(page, "Got 100 test USDT")).toBeVisible();
-
+  await expect(panel.getByRole("region", { name: "Weekly forecasts" }).getByRole("button", { name: /Will the Fed cut rates.*34%.*1W/ })).toBeVisible();
+  await shot(page, "predictfun");
+  await panel.getByRole("button", { name: /^Yes: Will the Fed cut rates/ }).click();
   const bet = panel.getByRole("region", { name: "Bet", exact: true });
   await bet.getByRole("radiogroup", { name: "Outcome" }).getByRole("radio", { name: /^Yes/ }).click();
   await bet.getByRole("radiogroup", { name: "Order type" }).getByRole("radio", { name: "At market" }).click();
+  await bet.getByRole("button", { name: "Get 100 test USDT" }).click();
+  await confirmSheet(page);
+  await expect(notice(page, "Got 100 test USDT")).toBeVisible();
   await bet.getByRole("textbox", { name: "Spend of USDT" }).fill("5");
-  await shot(page, "predictfun");
+  await shot(page, "predictfun-ticket");
   await bet.getByRole("button", { name: "Buy Yes" }).click();
   await confirmSheet(page);
   await expect(notice(page, /filled$/)).toBeVisible();
-  await expect(bets.getByText(/Will the Fed cut rates/).first()).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+  await panel.getByRole("button", { name: "Your bets" }).click();
+  await expect(panel.getByRole("region", { name: "Your bets" }).getByText(/Will the Fed cut rates/).first()).toBeVisible();
   expect(await sheetsShown(page)).toHaveLength(2);
 });
 
@@ -278,12 +279,14 @@ test("Venus: test USDT to VAI at the Peg Stability Module, then stake the VAI in
 
 test("Predict.fun: a post-only limit buy, cancelled; then split test USDT into Yes and No and merge them back", async ({ page }) => {
   const panel = await openPanel(page, "Predict.fun", "Predict.fun bets");
-  await panel.getByRole("list", { name: "Predict.fun markets" }).getByRole("button", { name: /Will the Fed cut rates/ }).click();
+  await panel.getByRole("button", { name: "Your bets" }).click();
   const bets = panel.getByRole("region", { name: "Your bets" });
   await bets.getByRole("button", { name: "Get 100 test USDT" }).click();
   await confirmSheet(page);
   await expect(notice(page, "Got 100 test USDT")).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
 
+  await panel.getByRole("button", { name: /^Yes: Will the Fed cut rates/ }).click();
   const bet = panel.getByRole("region", { name: "Bet", exact: true });
   await bet.getByRole("radiogroup", { name: "Outcome" }).getByRole("radio", { name: /^Yes/ }).click();
   await bet.getByRole("radiogroup", { name: "Order type" }).getByRole("radio", { name: "Limit" }).click();
@@ -293,9 +296,16 @@ test("Predict.fun: a post-only limit buy, cancelled; then split test USDT into Y
   await bet.getByRole("button", { name: "Buy Yes" }).click();
   await confirmSheet(page);
   await expect(notice(page, /order placed$/)).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+  await panel.getByRole("button", { name: "Your bets" }).click();
+  await shot(page, "predictfun-bets");
   await bets.getByRole("button", { name: "Cancel", exact: true }).first().click();
   await confirmSheet(page);
   await expect(notice(page, "Order cancelled")).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await panel.getByRole("button", { name: /^Yes: Will the Fed cut rates/ }).click();
+  await panel.getByText("Split, merge and convert shares").click();
 
   const shares = panel.getByRole("region", { name: "Shares", exact: true });
   await shares.getByRole("radiogroup", { name: "Share action" }).getByRole("radio", { name: "Split" }).click();
@@ -309,6 +319,29 @@ test("Predict.fun: a post-only limit buy, cancelled; then split test USDT into Y
   await confirmSheet(page);
   await expect(notice(page, /^\s*Merged 10(\.00)? Yes \+ No into 10(\.00)? test USDT/)).toBeVisible();
   expect(await sheetsShown(page)).toHaveLength(5);
+});
+
+test("Predict.fun: pause the forecasts, star a market, share its link and open it", async ({ page }) => {
+  const panel = await openPanel(page, "Predict.fun", "Predict.fun bets");
+  await panel.getByRole("button", { name: "Pause the forecasts" }).click();
+  await expect(panel.getByRole("button", { name: "Play the forecasts" })).toBeVisible();
+
+  const cards = panel.getByRole("list", { name: "Predict.fun markets" });
+  const lakers = cards.getByRole("listitem", { name: /Lakers vs Celtics/ });
+  await lakers.getByRole("button", { name: /^Star/ }).click();
+  await panel.getByRole("button", { name: "Starred markets" }).click();
+  await expect(cards.locator(".pfCard")).toHaveCount(1);
+  await expect(lakers).toBeVisible();
+
+  await lakers.getByRole("button", { name: /^Copy link/ }).click();
+  await expect(lakers.getByRole("button", { name: "Link copied" })).toBeVisible();
+  const link = await page.evaluate(() => navigator.clipboard.readText());
+  expect(link).toMatch(/\/#predict=demo-904$/);
+  await panel.getByRole("button", { name: "Starred markets" }).click();
+  await page.evaluate((hash) => void (location.hash = hash), new URL(link).hash);
+  await expect(page.locator(".pfCard.linked")).toHaveAccessibleName(/Lakers vs Celtics/);
+  await expect(page.locator(".pfCard").first()).toHaveClass(/linked/);
+  expect(new URL(page.url()).hash).toBe("");
 });
 
 test("Flap: launch a tax token with a first buy in USDC, then lock some of it", async ({ page }) => {

@@ -515,3 +515,21 @@ test('demo: split, merge, convert in the neg-risk category, then redeem and the 
   assert.match(info.resolution.summary, /^Open/);
   assert.equal((await pf.actions.history(902, '30d')).points.length, 30);
 });
+
+test('markets() carries each category\'s title, end and tags, from one read per category', async () => {
+  const asked: string[] = [];
+  const api = (id: number) => ({ ...market({ id, categorySlug: 'fed' }), outcomes: [{ name: 'Yes', indexSet: 1, onChainId: '1', bestAsk: { price: 0.4, size: 1 } }], stats: { volumeTotalUsd: 50, volume24hUsd: 5 } });
+  const ctx = {
+    json: async (url: string) => {
+      const path = new URL(url).pathname;
+      asked.push(path);
+      if (path === '/v1/markets') return { success: true, data: [api(1), api(2)] };
+      return { success: true, data: { slug: 'fed', title: 'Fed chair', protocol: 'PREDICT', endsAt: '2027-01-02T00:00:00.000Z', marketVariant: 'DEFAULT', tags: [{ id: 1, name: 'Politics' }] } };
+    },
+  } as unknown as ProtocolContext;
+  const { markets } = await createPredictFun(ctx).actions.markets();
+  assert.deepEqual(asked, ['/v1/markets', '/v1/categories/fed']);
+  assert.equal(markets[1]!.protocol, 'PREDICT');
+  assert.equal(markets[1]!.volumeTotalUsd, 50);
+  assert.deepEqual(markets[1]!.category, { title: 'Fed chair', endsAt: '2027-01-02T00:00:00.000Z', variant: 'DEFAULT', tags: [{ id: '1', name: 'Politics', parentId: null }] });
+});
