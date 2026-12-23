@@ -36,10 +36,13 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 const CLAIM_GAS = BigInt(process.env.CLAIM_GAS_LIMIT || 500_000);
 /**
  * Failed attempts before an unwrap (or its gas claim) is given up. Right after a request the decryption service
- * may not know the amount yet, so attempts back off: together they span about twenty minutes.
+ * may not know the amount yet, so attempts back off, but not for long: a payout to an account (and so a transfer's
+ * "done") waits on this. 5 s, 10 s, 20 s, 40 s, then every 60 s: the first four retries take 75 s, and all of them
+ * together still span about twenty minutes (a failed attempt is a decryption request or a refused simulation, no
+ * gas).
  */
-const MAX_FAILURES = 10;
-const backoff = (failures: number) => Math.min(failures * 30_000, 300_000);
+const MAX_FAILURES = 24;
+const backoff = (failures: number) => Math.min(5_000 * 2 ** (failures - 1), 60_000);
 
 const pending = new Map<Hex, { token: Address; receiver: Address; handle: Hex; failures: number; retryAt: number }>();
 const busy = new Set<Hex>();

@@ -1,6 +1,7 @@
 // Dry run of sponsored execution (POST /sponsor/execute), without the keeper's key, the RPC or a real clock:
 //   node scripts/sponsor-dry-run.ts           the rules: request parsing, the batch signature, fee math, rate limits,
-//                                             the gas account's GasSponsor payment
+//                                             the gas account's GasSponsor payment, the 6M gas cap and the
+//                                             machine-readable error codes the app acts on
 //   node scripts/sponsor-dry-run.ts --chain   also the handlers against BNB testnet, with a throwaway keeper that
 //                                             holds no BNB (reads and simulations only: nothing can be sent), and the
 //                                             EIP-712 digest checked against the deployed SnapSubAccount
@@ -11,23 +12,49 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ASSETS } from '@snap/utils';
-import { encodeFunctionData, erc20Abi, getAddress, maxUint256, parseEther, zeroAddress, type Address, type Hex } from 'viem';
+import { snapSubAccountAbi } from '@snap/utils/generated/abis';
+import {
+  ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
+  encodeErrorResult,
+  encodeFunctionData,
+  erc20Abi,
+  getAddress,
+  HttpRequestError,
+  maxUint256,
+  parseAbi,
+  parseEther,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 import { RequestError } from '../src/errors.ts';
 import { GAS_DOMAIN, GAS_SPONSOR_TYPES, GasBook, parseSponsorPayment, verifySponsorPayment } from '../src/gasBook.ts';
 import {
+  AUTH_GAS,
   BATCH_TYPES,
   batchDigest,
   batchDomain,
   chargedGas,
+  checkGas,
+  DEFAULT_MAX_GAS,
+  failureOf,
+  firstFailing,
   gasLimitFor,
+  IN_FLIGHT_RETRY_MS,
   LossBudget,
   MAX_CALLS,
+  maxGasFrom,
   microUsdToUnits,
+  parseCalls,
   parseSponsorRequest,
+  PER_CALL_OVERHEAD,
+  SIGNED_OVERHEAD,
   SponsorBook,
   verifyBatch,
+  wouldFail,
   type Batch,
 } from '../src/sponsorRules.ts';
 
@@ -40,9 +67,18 @@ const main = privateKeyToAccount(generatePrivateKey());
 const mallory = privateKeyToAccount(generatePrivateKey());
 const USDC = getAddress(ASSETS.USDC.underlying!);
 
-const isRefusal = (e: unknown, status: number, match?: RegExp) => e instanceof RequestError && e.status === status && (!match || match.test(e.message));
-const refusal = (fn: () => unknown, status: number, match?: RegExp) => assert.throws(fn, (e: unknown) => isRefusal(e, status, match));
-const refusalAsync = (p: Promise<unknown>, status: number, match?: RegExp) => assert.rejects(p, (e: unknown) => isRefusal(e, status, match));
+/** A RequestError with this status, message and (each key of `details`) these reply fields. */
+const isRefusal = (e: unknown, status: number, match?: RegExp, details?: Record<string, unknown>) =>
+  e instanceof RequestError &&
+  e.status === status &&
+  (!match || match.test(e.message)) &&
+  Object.entries(details ?? {}).every(([k, v]) => {
+    assert.deepEqual(e.details?.[k], v, `${k} of "${e.message}"`);
+    return true;
+  });
+const refusal = (fn: () => unknown, status: number, match?: RegExp, details?: Record<string, unknown>) => assert.throws(fn, (e: unknown) => isRefusal(e, status, match, details));
+const refusalAsync = (p: Promise<unknown>, status: number, match?: RegExp, details?: Record<string, unknown>) =>
+  assert.rejects(p, (e: unknown) => isRefusal(e, status, match, details));
 
 let checks = 0;
 const check = async (name: string, fn: () => void | Promise<void>) => {
@@ -116,7 +152,8 @@ await check('refuses malformed requests, another submitter, a deadline too soon,
   refusal(parse({ ...body, address: '0x1234' }), 400, /address/);
   refusal(parse({ ...body, signature: '0xabcd' }), 400, /signature/);
   refusal(parse({ ...body, batch: { ...body.batch, calls: [] } }), 400, /at least one call/);
-  refusal(parse({ ...body, batch: { ...body.batch, calls: Array(MAX_CALLS + 1).fill(body.batch.calls[0]) } }), 400, /at most/);
+  refusal(parse({ ...body, batch: { ...body.batch, calls: Array(MAX_CALLS + 1).fill(body.batch.calls[0]) } }), 400, /at most/, { code: 'too-many-calls', maxCalls: MAX_CALLS });
+  assert.equal(parseCalls(Array(MAX_CALLS).fill(body.batch.calls[0])).length, 16, '16 calls are fine');
   refusal(parse({ ...body, batch: { ...body.batch, calls: [{ ...body.batch.calls[0], data: '0x123' }] } }), 400, /data/);
   refusal(parse({ ...body, batch: { ...body.batch, calls: [{ ...body.batch.calls[0], value: '-1' }] } }), 400, /value/);
   refusal(parse({ ...body, batch: { ...body.batch, nonce: 'x' } }), 400, /nonce/);
@@ -159,7 +196,97 @@ await check('limits: one in flight per address, per address and global per hour,
   now += HOUR;
   book.admit(a)(false);
   book.refuse(b);
-  refusal(() => book.admit(b), 403, /no longer sponsored/);
+  refusal(() => book.admit(b), 403, /no longer sponsored/, { code: 'refused' });
+});
+
+await check('limits answer machine-readable codes: in-flight (retry in 10 s), rate-limited (with retryAt), loss-budget', () => {
+  let now = NOW;
+  const book = new SponsorBook({ perAddressPerHour: 1, perHour: 2 }, () => now);
+  const r = book.admit(sub.address);
+  refusal(() => book.admit(sub.address), 429, /in flight/, { code: 'in-flight', retryAt: NOW + IN_FLIGHT_RETRY_MS });
+  r(false);
+  now += 1_000;
+  refusal(() => book.admit(sub.address), 429, /this address this hour/, { code: 'rate-limited', retryAt: NOW + HOUR });
+  book.admit(mallory.address)(false);
+  refusal(() => book.admit(main.address), 429, /busy this hour/, { code: 'rate-limited', retryAt: NOW + HOUR });
+  const losses = new LossBudget([{ windowMs: HOUR, wei: 10n }], () => now);
+  refusal(() => losses.hold(11n), 503, /paused/, { code: 'loss-budget' });
+});
+
+// ---------------------------------------------------------------- the gas cap and simulation errors
+
+await check('gas cap: 6M by default, SPONSOR_MAX_GAS wins; a 2-token and a 4-token move back fit, 5 tokens get too-much-gas', () => {
+  assert.equal(DEFAULT_MAX_GAS, 6_000_000n);
+  assert.equal(maxGasFrom(undefined), 6_000_000n);
+  assert.equal(maxGasFrom(''), 6_000_000n);
+  assert.equal(maxGasFrom('3000000'), 3_000_000n);
+  assert.throws(() => maxGasFrom('3e6'));
+  assert.throws(() => maxGasFrom('-1'));
+  // Gas per token inside one batch, from the accounts live run's receipts (spec §1.9): approve 47k + wrap 377k +
+  // setOperator 51k + relay deposit 697k, less the 21k base each paid as its own transaction.
+  const perToken = 47_000n + 377_000n + 51_000n + 697_000n - 4n * 21_000n;
+  // What /sponsor/quote charges for a first batch (simulating execute: SIGNED_OVERHEAD and PER_CALL_OVERHEAD added).
+  const quoteGas = (tokens: bigint) => chargedGas(21_000n + tokens * perToken + SIGNED_OVERHEAD + PER_CALL_OVERHEAD * 4n * tokens, true);
+  // What /sponsor/execute charges (its own estimate of executeSigned, plus the fee transfer).
+  const executeGas = (tokens: bigint) => chargedGas(21_000n + tokens * perToken + SIGNED_OVERHEAD + 40_000n, true);
+  for (const tokens of [1n, 2n, 3n, 4n]) {
+    checkGas(quoteGas(tokens), DEFAULT_MAX_GAS);
+    checkGas(executeGas(tokens), DEFAULT_MAX_GAS);
+  }
+  console.log(`      charged gas by tokens moved back: ${[1n, 2n, 3n, 4n, 5n].map((t) => `${t}: ${(Number(quoteGas(t)) / 1e6).toFixed(2)}M`).join(', ')} (cap ${Number(DEFAULT_MAX_GAS) / 1e6}M)`);
+  // 3 tokens didn't fit the old 3M cap; 5 don't fit 6M (the app splits them between tokens).
+  refusal(() => checkGas(quoteGas(3n), 3_000_000n), 400, /at most 3000000/, { code: 'too-much-gas', maxGas: '3000000' });
+  refusal(() => checkGas(quoteGas(5n), DEFAULT_MAX_GAS), 400, /the sponsor pays at most 6000000/, { code: 'too-much-gas', gas: quoteGas(5n).toString(), maxGas: '6000000' });
+  checkGas(DEFAULT_MAX_GAS, DEFAULT_MAX_GAS); // exactly the cap passes
+  assert.equal(chargedGas(0n, true), AUTH_GAS);
+});
+
+await check('simulation errors: would-fail names the call (CallFailed, NoCode), the reason, or null for the fee; node failures are not reverts', async () => {
+  const tokenErrors = parseAbi(['error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)']);
+  const insufficient = encodeErrorResult({ abi: tokenErrors, errorName: 'ERC20InsufficientBalance', args: [sub.address, 1n, 2n] });
+  /** The error viem throws for a reverted simulation of `functionName` on SnapSubAccount, with revert data `data`. */
+  const reverted = (data: Hex, functionName = 'executeSigned') =>
+    new ContractFunctionExecutionError(new ContractFunctionRevertedError({ abi: snapSubAccountAbi, data, functionName }), { abi: snapSubAccountAbi, functionName, args: [] });
+  const callFailed = (i: bigint, inner: Hex) => encodeErrorResult({ abi: snapSubAccountAbi, errorName: 'CallFailed', args: [i, inner] });
+  const reasonString = encodeErrorResult({ abi: parseAbi(['error Error(string)']), errorName: 'Error', args: ['Pancake: K'] });
+
+  assert.deepEqual(failureOf(reverted(callFailed(1n, insufficient))), { text: `call 1 reverted: ERC20InsufficientBalance(${sub.address}, 1, 2)`, call: 1, revert: true });
+  assert.deepEqual(failureOf(reverted(callFailed(0n, '0x'))), { text: 'call 0 reverted without a reason (or ran out of BNB for its value)', call: 0, revert: true });
+  assert.equal(failureOf(reverted(callFailed(3n, reasonString))).text, 'call 3 reverted: Pancake: K');
+  const noCode = failureOf(reverted(encodeErrorResult({ abi: snapSubAccountAbi, errorName: 'NoCode', args: [2n, mallory.address] })));
+  assert.deepEqual([noCode.call, noCode.text], [2, `call 2 reverted: no contract at ${mallory.address}`]);
+  // execute() (quotes) passes a call's error on as it was: no index (the quote finds it by bisection).
+  assert.deepEqual(failureOf(reverted(insufficient, 'execute')), { text: `ERC20InsufficientBalance(${sub.address}, 1, 2)`, call: null, revert: true });
+  assert.deepEqual(failureOf(reverted(reasonString, 'execute')), { text: 'Pancake: K', call: null, revert: true });
+  // SnapSubAccount's own checks: named, for the app (NonceUsed: the batch already ran).
+  const used = failureOf(reverted(encodeErrorResult({ abi: snapSubAccountAbi, errorName: 'NonceUsed', args: [7n] })));
+  assert.deepEqual([used.call, used.errorName, used.text], [null, 'NonceUsed', 'NonceUsed(7)']);
+  // An RPC failure says nothing about the batch.
+  const down = failureOf(new ContractFunctionExecutionError(new HttpRequestError({ url: 'http://node.invalid', status: 502 }), { abi: snapSubAccountAbi, functionName: 'execute', args: [] }));
+  assert.equal(down.revert, false);
+  assert.equal(down.call, null);
+
+  // The reply: 400 { code: 'would-fail', call, reason }, the message as the apps' error mappers match it.
+  const e = wouldFail('call 1 reverted: Pancake: K', 1);
+  assert.equal(e.status, 400);
+  assert.equal(e.message, 'The batch would fail: call 1 reverted: Pancake: K');
+  assert.deepEqual(e.details, { code: 'would-fail', call: 1, reason: 'call 1 reverted: Pancake: K' });
+  assert.deepEqual(wouldFail('x', null, { fee: true }).details, { code: 'would-fail', call: null, reason: 'x', fee: true });
+});
+
+await check('bisection finds the failing call of 16 in at most 4 more simulations', async () => {
+  for (const n of [1, 2, 3, 7, 16]) {
+    for (let bad = 0; bad < n; bad++) {
+      let asked = 0;
+      const found = await firstFailing(n, async (m) => {
+        asked++;
+        assert.ok(m >= 1 && m < n, 'never asks for the whole batch (known to fail) or nothing');
+        return m > bad;
+      });
+      assert.equal(found, bad, `n ${n}, bad ${bad}`);
+      assert.ok(asked <= Math.ceil(Math.log2(n)), `n ${n}: ${asked} simulations`);
+    }
+  }
 });
 
 await check('loss budget: on-chain-fee batches hold their worst case; what reverts stays counted per hour and per day', () => {
@@ -252,6 +379,8 @@ if (process.argv.includes('--chain')) {
       assert.equal(info.code, currentDelegate);
       assert.equal(info.sponsor, account.address);
       assert.deepEqual(info.feeTokens.map((t) => t.symbol), ['USDC', 'WBNB']);
+      assert.equal(info.maxGas, (process.env.SPONSOR_MAX_GAS ? BigInt(process.env.SPONSOR_MAX_GAS) : 6_000_000n).toString());
+      assert.equal(info.maxCalls, 16);
       for (const t of info.feeTokens) assert.ok(t.perMillionGas && BigInt(t.perMillionGas) > 0n, `${t.symbol} priced`);
       console.log(`      gas price ${info.gasPriceWei} wei, BNB ${info.bnbUsd} USD, per 1M gas: ${info.feeTokens.map((t) => `${t.perMillionGas} ${t.symbol} units`).join(', ')}, gas account ${info.gasAccountPerMillionGas} micro-USD`);
     });
@@ -265,7 +394,19 @@ if (process.argv.includes('--chain')) {
       assert.ok(BigInt(q.gas) > 25_000n);
       console.log(`      approve from a fresh address: ${q.gas} gas, ${q.fees.map((f) => `${f.fee} ${f.symbol} units`).join(', ')}`);
       const spend = { ...approve, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [mallory.address, 1n] }) };
-      await refusalAsync(sponsorQuote({ address: fresh.address, calls: [spend] }), 400, /would fail: ERC20InsufficientBalance/);
+      await refusalAsync(sponsorQuote({ address: fresh.address, calls: [spend] }), 400, /would fail: call 0 reverted: ERC20InsufficientBalance/, { code: 'would-fail', call: 0 });
+      // Which call fails, found by bisection (execute passes the call's error on without its index).
+      const five = [approve, approve, approve, spend, approve];
+      await refusalAsync(sponsorQuote({ address: fresh.address, calls: five }), 400, /would fail: call 3 reverted: ERC20InsufficientBalance/, { code: 'would-fail', call: 3 });
+      // Data to an address with no code: execute (OpenZeppelin Address) refuses it, as executeSigned does (NoCode).
+      const nowhere = { target: privateKeyToAccount(generatePrivateKey()).address, value: '0', data: '0x12345678' };
+      await refusalAsync(sponsorQuote({ address: fresh.address, calls: [approve, nowhere] }), 400, /would fail: call 1 reverted: AddressEmptyCode/, { code: 'would-fail', call: 1 });
+      // A plain transfer (no data) to an address without code is fine, as in executeSigned (execute alone refuses it).
+      const plain = await sponsorQuote({ address: fresh.address, calls: [approve, { target: nowhere.target, value: '0', data: '0x' }] });
+      assert.ok(BigInt(plain.gas) > BigInt(q.gas), 'the plain transfer adds gas');
+      // Without any BNB, a transfer with value fails (the account pays value itself).
+      await refusalAsync(sponsorQuote({ address: fresh.address, calls: [{ target: nowhere.target, value: '1', data: '0x' }] }), 400, /would fail: call 0 reverted: InsufficientBalance\(0, 1\)/, { code: 'would-fail', call: 0 });
+      await refusalAsync(sponsorQuote({ address: fresh.address, calls: Array(17).fill(approve) }), 400, /at most 16/, { code: 'too-many-calls' });
     });
 
     await check('chain: /sponsor/execute checks the order and the authorization, simulates, and refuses to pay without BNB', async () => {
@@ -290,16 +431,26 @@ if (process.argv.includes('--chain')) {
       await refusalAsync(sponsorExecute(toBody(fresh.address, odd, await signBatch(fresh, fresh.address, odd), { authorization: auth })), 400, /takes fees in/);
       // On-chain USDC fee from an address with no USDC: the simulation with the fee fails.
       const usdcFee = { ...batch, feeToken: USDC, maxFee: 1_000_000n, nonce: 2n };
-      await refusalAsync(sponsorExecute(toBody(fresh.address, usdcFee, await signBatch(fresh, fresh.address, usdcFee), { authorization: auth })), 400, /would fail: ERC20InsufficientBalance/);
+      await refusalAsync(sponsorExecute(toBody(fresh.address, usdcFee, await signBatch(fresh, fresh.address, usdcFee), { authorization: auth })), 400, /would fail: it can't pay its fee .*ERC20InsufficientBalance/, {
+        code: 'would-fail',
+        call: null,
+        fee: true,
+      });
+      // A failing call in the batch itself: named by executeSigned's CallFailed.
+      const failing = { ...usdcFee, nonce: 4n, calls: [approve, transfer(mallory.address, 1n)] };
+      await refusalAsync(sponsorExecute(toBody(fresh.address, failing, await signBatch(fresh, fresh.address, failing), { authorization: auth })), 400, /would fail: call 1 reverted: ERC20InsufficientBalance/, {
+        code: 'would-fail',
+        call: 1,
+      });
       // A cap below the cost: 402 with the fee it needs.
       const cheap = { ...usdcFee, maxFee: 1n, nonce: 3n };
-      await refusalAsync(sponsorExecute(toBody(fresh.address, cheap, await signBatch(fresh, fresh.address, cheap), { authorization: auth })), 402, /fee cap is too low/);
+      await refusalAsync(sponsorExecute(toBody(fresh.address, cheap, await signBatch(fresh, fresh.address, cheap), { authorization: auth })), 402, /fee cap is too low/, { code: 'fee-cap' });
       // Gas account: an empty one is refused (402) after every check passed; nothing is sent.
       const digest = batchDigest(fresh.address, batch);
       const pay = { main: main.address, account: fresh.address, batch: digest, maxCost: 1_000_000n, nonce: 5n, deadline };
       const paySig = await main.signTypedData({ domain: GAS_DOMAIN, types: GAS_SPONSOR_TYPES, primaryType: 'GasSponsor', message: pay });
       const gasAccount = { main: main.address, maxCost: '1000000', nonce: '5', deadline: deadline.toString(), signature: paySig };
-      await refusalAsync(sponsorExecute(toBody(fresh.address, batch, signature, { authorization: auth, gasAccount })), 402, /gas account is too low/);
+      await refusalAsync(sponsorExecute(toBody(fresh.address, batch, signature, { authorization: auth, gasAccount })), 402, /gas account is too low/, { code: 'gas-account-low' });
       assert.equal(await publicClient.getTransactionCount({ address: account.address }), 0, 'nothing was sent');
     });
     console.log(`\n${checks} checks passed (with --chain)`);

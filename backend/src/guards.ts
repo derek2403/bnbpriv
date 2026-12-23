@@ -70,7 +70,7 @@ export class Gate {
   }
 
   enter(): () => void {
-    if (this.open >= this.max) throw new RequestError('The backend is busy, try again in a minute', 429);
+    if (this.open >= this.max) throw new RequestError('The backend is busy, try again in a minute', 429, { code: 'busy', retryAt: Date.now() + 5_000 });
     this.open++;
     let left = false;
     return () => {

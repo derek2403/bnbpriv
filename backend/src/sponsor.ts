@@ -15,11 +15,7 @@
 import { ASSETS } from '@snap/utils';
 import { snapSubAccountAbi } from '@snap/utils/generated/abis';
 import {
-  BaseError,
-  ContractFunctionRevertedError,
-  decodeErrorResult,
   getAddress,
-  parseAbi,
   parseEther,
   parseEventLogs,
   zeroAddress,
@@ -40,9 +36,13 @@ import {
   batchDomain,
   CHAIN_ID,
   chargedGas,
+  checkGas,
+  failureOf,
+  firstFailing,
   gasLimitFor,
   LossBudget,
   MAX_CALLS,
+  maxGasFrom,
   microUsdToUnits,
   parseCalls,
   parseSponsorRequest,
@@ -50,17 +50,25 @@ import {
   SIGNED_OVERHEAD,
   SponsorBook,
   verifyBatch,
+  wouldFail,
+  type BatchCall,
 } from './sponsorRules.ts';
 import { keeperBalance, log, MIN_TIP, neverSent, queued, reason, RESERVE, Reverted, send } from './tx.ts';
 
 const enabled = process.env.SPONSOR !== 'off';
-/** Most gas one sponsored batch may use (its authorization included). */
-const MAX_GAS = BigInt(process.env.SPONSOR_MAX_GAS || 3_000_000);
+/**
+ * Most gas one sponsored batch may be charged for (its authorization included): SPONSOR_MAX_GAS, else 6M
+ * (sponsorRules.ts DEFAULT_MAX_GAS: a 4-token move back fits). There is no list of allowed targets or selectors: any
+ * call passes if the batch passes its simulations; the limits below bound what a bad one can cost.
+ */
+const MAX_GAS = maxGasFrom(process.env.SPONSOR_MAX_GAS);
 /** Most sponsored batches waiting in the gas lane: past that, new ones are turned away rather than queued. */
 const MAX_QUEUED = 5;
 const TAG = 'sponsor';
 /** Gas of the fee's ERC-20 transfer to the keeper, added to an estimate made without it. */
 const FEE_TRANSFER_GAS = 40_000n;
+/** What a value transfer to an account that doesn't exist yet adds (CALL's new-account cost). */
+const NEW_ACCOUNT_GAS = 25_000n;
 const HOUR = 3_600_000;
 
 const book = new SponsorBook({
@@ -69,7 +77,8 @@ const book = new SponsorBook({
 });
 /**
  * The most tBNB the keeper may lose per hour and per day to batches paid on-chain that reverted or didn't run
- * (sponsorRules.ts LossBudget). A worst-case batch (3M gas at 0.3 gwei) holds about 0.0009 tBNB.
+ * (sponsorRules.ts LossBudget). A worst-case batch (6M gas at 0.3 gwei) holds about 0.0018 tBNB, so about five can
+ * be in flight within the hourly budget (and MAX_QUEUED allows five waiting).
  */
 const losses = new LossBudget([
   { windowMs: HOUR, wei: parseEther(process.env.SPONSOR_MAX_LOSS_BNB_PER_HOUR || '0.01') },
@@ -113,44 +122,14 @@ async function feeIn(token: FeeToken, gasWei: bigint, bnb: bigint): Promise<bigi
 
 // ---------------------------------------------------------------- errors
 
-const callErrors = parseAbi([
-  'error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)',
-  'error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)',
-  'error ERC20InvalidReceiver(address receiver)',
-  'error SafeERC20FailedOperation(address token)',
-  'error OnlySelf()',
-  'error ReentrancyGuardReentrantCall()',
-]);
+export { failureOf };
 
 /** A readable reason a simulation failed: SnapSubAccount's own error, and for CallFailed, the call's. */
-export function explain(error: unknown): string {
-  const revert = error instanceof BaseError ? (error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null) : null;
-  const d = revert?.data;
-  const show = (args: readonly unknown[] | undefined) => (args?.length ? `(${args.map((a) => String(a)).join(', ')})` : '');
-  if (d?.errorName === 'CallFailed') {
-    const [index, inner] = d.args as readonly [bigint, Hex];
-    if (inner === '0x') return `call ${index} reverted without a reason (or ran out of BNB for its value)`;
-    try {
-      // Error(string) and Panic(uint256) are decoded without being in the ABI.
-      const e = decodeErrorResult({ abi: callErrors, data: inner }) as { errorName: string; args?: readonly unknown[] };
-      return `call ${index} reverted: ${e.errorName === 'Error' ? String(e.args?.[0]) : `${e.errorName}${show(e.args)}`}`;
-    } catch {
-      return `call ${index} reverted (${inner.slice(0, 10)})`;
-    }
-  }
-  if (d) return `${d.errorName}${show(d.args)}`;
-  if (revert?.reason) return revert.reason;
-  // An error from deeper down that SnapSubAccount passed on as it was (a fee transfer the token refused).
-  if (revert?.raw) {
-    try {
-      const e = decodeErrorResult({ abi: callErrors, data: revert.raw }) as { errorName: string; args?: readonly unknown[] };
-      return `${e.errorName}${show(e.args)}`;
-    } catch {
-      return `reverted (${revert.raw.slice(0, 10)})`;
-    }
-  }
-  return reason(error);
-}
+export const explain = (error: unknown): string => failureOf(error).text;
+
+/** The node could not simulate (it failed or timed out): nothing is known about the batch, so it may be asked again. */
+const unsimulated = (text: string) =>
+  new RequestError(`The sponsor could not simulate this batch right now (${text}); try again`, 503, { code: 'unavailable' });
 
 // ---------------------------------------------------------------- info
 
@@ -222,12 +201,12 @@ async function overrideFor(address: Address, needed: boolean) {
  * setting maxFee before signing: `suggestedMaxFee` leaves room for the gas price to double meanwhile.
  */
 export async function sponsorQuote(body: unknown) {
-  if (!enabled || !currentDelegate) throw new RequestError('Sponsored transactions are off', 503);
+  if (!enabled || !currentDelegate) throw new RequestError('Sponsored transactions are off', 503, { code: 'off' });
   const b = body as Record<string, unknown> | null;
   if (!b || typeof b !== 'object') throw new RequestError('Send { address, calls }');
   const address = parseSponsorAddress(b.address);
   const calls = parseCalls(b.calls);
-  if (quotes.room() < 1) throw new RequestError('The sponsor is busy, try again in a minute', 429);
+  if (quotes.room() < 1) throw new RequestError('The sponsor is busy, try again in a minute', 429, { code: 'busy' });
   quotes.spend(1);
   const leave = checking.enter();
   try {
@@ -235,14 +214,28 @@ export async function sponsorQuote(body: unknown) {
     if (delegation === 'other') throw new RequestError('The address is delegated to other code than SnapSubAccount');
     if (delegation === 'contract') throw new RequestError('The address is a contract');
     const needsAuthorization = delegation !== 'current';
-    const stateOverride = await overrideFor(address, needsAuthorization);
-    const estimate = await publicClient
-      .estimateContractGas({ address, abi: snapSubAccountAbi, functionName: 'execute', args: [calls], account: address, stateOverride })
-      .catch((error: unknown) => {
-        throw new RequestError(`The batch would fail: ${explain(error)}`);
-      });
-    const gas = chargedGas(estimate + SIGNED_OVERHEAD + PER_CALL_OVERHEAD * BigInt(calls.length), needsAuthorization);
-    if (gas > MAX_GAS) throw new RequestError(`This batch would use about ${gas} gas; the sponsor pays at most ${MAX_GAS}`);
+    // execute() calls through OpenZeppelin's Address, which refuses a call that reaches no code even when it carries
+    // no data; executeSigned allows exactly that (a plain BNB transfer to any address). So in this simulation a
+    // plain-transfer target without code gets a one-byte STOP code, and the quote adds what a transfer to an account
+    // that doesn't exist yet costs (25k), which the override hides.
+    const plain = [...new Set(calls.filter((c) => c.data === '0x' && c.target !== address).map((c) => c.target))];
+    const codeless = (await Promise.all(plain.map(async (t) => (((await publicClient.getCode({ address: t })) ?? '0x') === '0x' ? t : undefined)))).filter(
+      (t): t is Address => t !== undefined,
+    );
+    const overrides = [...((await overrideFor(address, needsAuthorization)) ?? []), ...codeless.map((t) => ({ address: t, code: '0x00' as Hex }))];
+    const stateOverride = overrides.length ? overrides : undefined;
+    const run = (some: BatchCall[]) =>
+      publicClient.estimateContractGas({ address, abi: snapSubAccountAbi, functionName: 'execute', args: [some], account: address, stateOverride });
+    const estimate = await run(calls).catch(async (error: unknown) => {
+      const f = failureOf(error);
+      if (!f.revert) throw unsimulated(f.text);
+      // execute() passes a call's error on without its index: find the call (only on this failing path, at most
+      // four more simulations for 16 calls), so the app can say which step would fail.
+      const call = f.call ?? (calls.length === 1 ? 0 : await firstFailing(calls.length, (m) => run(calls.slice(0, m)).then(() => false, () => true)).catch(() => null));
+      throw wouldFail(call !== null && f.call === null ? `call ${call} reverted: ${f.text}` : f.text, call);
+    });
+    const gas = chargedGas(estimate + SIGNED_OVERHEAD + PER_CALL_OVERHEAD * BigInt(calls.length) + NEW_ACCOUNT_GAS * BigInt(codeless.length), needsAuthorization);
+    checkGas(gas, MAX_GAS);
     const [quoted, bnb] = await Promise.all([quotedGasPrice(), bnbUsd8()]);
     const gasWei = gas * offeredPrice(quoted);
     return {
@@ -274,6 +267,8 @@ function parseSponsorAddress(v: unknown): Address {
 export interface SponsorResult {
   hash: Hex;
   gasUsed: string;
+  /** The gas the fee was computed from (the estimate, 15% over it, plus an authorization's): at most maxGas. */
+  gasCharged: string;
   /** Whether this transaction delegated the address (carried its authorization). */
   delegated: boolean;
   /** Paid on-chain: the token and the fee taken (token units). Zero address and "0" when the gas account paid. */
@@ -286,7 +281,7 @@ export interface SponsorResult {
 
 /** POST /sponsor/execute */
 export async function sponsorExecute(body: unknown): Promise<SponsorResult> {
-  if (!enabled || !currentDelegate) throw new RequestError('Sponsored transactions are off', 503);
+  if (!enabled || !currentDelegate) throw new RequestError('Sponsored transactions are off', 503, { code: 'off' });
   const req = parseSponsorRequest(body, account.address, Date.now());
   const { address, batch } = req;
   const token = batch.feeToken === zeroAddress ? undefined : feeTokenOf(batch.feeToken);
@@ -300,7 +295,7 @@ export async function sponsorExecute(body: unknown): Promise<SponsorResult> {
     await verifySponsorPayment(payment);
     gasBook(); // 503 now when the station is off
   }
-  if (queued('gas') >= MAX_QUEUED) throw new RequestError('The sponsor is busy, try again in a minute', 429);
+  if (queued('gas') >= MAX_QUEUED) throw new RequestError('The sponsor is busy, try again in a minute', 429, { code: 'busy', retryAt: Date.now() + 30_000 });
 
   const release = book.admit(address);
   let leave: (() => void) | undefined;
@@ -334,12 +329,16 @@ export async function sponsorExecute(body: unknown): Promise<SponsorResult> {
       quotedGasPrice(),
       bnbUsd8(),
       publicClient.estimateContractGas({ ...call, args: [batch, 0n, req.signature], account: from, stateOverride }).catch((error: unknown) => {
-        throw new RequestError(`The batch would fail: ${explain(error)}`);
+        const f = failureOf(error);
+        if (!f.revert) throw unsimulated(f.text);
+        // A batch already run (or its nonce cancelled): the app looks for its transaction instead of asking again.
+        if (f.errorName === 'NonceUsed') throw wouldFail(f.text, null, { code: 'nonce-used' });
+        throw wouldFail(f.text, f.call);
       }),
     ]);
     const estimate = token ? bare + FEE_TRANSFER_GAS : bare;
     const charged = chargedGas(estimate, !!authorization);
-    if (charged > MAX_GAS) throw new RequestError(`This batch would use about ${charged} gas; the sponsor pays at most ${MAX_GAS}`);
+    checkGas(charged, MAX_GAS);
     const limit = gasLimitFor(estimate, !!authorization);
     const gas = limit > MAX_GAS ? MAX_GAS : limit;
     const offered = offeredPrice(quoted);
@@ -351,27 +350,32 @@ export async function sponsorExecute(body: unknown): Promise<SponsorResult> {
       fee = await feeIn(token, charged * offered, bnb);
       if (fee > batch.maxFee) {
         throw new RequestError(`The fee cap is too low: this batch costs ${fee} (${token.symbol} units); sign it again with a higher maxFee`, 402, {
+          code: 'fee-cap',
           fee: fee.toString(),
           feeToken: token.address,
         });
       }
       // Again with the real fee: the address must still hold it after the calls.
       await publicClient.simulateContract({ ...call, args: [batch, fee, req.signature], account: from, stateOverride, gas }).catch((error: unknown) => {
-        throw new RequestError(`The batch would fail: ${explain(error)}`);
+        const f = failureOf(error);
+        if (!f.revert) throw unsimulated(f.text);
+        // It ran without the fee, so what fails now is most likely the fee itself: the address holds too little of
+        // the fee token once the calls ran (`fee: true`; the app may pay another way).
+        throw f.call !== null ? wouldFail(f.text, f.call) : wouldFail(`it can't pay its fee of ${fee} ${token.symbol} units after the calls: ${f.text}`, null, { fee: true });
       });
     } else {
       // The gas account pays: at most what the main key signed for, held until the transaction is mined.
       const p = payment!;
       const expected = dripCost(0n, charged * offered, bnb, FEE_BPS);
       if (expected > p.maxCost) {
-        throw new RequestError(`The gas account payment cap is too low: this batch costs about ${expected} micro-USD`, 402, { cost: expected.toString() });
+        throw new RequestError(`The gas account payment cap is too low: this batch costs about ${expected} micro-USD`, 402, { code: 'cost-cap', cost: expected.toString() });
       }
       const worst = dripCost(0n, worstWei, bnb, FEE_BPS);
       ticket = gasBook().admitDrip(p.main, p.nonce, p.deadline);
       gasBook().hold(ticket, worst < p.maxCost ? worst : p.maxCost);
     }
     if (!reserveAllows(keeper, RESERVE, 0n, worstWei)) {
-      throw new RequestError('The sponsor is low on test BNB; try again later', 503);
+      throw new RequestError('The sponsor is low on test BNB; try again later', 503, { code: 'low-reserve' });
     }
     // Paid on-chain: nothing is paid if it reverts, so it must fit in what the keeper may still lose (last check).
     if (token) settleLoss = losses.hold(worstWei);
@@ -390,12 +394,12 @@ export async function sponsorExecute(body: unknown): Promise<SponsorResult> {
           const r = await publicClient.getTransactionReceipt({ hash: error.hash }).catch(() => undefined);
           const gasWei = r ? r.gasUsed * r.effectiveGasPrice : worstWei;
           gasBook().settle(ticket, { cost: dripCost(0n, gasWei, bnb, FEE_BPS), sentWei: 0n, to: address, hash: error.hash }, 'sponsor');
-          throw new RequestError(`The batch reverted on-chain (${error.hash}); its gas was charged to your gas account`, 409, { hash: error.hash });
+          throw new RequestError(`The batch reverted on-chain (${error.hash}); its gas was charged to your gas account`, 409, { code: 'reverted', hash: error.hash });
         }
         const r = await publicClient.getTransactionReceipt({ hash: error.hash }).catch(() => undefined);
         settleLoss?.(r ? r.gasUsed * r.effectiveGasPrice : worstWei);
         book.refuse(address);
-        throw new RequestError(`The batch reverted on-chain (${error.hash}); this address is no longer sponsored`, 409, { hash: error.hash });
+        throw new RequestError(`The batch reverted on-chain (${error.hash}); this address is no longer sponsored`, 409, { code: 'reverted', hash: error.hash });
       }
       throw error;
     }
@@ -411,13 +415,14 @@ export async function sponsorExecute(body: unknown): Promise<SponsorResult> {
     settleLoss?.(ran ? 0n : gasWei);
     if (!ran) {
       if (!ticket) book.refuse(address);
-      throw new RequestError(`The batch did not run (no ExecutedSigned event in ${receipt.transactionHash})`, 409, { hash: receipt.transactionHash });
+      throw new RequestError(`The batch did not run (no ExecutedSigned event in ${receipt.transactionHash})`, 409, { code: 'did-not-run', hash: receipt.transactionHash });
     }
     // Only how it was paid, never the main account next to the address.
     log(`sponsor: batch of ${batch.calls.length} call(s) sent${authorization ? ' with delegation' : ''}, gas ${receipt.gasUsed}, ${token ? `fee ${fee} ${token.symbol}` : 'gas account'}`);
     return {
       hash: receipt.transactionHash,
       gasUsed: receipt.gasUsed.toString(),
+      gasCharged: charged.toString(),
       delegated: !!authorization,
       feeToken: token?.address ?? zeroAddress,
       fee: fee.toString(),

@@ -7,7 +7,20 @@
 // so the address never needs BNB. The backend is paid either on-chain, from the address's own tokens (feeToken, at
 // most maxFee, taken after the calls ran), or off-chain from the main account's gas account (feeToken zero, and a
 // GasSponsor signature by the main key: gasBook.ts).
-import { getAddress, hashTypedData, isAddress, isHex, recoverAddress, zeroAddress, type Address, type Hex } from 'viem';
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  decodeErrorResult,
+  getAddress,
+  hashTypedData,
+  isAddress,
+  isHex,
+  parseAbi,
+  recoverAddress,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from 'viem';
 
 import { RequestError } from './errors.ts';
 import { parseUint } from './guards.ts';
@@ -77,7 +90,7 @@ const addr = (v: unknown, what: string): Address => {
 /** Reads the calls of a batch (also for /sponsor/quote). */
 export function parseCalls(v: unknown): BatchCall[] {
   if (!Array.isArray(v) || v.length === 0) throw new RequestError('A batch needs at least one call');
-  if (v.length > MAX_CALLS) throw new RequestError(`A batch has at most ${MAX_CALLS} calls`);
+  if (v.length > MAX_CALLS) throw new RequestError(`A batch has at most ${MAX_CALLS} calls`, 400, { code: 'too-many-calls', calls: v.length, maxCalls: MAX_CALLS });
   return v.map((c: unknown, i) => {
     const o = c as Record<string, unknown> | null;
     if (!o || typeof o !== 'object') throw new RequestError(`Malformed call ${i}`);
@@ -156,7 +169,121 @@ export const AUTH_GAS = 25_000n;
 export const SIGNED_OVERHEAD = 75_000n;
 export const PER_CALL_OVERHEAD = 4_000n;
 
+/**
+ * Most gas one sponsored batch may be charged for (its authorization included), unless SPONSOR_MAX_GAS says
+ * otherwise. Sized for what the app sends as one batch: moving tokens back is about 1.1M per token inside a batch
+ * (approve, wrap, setOperator, relay deposit), so 4 tokens (about 5.1M charged) fit. The worst case it holds against
+ * the loss budget is 6M gas at the highest price the keeper may pay (about 0.0018 tBNB at 0.3 gwei).
+ */
+export const DEFAULT_MAX_GAS = 6_000_000n;
+
+/** The gas cap from the environment's SPONSOR_MAX_GAS (a whole number), else DEFAULT_MAX_GAS. */
+export function maxGasFrom(value: string | undefined): bigint {
+  if (value === undefined || value.trim() === '') return DEFAULT_MAX_GAS;
+  if (!/^[1-9][0-9]{0,11}$/.test(value.trim())) throw new Error(`SPONSOR_MAX_GAS must be a whole number of gas, not "${value}"`);
+  return BigInt(value.trim());
+}
+
+/**
+ * Refuses a batch charged more gas than the cap, with a machine-readable code so the app can split it between
+ * whole groups of calls and ask again: 400 { code: 'too-much-gas', gas, maxGas } (numbers as decimal strings).
+ */
+export function checkGas(gas: bigint, maxGas: bigint): void {
+  if (gas > maxGas) {
+    throw new RequestError(`This batch would use about ${gas} gas; the sponsor pays at most ${maxGas}`, 400, {
+      code: 'too-much-gas',
+      gas: gas.toString(),
+      maxGas: maxGas.toString(),
+    });
+  }
+}
+
+/**
+ * A batch whose simulation failed: 400 { code: 'would-fail', call, reason }. `call` is the index of the call that
+ * reverted (from 0), or null when it isn't one call's fault (the fee transfer, the batch's own checks). The message
+ * keeps the form the apps' error mappers match: "The batch would fail: call N reverted: <reason>".
+ */
+export function wouldFail(text: string, call: number | null, extra: Record<string, unknown> = {}): RequestError {
+  return new RequestError(`The batch would fail: ${text}`, 400, { code: 'would-fail', call, reason: text, ...extra });
+}
+
+/**
+ * The first of `n` calls that makes a batch fail, given `fails(m)`: whether the first m calls alone fail. A batch
+ * stops at its first failing call and undoes everything, so `fails` is false up to that call and true from it on;
+ * a binary search finds it in at most log2(n) simulations. `fails(n)` is known to be true and isn't asked: when no
+ * shorter prefix fails, the answer is the last call.
+ */
+export async function firstFailing(n: number, fails: (m: number) => Promise<boolean>): Promise<number> {
+  let lo = 1;
+  let hi = n;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (await fails(mid)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo - 1;
+}
+
+// ---------------------------------------------------------------- simulation errors
+
+/** The short message of an error (a full viem error carries the RPC URL, which may hold a key, and request bodies). */
+const shortReason = (error: unknown) => (error as { shortMessage?: string }).shortMessage ?? (error instanceof Error ? error.message : String(error));
+
+const callErrors = parseAbi([
+  'error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)',
+  'error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)',
+  'error ERC20InvalidReceiver(address receiver)',
+  'error SafeERC20FailedOperation(address token)',
+  'error OnlySelf()',
+  'error ReentrancyGuardReentrantCall()',
+  // OpenZeppelin Address, which execute() (the quote's simulation) calls through: errors of a call it made.
+  'error FailedCall()',
+  'error AddressEmptyCode(address target)',
+  'error InsufficientBalance(uint256 balance, uint256 needed)',
+]);
+
+/**
+ * Why a simulation failed. `revert`: the node said the batch reverts (false: the node failed or was unreachable,
+ * which says nothing about the batch). `call`: the call at fault when the error names it (SnapSubAccount's CallFailed
+ * and NoCode carry the index; execute(), which quotes run, passes a call's error on without it). `text`: readable.
+ */
+export function failureOf(error: unknown): { text: string; call: number | null; revert: boolean; errorName?: string } {
+  const revert = error instanceof BaseError ? (error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null) : null;
+  if (!revert) return { text: shortReason(error), call: null, revert: false };
+  const d = revert.data;
+  const show = (args: readonly unknown[] | undefined) => (args?.length ? `(${args.map((a) => String(a)).join(', ')})` : '');
+  const decode = (data: Hex) => {
+    try {
+      // Error(string) and Panic(uint256) are decoded without being in the ABI.
+      const e = decodeErrorResult({ abi: callErrors, data }) as { errorName: string; args?: readonly unknown[] };
+      return e.errorName === 'Error' ? String(e.args?.[0]) : `${e.errorName}${show(e.args)}`;
+    } catch {
+      return undefined;
+    }
+  };
+  if (d?.errorName === 'CallFailed') {
+    const [index, inner] = d.args as readonly [bigint, Hex];
+    const call = Number(index);
+    if (inner === '0x') return { text: `call ${call} reverted without a reason (or ran out of BNB for its value)`, call, revert: true };
+    return { text: `call ${call} reverted: ${decode(inner) ?? `(${inner.slice(0, 10)})`}`, call, revert: true };
+  }
+  if (d?.errorName === 'NoCode') {
+    const [index, target] = d.args as readonly [bigint, Address];
+    return { text: `call ${index} reverted: no contract at ${target}`, call: Number(index), revert: true };
+  }
+  if (d && (d.errorName === 'Error' || d.errorName === 'Panic')) return { text: revert.reason ?? `${d.errorName}${show(d.args)}`, call: null, revert: true };
+  if (d) return { text: `${d.errorName}${show(d.args)}`, call: null, revert: true, errorName: d.errorName };
+  if (revert.reason) return { text: revert.reason, call: null, revert: true };
+  // An error from deeper down passed on as it was: a call's under execute(), or a fee transfer the token refused.
+  if (revert.raw) return { text: decode(revert.raw) ?? `reverted (${revert.raw.slice(0, 10)})`, call: null, revert: true };
+  return { text: 'reverted without a reason', call: null, revert: true };
+}
+
+
 // ---------------------------------------------------------------- limits
+
+/** When a request refused because the address has a batch in flight may try again. */
+export const IN_FLIGHT_RETRY_MS = 10_000;
 
 export interface SponsorLimits {
   /** Sponsored batches per address per rolling hour. */
@@ -184,16 +311,20 @@ export class SponsorBook {
 
   /** Reserves a slot for `address`; the release it returns gives the hourly slot back when `giveBack` is true. */
   admit(address: Address): (giveBack: boolean) => void {
-    if (this.refused.has(address)) throw new RequestError('This address is no longer sponsored: an earlier batch of it reverted on-chain', 403);
+    if (this.refused.has(address)) throw new RequestError('This address is no longer sponsored: an earlier batch of it reverted on-chain', 403, { code: 'refused' });
     const now = this.now();
     while (this.recent.length && now - this.recent[0]!.at >= HOUR) this.recent.shift();
-    if (this.flying.has(address)) throw new RequestError('A sponsored batch for this address is already in flight', 429);
+    // retryAt here is a guess: a batch is answered once it is mined, a few seconds on BNB testnet.
+    if (this.flying.has(address)) throw new RequestError('A sponsored batch for this address is already in flight', 429, { code: 'in-flight', retryAt: now + IN_FLIGHT_RETRY_MS });
     const mine = this.recent.filter((r) => r.address === address).length;
     if (mine >= this.limits.perAddressPerHour) {
-      throw new RequestError('Too many sponsored transactions for this address this hour; try again later', 429, { retryAt: this.recent.find((r) => r.address === address)!.at + HOUR });
+      throw new RequestError('Too many sponsored transactions for this address this hour; try again later', 429, {
+        code: 'rate-limited',
+        retryAt: this.recent.find((r) => r.address === address)!.at + HOUR,
+      });
     }
     if (this.recent.length >= this.limits.perHour) {
-      throw new RequestError('The sponsor is busy this hour; try again later', 429, { retryAt: this.recent[0]!.at + HOUR });
+      throw new RequestError('The sponsor is busy this hour; try again later', 429, { code: 'rate-limited', retryAt: this.recent[0]!.at + HOUR });
     }
     const entry = { address, at: now };
     this.recent.push(entry);
@@ -259,6 +390,7 @@ export class LossBudget {
       throw new RequestError(
         'Sponsored transactions paid in tokens are paused for a while: recent sponsored batches reverted on-chain. Try again later, or pay from the gas account',
         503,
+        { code: 'loss-budget' },
       );
     }
     this.held += worstWei;

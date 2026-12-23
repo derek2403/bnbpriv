@@ -420,6 +420,7 @@ export class GasBook {
     const available = this.balance(ticket.main) - ticket.held;
     if (available < amount) {
       throw new RequestError('Your gas account is too low for this network fee: top up your gas account or add BNB', 402, {
+        code: 'gas-account-low',
         balance: this.balance(ticket.main).toString(),
         cost: amount.toString(),
       });
