@@ -821,7 +821,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     // Every 3 s while a transfer is open: each check is one or two reads, and the testnet relay's wait is 5 to 20 s.
     fundAndWait: (index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => fundAndWaitWith(relay, waitFor, 3_000, index, asset, amount, opts),
   };
-  const requests = createRequests({ ...deps, send: payments.send });
+  const requests = createRequests({ ...deps, send: payments.send, mainGas });
   const perps = createPerps(deps);
   const markets = createMarkets(deps);
   const receive = createReceive(deps);

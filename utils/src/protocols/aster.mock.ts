@@ -38,7 +38,7 @@ import {
   type AsterSide,
   type AsterSpotMarket,
 } from './aster.ts';
-import type { ActionResult, MockProtocolContext, ProtocolAdapter } from './types.ts';
+import { MAIN_ACCOUNT, type ActionResult, type MockProtocolContext, type ProtocolAdapter } from './types.ts';
 
 /** Demo Aster: the same sheets as live, an in-memory account per sub-wallet, prices that drift. */
 
@@ -687,7 +687,7 @@ export function createAsterMock(ctx: MockProtocolContext): ProtocolAdapter<Aster
         if (wei <= 0n) throw new Error('Enter an amount above zero');
         const held = (await chainOf(i)).find((x) => x.asset === asset)!.amount;
         if (wei > held) throw new Error(`This account holds ${formatUnits(held, t.decimals)} ${asset} on BNB testnet`);
-        const o: ActionOptions = { ...opts, intent: opts?.intent ?? depositIntent(t, amount.trim(), ctx.address(i)) };
+        const o: ActionOptions = { ...opts, intent: opts?.intent ?? depositIntent(t, amount.trim(), ctx.address(i), i === MAIN_ACCOUNT) };
         const calls = t.address
           ? [
               { address: t.address, abi: erc20Abi, functionName: 'approve', args: [ASTER_VAULT, wei] },
@@ -743,7 +743,7 @@ export function createAsterMock(ctx: MockProtocolContext): ProtocolAdapter<Aster
       async seen(i) {
         const address = ctx.address(i);
         const agent = agentOf(i);
-        return { address, agent, ...seenLines(address, agent), requests: [...book(i).log] };
+        return { address, agent, ...seenLines(address, agent, i === MAIN_ACCOUNT), requests: [...book(i).log] };
       },
     },
   };

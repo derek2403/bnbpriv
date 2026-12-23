@@ -236,7 +236,8 @@ export function networkFee(f: Omit<NetworkFee, 'text' | 'detail'>, accountLabel:
 /** An account card's fee line (Snap.sponsor.plan). */
 /**
  * An account card's fee line. 'gas-account' is only ever answered with credit known to cover the fee (live/sponsor.ts
- * plan): it names the credit, or says it couldn't be checked (`uncertain`). 'none' says what would fix it.
+ * plan): it names the credit, or says it couldn't be checked (`uncertain`). 'none' states it only: the screens say what
+ * would fix it (the gas account helps only with "Cover network fees automatically" and the station on).
  */
 export function planText(payer: FeePlan['payer'], token: FeePlan['token'], name: string, o: { creditUsd?: number; uncertain?: boolean } = {}): string {
   switch (payer) {
@@ -250,7 +251,8 @@ export function planText(payer: FeePlan['payer'], token: FeePlan['token'], name:
     case 'main':
       return 'Network fees: paid in BNB by your main account';
     default:
-      return `${name} can't pay network fees yet: add USDC or BNB to it, or top up your gas account`;
+      // What would fix it depends on the switch and the station: the screens add it (wallet-ui GasActions.tsx).
+      return `${name} can't pay network fees yet`;
   }
 }
 

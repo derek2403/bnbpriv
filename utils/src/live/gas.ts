@@ -259,10 +259,10 @@ export function createGas(d: GasDeps): LiveGas {
    * POST /gas/topup for one sent transfer. The station credits each hash once (`credited` is false when it already
    * had), so asking again is safe; signed, the answer names the amount and the balance.
    */
-  async function credit(hash: Hex): Promise<{ ok: boolean; amount?: bigint; balance?: bigint; debt?: bigint }> {
+  async function credit(hash: Hex): Promise<{ ok: boolean; amount?: bigint; balance?: bigint; debt?: bigint; repaid?: bigint }> {
     const r = await call('/gas/topup', { ...(await accountAuth()), hash });
     if (r.status !== 200) return { ok: false };
-    return { ok: true, amount: uint(r.body.amount), balance: uint(r.body.balance), debt: uint(r.body.debt) };
+    return { ok: true, amount: uint(r.body.amount), balance: uint(r.body.balance), debt: uint(r.body.debt), repaid: uint(r.body.repaid) };
   }
 
   const pendingList = () => d.records.load<GasRecord>('gas', { pending: [] }).then((r) => r.pending);
@@ -530,7 +530,7 @@ export function createGas(d: GasDeps): LiveGas {
         if (c.ok) {
           remember(c.balance, c.debt);
           await setPending((l) => l.filter((h) => h !== hash));
-          return { hash, credited: true, amount: c.amount, balanceUsd: c.balance === undefined ? undefined : Number(c.balance) / 1e6 };
+          return { hash, credited: true, amount: c.amount, ...(c.repaid !== undefined ? { repaid: c.repaid } : {}), balanceUsd: c.balance === undefined ? undefined : Number(c.balance) / 1e6 };
         }
         if (n < TOPUP_TRIES - 1) await sleep(TOPUP_RETRY_MS);
       }

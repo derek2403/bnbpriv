@@ -13,7 +13,7 @@ import {
 import { bscTestnet } from 'viem/chains';
 
 import type { Address, BatchResult, FeePlan, Hex, NetworkFee, PaidFee, SignIntent, SponsorInfo } from '../api.ts';
-import { NoFeePayerError } from '../api.ts';
+import { NoFeePayerError, noFeePayerText } from '../api.ts';
 import { ASSETS, CHAIN_ID } from '../chain.ts';
 import type { Draft } from '../confirm.ts';
 import { dripNonce, GAS_DOMAIN } from '../gas.ts';
@@ -628,6 +628,9 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     return serial(getAddress(account.address), () => run(account, calls, opts));
   }
 
+  /** No one can pay: the words say what can help (the switch off, the station off, or the gas account). */
+  const noPayer = (label: string) => new NoFeePayerError(label, noFeePayerText(label, { autoGas: d.autoGas(), station: d.gasStationNow?.() }));
+
   async function run(account: HDAccount, input: BatchCall[], opts: SendCallsOptions): Promise<BatchResult> {
     const address = getAddress(account.address);
     const label = await d.labelOf(account);
@@ -635,7 +638,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     const p = await planFor(account, input, opts, label);
     if (!p.choice || !p.fee) {
       throw p.info
-        ? new NoFeePayerError(label)
+        ? noPayer(label)
         : new NoFeePayerError(label, `${label} can't pay the network fee: SNAP! can't send for it right now and it holds too little BNB. Try again in a minute.`);
     }
     const sponsored = p.choice.payer === 'account' || p.choice.payer === 'gas-account';
@@ -1160,7 +1163,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   async function quoteLive(account: HDAccount, calls: BatchCall[], opts: { extraGas?: bigint; spends?: TokenSpend[]; canLeave?: boolean } = {}): Promise<NetworkFee> {
     const label = await d.labelOf(account);
     const p = await planFor(account, calls, { spends: opts.spends, ...(opts.canLeave ? { leaveFee: () => calls } : {}) }, label);
-    if (!p.choice || !p.fee) throw new NoFeePayerError(label);
+    if (!p.choice || !p.fee) throw noPayer(label);
     // Self-paid: no sponsor quote (the account sends it itself).
     if (p.choice.payer === 'account-bnb' || !p.info) return p.fee;
     const address = getAddress(account.address);
@@ -1173,7 +1176,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     // the estimate's cap left over (the caller decides how much stays once it knows this quote).
     const key = p.choice.token === 'WBNB' ? 'wbnb' : 'usdc';
     const fee = rechoose(opts.canLeave && p.choice.payer === 'account' ? { ...p, use: { ...p.use, [key]: 0n } } : p, q, label);
-    if (!fee) throw new NoFeePayerError(label);
+    if (!fee) throw noPayer(label);
     // The cap is the backend's suggestion for this quote (2x the fee), not clipped to what the estimate left over: a
     // caller sizes what it keeps from the fee (relay.ts keeps 1.2x it) and may fall back to this cap.
     const suggested = fee.payer === 'gas-account' ? q.suggestedMaxCost : fee.payer === 'account' ? (q.fees.find((x) => x.symbol === fee.token)?.suggestedMaxFee ?? 0n) : 0n;
@@ -1185,7 +1188,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   async function feeForCalls(account: HDAccount, calls: BatchCall[], opts: { spends?: TokenSpend[]; canLeave?: boolean } = {}): Promise<NetworkFee> {
     const label = await d.labelOf(account);
     const p = await planFor(account, calls, { spends: opts.spends, ...(opts.canLeave ? { leaveFee: () => calls } : {}) }, label);
-    if (!p.fee) throw new NoFeePayerError(label);
+    if (!p.fee) throw noPayer(label);
     return p.fee;
   }
 

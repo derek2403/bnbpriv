@@ -42,7 +42,7 @@ import type {
   SwapTicket,
   TxResult,
 } from './api.ts';
-import { GasAccountEmptyError, NoFeePayerError } from './api.ts';
+import { GasAccountEmptyError, NoFeePayerError, noFeePayerText } from './api.ts';
 import { ASSETS, BATCHERS, ZAMA_ACL, assetOf, relayOf } from './chain.ts';
 import { createGate, followUp, PLACEHOLDER_HANDLE, type ContractCall, type Draft, type Gate } from './confirm.ts';
 import { BUNDLED_SUB_ACCOUNT, networkFee, planText } from './sponsor.ts';
@@ -236,12 +236,17 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
   const grants: AccessGrant[] = [];
   let positionSeq = 10;
 
+  const PERP_KEEPER_WEI = 1_000_000_000_000_000n;
+  const PERP_CRYPTO = { maintenanceRate: 0.01, tradingFeeRate: 0.0005, keeperFeeWei: PERP_KEEPER_WEI };
+  const PERP_STOCK = { maintenanceRate: 0.02, tradingFeeRate: 0.0008, keeperFeeWei: PERP_KEEPER_WEI };
   const perpMarkets: PerpMarket[] = [
-    { id: 0, symbol: 'BTC', markPrice: 97_350, change24h: 1.8, maxLeverage: 20, testOnly: false },
-    { id: 1, symbol: 'ETH', markPrice: 3_412, change24h: -0.6, maxLeverage: 20, testOnly: false },
-    { id: 2, symbol: 'BNB', markPrice: 620.4, change24h: 0.9, maxLeverage: 10, testOnly: false },
-    { id: 3, symbol: 'NVDA', markPrice: 141.25, change24h: 2.4, maxLeverage: 5, testOnly: true },
-    { id: 4, symbol: 'TSLA', markPrice: 248.9, change24h: -3.1, maxLeverage: 5, testOnly: true },
+    // The deployed terms (contracts/scripts/deploy-modules.ts): crypto 1% maintenance and 0.05% per side, stocks 2%
+    // and 0.08%; keeper fees 2 × 0.0005 BNB per order.
+    { id: 0, symbol: 'BTC', markPrice: 97_350, change24h: 1.8, maxLeverage: 20, testOnly: false, ...PERP_CRYPTO },
+    { id: 1, symbol: 'ETH', markPrice: 3_412, change24h: -0.6, maxLeverage: 20, testOnly: false, ...PERP_CRYPTO },
+    { id: 2, symbol: 'BNB', markPrice: 620.4, change24h: 0.9, maxLeverage: 10, testOnly: false, ...PERP_CRYPTO },
+    { id: 3, symbol: 'NVDA', markPrice: 141.25, change24h: 2.4, maxLeverage: 10, testOnly: true, ...PERP_STOCK },
+    { id: 4, symbol: 'TSLA', markPrice: 248.9, change24h: -3.1, maxLeverage: 10, testOnly: true, ...PERP_STOCK },
   ];
   const positions: Position[] = [
     { id: 'p1', venue: 'snap-perps', holder: 'main', kind: 'perp', market: 'BTC', side: 'long', sizeUsd: 5_000, entryPrice: 94_200, markPrice: 97_350, pnlUsd: 167.2, marginUsd: 500, liquidationPrice: 85_600, risk: 0.12, stopLoss: 91_000, takeProfit: 105_000 },
@@ -251,9 +256,9 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     // withProtocolPositions (protocols/positions.ts), so Home shows what the user opened in those apps.
   ];
   const predictionMarkets: PredictionMarket[] = [
-    { id: 0, question: 'BTC above $100k on 31 January?', outcomes: ['Yes', 'No'], closesAt: now + 40 * DAY, totals: [null, null] },
-    { id: 1, question: 'Will BNB Chain process more than 20M transactions on 1 February?', outcomes: ['Yes', 'No'], closesAt: now + 41 * DAY, totals: [null, null] },
-    { id: 2, question: 'NVDA closes higher on 9 January than on 2 January?', outcomes: ['Yes', 'No'], closesAt: now - 2 * DAY, winner: 0, totals: [unit(12_400), unit(8_150)] },
+    { id: 0, question: 'BTC above $100k on 31 January?', outcomes: ['Yes', 'No'], closesAt: now + 40 * DAY, status: 'open', totals: [null, null] },
+    { id: 1, question: 'Will BNB Chain process more than 20M transactions on 1 February?', outcomes: ['Yes', 'No'], closesAt: now + 41 * DAY, status: 'open', totals: [null, null] },
+    { id: 2, question: 'NVDA closes higher on 9 January than on 2 January?', outcomes: ['Yes', 'No'], closesAt: now - 2 * DAY, status: 'settled', winner: 0, totals: [unit(12_400), unit(8_150)] },
   ];
   const stakes = new Map<number, { outcome: number; amount: bigint }>();
   const activity: ActivityItem[] = [
@@ -395,7 +400,14 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     async createRequest({ asset, amount, memo, privateReceive }, opts) {
       // A private request is off-chain: nothing to sign.
       if (!privateReceive) {
-        await ask(main(), [{ address: getAddress(deployment.paymentRequests), abi: paymentRequestsAbi, functionName: 'create', args: [assetOf(asset).confidential, PH, '0x'] }], opts);
+        // As live: the fee planned first (a transfer-and-call's gas), its steps in the same sheet.
+        const g = await mainGasFor(['transferAndCall'], opts, {
+          title: `Request ${asset}`,
+          own: [{ label: 'Create the request', functionName: 'create', contract: getAddress(deployment.paymentRequests) }],
+        });
+        await ask(main(), [{ address: getAddress(deployment.paymentRequests), abi: paymentRequestsAbi, functionName: 'create', args: [assetOf(asset).confidential, PH, '0x'] }], g.opts, undefined, g.extra);
+        await g.prepare();
+        await payMainFee('transferAndCall', g.plan, g.opts);
       }
       await tx(opts);
       const payee = privateReceive ? (await payments.newReceiveAddress(memo)).address : session().main.address;
@@ -427,15 +439,23 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       if (!r) throw new Error('Unknown request');
       checkSpend(r.asset, amount);
       const token = assetOf(r.asset).confidential;
+      const kind = r.privateReceive ? 'confidentialTransfer' : 'transferAndCall';
+      const g = await mainGasFor([kind], opts, {
+        title: `Pay ${r.asset}`,
+        own: [{ label: 'Pay', functionName: r.privateReceive ? 'confidentialTransfer' : 'confidentialTransferAndCall', contract: token }],
+        spendUsdc: r.asset === 'USDC' ? amount : 0n,
+      });
       await ask(main(), [
         r.privateReceive
           ? { address: token, abi: transferAbi, functionName: 'confidentialTransfer', args: [r.payee, PH, '0x'] }
           : { address: token, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(deployment.paymentRequests), PH, '0x', r.id] },
-      ], opts);
+      ], g.opts, undefined, g.extra);
+      await g.prepare();
+      await payMainFee(kind, g.plan, g.opts);
       spend(r.asset, amount);
       const res = await tx(opts);
       r.paid += amount;
-      log({ kind: 'request', counterparty: r.payee, asset: r.asset, amount, description: `Paid a request${r.memo ? ` for "${r.memo}"` : ''}` }, res.hash);
+      log({ kind: 'request', counterparty: r.payee, outgoing: true, asset: r.asset, amount, description: `Paid a request${r.memo ? ` for "${r.memo}"` : ''}` }, res.hash);
       return res;
     },
     async newReceiveAddress(label) {
@@ -615,7 +635,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       return make({ payer: 'account-bnb', amount: SPONSOR_BNB_WEI, max: 2n * SPONSOR_BNB_WEI, usd: bnbUsd });
     }
     if (autoGas?.() && gasBalance >= SPONSOR_MAX) return make({ payer: 'gas-account', amount: SPONSOR_FEE, max: SPONSOR_MAX, usd: 0.02 });
-    throw new NoFeePayerError(w.label);
+    throw new NoFeePayerError(w.label, noFeePayerText(w.label, { autoGas: !!autoGas?.(), station: GAS_INFO.enabled }));
   }
   /** Takes a batch's fee from whoever pays it. */
   function chargeFee(i: number, fee: NetworkFee) {
@@ -1347,8 +1367,8 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       gasDebt -= repaid;
       gasBalance += amount - repaid;
       gasHistory.unshift({ at: Date.now(), kind: 'topup', amount, usd: Number(amount) / 1e6, ...(repaid > 0n ? { repaid } : {}), hash: r.hash });
-      log({ kind: 'send', counterparty: STATION, asset: 'USDC', amount, description: `Topped up the gas account with ${fmt(amount)} USDC` }, r.hash);
-      return { ...r, credited: true, amount, balanceUsd: Number(gasBalance) / 1e6 };
+      log({ kind: 'gas', counterparty: STATION, outgoing: true, asset: 'USDC', amount, description: 'Gas account top-up' }, r.hash);
+      return { ...r, credited: true, amount, ...(repaid > 0n ? { repaid } : {}), balanceUsd: Number(gasBalance) / 1e6 };
     },
     async ensureGas(ref, wantWei, opts) {
       const to = gasRefAddress(ref);

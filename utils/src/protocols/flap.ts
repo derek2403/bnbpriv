@@ -1009,6 +1009,11 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.2% on testnet). Some tokens add their own tax. The default slippage is 5%, and SNAP! refuses a trade that moves the price 20% or more.',
       "The token list comes from the last 75 minutes of on-chain activity (page further back as far as the RPC keeps logs) and Flap's own boards; paste any Flap token address to trade it.",
     ],
+    mainNotes: [
+      'Testnet meme coins are worthless. Selling pays BNB (or USDC if you choose), and both go back to your private balance with Shield.',
+      'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.2% on testnet). Some tokens add their own tax. The default slippage is 5%, and SNAP! refuses a trade that moves the price 20% or more.',
+      "The token list comes from the last 75 minutes of on-chain activity (page further back as far as the RPC keeps logs) and Flap's own boards; paste any Flap token address to trade it.",
+    ],
     contracts: [
       { address: FLAP_PORTAL, name: 'Flap Portal', abi: flapPortalAbi },
       { address: ROUTER, name: 'PancakeSwap v2 router', abi: flapRouterAbi },

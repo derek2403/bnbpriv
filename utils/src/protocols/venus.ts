@@ -100,6 +100,12 @@ export const VENUS_META: ProtocolMeta = {
     'Each action is one transaction: SNAP! pays its network fee and the account pays it back in USDC (or WBNB), so it needs no BNB.',
     `SNAP! refuses a borrow, withdrawal, collateral or E-mode change that would leave the health factor under ${MIN_HEALTH}. Below 1, Venus liquidates part of the position, and nobody watches it while the app is closed.`,
   ],
+  mainNotes: [
+    'Venus on testnet uses its own test tokens (USDC, USDT, stocks, BNB tokens), minted free from public faucets. They are worthless.',
+    'Testnet prices are odd: Venus prices its test USDT at $0.50, and some markets are supply-only or closed for borrowing.',
+    'Each action is a public transaction from your main address: its network fee is paid in BNB (your gas account sends that BNB when Cover network fees automatically is on).',
+    `SNAP! refuses a borrow, withdrawal, collateral or E-mode change that would leave the health factor under ${MIN_HEALTH}. Below 1, Venus liquidates part of the position, and nobody watches it while the app is closed.`,
+  ],
   contracts: [
     { address: VENUS_COMPTROLLER, name: 'Venus Comptroller (core pool)', abi: comptrollerAbi },
     ...(['defi', 'gamefi', 'lsbnb'] as const).map((p) => ({ address: VENUS_POOLS[p].comptroller, name: `Venus Comptroller (${VENUS_POOLS[p].name} pool)`, abi: ilComptrollerAbi })),

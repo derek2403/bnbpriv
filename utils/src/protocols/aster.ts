@@ -4,7 +4,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
 import type { Draft } from '../confirm.ts';
 import { addr, approvalIfShort, approveStep, balancesAt, sendAll } from './shared.ts';
-import { ProtocolHttpError, type ActionResult, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type ActionResult, type ProtocolAdapter, type ProtocolContext, type ProtocolMeta, type ProtocolPosition, type ProtocolState, type SubWalletCall } from './types.ts';
 
 /**
  * Aster, on Aster's testnet, from a sub-wallet: perpetual futures, spot, and moving funds between Aster and the
@@ -383,6 +383,12 @@ export const ASTER_META: ProtocolMeta = {
     'Testnet prices are not real market prices.',
     'Smallest order: 5 USDT of value. Limit prices must sit within about 2% of the mark price.',
     'Trading needs no gas: the account and its trading key only sign. Deposits to Aster are BNB testnet transactions.',
+  ],
+  mainNotes: [
+    "Margin is Aster's free test USDT and ASTER from its faucet, not your USDC. It has no value; Aster does not accept SNAP!'s test USDC.",
+    'Testnet prices are not real market prices.',
+    'Smallest order: 5 USDT of value. Limit prices must sit within about 2% of the mark price.',
+    'Aster sees your main address as one trader, in public. Trading needs no gas: your main address and its trading key only sign. Deposits to Aster are public BNB testnet transactions.',
   ],
   contracts: [
     { address: ASTER_VAULT, name: "Aster's vault (deposits)", abi: asterVaultAbi },
@@ -793,35 +799,40 @@ export function withdrawIntent(asset: string, amount: string, fee: number, to: A
   };
 }
 
-export function depositIntent(t: AsterChainToken, amount: string, from: Address): SignIntent {
+/** `main`: the main account, in public (MAIN_ACCOUNT): no relay stands between it and the deposit. */
+export function depositIntent(t: AsterChainToken, amount: string, from: Address, main = false): SignIntent {
+  const who = main ? 'your main address' : 'this account';
   return {
     title: `Deposit ${amount} ${t.asset} to Aster`,
     rows: [
       { label: 'Amount', value: `${amount} ${t.asset === 'BNB' ? 'tBNB' : `test ${t.asset}`}` },
-      { label: 'From', value: `${from} (this account)` },
+      { label: 'From', value: `${from} (${who})` },
       { label: 'To', value: `Aster's vault ${ASTER_VAULT}` },
-      { label: 'Credited', value: "To this account's Aster perps account, once Aster sees the transaction" },
+      { label: 'Credited', value: `To ${main ? "your main address's" : "this account's"} Aster perps account, once Aster sees the transaction` },
     ],
-    private: ['Your main account: the account was funded through the relay'],
-    public: [`That this account deposited ${amount} ${t.asset} to Aster, on BNB testnet`],
+    ...(main ? {} : { private: ['Your main account: the account was funded through the relay'] }),
+    public: [`That ${who} deposited ${amount} ${t.asset} to Aster, on BNB testnet`],
     steps: [...(t.address ? [approveStep(t.address)] : []), { label: 'Deposit', functionName: t.asset === 'BNB' ? 'depositNative' : 'deposit', contract: ASTER_VAULT }],
   };
 }
 
-export function seenLines(address: Address, agent: Address): Pick<AsterSeen, 'sees' | 'hidden'> {
+/** `main`: the main account, in public (MAIN_ACCOUNT): Aster's account is under the main address itself. */
+export function seenLines(address: Address, agent: Address, main = false): Pick<AsterSeen, 'sees' | 'hidden'> {
   return {
     sees: [
-      `This account's address ${address}: Aster's account is under it`,
+      main ? `Your main address ${address}: Aster's account is under it` : `This account's address ${address}: Aster's account is under it`,
       `Its trading key ${agent}, allowed to trade perps and spot`,
-      'Every order, position, balance, transfer and faucet claim of this account',
+      `Every order, position, balance, transfer and faucet claim of ${main ? 'your main address' : 'this account'}`,
       'Orders and fills, which Aster writes to Aster Chain, its own ledger (hidden from its public explorer when account privacy is on)',
       'Deposits and withdrawals, which are also public on BNB testnet',
       'The network address each request comes from: a Nym exit node when Nym routing is on',
     ],
-    hidden: [
-      'Your main account and your other accounts: each request names this account only',
-      "Where the money came from: the margin is from Aster's own faucet, and the account was funded through the relay",
-    ],
+    hidden: main
+      ? ['Your accounts: each request names your main address only', "Your private balance: the margin is from Aster's own faucet"]
+      : [
+          'Your main account and your other accounts: each request names this account only',
+          "Where the money came from: the margin is from Aster's own faucet, and the account was funded through the relay",
+        ],
   };
 }
 
@@ -1805,7 +1816,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
     if (wei <= 0n) throw new Error('Enter an amount above zero');
     const held = (await chainBalances(i)).find((b) => b.asset === asset)!.amount;
     if (wei > held) throw new Error(`This account holds ${formatUnits(held, t.decimals)} ${asset} on BNB testnet`);
-    const o: ActionOptions = { ...opts, intent: opts?.intent ?? depositIntent(t, amount.trim(), ctx.address(i)) };
+    const o: ActionOptions = { ...opts, intent: opts?.intent ?? depositIntent(t, amount.trim(), ctx.address(i), i === MAIN_ACCOUNT) };
     // ONE transaction: the approval (when the allowance is short) and the deposit.
     const calls: SubWalletCall[] = t.address
       ? [...(await approvalIfShort(ctx, i, t.address, ASTER_VAULT, wei)), { address: ASTER_VAULT, abi: asterVaultAbi, functionName: 'deposit', args: [t.address, wei, 0n] }]
@@ -1941,7 +1952,7 @@ export function createAster(ctx: ProtocolContext): ProtocolAdapter<AsterActions>
       async seen(i) {
         const address = ctx.address(i);
         const agent = ctx.agent(i).address;
-        return { address, agent, ...seenLines(address, agent), requests: [...(logs.get(address) ?? [])] };
+        return { address, agent, ...seenLines(address, agent, i === MAIN_ACCOUNT), requests: [...(logs.get(address) ?? [])] };
       },
     },
   };

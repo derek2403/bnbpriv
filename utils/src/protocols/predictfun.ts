@@ -126,6 +126,14 @@ export const PREDICT_META: ProtocolMeta = {
     "Predict.fun's search is down on testnet: a search filters its most traded markets here instead.",
     "On the new protocol, splitting needs Predict.fun's allowlist, and every split, merge, convert or redeem needs its authorization, valid about 10 seconds.",
   ],
+  mainNotes: [
+    "Testnet bets use Predict.fun's free test USDT, not your USDC: your main address mints its own.",
+    'Predict.fun sees your main address as one trader, in public: its login, orders, fills and positions.',
+    'Most testnet markets are test data. Prices and depth are thin and odd.',
+    'A buy must be worth at least 1 USDT. Orders expire after at most 30 days on the new protocol.',
+    "Predict.fun's search is down on testnet: a search filters its most traded markets here instead.",
+    "On the new protocol, splitting needs Predict.fun's allowlist, and every split, merge, convert or redeem needs its authorization, valid about 10 seconds.",
+  ],
   contracts: PREDICT_CONTRACTS,
 };
 

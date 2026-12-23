@@ -438,7 +438,9 @@ export function withMainGas(intent: SignIntent | undefined, plan: MainGasPlan, o
   pub.push('A small BNB transfer from the SNAP! gas station to your main account');
   return {
     intent: { ...base, rows, public: pub, feePayer: 'Your gas account', steps: [...gasSteps, ...steps] },
-    extra: { gasAccount: { wei: plan.wantWei }, fee: plan.feeWei, notes },
+    // The charge in dollars when it is known: a drip's, or a top-up's drip without an advance (an advance's
+    // repayment comes on top, so no single figure then).
+    extra: { gasAccount: { wei: plan.wantWei, ...(plan.kind === 'drip' || !plan.advance ? { costUsd: plan.costUsd } : {}) }, fee: plan.feeWei, notes },
   };
 }
 

@@ -198,9 +198,10 @@ export interface SignRequest {
   /**
    * Set when the network fee comes from the gas account (SnapConfig.autoGas): the gas station first sends the signer
    * up to `wei` BNB, paid from the gas account, so the sheet should say the fee is paid from there. Main account only:
-   * accounts use `networkFee`.
+   * accounts use `networkFee`. `costUsd`: about what the gas account is charged for it (the BNB sent, the station's
+   * transfer and its fee), when the plan knows it.
    */
-  gasAccount?: { wei: bigint };
+  gasAccount?: { wei: bigint; costUsd?: number };
   /**
    * Every call of a batch, in order, when the request is one transaction made of several calls (an account's
    * sponsored batch, Gate.batch). `contract`/`functionName`/`args` above are then the main call's (the last one that
@@ -295,10 +296,20 @@ export interface SponsorApi {
 }
 
 /** No one can pay an account's network fee: nothing was sent. The message says what to do. */
+/**
+ * NoFeePayerError's words for `label`, by what can help: with "Cover network fees automatically" off the gas account
+ * never pays (turn it on); with the gas station off only the account's own USDC or BNB can.
+ */
+export function noFeePayerText(label: string, o: { autoGas?: boolean; station?: boolean } = {}): string {
+  if (o.autoGas === false) return `${label} can't pay the network fee: add USDC or BNB to ${label}, or turn on "Cover network fees automatically".`;
+  if (o.station === false) return `${label} can't pay the network fee: add USDC or BNB to ${label}.`;
+  return `${label} can't pay the network fee: add USDC to ${label}, or top up your gas account.`;
+}
+
 export class NoFeePayerError extends Error {
   readonly label: string;
   constructor(label: string, message?: string) {
-    super(message ?? `${label} can't pay the network fee: add USDC to ${label}, or top up your gas account.`);
+    super(message ?? noFeePayerText(label));
     this.name = 'NoFeePayerError';
     this.label = label;
   }
@@ -975,6 +986,12 @@ export interface PerpMarket {
   change24h: number;
   maxLeverage: number;
   testOnly: boolean;
+  /** What SnapPerps keeps as maintenance margin, as a fraction of the size (0.01 is 1%). */
+  maintenanceRate?: number;
+  /** The trading fee per side (opening, closing), as a fraction of the size (0.0005 is 0.05%). */
+  tradingFeeRate?: number;
+  /** BNB sent with each order for the keepers (2 × SnapPerps.keeperFee: the fill and the close), back if cancelled before it fills. */
+  keeperFeeWei?: bigint;
 }
 
 export interface OpenPerp {
@@ -1005,6 +1022,11 @@ export interface PredictionMarket {
   question: string;
   outcomes: string[];
   closesAt: number;
+  /**
+   * SnapMarkets' state: 'open' (staking until closesAt), 'resolved' (the result is in, payouts not yet), 'settled'
+   * (payouts done or open) or 'cancelled' (every stake refunded).
+   */
+  status?: 'open' | 'resolved' | 'settled' | 'cancelled';
   /** Set once resolved. */
   winner?: number;
   /** Pool totals per outcome: hidden (null) until resolution. */
@@ -1022,10 +1044,13 @@ export interface MarketsApi {
 
 export interface ActivityItem {
   id: string;
-  kind: 'send' | 'receive' | 'shield' | 'unshield' | 'swap' | 'relay' | 'perp' | 'prediction' | 'request';
+  /** 'gas': a top-up of the gas account (a confidential USDC transfer to the SNAP! gas station). */
+  kind: 'send' | 'receive' | 'shield' | 'unshield' | 'swap' | 'relay' | 'perp' | 'prediction' | 'request' | 'gas';
   at: number;
   hash: Hex;
   counterparty?: Address;
+  /** Whether the transfer left the address (a request or relay leg goes either way); unset when it isn't known. */
+  outgoing?: boolean;
   asset?: AssetSymbol;
   /** Decrypted for the owner; `null` where the viewer can't see it (public view). */
   amount: bigint | null;
@@ -1138,6 +1163,8 @@ export interface GasTopUpResult extends TxResult {
   credited: boolean;
   /** What the station credited, in USDC units (0 if the transfer moved nothing). */
   amount?: bigint;
+  /** The part of `amount` that repaid the gas station's advance first (USDC units); the rest is credit. */
+  repaid?: bigint;
   balanceUsd?: number;
 }
 

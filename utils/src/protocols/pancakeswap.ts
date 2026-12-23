@@ -388,6 +388,13 @@ export const PANCAKE_META: ProtocolMeta = {
     'Testnet farm rewards are tiny: the mechanics are real, the yield is not.',
     'Every SNAP! token (USDC, BNB, the stocks) goes back to your private balance from the Accounts page. Other tokens (CAKE, BUSD, pasted tokens) must be swapped first.',
   ],
+  mainNotes: [
+    "USDC, BNB and the SNAP! stocks trade near the SNAP! oracle price: SNAP! keeps their thin testnet pools in line. PancakeSwap's own test tokens (CAKE, BUSD…) and pasted tokens have no real price.",
+    "SNAP!'s USDC trades through one shallow USDC/WBNB pool (about 1,000 USDC): swaps above about 30 USDC are refused for price impact.",
+    'PancakeSwap tokens (CAKE, BUSD, USDT, DAI, BTCB, ETH) are free testnet tokens. A pasted token can be anything: check its address.',
+    'Testnet farm rewards are tiny: the mechanics are real, the yield is not.',
+    'Every SNAP! token (USDC, BNB, the stocks) goes back to your private balance with Shield. Other tokens (CAKE, BUSD, pasted tokens) must be swapped first.',
+  ],
   contracts: [
     { address: PCS.v2Router, name: 'PancakeSwap v2 router', abi: v2RouterAbi },
     { address: PCS.v3Router, name: 'PancakeSwap v3 router', abi: v3RouterAbi },

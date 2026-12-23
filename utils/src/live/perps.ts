@@ -266,7 +266,10 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
 
   return {
     async markets() {
-      const ids = await d.publicClient.readContract({ ...perps, functionName: 'marketIds' });
+      const [ids, keeperFee] = await Promise.all([
+        d.publicClient.readContract({ ...perps, functionName: 'marketIds' }),
+        d.publicClient.readContract({ ...perps, functionName: 'keeperFee' }).catch(() => undefined),
+      ]);
       return Promise.all(
         ids.map(async (id): Promise<PerpMarket> => {
           const marketId = Number(id);
@@ -278,6 +281,9 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
             change24h: await change24h(marketId, latest).catch(() => 0),
             maxLeverage: t.maxLeverage,
             testOnly: TEST_ONLY.has(t.symbol),
+            maintenanceRate: Number(t.maintenanceRate) / Number(ONE),
+            tradingFeeRate: Number(t.tradingFeeRate) / Number(ONE),
+            ...(keeperFee !== undefined ? { keeperFeeWei: 2n * keeperFee } : {}),
           };
         }),
       );

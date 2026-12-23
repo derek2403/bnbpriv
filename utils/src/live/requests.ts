@@ -17,6 +17,7 @@ import { activityRows, decryptAmounts, fetchActivity } from './activity.ts';
 import type { LiveModuleDeps } from './deps.ts';
 import { holdingsOf } from './holdings.ts';
 import { sweepFeeOf } from './receive.ts';
+import type { MainGas } from './gas.ts';
 import type { StoredTicket } from './relay.ts';
 
 /**
@@ -67,6 +68,11 @@ const b64 = {
 
 export interface RequestsDeps extends LiveModuleDeps {
   send: PaymentsApi['send'];
+  /**
+   * The main account's network fee, planned before the sheet (live/index.ts mainGas): its BNB, a drip from the gas
+   * account, or a top-up first; NoMainGasError when nothing can pay. Without it the sheet shows the plain estimate.
+   */
+  mainGas?: MainGas;
 }
 
 /** Private receive goes through the relay, and only USDC has one. */
@@ -77,6 +83,24 @@ export function createRequests(d: RequestsDeps) {
   /** Links opened on this device (kept in memory only), so paying one uses the asset it asks for. */
   const opened = new Map<string, PaymentRequest>();
   const rate = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
+  /**
+   * A main-account transaction's sheet, with its network fee planned first as send's is (mainGas.plan: a drip or a
+   * top-up first, in the same sheet; NoMainGasError before anything is signed), and the planned top-up run once it is
+   * confirmed. Without mainGas, the plain Gate.ahead.
+   */
+  async function ahead(
+    m: HDAccount,
+    call: Parameters<RequestsDeps['gate']['ahead']>[1],
+    opts: Parameters<MainGas['plan']>[1],
+    calls: Parameters<MainGas['plan']>[0],
+    o: Omit<Parameters<MainGas['plan']>[2], 'nothing'>,
+  ) {
+    if (!d.mainGas) return d.gate.ahead(m, call, opts);
+    const g = await d.mainGas.plan(calls, opts, { ...o, nothing: 'Nothing was sent.' });
+    const asked = await d.mainGas.ahead(m, call, g.opts, g.extra);
+    await g.prepare(asked);
+    return asked;
+  }
 
   const linkOf = (r: StoredRequest) =>
     `snap:pay?r=${b64.encode(JSON.stringify({ v: 1, id: r.id, asset: r.asset, amount: r.amount, memo: r.memo, payee: r.payee, p: r.privateReceive } satisfies LinkBody))}`;
@@ -122,8 +146,12 @@ export function createRequests(d: RequestsDeps) {
       } else {
         const m = main();
         const create = (handle: Hex, inputProof: Hex) => ({ address: PAYMENT_REQUESTS, abi: paymentRequestsAbi, functionName: 'create', args: [assetOf(asset).confidential, handle, inputProof] });
-        // Asked before the slow encryption (Gate.ahead).
-        const o = await d.gate.ahead(m, create(PLACEHOLDER_HANDLE, '0x'), opts);
+        // The fee planned first (its gas steps join the one sheet), then asked before the slow encryption (Gate.ahead).
+        // PaymentRequests.create takes an encrypted amount and stores it: planned as a transfer-and-call (no more gas).
+        const o = await ahead(m, create(PLACEHOLDER_HANDLE, '0x'), opts, ['transferAndCall'], {
+          title: `Request ${asset}`,
+          own: [{ label: 'Create the request', functionName: 'create', contract: PAYMENT_REQUESTS }],
+        });
         opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the requested amount' });
         const { handles, inputProof } = await d.zama.encrypt(PAYMENT_REQUESTS, m.address, [amount]);
         const { hash } = await d.write(m, create(handles[0]!, inputProof), o);
@@ -211,7 +239,11 @@ export function createRequests(d: RequestsDeps) {
         functionName: 'confidentialTransferAndCall',
         args: [PAYMENT_REQUESTS, handle, inputProof, id],
       });
-      const o = await d.gate.ahead(m, pay(PLACEHOLDER_HANDLE, '0x'), opts);
+      const o = await ahead(m, pay(PLACEHOLDER_HANDLE, '0x'), opts, ['transferAndCall'], {
+        title: `Pay ${asked.asset}`,
+        own: [{ label: 'Pay', functionName: 'confidentialTransferAndCall', contract: onChain.token }],
+        spendUsdc: asked.asset === 'USDC' ? amount : 0n,
+      });
       opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
       const { handles, inputProof } = await d.zama.encrypt(onChain.token, m.address, [amount]);
       return d.write(m, pay(handles[0]!, inputProof), o);

@@ -54,6 +54,11 @@ export interface ProtocolMeta {
   summary: string;
   /** Plain-language limits the panel should show (test tokens, odd testnet prices, minimums). */
   notes?: string[];
+  /**
+   * The notes worded for the main account, in public (MAIN_ACCOUNT): no relay, no sponsored fees, the main address
+   * seen as the trader. Panels show `notes` when this is absent.
+   */
+  mainNotes?: string[];
   /** Contracts this protocol calls, for the confirmation sheet (registered once, in both modes). */
   contracts?: KnownContract[];
 }

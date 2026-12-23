@@ -20,7 +20,7 @@ import {
 } from 'viem';
 
 import { batchDigest as backendDigest, BATCH_TYPES as BACKEND_TYPES } from '../../backend/src/sponsorRules.ts';
-import { NoFeePayerError, type NetworkFee, type SignRequest } from '../src/api.ts';
+import { NoFeePayerError, noFeePayerText, type NetworkFee, type SignRequest } from '../src/api.ts';
 import { ASSETS, relayOf } from '../src/chain.ts';
 import { createGate } from '../src/confirm.ts';
 import { GAS_DOMAIN } from '../src/gas.ts';
@@ -148,6 +148,12 @@ const approve = { address: USDC, abi: erc20Abi, functionName: 'approve', args: [
 const swap = { address: ROUTER, data: '0x38ed1739' as Hex };
 
 void describe('sponsored batches: the pure parts', () => {
+  void it('says what can help when no one can pay: the switch off, the station off, else the gas account', () => {
+    assert.equal(noFeePayerText('Trading', { autoGas: false, station: true }), 'Trading can\'t pay the network fee: add USDC or BNB to Trading, or turn on "Cover network fees automatically".');
+    assert.equal(noFeePayerText('Trading', { autoGas: true, station: false }), "Trading can't pay the network fee: add USDC or BNB to Trading.");
+    assert.equal(noFeePayerText('Trading', { autoGas: true, station: true }), "Trading can't pay the network fee: add USDC to Trading, or top up your gas account.");
+  });
+
   void it('estimates gas from the live run, and splits only between whole groups', () => {
     assert.equal(callGas(approve), 50_000n);
     assert.equal(callGas({ address: relayOf('USDC')!.address, abi: snapRelayAbi, functionName: 'deposit', args: [] }), 720_000n);
@@ -238,7 +244,7 @@ void describe('sponsored batches: sendCalls', () => {
 
   void it('with no payer, throws NoFeePayerError before any sheet or request to send', async () => {
     const w = await world();
-    await assert.rejects(w.sponsor.sendCalls(w.account, [approve], {}), (e: Error) => e instanceof NoFeePayerError && e.message === "Trading can't pay the network fee: add USDC to Trading, or top up your gas account.");
+    await assert.rejects(w.sponsor.sendCalls(w.account, [approve], {}), (e: Error) => e instanceof NoFeePayerError && e.message === "Trading can't pay the network fee: add USDC or BNB to Trading, or turn on \"Cover network fees automatically\".");
     assert.equal(w.shown.length, 0);
     assert.equal(w.executes().length, 0);
     // Other code named by the server: sponsorship counts as off, so only the account's own BNB could pay.
@@ -667,7 +673,7 @@ void describe('sponsored batches: the adversarial review', () => {
   void it('an account card never says the gas account pays unless its credit is known to cover the fee', async () => {
     // $0.00 credit: nothing pays (was "paid by your gas account" with $0.00 in it).
     const empty = await world({ autoGas: true, gasBalance: 0n, gasStation: true });
-    assert.deepEqual(await empty.sponsor.plan(0), { payer: 'none', text: "Trading can't pay network fees yet: add USDC or BNB to it, or top up your gas account" });
+    assert.deepEqual(await empty.sponsor.plan(0), { payer: 'none', text: "Trading can't pay network fees yet" });
     // Not read yet: read now.
     let reads = 0;
     const later = await world({ autoGas: true, gasStation: true, gasBalanceRead: async () => (reads++, 2_000_000n) });

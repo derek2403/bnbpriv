@@ -99,10 +99,11 @@ export function activityRows(items: IndexedTransfer[], address: Address, amounts
       relay: outgoing ? `Moved ${i.token} into the relay` : `${i.token} from the relay`,
       swap: outgoing ? `Swapped ${i.token}` : `Swap output in ${i.token}`,
       request: outgoing ? `Paid a request in ${i.token}` : `Payment received for a request, in ${i.token}`,
+      gas: 'Gas account top-up',
     };
     const kind = i.kind ?? 'send';
     rows.push({
-      id: `${i.hash}-${n}`, kind, at: i.at, hash: i.hash, counterparty: getAddress(outgoing ? i.to : i.from), asset: i.token,
+      id: `${i.hash}-${n}`, kind, at: i.at, hash: i.hash, counterparty: getAddress(outgoing ? i.to : i.from), outgoing, asset: i.token,
       amount, description: describe[kind] ?? 'Transfer',
     });
   });

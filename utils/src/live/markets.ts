@@ -22,6 +22,7 @@ const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 const ZERO_HASH = `0x${'0'.repeat(64)}` as Hex;
 const OPERATOR_SECONDS = 365 * 86_400;
 const Status = { Open: 0, Resolved: 1, Settled: 2, Cancelled: 3 } as const;
+const STATUS_NAMES = ['open', 'resolved', 'settled', 'cancelled'] as const;
 /** How far back `claim` looks for the backend's claim when it already happened (public RPCs limit log ranges). */
 const CLAIM_LOOKBACK_CHUNKS = 10;
 const LOG_CHUNK = 3_000n;
@@ -116,6 +117,7 @@ export function createMarkets(d: LiveModuleDeps): MarketsApi {
           question: m.question,
           outcomes: outcomeNames(m.outcomes),
           closesAt: m.closesAt * 1000,
+          status: STATUS_NAMES[m.status] ?? 'open',
           winner: m.status === Status.Resolved || m.status === Status.Settled ? m.winner : undefined,
           totals: await totalsOf(m),
         })),
