@@ -39,6 +39,8 @@ const STATION = getAddress('0x2222222222222222222222222222222222222222');
 const BACKEND = 'https://api.test';
 const ADVANCE_HASH = `0x${'ad'.repeat(32)}` as Hex;
 const GWEI = 1_000_000_000n;
+/** What the wallet offers when recent blocks took 0.2 gwei (the fakes below): 0.2 x 1.1. */
+const OFFER = 220_000_000n;
 const USDC = (n: number) => BigInt(Math.round(n * 1e6));
 
 // ------------------------------------------------------------------ the planner (pure)
@@ -190,6 +192,9 @@ function fakeNetwork(o: { balance: bigint; advance?: { status: number; body: Rec
         return '0x61';
       case 'eth_gasPrice':
         return toHex(GWEI);
+      case 'eth_feeHistory':
+        // Recent blocks took 0.2 gwei while eth_gasPrice says 1: the wallet offers 0.22 (gasPrice.ts).
+        return { oldestBlock: '0x1', baseFeePerGas: Array(21).fill('0x0'), gasUsedRatio: Array(20).fill(0.1), reward: Array(20).fill([toHex(GWEI / 5n)]) };
       case 'eth_estimateGas':
         return toHex(150_000n);
       case 'eth_getBalance':
@@ -272,7 +277,8 @@ void describe('the advance (live)', () => {
     const a = net.advances[0]!;
     assert.equal(a.main, keys.address());
     assert.equal(typeof a.deadline, 'number');
-    assert.equal(a.wantWei, (150_000n * 2n * GWEI * 3n).toString(), 'sized from the real estimate: 3x its fee');
+    // 2x the real estimate's fee at the price offered: recent blocks' 0.2 gwei x 1.1, not twice eth_gasPrice (1 gwei).
+    assert.equal(a.wantWei, (150_000n * OFFER * 2n).toString(), 'sized from the real estimate: 2x its fee at 0.22 gwei');
     const signer = await recoverTypedDataAddress({
       ...gasAdvanceTyped({ main: a.main as Hex, wantWei: BigInt(a.wantWei as string), nonce: BigInt(a.nonce as string), deadline: BigInt(a.deadline as number) }),
       signature: a.signature as Hex,
@@ -325,7 +331,7 @@ void describe('the advance (live)', () => {
 
 // ------------------------------------------------------------------ createGas: the planner's reads, topUp, advance
 
-function gasWith(net: ReturnType<typeof fakeNetwork>, o: { usdc?: bigint; confirm?: (r: SignRequest) => Promise<boolean> } = {}) {
+function gasWith(net: ReturnType<typeof fakeNetwork>, o: { usdc?: bigint; confirm?: (r: SignRequest) => Promise<boolean>; feeHistory?: boolean; publicFetch?: typeof fetch; accountFetch?: typeof fetch } = {}) {
   const store = memoryStore();
   const keys = createKeys(store);
   const sent: { to: string; amount: bigint; opts: unknown }[] = [];
@@ -335,6 +341,7 @@ function gasWith(net: ReturnType<typeof fakeNetwork>, o: { usdc?: bigint; confir
     getBalance: async () => (net.events.push('read:balance'), net.balance()),
     readContract: async () => `0x${'11'.repeat(32)}`,
     waitForTransactionReceipt: async () => ({ status: 'success' }),
+    ...(o.feeHistory ? { getFeeHistory: async () => ({ reward: Array.from({ length: 20 }, () => [GWEI / 5n]), baseFeePerGas: Array(21).fill(0n), gasUsedRatio: [], oldestBlock: 1n }) } : {}),
   } as unknown as PublicClient;
   const records = { load: async <T>(_n: string, d: T) => d, update: async <T>(_n: string, d: T, f: (x: T) => T) => f(d) };
   const gate = createGate({ confirm: o.confirm, accountOf: async (a) => ({ kind: 'main', address: getAddress(a.address) }) });
@@ -345,6 +352,8 @@ function gasWith(net: ReturnType<typeof fakeNetwork>, o: { usdc?: bigint; confir
     records,
     backendUrl: BACKEND,
     fetch: net.fetch,
+    publicFetch: o.publicFetch ?? net.fetch,
+    accountFetch: o.accountFetch ?? net.fetch,
     gate,
     zama: { decrypt: async () => [o.usdc ?? USDC(50)] },
     send: async (_asset: string, to: string, amount: bigint, opts: unknown) => (sent.push({ to, amount, opts }), { hash: `0x${'77'.repeat(32)}` as Hex }),
@@ -416,6 +425,57 @@ void describe('createGas: planning and the top-up from zero BNB', () => {
     assert.equal(a.amount, DEFAULT_MAX_ADVANCE_WEI);
     assert.equal(a.debt, 400_000n);
     assert.equal(net.advances[0]!.wantWei, DEFAULT_MAX_ADVANCE_WEI.toString());
+  });
+});
+
+void describe('createGas: the price offered, drips sized from it, the credit for a fee line', () => {
+  void it('plans at the network\'s recent price x 1.1, not twice eth_gasPrice', async () => {
+    const net = fakeNetwork({ balance: parseEther('1') });
+    const g = gasWith(net, { feeHistory: true });
+    await g.ready;
+    const plan = await g.gas.planFor(['relayDeposit']);
+    assert.deepEqual(plan, { kind: 'own', feeWei: MAIN_GAS_UNITS.relayDeposit * OFFER });
+    const read = await g.gas.mainRead();
+    assert.deepEqual([read.quoted, read.offer], [GWEI, OFFER]);
+  });
+
+  void it('a drip brings the main account to 2x the fee (was 3x at twice the price): about a tenth of before', () => {
+    const fee = (MAIN_GAS_UNITS.relayDeposit + MAIN_GAS_UNITS.setOperator) * OFFER;
+    const inputs = base({ wantWei: (fee * 3n) / 2n, minWei: fee, feeWei: fee, gasPriceWei: OFFER, gasAccount: { balance: USDC(5), debt: 0n } });
+    const now = planMainGasFrom(inputs);
+    const before = planMainGasFrom(base({ gasAccount: { balance: USDC(5), debt: 0n } }));
+    assert.equal(now.kind, 'drip');
+    assert.ok(now.kind === 'drip' && before.kind === 'drip' && now.costUsd < before.costUsd / 8, `${now.kind === 'drip' && now.costUsd} vs ${before.kind === 'drip' && before.costUsd}`);
+    // 2x the fee at 0.22 gwei for a deposit and its operator: about 0.0004 BNB, well under $0.50 at $600.
+    assert.ok(now.kind === 'drip' && now.costUsd < 0.5);
+  });
+
+  void it('balanceNow: the credit last seen, else one read of the gas account; undefined when it can\'t be read', async () => {
+    const net = fakeNetwork({ balance: 0n, gasAccount: 'ok' });
+    const g = gasWith(net);
+    await g.ready;
+    assert.equal(await g.gas.balanceNow(), 5_000_000n);
+    const n = net.events.filter((e) => e === 'backend:/gas/account').length;
+    assert.equal(await g.gas.balanceNow(), 5_000_000n);
+    assert.equal(net.events.filter((e) => e === 'backend:/gas/account').length, n, 'kept: no second read');
+    const down = fakeNetwork({ balance: 0n });
+    const failing = (async (url: string, init?: unknown) => (url === `${BACKEND}/gas/account` ? json({ error: 'down' }, 503) : down.fetch(url, init as never))) as typeof fetch;
+    const h = gasWith({ ...down, fetch: failing });
+    await h.ready;
+    assert.equal(await h.gas.balanceNow(), undefined);
+  });
+
+  void it('GET /gas/info goes on the public route, a drip to an account on the account route, the rest on main', async () => {
+    const net = fakeNetwork({ balance: 0n, gasAccount: 'ok' });
+    const routes: string[] = [];
+    const tag = (route: string) => (async (url: string, init?: unknown) => (routes.push(`${route}:${url.slice(BACKEND.length)}`), net.fetch(url, init as never))) as typeof fetch;
+    const g = gasWith({ ...net, fetch: tag('main') }, { publicFetch: tag('public'), accountFetch: tag('account') });
+    await g.ready;
+    await g.gas.info();
+    await g.gas.account();
+    await g.gas.drip({ kind: 'subWallet', index: 0 }, 10n ** 15n, 0n, { intent: { title: 'x', steps: [DRIP_STEP] } });
+    await g.gas.drip({ kind: 'main' }, 10n ** 15n, 0n, { intent: { title: 'x', steps: [DRIP_STEP] } });
+    assert.deepEqual(routes, ['public:/gas/info', 'main:/gas/account', 'account:/gas/drip', 'main:/gas/drip']);
   });
 });
 

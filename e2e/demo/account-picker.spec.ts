@@ -1,12 +1,15 @@
 // The account picker in the in-app platforms (demo mode): each app acts from the account picked at its top (or the
 // main account, in public), remembered per app. Apps never create or fund accounts themselves: a missing token says
 // so and "Add funds" opens the Accounts page's form, prefilled. One shared balance read per account, updated at once
-// after the app's own transaction.
+// after the app's own transaction. Right after unlock the picker lists the accounts last known on this device at once,
+// with "Updating your accounts…" until they have been read.
 import type { Page } from "@playwright/test";
 
-import { confirmSheet, expect, nav, openApp, openWallet, sheet, sheetsShown, test } from "../support/fixtures";
+import { confirmSheet, expect, nav, openApp, openWallet, PASSCODE, sheet, sheetsShown, test } from "../support/fixtures";
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, testInfo) => {
+  // The first test opens the wallet itself (it slows the demo down first).
+  if (testInfo.title.startsWith("Right after unlock")) return;
   await openWallet(page);
 });
 
@@ -20,6 +23,29 @@ async function pick(page: Page, app: string, name: string | RegExp) {
   await bar(page, app).click();
   await menu(page, app).getByRole("option", { name: typeof name === "string" ? new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) : name }).click();
 }
+
+test("Right after unlock, the picker lists the known accounts at once, saying they are being updated", async ({ page }) => {
+  test.setTimeout(120_000);
+  // A slower demo (every demo wait ×40: the accounts' list takes about 16 s), so the picker opens before it answers.
+  await page.addInitScript(() => localStorage.setItem("snap-demo-speed", "40"));
+  // Unlock, and straight to the app: not waiting for Home's first read (openWallet would).
+  await page.goto("/");
+  await page.getByLabel("Passcode").fill(PASSCODE);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await expect(page.getByText("Total balance")).toBeVisible();
+  await openApp(page, "PancakeSwap");
+  await bar(page, "PancakeSwap").click();
+  const m = menu(page, "PancakeSwap");
+  // Never only "Main account (public)" with no sign: the accounts from the local records, at once.
+  await expect(m.getByRole("option", { name: /^Main account \(public\)/ })).toBeVisible();
+  await expect(m.getByRole("option", { name: /^PancakeSwap trades/ })).toBeVisible({ timeout: 1_000 });
+  await expect(m.getByRole("option", { name: /^Aster perps/ })).toBeVisible();
+  const note = page.locator(".apPop").getByRole("status");
+  await expect(note).toHaveText(/Updating your accounts…/);
+  // Once each account has been read, the note goes and the balances stay.
+  await expect(note).toHaveCount(0, { timeout: 45_000 });
+  await expect(m.getByRole("option", { name: /^PancakeSwap trades/ })).toContainText(/\$1\d\d\.\d\d/);
+});
 
 test("PancakeSwap: pick an account, see all it holds, swap, and the holdings update at once; the choice is remembered", async ({ page }) => {
   await openApp(page, "PancakeSwap");

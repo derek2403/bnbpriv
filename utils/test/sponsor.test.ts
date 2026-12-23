@@ -71,7 +71,7 @@ const QUOTE = (needsAuthorization = true) => ({
 type Answer = { status: number; body: Record<string, unknown> } | 'drop';
 
 /** A fake world: the backend (scripted execute answers), the account's balances and code, and the clients. */
-async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: Record<string, unknown>; autoGas?: boolean; gasBalance?: bigint; execute?: Answer[]; quote?: Answer[]; nonceUsedAfter?: number; maxCalls?: number; nonceRead?: () => Promise<boolean>; code?: Hex; gasStation?: boolean; txCount?: number } = {}) {
+async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: Record<string, unknown>; autoGas?: boolean; gasBalance?: bigint; gasBalanceRead?: () => Promise<bigint | undefined>; execute?: Answer[]; quote?: Answer[]; nonceUsedAfter?: number; maxCalls?: number; nonceRead?: () => Promise<boolean>; code?: Hex; gasStation?: boolean; txCount?: number; routed?: boolean } = {}) {
   const keys = createKeys(memoryStore());
   await keys.restore(PHRASE, 'pass1234');
   const session = keys.session();
@@ -129,14 +129,19 @@ async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: 
   });
   const shown: SignRequest[] = [];
   const gate = createGate({ confirm: async (r) => (shown.push(r), true), accountOf: async (a) => ({ kind: 'sub-wallet', address: a.address, index: 0, label: 'Trading' }) });
+  /** Which route each backend request took (with `routed`: fetch = main, publicFetch, accountFetch). */
+  const routes: string[] = [];
+  const via = (route: string) => (async (url: string, init?: unknown) => (routes.push(`${route}:${new URL(url).pathname}`), fetch(url as never, init as never))) as typeof globalThis.fetch;
   const sponsor = createSponsor({
-    publicClient, soloClient, soloTransport, session: () => session, backendUrl: 'https://api.test', fetch, gate,
+    publicClient, soloClient, soloTransport, session: () => session, backendUrl: 'https://api.test', fetch: o.routed ? via('main') : fetch, gate,
+    ...(o.routed ? { publicFetch: via('public'), accountFetch: via('account') } : { publicFetch: fetch, accountFetch: fetch }),
+    ...(o.gasBalanceRead ? { gasBalanceRead: o.gasBalanceRead } : {}),
     autoGas: () => !!o.autoGas, gasBalance: () => o.gasBalance, labelOf: async () => 'Trading',
     gasStationNow: () => o.gasStation, gasStation: async () => o.gasStation,
     now: () => t, sleep: async (ms) => void (sleeps.push(ms), (t += ms)), pollMs: 3_000,
   });
   const executes = () => posts.filter((p) => p.path === '/sponsor/execute');
-  return { session, account, sponsor, posts, executes, shown, sleeps, raw, bal, receipts, advance: (ms: number) => (t += ms) };
+  return { session, account, sponsor, posts, executes, shown, sleeps, raw, bal, receipts, routes, advance: (ms: number) => (t += ms) };
 }
 
 const approve = { address: USDC, abi: erc20Abi, functionName: 'approve', args: [ROUTER, 5_000_000n] } as const;
@@ -520,7 +525,7 @@ void describe('sponsored batches: what the review found', () => {
 });
 
 void describe('a move back whose answer is lost or refused', () => {
-  async function moveBack(o: Parameters<typeof world>[0], holdings: Map<string, bigint>, items: { asset: 'USDC' | 'BNB' | 'NVDA'; amount?: bigint }[], native = 0n) {
+  async function moveBack(o: Parameters<typeof world>[0], holdings: Map<string, bigint>, items: { asset: 'USDC' | 'BNB' | 'NVDA'; amount?: bigint }[], native = 0n, live = false) {
     const w = await world(o);
     const store = new Map<string, unknown>([['subwallets', [{ index: 0, label: 'Trading', createdAt: 1 }]]]);
     const records = {
@@ -548,6 +553,7 @@ void describe('a move back whose answer is lost or refused', () => {
       write: async () => assert.fail('nothing goes through write()'),
       sendCalls: w.sponsor.sendCalls,
       feeFor: w.sponsor.feeFor,
+      ...(live ? { sponsor: w.sponsor } : {}),
     } as unknown as LiveModuleDeps;
     const relay = createRelay(deps);
     return { w, store, run: () => relay.returnMany(0, items) };
@@ -564,14 +570,42 @@ void describe('a move back whose answer is lost or refused', () => {
     assert.deepEqual(refused.store.get('relay') ?? [], [], 'refused: nothing went out, the ticket goes');
   });
 
-  void it('an account holding only BNB can still move all of it back: it keeps a little and sends it itself', async () => {
+  void it('an account holding only BNB can still move all of it back: it keeps 1.2x its fee and sends it itself', async () => {
     const native = 10n ** 16n;
     const m = await moveBack({ native }, new Map(), [{ asset: 'BNB' }], native);
     const r = await m.run();
     assert.equal(r.tickets.length, 1);
     assert.equal(m.w.executes().length, 0);
     assert.equal(m.w.raw.length, 1, 'one self-sent transaction');
-    assert.ok(r.tickets[0]!.amount * 10n ** 12n <= native - 2n * 10n ** 15n, 'BNB_GAS_KEEP stays');
+    const kept = native - r.tickets[0]!.amount * 10n ** 12n;
+    assert.ok(kept < 2n * 10n ** 15n, `less than the old fixed 0.002 BNB stays (${kept})`);
+    // The transaction's limit x price fits in what stays (the node checks it against the balance).
+    const tx = parseTransaction(m.w.raw[0]!);
+    assert.ok(tx.gas! * tx.maxFeePerGas! <= kept, `${tx.gas} x ${tx.maxFeePerGas} within ${kept}`);
+    assert.ok(tx.gas! >= 500_000n, 'never below the estimate');
+  });
+
+  void it('Max of USDC leaves 1.2x the live quote and signs that as maxFee; a quote that rose past it retries leaving the cap', async () => {
+    const holdings = new Map<string, bigint>([[USDC, 20_000_000n]]);
+    const m = await moveBack({ usdc: 20_000_000n }, holdings, [{ asset: 'USDC' }], 0n, true);
+    const r = await m.run();
+    // The live quote: 0.06 USDC for 400k gas, with the deposit's 720k on top: 0.168; 1.2x that stays (0.2016, where the
+    // estimate's cap would have kept 0.336).
+    assert.equal(r.tickets[0]!.amount, 20_000_000n - 201_600n);
+    const batch = m.w.executes()[0]!.body.batch as { maxFee: string; feeToken: string };
+    // The cap signed never exceeds what stays (here the sending quote's own suggested cap, 0.12, is lower still).
+    assert.equal(BigInt(batch.maxFee), 120_000n);
+    assert.equal(getAddress(batch.feeToken), USDC);
+    assert.equal(m.w.shown.length, 0, 'no second sheet');
+    // The quote at sending time says 0.25: above the 0.2016 that stays, so nothing is signed; it goes again leaving the
+    // live quote's cap (0.12 x 2.8 = 0.336).
+    const up = { status: 200, body: { ...QUOTE(), fees: [{ symbol: 'USDC', token: USDC, decimals: 6, fee: '250000', suggestedMaxFee: '500000' }] } };
+    const rose = await moveBack({ usdc: 20_000_000n, quote: [{ status: 200, body: QUOTE() }, up, up] }, holdings, [{ asset: 'USDC' }], 0n, true);
+    const again = await rose.run();
+    assert.equal(rose.w.executes().length, 1, 'one batch sent, after the retry');
+    assert.equal(again.tickets[0]!.amount, 20_000_000n - 336_000n);
+    assert.equal(BigInt((rose.w.executes()[0]!.body.batch as { maxFee: string }).maxFee), 336_000n);
+    assert.equal((rose.store.get('relay') as StoredTicket[]).length, 1, "the first try's ticket is gone");
   });
 
   void it('BNB at Max with the fee paid in WBNB leaves the fee as WBNB (the wrap takes native BNB for the rest)', async () => {
@@ -626,7 +660,47 @@ void describe('sponsored batches: the adversarial review', () => {
     assert.equal((await off.sponsor.plan(0)).payer, 'none');
     const on = await world({ autoGas: true, gasBalance: 5_000_000n, gasStation: true });
     assert.equal((await on.sponsor.plan(0)).payer, 'gas-account');
-    assert.equal((await on.sponsor.plan(0)).text, 'Network fees: paid by your gas account');
+    assert.equal((await on.sponsor.plan(0)).text, 'Network fees: paid by your gas account ($5.00 credit)');
+  });
+
+  void it('an account card never says the gas account pays unless its credit is known to cover the fee', async () => {
+    // $0.00 credit: nothing pays (was "paid by your gas account" with $0.00 in it).
+    const empty = await world({ autoGas: true, gasBalance: 0n, gasStation: true });
+    assert.deepEqual(await empty.sponsor.plan(0), { payer: 'none', text: "Trading can't pay network fees yet: add USDC or BNB to it, or top up your gas account" });
+    // Not read yet: read now.
+    let reads = 0;
+    const later = await world({ autoGas: true, gasStation: true, gasBalanceRead: async () => (reads++, 2_000_000n) });
+    assert.deepEqual(await later.sponsor.plan(0), { payer: 'gas-account', creditUsd: 2, text: 'Network fees: paid by your gas account ($2.00 credit)' });
+    assert.equal(reads, 1);
+    // Unreadable: said as such.
+    const down = await world({ autoGas: true, gasStation: true, gasBalanceRead: async () => undefined });
+    assert.deepEqual(await down.sponsor.plan(0), { payer: 'gas-account', uncertain: true, text: "Network fees: your gas account, if it has credit (couldn't check it just now)" });
+    // Its own USDC pays: no gas account read at all.
+    const own = await world({ usdc: 10_000_000n, autoGas: true, gasStation: true, gasBalanceRead: async () => assert.fail('no read') });
+    assert.equal((await own.sponsor.plan(0)).payer, 'account');
+  });
+
+  void it('quoteLive: a sponsor quote with gas for calls not simulated yet, scaled in (estimate: false)', async () => {
+    const w = await world({ usdc: 10_000_000n });
+    const f = await w.sponsor.quoteLive(w.account, [approve], { extraGas: 400_000n });
+    // The quote: 400k gas for 0.06 USDC; 400k more doubles it.
+    assert.deepEqual([f.payer, f.token, f.amount, f.max, f.estimate], ['account', 'USDC', 120_000n, 240_000n, false]);
+    assert.equal(w.posts.filter((p) => p.path === '/sponsor/quote').length, 1);
+    assert.equal(w.executes().length, 0, 'nothing sent');
+  });
+
+  void it('GET /sponsor/info on the public route; the quote and the batch on the account route', async () => {
+    const w = await world({ usdc: 10_000_000n, routed: true });
+    await w.sponsor.sendCalls(w.account, [approve], {});
+    assert.deepEqual(w.routes, ['public:/sponsor/info', 'account:/sponsor/quote', 'account:/sponsor/execute']);
+  });
+
+  void it("a self-paid transaction offers the network's price (at least 0.2 gwei), never twice it", async () => {
+    const w = await world({ native: 10n ** 17n, info: { enabled: false } });
+    await w.sponsor.sendCalls(w.account, [approve, swap], {}).catch(() => undefined);
+    const tx = w.raw[0] ? parseTransaction(w.raw[0]) : undefined;
+    // eth_gasPrice is 0.1 gwei in this world: the 0.2 gwei floor (the old rule doubled it).
+    assert.equal(tx?.maxFeePerGas, 200_000_000n);
   });
 
   void it('a plan confirmed earlier (no sheet now) still asks before the gas account pays', async () => {

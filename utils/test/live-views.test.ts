@@ -83,6 +83,14 @@ async function setup() {
     decryptPublicMany: async (handles: Hex[]) => handles.map((h) => BigInt(h) * 10n),
   };
   let activity: IndexedTransfer[] = [];
+  /** The backend's activity index, per route class: which route each list was read on is kept in `routes`. */
+  const routes: { route: string; url: string }[] = [];
+  const activityFetch = (route: string) =>
+    (async (url: string) => {
+      assert.match(url, /^https:\/\/backend\.test\/activity\/0x[0-9a-fA-F]{40}\?limit=\d+$/);
+      routes.push({ route, url });
+      return new Response(JSON.stringify({ items: activity }));
+    }) as unknown as typeof fetch;
   const deps = {
     publicClient,
     soloClient: publicClient,
@@ -90,10 +98,9 @@ async function setup() {
     records,
     session,
     backendUrl: 'https://backend.test',
-    fetch: (async (url: string) => {
-      assert.match(url, /^https:\/\/backend\.test\/activity\/0x[0-9a-fA-F]{40}\?limit=\d+$/);
-      return new Response(JSON.stringify({ items: activity }));
-    }) as unknown as typeof fetch,
+    fetch: activityFetch('main'),
+    accountFetch: activityFetch('account'),
+    publicFetch: activityFetch('public'),
     write: async (account: { address: Address }, call: { address: Address; functionName: string; args?: readonly unknown[] }, _opts: unknown, onSent?: (h: Hex) => unknown) => {
       sent.push({ from: account.address, ...call });
       const hash = keccak256(toHex(sent.length));
@@ -102,7 +109,7 @@ async function setup() {
     },
     ready: async () => {},
   } as unknown as LiveModuleDeps;
-  return { keys, session, records, chain, key, deps, sent, decrypted, setActivity: (a: IndexedTransfer[]) => (activity = a) };
+  return { keys, session, records, chain, key, deps, sent, decrypted, routes, setActivity: (a: IndexedTransfer[]) => (activity = a) };
 }
 
 void describe('accountant read access', () => {
@@ -340,6 +347,11 @@ void describe('public view', () => {
       ],
     );
     await assert.rejects(publicView('0x123' as Address), /valid address/);
+    // Routes (routing.ts): any address but the main account (it may be one of the user's accounts) is read on the
+    // account route; the main account's own view on the main route.
+    assert.deepEqual(t.routes.map((r) => r.route), ['account']);
+    await publicView(t.session().main.address);
+    assert.deepEqual(t.routes.map((r) => r.route), ['account', 'main']);
   });
 
   void it('keeps the zero returns visible to strangers, and drops them for someone who can read them', () => {

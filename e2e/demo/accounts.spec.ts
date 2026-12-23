@@ -282,3 +282,34 @@ test("Create account answers at once, and the new account stays listed when the 
   await openAccounts(page);
   await expect(card(page, "Quick one")).toBeVisible();
 });
+
+test("Max moves BNB dust too: it is listed, never 'holds nothing to move', and what moves is the core's amount", async ({ page }) => {
+  test.setTimeout(90_000);
+  await openAccounts(page);
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  await page.getByRole("textbox", { name: "Account name" }).fill("Dust");
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  const dust = card(page, "Dust");
+  const fund = dust.getByRole("form", { name: "Add funds to Dust" });
+  await fund.getByRole("combobox", { name: "Token 1" }).selectOption("BNB");
+  await fund.getByRole("textbox", { name: "Amount of BNB to add" }).fill("0.0003");
+  await fund.getByRole("button", { name: "Add funds", exact: true }).click();
+  await confirmSheet(page, "Add 0.0003 BNB to Dust");
+  await expect(dust.getByRole("status").filter({ hasText: "Arrived in Dust: 0.0003 BNB" })).toBeVisible({ timeout: 30_000 });
+
+  // The account pays its own fee in BNB and holds about what that costs: before, Max kept 0.002 BNB back and the
+  // form said it held nothing to move.
+  await dust.getByRole("button", { name: "Move to private balance" }).click();
+  const back = dust.getByRole("form", { name: "Move to your private balance" });
+  await expect(back).not.toContainText("holds nothing to move");
+  await expect(back.getByRole("combobox", { name: "Token 1" })).toHaveValue("BNB");
+  await back.getByRole("button", { name: "Max", exact: true }).click();
+  await expect(back.getByRole("textbox", { name: "Amount of BNB to move" })).toHaveValue("0.0003");
+  // The core says what Max really moves (the rest pays the network fee), or why it can't (its words, not ours).
+  await expect(back).toContainText(/Moves 0\.000\d+ BNB: the rest stays for the network fee|about what moving it costs/);
+  if (await back.getByText(/^Moves 0\.000\d+ BNB/).count()) {
+    await back.getByRole("button", { name: "Move to private balance" }).click();
+    await confirmSheet(page, /^Move 0\.0003 BNB from Dust to your private balance$/);
+    await expect(dust.getByRole("status").filter({ hasText: /Back in your private balance: 0\.000[1-9]\d* BNB/ })).toBeVisible({ timeout: 30_000 });
+  }
+});

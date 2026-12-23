@@ -2,7 +2,8 @@
 // never uses EIP-7702: before the sheet the core plans how its fee is paid, and puts that in the same sheet.
 //  - a wallet with no BNB and an empty gas account adds funds to an account in ONE sheet: a gas top-up from the private
 //    USDC balance goes first, the gas station advances the BNB for that top-up, then the deposit;
-//  - when nothing can pay (no BNB, no gas credit, no private USDC), it says so before any sheet and sends nothing.
+//  - when nothing can pay (no BNB, no gas credit, no private USDC), it says so before any sheet and sends nothing;
+//  - with an empty gas account, an account card never claims "paid by your gas account".
 // The demo wallet for each case is picked with localStorage 'snap-demo-scenario' before the page loads (utils mock.ts).
 import type { Page } from "@playwright/test";
 
@@ -47,6 +48,20 @@ test("a wallet with no BNB and an empty gas account adds funds in one sheet", as
   await gas.getByText(/^History/).click();
   await expect(gas.getByRole("listitem").filter({ hasText: "Top up" })).toHaveCount(1);
   await expect(gas).not.toContainText("your next top-up repays it first");
+});
+
+test("with no gas credit, an account that holds nothing never says the gas account pays its fees", async ({ page }) => {
+  await openWith(page, "no-gas");
+  const trader = card(page, "Trader 2");
+  // The new account holds nothing and the gas account is empty: its fee line says no one can pay yet.
+  const fees = trader.locator(".acctGas").first();
+  await expect(fees).toBeVisible();
+  await expect(fees).not.toContainText("paid by your gas account");
+  await expect(fees).toContainText(/can.t pay network fees/);
+  // Profile's gas card shows the empty credit as it is (not a stale or made-up amount).
+  await nav(page, "Profile").click();
+  await expect(page.getByRole("region", { name: "Gas account" }).locator(".gasBalance")).toHaveText("$0.00");
+  expect(await sheetsShown(page)).toEqual([]);
 });
 
 test("nothing can pay the network fee: it says so before any sheet, and sends nothing", async ({ page }) => {

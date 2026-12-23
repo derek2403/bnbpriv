@@ -1,7 +1,8 @@
 // The gas account and how an app picks who acts in it (demo mode):
 //  - a mainnet-only app only explains; the account picked for an in-app platform is remembered per app, the main
 //    account (public) included (the rest of the picker: account-picker.spec.ts);
-//  - the gas account is topped up from Home through one sheet, and Profile shows it with its history.
+//  - the gas account is topped up from Home through one sheet; Home's row and Profile's card show the new credit within
+//    2 s (one shared store, the station's signed balance), and Profile shows it in the history.
 // Apps never top an account up themselves any more: a missing token offers "Add funds" (account-picker.spec.ts).
 import type { Page } from "@playwright/test";
 
@@ -52,13 +53,17 @@ test("Gas account: top up 5 USDC from Home through one sheet; Profile shows it i
   await dialog.getByRole("button", { name: "Top up", exact: true }).click();
   await confirmSheet(page, "Top up your gas account with 5 USDC");
   await expect(dialog.getByText("Added 5 USDC to your gas account")).toBeVisible();
+  // The credit the station signed shows at once, in the dialog's sources and on Home's row (one store), never "$0.00".
+  await expect(dialog.locator(".gasSources")).toContainText(`Gas account credit: $${(before + 5).toFixed(2)}`, { timeout: 2_000 });
   await dialog.getByRole("button", { name: "Close" }).click();
-  await expect(row).toContainText(`$${(before + 5).toFixed(2)}`);
+  await expect(row).toContainText(`$${(before + 5).toFixed(2)}`, { timeout: 2_000 });
+  await expect(row).not.toContainText("$0.00");
   expect(await sheetsShown(page)).toEqual(["Top up your gas account with 5 USDC"]);
 
+  // Profile's card reads the same store: the same credit at once.
   await nav(page, "Profile").click();
   const card = page.getByRole("region", { name: "Gas account" });
-  await expect(card.locator(".gasBalance")).toHaveText(`$${(before + 5).toFixed(2)}`);
+  await expect(card.locator(".gasBalance")).toHaveText(`$${(before + 5).toFixed(2)}`, { timeout: 2_000 });
   await card.getByText(/^History/).click();
   await expect(card.getByRole("listitem").first()).toContainText(/Top up.*\+\$5\.00/s);
 

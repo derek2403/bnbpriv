@@ -32,6 +32,8 @@ function fakeRpc() {
         return '0x61';
       case 'eth_gasPrice':
         return toHex(1_000_000_000n);
+      case 'eth_feeHistory':
+        return { oldestBlock: '0x1', baseFeePerGas: Array(21).fill('0x0'), gasUsedRatio: Array(20).fill(0.1), reward: Array(20).fill([toHex(200_000_000n)]) };
       case 'eth_estimateGas':
         return toHex(150_000n);
       case 'eth_call':
@@ -92,8 +94,9 @@ void describe('clear signing', () => {
     assert.equal(r.functionName, 'multicall');
     // The ACL's inner calls are decoded too, with full addresses and token names.
     assert.match(r.args![0]!.value, new RegExp(`delegateForUserDecryption\\(${VIEWER}, ${getAddress(ASSETS.USDC.confidential)} \\(cUSDC\\)`));
-    // The fee estimate: 150,000 gas at twice the quoted 1 gwei, asked in the same batch as the gas price.
-    assert.equal(r.fee, 150_000n * 2_000_000_000n);
+    // The fee estimate: 150,000 gas at the offered price (recent tips of 0.2 gwei x 1.1, under the node's 1 gwei),
+    // asked in the same batch as the gas price.
+    assert.equal(r.fee, 150_000n * 220_000_000n);
     assert.ok(rpc.bodies.some((b) => Array.isArray(b) && b.some((x) => x.method === 'eth_gasPrice') && b.some((x) => x.method === 'eth_estimateGas')));
     assert.equal(r.step, 1);
     assert.equal(r.planned, true);
@@ -107,9 +110,9 @@ void describe('clear signing', () => {
     const none = await liveWith();
     await none.live.access.grant(VIEWER, 7);
     assert.ok(none.rpc.methods.includes('eth_sendRawTransaction'));
-    // Without a sheet to show it in, there is no fee estimate beside the gas price.
+    // Without a sheet to show it in, there is no fee estimate beside the gas price (fee history and the node's price).
     const first = none.rpc.bodies[0]!;
-    assert.deepEqual(Array.isArray(first) ? first.map((x) => x.method) : [first.method], ['eth_gasPrice']);
+    assert.deepEqual((Array.isArray(first) ? first.map((x) => x.method) : [first.method]).sort(), ['eth_feeHistory', 'eth_gasPrice']);
   });
 
   void it('asks once for a planned action and again for anything outside the plan', async () => {

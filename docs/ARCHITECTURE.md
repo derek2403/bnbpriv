@@ -1,6 +1,6 @@
 # SNAP!: architecture and build plan
 
-Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: updated 22 December 2026. Sections 3 to 6 are the design, with each contract's state in section 3; sections 7 to 9 say what is built and live on testnet, and what isn't yet. Targets: Zama track (main) and Nym track, on BNB Smart Chain testnet (chain 97).
+Companion to [SPEC.md](SPEC.md), which says what the product does. This document says how it is built. Status: updated 23 December 2026. Sections 3 to 6 are the design, with each contract's state in section 3; sections 7 to 9 say what is built and live on testnet, and what isn't yet. Targets: Zama track (main) and Nym track, on BNB Smart Chain testnet (chain 97).
 
 ## 1. System overview
 
@@ -42,7 +42,7 @@ flowchart LR
 |---|---|
 | **Contracts** | Hold encrypted balances and positions and enforce the rules on them |
 | **Backend** | Timed and decryption-dependent work: prices, one-bit checks, swap batches, relay withdrawals, unwrap finalization, an event index for activity history |
-| **Apps** | Hold the keys, encrypt inputs, decrypt the user's own data, read protocols, and route every request through Nym |
+| **Apps** | Hold the keys, encrypt inputs, decrypt the user's own data, read protocols, and route every request that names one of the user's accounts through Nym (section 9) |
 
 ## 2. Key decisions
 
@@ -102,7 +102,7 @@ Which deposit matched is never decrypted, and every amount handle in the bucket 
 
 **Who submits.** A new sub-wallet has no BNB, so it signs the withdrawal (EIP-712: recipient, bucket, encrypted secret, payout kind, the most fee it accepts, deadline) and the backend submits it with `withdrawFor`. The secret is encrypted for the backend's address, which is the transaction sender. The relay takes its fee (at most the signed cap). The backend learns which sub-wallet withdrew, never which deposit.
 
-**Gas allowance.** For a submitted public payout, the relay records a gas claim with the allowance and minimum in force. Once the payout is publicly decrypted, anyone (the backend) calls `claimGas` with the decryption proof, and the relay sends the allowance from its gas pool, once per address and only if the payout is at least the minimum. A withdrawal that matched nothing earns no gas. On testnet: fee 1 USDC, allowance 0.001 BNB, minimum 5 USDC.
+**Gas allowance.** For a submitted public payout, the relay records a gas claim with the allowance and minimum in force. Once the payout is publicly decrypted, anyone (the backend) calls `claimGas` with the decryption proof, and the relay sends the allowance from its gas pool, once per address and only if the payout is at least the minimum. A withdrawal that matched nothing earns no gas. On testnet: fee 1 USDC. The gas allowance was set to 0 on all relays on 2026-12-23 (accounts' network fees are sponsored), so no minimum applies.
 
 **Secrets.** Each voucher secret is derived from the recovery phrase and an index (`m/44'/60'/3'/0/i`), so it can be recovered.
 
@@ -251,44 +251,67 @@ Decryption: one signed permit per session, covering the confidential tokens and 
 
 ## 9. Nym routing
 
-Live in the web app, the mobile app and the extension (as of 22 December 2026), with Zama's multi-threaded encryption running alongside. The code is in `wallet-ui/nym/` (see its [README](../wallet-ui/nym/README.md)); the Nym track's routing report is [ROUTING-REPORT.md](ROUTING-REPORT.md).
+Live in the web app, the mobile app and the extension (as of 22 December 2026), with Zama's multi-threaded encryption running alongside. The code is in `wallet-ui/nym/` (see its [README](../wallet-ui/nym/README.md)) and the rule in `utils/src/routing.ts`; the Nym track's routing report is [ROUTING-REPORT.md](ROUTING-REPORT.md).
+
+### 9.0 The rule: Nym where it protects you
+
+Every request has a route class, fixed where the core makes it (which client or fetch the code uses is its route):
+
+- **public**: names no address of the user (prices, pool reserves, block number, gas price, Zama's public key data, relay events not filtered to one of the user's deposits, token metadata, `/sponsor/info`, `/gas/info`);
+- **main**: names the main account (its balances, handles, nonce, transactions, Zama proofs and decryption for it, the gas station for it, the faucet). The main account is the user's public identity, and Zama encrypts its amounts anyway;
+- **account**: names one of the user's accounts (sub-wallets, one-time receive addresses) or one of their transactions, tickets or flows, reads and writes alike (the sponsor's `/sponsor/quote` and `/sponsor/execute`, relay withdrawals to an account, receive sweeps, Zama proofs or decryption for an account), plus every call to a third-party app server (Aster, Predict.fun, Flap, Venus), which is only contacted because an account uses the app.
+
+| Network mode | public | main | account | the user's own RPC may carry |
+|---|---|---|---|---|
+| **Balanced** (default) | direct | direct | Nym | public + main only |
+| **Maximum** (the behaviour until 23 December 2026) | Nym | Nym | Nym | public + main only (through Nym) |
+| **Fast** | direct | direct | direct | everything ("Your RPC provider can link your accounts to you") |
+
+In every mode: no single request names two of the user's addresses (the one exception, a fee the gas account pays for an account, is asked in the sheet: "The SNAP! server learns that X is yours", and goes on the account route); outside Fast the user's own RPC URL, which carries their API key, never carries an account's request; anything that can't be classified goes through Nym. In the core, the batched `publicClient` is route main (public reads ride its batch), the unbatched `soloClient` and `siteClient` are route account, and module deps carry a fetch per route (`fetch` main, `publicFetch`, `accountFetch`); the mode is read on every request, so a switch applies at once. Account requests start a random 250 to 900 ms apart, account reads wait a few seconds after a main-account transaction, and account balances refresh on their own jittered timer, never in step with the main account's. The Zama SDK owns its fetch, so its relayer requests are classified from the URL and `userAddress` (`relayerRoute`, fail-closed). Existing users who had turned Nym off get Fast; everyone else gets Balanced. `utils/test/routing-balanced.test.ts` drives the core's flows over a recording fetch per route and checks the rule.
 
 ### 9.1 What is routed where
 
+Routes below are Balanced's; Maximum sends every one of them through the mixnet, Fast none.
+
 | Flow | Route | How |
 |---|---|---|
-| BNB testnet RPC: reads and transactions | Mixnet | The core's viem transport gets the routed fetch as `fetchFn` |
-| Zama relayer: input proofs, user and public decryption | Mixnet | `window.fetch` is replaced by the routed fetch, because the Zama SDK calls the global `fetch` |
-| Ethereum Sepolia RPC (Zama key check), SNAP! backend | Mixnet | Same routed fetch |
+| BNB testnet RPC: prices, pool reserves, block number, gas price, unfiltered relay events | Direct | The core's main-route viem transport (`fetchFor('public' / 'main')`); the user's own RPC may carry them |
+| BNB testnet RPC: the main account's balances, handles, transactions | Direct | The same batched main-route transport |
+| BNB testnet RPC: an account's balances, nonce, code, allowances, positions, transactions, relay tickets | Mixnet | The unbatched account-route transport, never the user's own RPC, starts spaced 250 to 900 ms |
+| Zama relayer: the main account's input proofs and decryption; public decryption; keys | Direct | `window.fetch` is replaced by the routed fetch, which reads the request's `userAddress` (the Zama SDK calls the global `fetch`) |
+| Zama relayer: an account's input proofs and decryption (and anything it can't read) | Mixnet | The same, fail-closed |
+| Ethereum Sepolia RPC (Zama key check) | Direct | Public route |
+| SNAP! backend: `/sponsor/info`, `/gas/info`, the main account's `/gas/*`, faucet, `/activity/<main>` | Direct | Public or main route |
+| SNAP! backend: `/sponsor/quote`, `/sponsor/execute`, `/relay/withdraw`, `/receive/sweep`, a drip to an account, `/activity/<account>` | Mixnet | Account route |
+| Third-party app APIs (Aster, Predict.fun, Flap, Venus) | Mixnet | Account route, even for their public data; Balanced's page policy doesn't list those hosts |
 | Price quotes, web and mobile | Same origin | The app's own `/api/quotes` route fetches Binance and Yahoo on the server, so no user IP reaches them |
 | Price quotes, extension | Mixnet | The extension asks `https://snapwallet.xyz/api/quotes` through the mixnet (one request, about 2 s once warm) |
 | Zama public key and CRS (~4.6 MB), web and mobile apps | Same origin | Mirrored at build time by `apps/web/scripts/mirror-zama-keys.mjs` (each app's Docker image runs it; the mobile app passes `apps/mobile`); the SDK still checks them against on-chain digests. A file not in the mirror (after a key rotation) goes through the mixnet |
 | Zama public key and CRS, extension | Same origin | Mirrored into the extension at build time (`mirror-zama-keys.mjs apps/ext`) and served from `chrome-extension://<id>/zama-keys/`, still checked against on-chain digests. A file not in the mirror goes through the mixnet |
-| Websites' reads in the extension (`eth_call`, `eth_getBalance`, …) | Mixnet | Sent by the side panel on a separate client with no JSON-RPC batching or multicall, so a site's read never shares an HTTP request with the wallet's own. The website itself loads in the browser as usual, so it sees the user's IP |
+| Websites' reads in the extension (`eth_call`, `eth_getBalance`, …) | Mixnet | Account route. Sent by the side panel on a separate client with no JSON-RPC batching or multicall, so a site's read never shares an HTTP request with the wallet's own. The website itself loads in the browser as usual, so it sees the user's IP |
 | IP echo (`api.ipify.org`): tunnel probe and self-test | Mixnet | The direct request in the self-test is expected to be blocked |
 | App pages, assets, token logos | Same origin | Our own server; logos are self-hosted rendered PNGs, with no third-party image hosts |
 | Nym directory (`validator.nymtech.net`) and entry gateway (`wss:`) | Clearnet | Needed to join the mixnet; they see that you use Nym, not what for |
-| Zama relayer proof upload, in fast mode | Clearnet | Only when the user turns fast mode on, and only the main account's proofs and the polls of their jobs; sub-wallet and one-time address proofs stay on the mixnet |
 | Cloudflare's injected analytics beacon (`static.cloudflareinsights.com`) | Clearnet | Not ours: Cloudflare added it in front of the site. Seen in the measurement below. Turned off on 22 December 2026 (a Cloudflare configuration rule, "Disable Real User Monitoring", for all requests); a later check saw only the app's origin and Nym hosts |
 
 ### 9.2 How it works
 
 - **Tunnel.** `@nymproject/mix-fetch` 3.1.2 is loaded with a dynamic import in the browser only (about 6.5 MB gzipped), when the live core starts. Some of Nym's exits report ready but forward nothing, so the tunnel counts as ready only after one probe request (to the IP echo service) has come back through it.
-- **Routed fetch, no fallback.** `routedFetch` sends every request to another host through the mixnet. If the tunnel is down, the request fails; nothing falls back to clearnet. GET requests to a mirrored host are served from the app's own origin instead.
-- **Bypass protection.** In live mode with network privacy on, the page adds a meta Content Security Policy, `connect-src 'self' data: blob: https://validator.nymtech.net wss:`. Any direct `fetch`, XHR, `sendBeacon` or `EventSource` to another host is blocked by the browser, including from the Zama SDK's `blob:` workers. `wss:` stays open to any host, because the entry gateway is chosen at run time, so a secure WebSocket is the one direct path the policy doesn't close; neither the wallet's code nor the Zama SDK opens one. A meta policy can only be added, never removed, so turning network privacy off in Profile reloads the page.
+- **Routed fetch, no fallback.** `fetchFor(route)` (the core's `SnapConfig.fetchFor`) sends each request direct or through the mixnet by its route class and the mode, decided per request; the global `fetch` (the Zama SDK's) classifies its own requests, fail-closed. A request on a Nym route never falls back to clearnet: if the tunnel is down, it fails. A direct request to a host the page's policy doesn't list (an own RPC saved after load) goes through the mixnet instead. GET requests to a mirrored host are served from the app's own origin.
+- **Bypass protection.** In live mode in Maximum, the page adds a meta Content Security Policy, `connect-src 'self' data: blob: https://validator.nymtech.net wss:`; in Balanced the same plus the hosts that may be reached direct (the public BNB nodes, the Sepolia RPC, the Zama relayer and key host, the SNAP! backend, and the user's own RPC when set at load), never a third-party app host. Any direct `fetch`, XHR, `sendBeacon` or `EventSource` to another host is blocked by the browser, including from the Zama SDK's `blob:` workers. `wss:` stays open to any host, because the entry gateway is chosen at run time, so a secure WebSocket is the one direct path the policy doesn't close; neither the wallet's code nor the Zama SDK opens one. A meta policy can only be added, never removed, so a switch to a looser mode (to Fast, or Maximum to Balanced) reloads the page; the wallet stays unlocked.
 - **Warm-up.** The first request to a host through the mixnet takes 7 to 23 s, because the exit resolves the host and opens a TLS connection. Once the tunnel is ready, `warmHosts()` sends one cheap request to the BNB RPC, the Sepolia RPC, the Zama relayer and the backend's `/health`, in parallel. At unlock, the core's prewarm starts loading the Zama key.
-- **Fewer requests.** The core batches blockchain reads (JSON-RPC batches and Multicall3). Only the main account's reads, and reads that name none of the wallet's addresses, are batched: anything naming a sub-wallet or a one-time receive address (or one of their transactions, or the ACL check behind decrypting its balance) goes in a request of its own, so the RPC provider never gets two of the wallet's addresses in one request. They still leave through the same Nym exit, so timing and the exit's IP address remain a weaker link. Websites' reads in the extension get a third client, also unbatched. A routed RPC call times out after 60 s (90 s until 22 December 2026) and is retried once: once connected a read answers in a few seconds, and a stalled tunnel is caught by the check below, not by waiting. Batching cut a private send from 82 s to 39 s and the perps screen from over 120 s to 24 s.
+- **Fewer requests.** The core batches blockchain reads (JSON-RPC batches and Multicall3). Only the main account's reads, and reads that name none of the wallet's addresses, are batched: anything naming a sub-wallet or a one-time receive address (or one of their transactions, or the ACL check behind decrypting its balance) goes in a request of its own, so the RPC provider never gets two of the wallet's addresses in one request. They still leave through the same Nym exit, so timing and the exit's IP address remain a weaker link. Websites' reads in the extension get a third client, also unbatched. Each RPC provider gets 25 s through the mixnet (counted from when the tunnel is ready) and 10 s direct, decided per request, with no retry on the same provider before the next one is tried: once connected a read answers in a few seconds, and a stalled tunnel is caught by the check below, not by waiting. Batching cut a private send from 82 s to 39 s and the perps screen from over 120 s to 24 s.
 - **Stall detection.** Nym's client can keep reporting "ready" while its gateway or exit forwards nothing, so every request just waits for its timeout. `routedFetch` reports how each mixnet request ended to `tunnel.ts`; after 3 failures in a row that each took at least 15 s, with nothing answered for 45 s, two check requests go out (the IP echo and the BNB RPC, 20 s each). If neither answers, the tunnel is marked failed and every routed request fails at once instead of waiting. A request still in flight that answers later marks the tunnel ready again (a very slow tunnel can look stalled). Tested by cutting the network: the reconnect bar (next item) showed after 94 s, requests then failed in 1 ms, and the wallet worked again 38 s after the network came back.
 - **Reconnect by reload.** mix-fetch sets up its tunnel once per page and can't set it up again. If the tunnel fails, the app reloads the page to get a new one, up to 3 page loads in a row (counted in `sessionStorage`). `wallet-ui/NetworkBanner.tsx` shows a bar on every screen while the tunnel is down, with Reconnect and Not now, and reconnects by itself after a 10 s countdown, unless the user is typing or a transaction or upload is still waiting for its answer (it waits up to 2 minutes for that). Automatic reloads are capped at 3 per 15 minutes, so tunnels that connect, stall and reload can't loop. The Network panel also has Connect and Reconnect buttons.
-- **Fast mode.** Off by default, stored on the device. When on, only the main account's Zama relayer requests under `/v2/input-proof` (its encryption proof uploads and the polls of those jobs) go direct, and the CSP allows `https://relayer.testnet.zama.org`. It saves about 30 s per encrypted transaction; the relayer then sees the user's IP address with the main account. Proofs for sub-wallets and one-time receive addresses always go through the mixnet: sent direct, the shared IP would link them to the main account.
+- **Lazy tunnel (Balanced).** Nothing waits for Nym at load: the tunnel opens in the background a few seconds after Home's first balance, or as soon as an account's request needs it. The old "fast mode" (the main account's proofs direct) is part of Balanced now.
 - **Cross-origin isolation.** Pages are served with COOP `same-origin` and COEP `credentialless`, so Zama encrypts multi-threaded. Safari ignores `credentialless` and runs single-threaded, which still works.
-- **Network panel and self-test** (Profile): tunnel state and setup time, the exit IP seen by an echo service and that a direct request is blocked, fast mode, the self-test, latency per kind of request, the recent route log (host, kind, route, time, status; never bodies or query strings) and "Copy routing report".
+- **Network panel and self-test** (Profile): tunnel state and setup time, the exit IP seen by an echo service and that a direct request is blocked, the network mode and the rule, this session's counts of direct and Nym requests per route class (Public, Main account, Accounts), the self-test, latency per kind of request, the recent route log (host, kind, class, route, time, status; never bodies or query strings) and "Copy routing report".
 
 ### 9.3 Extension specifics
 
 The Chrome MV3 side panel runs the same code. Checked in Chrome for Testing with the unpacked build:
 - mix-fetch's worker is inlined and started from a `blob:` URL, and its WebAssembly is compiled from an inlined copy, so the manifest needs `'wasm-unsafe-eval'` and nothing else. Chrome exempts `blob:chrome-extension://` workers from the extension's `script-src` and `worker-src`.
-- The `connect-src` policy is the same meta tag as on the web, not a manifest entry: a manifest policy would apply in every mode, including demo mode and fast mode. Chrome enforces the meta tag on the side panel and on the `blob:` workers it starts.
+- The `connect-src` policy is the same meta tag as on the web, not a manifest entry: a manifest policy would apply in every mode, including demo mode and Fast. Chrome enforces the meta tag on the side panel and on the `blob:` workers it starts.
 - Prices come from `https://snapwallet.xyz/api/quotes` through the mixnet, because about 20 direct price requests per poll each timed out through the mixnet.
 - Zama's key and CRS ship inside the extension (mirrored at build time) and are read from its own origin, which the lock's `connect-src 'self'` allows, so the first encryption no longer waits for a download through the mixnet.
 - Websites connect through one sub-wallet per site; see section 8 and [apps/ext/README.md](../apps/ext/README.md). Every website can detect that the extension is installed (it injects a provider into every page, like any wallet extension).
@@ -346,7 +369,7 @@ Cut order if late: extension, prediction markets, secret rules on public protoco
 | Payout amounts make relay links guessable | Standard denominations and delays; stated in the privacy model |
 | EIP-7702 not available or unreliable on BNB testnet | Checked: it works, with the gas paid by the backend. If a node stops accepting it, private receive falls back to the shared gas drip |
 | Most public protocols are mainnet-only | Demo uses PancakeSwap and native modules on testnet; mainnet adapters on the roadmap |
-| Nym tunnel unreliability and slow encryption uploads | Probe and reconnect by reload; stall detection with a reconnect bar and automatic reconnect when safe; warm-up; batched reads; progress UI; opt-in fast mode |
+| Nym tunnel unreliability and slow encryption uploads | Probe and reconnect by reload; stall detection with a reconnect bar and automatic reconnect when safe; warm-up; batched reads; progress UI; Balanced mode (only accounts' requests wait for Nym) |
 | Testnet pools drift from the oracle, so swap batches cancel | Pool keeper re-pegs them every 10 minutes (section 7) |
 | Scope for one person in 3.5 weeks | Cut order above; prototypes reused |
 

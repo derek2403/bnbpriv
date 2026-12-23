@@ -17,6 +17,7 @@ test("the reconnect bar shows when the mixnet can't be reached", async ({ page, 
   await context.routeWebSocket(/.*/, (ws) => ws.close());
   // Live mode on every load (the stored demo wallet's keys work in either core).
   await page.addInitScript(() => localStorage.setItem("snap-core-mode", "live"));
+  await page.addInitScript(() => localStorage.setItem("snap-network-mode", "maximum")); // automatic reconnect reloads are Maximum's
 
   await page.goto("/");
   // The app retries by reloading: twice on its own, then once more because the first connection failed within

@@ -5,7 +5,7 @@ BNB Privacy Hackathon. Submissions close **15 January 2027, 23:59 UTC**. SNAP! e
 | Track | What we submit |
 |---|---|
 | Zama: confidential onchain finance (main) | Live demo on BNB testnet, code, docs, a 3-minute video and an X thread. Write-up: part A below |
-| Nym: network privacy for wallets | The mixnet routing in the wallet and its routing report: [ROUTING-REPORT.md](ROUTING-REPORT.md) |
+| Nym: network privacy for wallets | "Nym where it protects you": the Balanced network mode, where everything that names one of your accounts goes through the mixnet. Write-up: part A2 below; routing report: [ROUTING-REPORT.md](ROUTING-REPORT.md) |
 
 - Live demo: [https://snapwallet.xyz](https://snapwallet.xyz) (BNB Smart Chain testnet, chain 97); the same wallet as a mobile app (installable PWA) at [https://m.snapwallet.xyz](https://m.snapwallet.xyz)
 - Backend: [https://api.snapwallet.xyz](https://api.snapwallet.xyz)
@@ -18,7 +18,7 @@ BNB Privacy Hackathon. Submissions close **15 January 2027, 23:59 UTC**. SNAP! e
 
 ### What SNAP! is
 
-A wallet for BNB Chain where your balances, payments, swaps and positions are encrypted with Zama's FHE, and every network request goes through the Nym mixnet. It runs live on BNB testnet with real keys, and anyone can try it in a minute: create a wallet, tap Buy, then Get test tokens, and send, swap or trade privately.
+A wallet for BNB Chain where your balances, payments, swaps and positions are encrypted with Zama's FHE, and every network request that names one of your accounts goes through the Nym mixnet. It runs live on BNB testnet with real keys, and anyone can try it in a minute: create a wallet, tap Buy, then Get test tokens, and send, swap or trade privately.
 
 ### What is encrypted, and where
 
@@ -60,13 +60,13 @@ Posts oracle prices, runs the one-bit checks, dispatches swap batches and claims
 | **The user** | Everything of theirs, decrypted in the browser | Other users' data |
 | **The recipient of a transfer** | What they received | The sender's balance |
 | **Anyone with a payment link** | The amount, token and note in the link, and who gets it: the requester's address, or a one-time address for a private request | The requester's balance; for a private request, the requester's main address |
-| **SNAP! backend (keeper)** | Which sub-wallets withdraw from the relay and which receive addresses it sweeps; which address's activity is asked for; one-bit answers; batch totals | Amounts, triggers, positions, the link between deposits and withdrawals, the user's IP on these requests (they arrive through Nym; the same operator's web server sees the IP when the app loads) |
+| **SNAP! backend (keeper)** | Which sub-wallets withdraw from the relay and which receive addresses it sweeps; which address's activity is asked for; one-bit answers; batch totals; in Balanced, the user's IP with the main account's gas-station and faucet requests | Amounts, triggers, positions, the link between deposits and withdrawals, the user's IP on any request about an account (those arrive through Nym; the same operator's web server sees the IP when the app loads) |
 | **Oracle poster (the keeper, on testnet)** | The prices it posts | Rules' thresholds, except by probing (see limits) |
 | **An accountant given read access** | The user's private balances and transfers, decrypted in their own wallet, until the end date the user chose (or until revoked) | Anything after the access ends; the keys |
-| **Zama's relayer and KMS** | Decryption and proof requests, through the mixnet (not from the user's IP; with fast mode on, the main account's proof uploads arrive direct, with its IP) | Plaintexts the ACL doesn't allow; the IP behind sub-wallet and one-time address proofs, which stay on the mixnet even in fast mode |
+| **Zama's relayer and KMS** | Decryption and proof requests. In Balanced the main account's arrive direct, with the user's IP; an account's arrive through the mixnet | Plaintexts the ACL doesn't allow; the IP behind sub-wallet and one-time address proofs and decryptions (Fast aside) |
 | **Zama's DAO-chosen observers** | Balances and transfers of Zama's official cUSDC (including margin and stakes moved in cUSDC), as a compliance feature | Our own wrapped assets (cWBNB, cNVDA, cTSLA), which have no observer |
-| **RPC nodes and APIs** | Requests, through Nym exits; the main account's reads in batches | The user's IP; two of a wallet's addresses in one request (reads naming a sub-wallet, a one-time address or a website's request go one by one) |
-| **A website connected to the extension** | The address of the account it is connected to and what that address does on-chain; the user's IP (the site loads in the browser as usual); that the extension is installed (any website can tell) | The main account, other sub-wallets, balances; the wallet's own requests, which go through the mixnet |
+| **RPC nodes and APIs** | In Balanced: public reads and the main account's reads direct, with the user's IP (the user's own RPC, if set, carries only these); every account's requests through a Nym exit. App servers (Aster, Predict.fun, Flap, Venus) only through Nym | The user's IP with any account; two of a wallet's addresses in one request (reads naming a sub-wallet, a one-time address or a website's request go one by one) |
+| **A website connected to the extension** | The address of the account it is connected to and what that address does on-chain; the user's IP (the site loads in the browser as usual); that the extension is installed (any website can tell) | The main account, other sub-wallets, balances; the wallet's requests for that account, which go through the mixnet |
 
 ### Known limits
 
@@ -81,12 +81,47 @@ From [ARCHITECTURE.md](ARCHITECTURE.md) sections 4.3, 5, 6.2, 6.3 and 9, and the
 - **Prediction market totals** per outcome become public at resolution.
 - **The backend** sees which sub-wallets withdraw and which receive addresses it sweeps, and which address's activity is queried, though not whose they are.
 - **Protection, alerts and spending limits run in the app.** Protection places its hidden stop-losses only while the wallet is unlocked in an open tab (the keeper then enforces them); limits are checked before signing, not on-chain, and their records are kept on the device keyed by account address. Sub-wallet positions on public protocols aren't protected automatically yet.
-- **One Nym exit per session.** All of a wallet's requests leave through the same exit. Reads never bundle two of its addresses, but timing and the exit's IP could still link them.
+- **The main account goes direct in Balanced.** RPC nodes, Zama's relayer and SNAP!'s server see the user's IP with the main account (public on-chain anyway; its amounts stay encrypted). Maximum sends it through Nym too.
+- **One Nym exit per session.** All of a wallet's account requests leave through the same exit. Reads never bundle two of its addresses, but timing and the exit's IP could still link the accounts to each other (not to the user's IP). The wallet spaces account requests and keeps them clear of main-account transactions, which makes timing harder to use, not impossible.
 - **The Zama decryption permit** (one per session) is signed without a confirmation sheet; it moves nothing. Every other signature gets a sheet.
 - **The extension is detectable.** Every website can tell it is installed, as with any wallet extension; a connected site sees the address of the account it is connected to and the user's IP.
 - **Not live yet:** manual swap claim (the backend claims for users; hidden in live mode). Demo-mode payment requests live in memory only. Protocols beyond PancakeSwap are mainnet-only and on the roadmap.
 - **Testnet only**, unaudited. Zama's confidential tokens are not on BNB mainnet yet; Zama on BNB mainnet is planned for Q1 2027. Stock tokens are test tokens.
-- **Slow.** Through the mixnet, a private send takes about 39 s and a swap about 2.5 minutes end to end. If the tunnel stalls, the app notices and reconnects by reloading the page: in a test that cut the network, the reconnect bar showed after 94 s and the wallet worked again 38 s after the network came back.
+- **Slow where Nym is used.** Each request through the mixnet costs about 1.2 s once connected, and the tunnel takes about 10 to 35 s to connect. In Balanced only an account's requests pay that; in Maximum a private send takes about 39 s and a swap about 2.5 minutes end to end. Funding an account takes about 2.5 minutes in any mode, nearly all of it the relay's privacy work. If the tunnel stalls, the app notices; in Maximum it reconnects by reloading the page (in a test that cut the network, the reconnect bar showed after 94 s and the wallet worked again 38 s after the network came back).
+
+---
+
+## A2. Nym track write-up: Nym where it protects you
+
+### The idea
+
+A wallet that sends everything through a mixnet is private and slow: through Nym, every request costs about a second, and the first balance took 31 to 40 s. Most of that protects nothing. Prices, pool reserves and the block number name nobody, and the main account is the user's public identity: it is public on-chain already, and Zama encrypts its amounts. What a network observer must not learn is which **accounts** belong to the user. SNAP!'s accounts (sub-wallets used with apps, one-time receive addresses) are funded through a private relay so that nobody can tie them to the main account on-chain; one direct request from the user's IP naming an account would undo that.
+
+So SNAP!'s default network mode, **Balanced**, sends exactly the requests that name one of your accounts through the Nym mixnet, reads and writes alike, and lets the rest go direct. Home loads without waiting for Nym; every account stays unlinkable by IP.
+
+### The rule
+
+Every request has a route class, fixed where the code makes it (`utils/src/routing.ts`):
+
+| Class | What it covers | Balanced | Maximum | Fast |
+|---|---|---|---|---|
+| **public** | Names none of your addresses: prices, pool reserves, block number, gas price, Zama's public keys, relay events, token metadata | direct | Nym | direct |
+| **main** | Names your main account: its balances, transactions, Zama decryption, gas station, faucet | direct | Nym | direct |
+| **account** | Names one of your accounts: its balances, nonce, allowances, positions, sends, the sponsor, relay withdrawals, its Zama proofs and decryption, and every app server (Aster, Predict.fun, Flap, Venus) | **Nym** | Nym | direct |
+| your own RPC URL (it carries your API key) | | public + main only | public + main only | everything |
+
+In every mode: no single request names two of your addresses; your own RPC never carries an account's request outside Fast; anything the code can't classify goes through Nym. A Content Security Policy per mode lets the page reach only its own origin, Nym and (Balanced) a fixed list of direct hosts, so nothing can slip around the rule by mistake; app servers are never on that list. Maximum (everything through Nym) and Fast (no Nym: "Your RPC provider can link your accounts to you") are one tap away in Profile.
+
+### Making it visible
+
+- **Profile > Privacy > Network privacy**: the three modes in plain words, Balanced marked Recommended.
+- **The Network panel** states the rule for the mode and counts this session's requests by class and route (Public, Main account, Accounts × Direct, Nym). An account request sent direct outside Fast would show red; the copied routing report carries the mode, the counts and each request's class. The self-test compares the IP an echo service sees through Nym with a direct attempt the page blocks.
+- **"via Nym"** marks account cards, the app account picker, transfers ("Arrived · via Nym") and Activity rows for your accounts.
+- **Tested in code**: `utils/test/routing-balanced.test.ts` drives the real wallet core through its account flows in each mode and fails if any request naming an account goes direct, reaches the user's own RPC, or names two of the user's addresses.
+
+### Timing
+
+Account requests start a random 250 to 900 ms apart, an account's reads wait 2 to 6 s after a main-account transaction, and account balances refresh on their own jittered timer, never in step with the main account's. The tunnel opens in the background after Home has loaded (or when an account needs it), so the main balance never waits for it.
 
 ---
 
@@ -103,7 +138,7 @@ Record on the live site in Chrome, in a wallet created on camera. The real waits
 | 1:10–1:35 | **Apps**, **Private swap**, 10 USDC to BNB, **Swap privately**. Cut the wait (43 s to join, about 110 s to receive). BNB arrives. Explorer: the batcher's PancakeSwap trade shows only the batch total | "Swaps are batched. Everyone's amounts are added up while encrypted, a bit of random noise is added, and only that total is traded on PancakeSwap. My share comes back encrypted." |
 | 1:35–2:00 | **Apps**, **SNAP! perps**: Long, Margin 10 USDC, Leverage, an optional SL under "Stop-loss and take-profit", **Open long [market] · [n]x**. Cut the wait (about 4 minutes to fill). Position row with PnL and risk. Then Profile, Accounts, the gear on the main account, **Liquidation protection** on, level 1.5 | "A perp where size, side, entry, stop-loss and liquidation price are all encrypted on-chain. The keeper only ever learns one bit: close now or not. Liquidation protection is a hidden stop-loss, so nobody can hunt it." |
 | 2:00–2:20 | Home, **Receive**, **Request**: USDC, an amount, a note, **Private receive** on, **Create request**: the QR code and the link. Then the **Private** tab: the one-time address the link pays | "Getting paid: a request is a QR code and a link. With private receive, the link pays a fresh one-time address, so the payer never sees my main address. The money reaches my private balance through the relay." |
-| 2:20–2:45 | Profile, **Network privacy**: Connected, exit IP, **Run**: both checks Passed. Latency table. **Copy routing report** | "And the network. Every request goes through the Nym mixnet, and the page blocks direct requests to other hosts, so code can't slip around it. The node sees a Nym exit, not me." |
+| 2:20–2:45 | Profile, **Network privacy**: "Balanced · Nym for your accounts", the rule, the counts (Accounts × Direct: 0), exit IP, **Run**: both checks Passed. **Copy routing report** | "And the network: Nym where it protects you. Anything that names one of my accounts goes through the Nym mixnet, so no node or server can tie my accounts to my IP. Public data and my main account go direct, so Home loads in seconds. The page blocks every other direct connection, so code can't slip around it." |
 | 2:45–3:00 | Home with the private balance and positions; the URL snapwallet.xyz | "Private balances, swaps, perps and prediction markets, live on BNB testnet. Try it at snapwallet.xyz." |
 
 Tips: keep the explorer tabs ready before recording; hide the recovery phrase (or use a throwaway wallet and say so); show the "Testnet" badge once.
@@ -135,10 +170,10 @@ Private swaps: everyone's encrypted amounts are added up, random noise is added,
 Private perps: size, side, entry, stop-loss and liquidation price are all encrypted. The keeper learns one bit: close now or not. Liquidation protection is a hidden stop-loss nobody can hunt.
 
 **6/**
-Network privacy: every request goes through the Nym mixnet, and the page blocks direct requests to other hosts, so code can't slip around it. RPC nodes see a Nym exit, not your IP. A self-test in the app proves it.
+Network privacy: Nym where it protects you. Everything that names one of your accounts goes through the Nym mixnet, so no RPC node or server can tie your accounts to your IP. Public data and your main account go direct, so the wallet stays fast. The Network panel shows the rule and counts every request.
 
 **7/**
-Honest limits: addresses are still public, it's testnet only, and the mixnet is slow (a private send takes about 40 s). The privacy model and routing report are in the repo.
+Honest limits: addresses are still public, your main account's requests show your IP in the default mode (Maximum hides that too, slower), and it's testnet only. The privacy model and routing report are in the repo.
 
 **8/**
 Try it in a minute: create a wallet, tap Buy, then Get test tokens, then send, swap or trade privately.
@@ -175,7 +210,9 @@ Code: [repository link]
 - [ ] Routing report: [ROUTING-REPORT.md](ROUTING-REPORT.md), linked in the form.
 - [ ] Network panel shown in the video (self-test passing).
 - [ ] Extension zip built (`cd apps/ext && npx wxt zip`) and attached or linked, if useful.
-- [x] Routing report mentions stall detection, fast mode for the main account only, unbatched per-address reads and the extension's key mirror (dated notes added 22 December 2026).
+- [x] Routing report mentions stall detection, unbatched per-address reads and the extension's key mirror (dated notes added 22 December 2026).
+- [x] Routing report and this write-up describe Balanced (default), Maximum and Fast, with the routing table (23 December 2026).
+- [ ] Measure Balanced on the live site (first balance, accounts after restore, app picker, PancakeSwap quote, route counts) and add it to the routing report.
 
 ### Final
 - [ ] Repository check: no secrets, `.env` files or keys committed; build from a clean clone works (`npm install`, `npm run build`, `npm test`).

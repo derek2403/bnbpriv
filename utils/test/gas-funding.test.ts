@@ -42,6 +42,9 @@ function fakeNetwork(opts: { balance: bigint; gasAccount?: 'ok' | 'empty' | 'eno
         return '0x61';
       case 'eth_gasPrice':
         return toHex(1_000_000_000n);
+      case 'eth_feeHistory':
+        // Recent blocks took 0.2 gwei: the wallet offers 0.22 (gasPrice.ts), not twice eth_gasPrice.
+        return { oldestBlock: '0x1', baseFeePerGas: Array(21).fill('0x0'), gasUsedRatio: Array(20).fill(0.1), reward: Array(20).fill([toHex(200_000_000n)]) };
       case 'eth_estimateGas':
         return toHex(150_000n);
       case 'eth_getBalance':
@@ -110,8 +113,8 @@ async function liveWith(net: ReturnType<typeof fakeNetwork>, autoGas: boolean | 
   return { live, keys };
 }
 
-/** 150,000 gas at twice the quoted 1 gwei. */
-const FEE = 150_000n * 2_000_000_000n;
+/** 150,000 gas at the price offered: recent blocks' 0.2 gwei x 1.1 (was twice the quoted 1 gwei). */
+const FEE = 150_000n * 220_000_000n;
 
 void describe('automatic gas from the gas account', () => {
   void it('drips BNB to an account short of 1.5x the fee, after the sheet and before sending, with one sheet', async () => {
@@ -123,15 +126,15 @@ void describe('automatic gas from the gas account', () => {
     // One sheet: the transaction's, saying the fee comes from the gas account. The drip itself asks nothing more.
     assert.equal(asked.length, 1);
     assert.equal(asked[0]!.kind, 'transaction');
-    assert.deepEqual(asked[0]!.gasAccount, { wei: FEE * 3n - FEE });
+    assert.deepEqual(asked[0]!.gasAccount, { wei: FEE * 2n - FEE });
     assert.match(asked[0]!.notes!.join(' '), /comes from your gas account/);
 
-    // The drip: signed by the main account for itself, topping it up to 3x the fee.
+    // The drip: signed by the main account for itself, topping it up to 2x the fee (AUTO_GAS_TARGET).
     assert.equal(net.drips.length, 1);
     const d = net.drips[0]!;
     assert.equal(d.main, keys.address());
     assert.equal(d.to, keys.address());
-    assert.equal(d.wantWei, (FEE * 3n).toString());
+    assert.equal(d.wantWei, (FEE * 2n).toString());
     assert.equal(typeof d.deadline, 'number');
     const signer = await recoverTypedDataAddress({
       ...gasDripTyped({ main: d.main as Hex, to: d.to as Hex, wantWei: BigInt(d.wantWei as string), nonce: BigInt(d.nonce as string), deadline: BigInt(d.deadline as number) }),

@@ -85,7 +85,7 @@ void describe('websites (dapps)', () => {
     const tx = parseTransaction(raw!);
     assert.equal(tx.chainId, 97);
     assert.equal(tx.nonce, 3);
-    assert.equal(tx.gasPrice, 2_000_000_000n);
+    assert.equal(tx.gasPrice, 1_000_000_000n);
     assert.equal(await recoverTransactionAddress({ serializedTransaction: raw! as never }), account.address);
   });
 

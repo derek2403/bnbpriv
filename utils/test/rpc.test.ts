@@ -1,13 +1,15 @@
 // RPC routing (rpc.ts, live/transport.ts): event logs to bsc-prebsc-dataseed first, everything else to the user's own
-// RPC first when set; a refusing provider is skipped at once (no retry on it), a revert is not failed over; the user's
-// URL is checked, shown masked and kept out of error messages. Against a fake fetch, no network.
+// RPC first when set and the route allows it (never an account's request outside Fast); a refusing provider is skipped
+// at once (no retry on it), a revert is not failed over; account requests start spaced; the user's URL is checked,
+// shown masked and kept out of error messages. Against a fake fetch, no network.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createPublicClient, type PublicClient } from 'viem';
 import { bscTestnet } from 'viem/chains';
 
 import { LOGS_RPC_URLS, maskRpcUrl, normalizeRpcUrl, PREBSC_RPC_URL, PUBLIC_RPC_URLS, rpcOrder, rpcUrlProblem, scrubRpcUrl } from '../src/rpc.ts';
-import { rpcTransport } from '../src/live/transport.ts';
+import { createSpacer, rpcTransport } from '../src/live/transport.ts';
+import type { NetworkMode, RouteClass } from '../src/routing.ts';
 
 const OWN = 'https://bnb-testnet.g.alchemy.com/v2/SECRETKEY0123456789';
 const PUBLICNODE = 'https://bsc-testnet-rpc.publicnode.com';
@@ -36,7 +38,10 @@ function fakeNet(answer: Answer = () => new Response()) {
 }
 
 const client = (fetchFn: typeof fetch, own?: () => string | undefined, extra: Partial<Parameters<typeof rpcTransport>[0]> = {}) =>
-  createPublicClient({ chain: bscTestnet, transport: rpcTransport({ own: own ?? (() => undefined), fetchFn, timeout: 2_000, ...extra }) }) as PublicClient;
+  createPublicClient({
+    chain: bscTestnet,
+    transport: rpcTransport({ route: 'main', mode: () => 'balanced', own: own ?? (() => undefined), fetchFn, timeout: 2_000, ...extra }),
+  }) as PublicClient;
 
 const getLogs = (c: PublicClient) => c.getLogs({ address: '0x249949ae20734F570Fa28824D69bCD7C964AeeF3', fromBlock: 1n, toBlock: 2n });
 
@@ -135,7 +140,7 @@ describe('the RPC transport', () => {
 
   it('batches only when asked (the main account), and keeps event logs out of the balance batch', async () => {
     const net = fakeNet();
-    const batched = createPublicClient({ chain: bscTestnet, transport: rpcTransport({ own: () => undefined, fetchFn: net.fetch, timeout: 2_000, batch: { batchSize: 40, wait: 10 } }) }) as PublicClient;
+    const batched = createPublicClient({ chain: bscTestnet, transport: rpcTransport({ route: 'main', mode: () => 'balanced', own: () => undefined, fetchFn: net.fetch, timeout: 2_000, batch: { batchSize: 40, wait: 10 } }) }) as PublicClient;
     await Promise.all([batched.getBalance({ address: '0x249949ae20734F570Fa28824D69bCD7C964AeeF3' }), batched.getTransactionCount({ address: '0x249949ae20734F570Fa28824D69bCD7C964AeeF3' }), getLogs(batched), getLogs(batched)]);
     assert.deepEqual(net.calls.map((x) => x.methods.sort().join(',')).sort(), ['eth_getBalance,eth_getTransactionCount', 'eth_getLogs,eth_getLogs']);
     const solo = fakeNet();
@@ -154,6 +159,82 @@ describe('the RPC transport', () => {
     const error = await c.call({ to: '0x249949ae20734F570Fa28824D69bCD7C964AeeF3', data: '0x12345678' }).catch((e: unknown) => e);
     const text = JSON.stringify(error, Object.getOwnPropertyNames(error)) + String(error) + ((error as Error).stack ?? '');
     assert.ok(!text.includes('SECRETKEY'), text);
+  });
+});
+
+describe('routes and the own RPC (routing.ts)', () => {
+  const routed = (net: ReturnType<typeof fakeNet>, route: RouteClass, mode: () => NetworkMode, extra: Partial<Parameters<typeof rpcTransport>[0]> = {}) =>
+    client(net.fetch, () => OWN, { route, mode, ...extra });
+
+  it("never sends an account's request to the user's own RPC in Balanced or Maximum, even when every public node fails", async () => {
+    for (const mode of ['balanced', 'maximum'] as const) {
+      const net = fakeNet((url) => (url === OWN ? new Response() : new Response('down', { status: 503 })));
+      const c = routed(net, 'account', () => mode);
+      await assert.rejects(c.getBalance({ address: '0x249949ae20734F570Fa28824D69bCD7C964AeeF3' }));
+      assert.ok(net.calls.length > 0);
+      assert.ok(!net.calls.some((x) => x.url === OWN), `${mode}: ${net.calls.map((x) => x.url).join(', ')}`);
+    }
+  });
+
+  it('tries the own RPC first for the main route in every mode, and for the account route only in Fast', async () => {
+    for (const mode of ['balanced', 'maximum', 'fast'] as const) {
+      const net = fakeNet();
+      await routed(net, 'main', () => mode).getBlockNumber({ cacheTime: 0 });
+      assert.equal(net.calls[0]!.url, OWN, `main in ${mode}`);
+    }
+    const fast = fakeNet();
+    await routed(fast, 'account', () => 'fast').getBlockNumber({ cacheTime: 0 });
+    assert.equal(fast.calls[0]!.url, OWN);
+  });
+
+  it('reads the mode per request: a switch applies to the next request', async () => {
+    const net = fakeNet();
+    let mode: NetworkMode = 'balanced';
+    const c = routed(net, 'account', () => mode);
+    await c.getBlockNumber({ cacheTime: 0 });
+    mode = 'fast';
+    await c.getBlockNumber({ cacheTime: 0 });
+    mode = 'balanced';
+    await c.getBlockNumber({ cacheTime: 0 });
+    assert.deepEqual(net.calls.map((x) => x.url), [PREBSC_RPC_URL, OWN, PREBSC_RPC_URL]);
+  });
+
+  it('reads the timeout per request (direct 10 s, through Nym 25 s)', async () => {
+    const net = fakeNet((url) => (url === PREBSC_RPC_URL ? 'hang' : new Response()));
+    let ms = 5_000;
+    const c = client(net.fetch, undefined, { route: 'account', timeout: () => ms });
+    ms = 150;
+    const t0 = Date.now();
+    assert.equal(await c.getBlockNumber({ cacheTime: 0 }), 97n);
+    assert.ok(Date.now() - t0 < 2_000, 'the timeout read when the request went out, not when the transport was made');
+  });
+
+  it('spaces the starts of concurrent account requests by at least the least gap', async () => {
+    const slept: number[] = [];
+    let clock = 1_000;
+    const spacer = createSpacer(
+      () => ({ min: 250, max: 900 }),
+      async (ms) => void (slept.push(ms), (clock += ms)),
+      () => clock,
+    );
+    const net = fakeNet();
+    const starts: number[] = [];
+    // The moment each request is let go (the fake clock moves only while the spacer sleeps).
+    const watched = { wait: () => spacer.wait().then(() => void starts.push(clock)) };
+    const c = client(net.fetch, undefined, { route: 'account', spacer: watched });
+    await Promise.all([c.getBlockNumber({ cacheTime: 0 }), c.getChainId(), c.getGasPrice()]);
+    assert.equal(starts.length, 3);
+    assert.equal(net.calls.length, 3, 'one HTTP request each');
+    assert.equal(slept.length, 2, 'the first goes at once, each next one waits');
+    for (const ms of slept) assert.ok(ms >= 250 && ms <= 900, `slept ${ms}`);
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i]! - starts[i - 1]! >= 250, `starts ${starts.join(', ')}`);
+  });
+
+  it('does not space when the range is off (Fast)', async () => {
+    const slept: number[] = [];
+    const spacer = createSpacer(() => undefined, async (ms) => void slept.push(ms));
+    await Promise.all([spacer.wait(), spacer.wait(), spacer.wait()]);
+    assert.deepEqual(slept, []);
   });
 });
 

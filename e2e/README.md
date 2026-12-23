@@ -35,12 +35,12 @@ It never uses 3000 or 3001, where `npm run dev` runs, and never reuses a server 
 
 ## How long it takes
 
-Measured on the development Mac (Apple silicon, default worker count), 22 December 2026:
+Measured on the development Mac (Apple silicon, default worker count), 22 December 2026 (the full run: 23 December 2026):
 
 | Run | Time |
 |---|---|
-| `npm run test:e2e` (both builds from Next's cache, then 78 tests) | about 1 min 15 s |
-| `E2E_SKIP_BUILD=1 npm run test:e2e` | about 1 min 10 s |
+| `npm run test:e2e` (both builds, then 184 tests: the setup, 91 demo journeys at two sizes, the mobile offline page) | 5.4 min for the tests, after the two builds |
+| `E2E_SKIP_BUILD=1 npm run test:e2e` | about 1 min 10 s for the 78 tests of 22 December (not measured since) |
 | `npm run test:e2e:live` | 1.8 min in the one measured run (below); each run's step times are annotations in the HTML report |
 
 The measured live run (headless Chromium against snapwallet.xyz, 22 December 2026): create a wallet 1.7 s, tunnel ready 16.1 s, self-test 8.4 s, faucet until the private USDC shows 44.9 s, private send of 1 USDC 35.9 s; 1 min 47 s in all. The mixnet's times vary a lot from run to run (see docs/ROUTING-REPORT.md), so the steps allow 10 minutes each.
@@ -65,9 +65,11 @@ A `setup` project restores a known wallet (the Hardhat test phrase, main address
 | `demo/accounts.spec.ts` | Accounts page: the five old per-app sub-wallets are listed as accounts under their names ("Used in Aster"); create "Trading" (expanded, $0.00, its "Add funds" form open); add 50 USDC and 0.1 BNB through one sheet, both lines reach "Arrived" and the private USDC drops by 50; Cancel sends nothing and keeps the rows; move 310 USDC from "Aster perps" back to the private balance; the whole journey (create, add two tokens, pick the account in PancakeSwap and see its holdings, move it back: two sheets in all); Home's Accounts card opens an account; rename |
 | `demo/account-picker.spec.ts` | The account picker in the in-app platforms: PancakeSwap defaults to the account used there before, picking another shows its holdings, a 10 USDC swap updates them at once and the choice is remembered; an account lacking a token says so ("Empty holds 0 USDC. This needs 5.") and "Add funds" opens the Accounts page prefilled; "Main account (public)" shows the public hint and the sheet signs as the main account; no app shows a choice screen, a Sub-wallets tab, a top-up or "Low on BNB" with the gas station on |
 | `demo/gas-funding.spec.ts` | A mainnet-only app (Four.meme) explains and offers nothing to create or fund; the account picked for an app (the main account included) is remembered when it is opened again; the gas account topped up with 5 USDC from Home's row through one sheet, Profile's card shows the new balance and the top-up first in its history, and "Cover network fees automatically" turns off and is saved |
-| `demo/reconnect.spec.ts` | The reconnect bar. There is no test hook for the tunnel's state, so this test runs the **live** core with the mixnet unreachable (every request to another host aborted, every WebSocket closed): the tunnel fails, the app reloads itself to retry until its third page load, and after unlocking, the bar shows "Private network connection lost", with Reconnect and no countdown (out of automatic retries). Not now hides it; Profile's network panel offers Reconnect. Nothing reaches the network |
+| `demo/network-mode.spec.ts` | Network privacy: Profile shows "Balanced · Nym for your accounts" by default; the three modes with their copy, and choosing Fast shows "Your RPC provider can link your accounts to you."; Maximum is kept across a reload; migration from the old switch (`snap-nym` "off" → Fast, "on" with the old fast mode → Balanced, the old keys removed) |
+| `demo/autolock.spec.ts` | Auto-lock (with Playwright's clock): while a demo transfer moves it waits and says "Auto-lock is waiting for your transfer to arrive", then locks once it has arrived; it waits at most 30 minutes more; with no transfer it locks on time and says nothing |
+| `demo/reconnect.spec.ts` | The reconnect bar. There is no test hook for the tunnel's state, so this test runs the **live** core in Maximum (where the app reconnects by itself) with the mixnet unreachable (every request to another host aborted, every WebSocket closed): the tunnel fails, the app reloads itself to retry until its third page load, and after unlocking, the bar shows "Private network connection lost", with Reconnect and no countdown (out of automatic retries). Not now hides it; Profile's network panel offers Reconnect. Nothing reaches the network |
 | `mobile/offline.spec.ts` | Mobile PWA: once the service worker controls the page, going offline and reloading shows the offline page ("You're offline.", Try again, the cached logo); back online, it reloads itself into the wallet |
-| `live/live.spec.ts` | One new wallet on BNB testnet: create it; the Nym tunnel reaches "Connected"; the Network panel self-test passes (IP comparison, direct request blocked); Buy, then Get test tokens, until the private USDC balance shows; a private send of 1 USDC to `0x000000000000000000000000000000000000dEaD`, sheet confirmed, until "Sent 1 USDC". Records each step's time as an annotation |
+| `live/live.spec.ts` | One new wallet on BNB testnet, in the network mode `SNAP_NETWORK_MODE` names (`balanced`, the default, `maximum` or `fast`): create it; the Nym tunnel reaches "Connected"; the Network panel self-test passes (IP comparison, direct request blocked); Buy, then Get test tokens, until the private USDC balance shows; a private send of 1 USDC to `0x000000000000000000000000000000000000dEaD`, sheet confirmed, until "Sent 1 USDC". Records each step's time as an annotation |
 
 ## Layout
 

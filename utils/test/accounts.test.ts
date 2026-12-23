@@ -178,14 +178,14 @@ void describe('accounts (demo)', () => {
     const w = await snap.subWallets.create('Stocks');
     await snap.subWallets.fundMany(w.index, [{ asset: 'NVDA', amount: unit(1) }]).then((x) => untilDone(snap, x.tickets));
     assert.equal((await snap.subWallets.balancesOf(w.index)).gas, 0n, 'demo accounts hold no BNB');
-    assert.deepEqual(await snap.sponsor.plan(w.index), { payer: 'none', text: "Stocks can't pay network fees yet" });
+    assert.deepEqual(await snap.sponsor.plan(w.index), { payer: 'none', text: "Stocks can't pay network fees yet: add USDC or BNB to it, or top up your gas account" });
     const shown = s.shown.length;
     await assert.rejects(snap.subWallets.returnMany(w.index, [{ asset: 'NVDA' }]), (e: Error) => e.name === 'NoFeePayerError' && /Stocks can't pay the network fee: add USDC to Stocks, or top up your gas account/.test(e.message));
     assert.equal(s.shown.length, shown, 'no sheet');
     const q = await snap.subWallets.quoteReturn(w.index, [{ asset: 'NVDA' }]);
     assert.deepEqual([q.items[0]!.amount, q.networkFee], [unit(1), null]);
     auto = true;
-    assert.equal((await snap.sponsor.plan(w.index)).text, 'Network fees: paid by your gas account');
+    assert.match((await snap.sponsor.plan(w.index)).text, /^Network fees: paid by your gas account \(\$\d+\.\d\d credit\)$/);
     const gasBefore = (await snap.gas.account()).balance;
     await snap.subWallets.returnMany(w.index, [{ asset: 'NVDA' }]);
     const sheet = s.shown.at(-1)!;
