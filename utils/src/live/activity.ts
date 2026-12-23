@@ -1,6 +1,7 @@
 import { getAddress } from 'viem';
 
 import type { ActivityItem, Address, AssetSymbol, Hex } from '../api.ts';
+import type { RouteClass } from '../routing.ts';
 import type { LiveModuleDeps } from './deps.ts';
 
 /**
@@ -25,14 +26,20 @@ export interface IndexedTransfer {
  */
 const inFlight = new WeakMap<object, Map<string, Promise<IndexedTransfer[]>>>();
 
-export function fetchActivity(d: Pick<LiveModuleDeps, 'fetch' | 'backendUrl'>, address: Address, limit = 50): Promise<IndexedTransfer[]> {
+/**
+ * GET /activity/<address>. `route` (routing.ts): 'main' for the main account or a third party the main account looks at
+ * (an accountant's owner, a public view of a stranger's address); 'account' for one of the user's accounts, the
+ * default (fail-closed: through Nym outside Fast).
+ */
+export function fetchActivity(d: Pick<LiveModuleDeps, 'fetch' | 'accountFetch' | 'backendUrl'>, address: Address, limit = 50, route: RouteClass = 'account'): Promise<IndexedTransfer[]> {
   const url = `${d.backendUrl}/activity/${address}?limit=${limit}`;
-  let running = inFlight.get(d.fetch);
-  if (!running) inFlight.set(d.fetch, (running = new Map()));
+  const send = route === 'account' ? d.accountFetch : d.fetch;
+  let running = inFlight.get(send);
+  if (!running) inFlight.set(send, (running = new Map()));
   const shared = running.get(url);
   if (shared) return shared;
   const p = (async () => {
-    const res = await d.fetch(url);
+    const res = await send(url);
     if (!res.ok) throw new Error(`The activity service answered ${res.status}`);
     const { items } = (await res.json()) as { items: IndexedTransfer[] };
     return items ?? [];

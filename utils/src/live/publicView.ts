@@ -68,6 +68,8 @@ export function createPublicView(d: LiveModuleDeps & { publicBalances: BalancesA
         return undefined; // locked: any address given is read unbatched
       }
     })();
+    // The main account's reads on its route (direct in Balanced); any other address on the account route (it may be one
+    // of the user's accounts: through Nym outside Fast, never the user's own RPC).
     const client = who === main ? d.publicClient : d.soloClient;
     const [handles, publicBalances, items] = await Promise.all([
       // One eth_call for every token (the unbatched client would otherwise send one request per token).
@@ -77,7 +79,7 @@ export function createPublicView(d: LiveModuleDeps & { publicBalances: BalancesA
         contracts: assets.map((a) => ({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [who] }) as const),
       }) as Promise<Hex[]>,
       d.publicBalances(who),
-      fetchActivity(d, who, 30),
+      fetchActivity(d, who, 30, who === main ? 'main' : 'account'),
     ]);
     const [shields, unshields] = await Promise.all([shieldAmounts(items, client), unshieldAmounts(items)]);
     const amounts = new Map<Hex, bigint | null>([...shields, ...unshields]);

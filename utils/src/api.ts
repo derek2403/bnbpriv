@@ -12,11 +12,14 @@
  * - Every action that sends a transaction takes `ActionOptions`, reports progress through `onProgress`
  *   (encryption through the Nym mixnet takes about 35 seconds, so the UI should show each step), and resolves
  *   once the transaction is confirmed.
- * - The core never calls the network directly: it uses `SnapConfig.fetch`, which the apps set to the Nym-routed
- *   fetch.
+ * - The core never calls the network directly: it uses `SnapConfig.fetchFor(route)` (or `SnapConfig.fetch`), which the
+ *   apps set to the routed fetch: each request goes direct or through the Nym mixnet by its route class and the network
+ *   mode (routing.ts). Balanced, the default: anything that names one of the user's accounts goes through Nym; public
+ *   data and the main account go direct.
  */
 
 import type { ProtocolsApi } from './protocols/types.ts';
+import type { NetworkMode, RouteClass } from './routing.ts';
 
 export type Address = `0x${string}`;
 export type Hex = `0x${string}`;
@@ -32,22 +35,44 @@ export interface KeyValueStore {
 export interface SnapConfig {
   /** 'mock' returns sample data; 'live' talks to BNB testnet. */
   mode: 'mock' | 'live';
-  /** The fetch every request goes through. The apps pass the Nym-routed fetch. Defaults to globalThis.fetch. */
+  /**
+   * One fetch for every route (tests, scripts). `fetchFor` wins when both are set. Defaults to globalThis.fetch. Alone,
+   * it is treated as the mixnet for RPC timeouts, as before.
+   */
   fetch?: typeof fetch;
+  /**
+   * Live mode: the fetch for each route class (routing.ts; the apps pass wallet-ui/nym `fetchFor`). It decides direct or
+   * Nym on every request from the current network mode, so a switch applies at once. The core picks the route where
+   * each request is made: `public` names nobody, `main` names the main account, `account` names one of the user's
+   * accounts (and every third-party app server).
+   */
+  fetchFor?: (route: RouteClass) => typeof fetch;
+  /**
+   * Live mode: Balanced (default), Maximum or Fast (routing.ts). A function is read on every request, so a switch
+   * applies at once: which RPCs an account's request may use (never the user's own outside Fast), timeouts, readiness.
+   */
+  networkMode?: NetworkMode | (() => NetworkMode);
   /** Where the encrypted keys and the wallet's local records are kept (IndexedDB, chrome.storage.local…). */
   storage?: KeyValueStore;
   /**
    * Live mode: the user's own BNB testnet RPC (an Alchemy or NodeReal endpoint, say), tried first for every call but
    * event logs, with the public BNB testnet nodes after it (rpc.ts). A function is read on every request, so a change
-   * applies at once. Unset: the public nodes only, the default, since a provider that knows your API key can link
-   * all your addresses together.
+   * applies at once. Unset: the public nodes only, the default. Outside Fast it only ever carries public and main-account
+   * requests, never one naming an account: a provider that knows your API key could link all your addresses together.
    */
   rpcUrl?: string | (() => string | undefined);
   /**
-   * Live mode: resolves once requests can leave (the apps: the Nym tunnel is up). RPC timeouts count from then, so a
-   * slow connect doesn't use up every provider's timeout. A rejection fails the request with that error.
+   * Live mode: resolves once requests on `route` can leave (the apps: at once for a direct route, once the Nym tunnel
+   * is up for a Nym one). RPC timeouts count from then, so a slow connect doesn't use up every provider's timeout. A
+   * rejection fails the request with that error. A function taking no argument still fits (every route waits).
    */
-  networkReady?: () => Promise<unknown>;
+  networkReady?: (route: RouteClass) => Promise<unknown>;
+  /**
+   * Live mode: the least and most ms between two account-route RPC requests starting (a random gap each time), so
+   * several accounts aren't read in the same second through the same Nym exit. Default { min: 250, max: 900 }; none in
+   * Fast.
+   */
+  accountSpacingMs?: { min: number; max: number };
   /**
    * Live mode: a restore's recovery scan sends its first request once this resolves or rejects (at most 90 s), e.g. the
    * app's first private balance read, so the scan doesn't share the mixnet tunnel with it (live/recover.ts). Also
@@ -239,6 +264,10 @@ export interface FeePlan {
   token?: 'USDC' | 'WBNB';
   /** "Network fees: paid in USDC by Trading. SNAP! sends its transactions." */
   text: string;
+  /** payer 'gas-account': the gas account's credit in USD, as read for this plan. */
+  creditUsd?: number;
+  /** payer 'gas-account': the credit couldn't be read just now, so whether it covers the fee isn't known. */
+  uncertain?: boolean;
 }
 
 /** GET /sponsor/info, read. */
@@ -590,8 +619,8 @@ export interface FundItem {
 export interface ReturnItem {
   asset: AssetSymbol;
   /**
-   * Omitted: all it holds (BNB: native BNB too). With sponsorship on, everything moves; only an account paying its
-   * own fees in BNB keeps BNB_GAS_KEEP.
+   * Omitted: all it holds (BNB: native BNB too), less what the network fee needs: a fee paid in a token moved at Max
+   * leaves 1.2× the live quote of it behind, and an account paying its own fee in BNB keeps 1.2× that fee.
    */
   amount?: bigint;
   /**
@@ -618,11 +647,11 @@ export interface FundQuote {
   fee: bigint;
   /** What arrives: amount - fee, or 0. */
   receive: bigint;
-  /** Least this relay accepts for this account now: fee + (relay's first payout to it ? minGasPayout : 1). */
+  /** Least this relay accepts: fee + 1 (a relay with a gas allowance: fee + minGasPayout on its first payout to an account). */
   least: bigint;
   /**
-   * This payout also brings the relay's small BNB payout (this relay's first payout to this account and receive >=
-   * minimum). Not for display: accounts' network fees are sponsored, not paid from it.
+   * False on every current relay: gasAllowance is 0 since 2026-12-23 (accounts' gas is sponsored). Kept for older
+   * relays.
    */
   bringsGas: boolean;
   /** Private balance of the asset as read for the check; null when it couldn't be read. */
@@ -657,8 +686,8 @@ export interface MultiResult {
 }
 
 /**
- * BNB an account paying its own fees in BNB keeps when everything is moved back: 0.002 BNB in BNB's 6-decimal units.
- * With sponsorship on it counts as 0 (Max moves everything).
+ * Unused since 23 December 2026 (kept for older importers): an account paying its own fees in BNB used to keep this
+ * much (0.002 BNB in BNB's 6-decimal units) when everything was moved back. It now keeps 1.2× the fee (live/relay.ts).
  */
 export const BNB_GAS_KEEP = 2_000n;
 
@@ -1200,7 +1229,7 @@ export interface DappTransaction {
 
 export interface DappFeeEstimate {
   gas: bigint;
-  /** In wei: what the wallet will offer (twice the quoted price, as for every transaction). */
+  /** In wei: what the wallet will offer (the network's recent price × 1.1, live/gasPrice.ts, as for every transaction). */
   gasPrice: bigint;
   /** gas × gasPrice, in wei. */
   fee: bigint;
@@ -1249,7 +1278,7 @@ export interface DappsApi {
   rpc(method: string, params: unknown[]): Promise<unknown>;
 }
 
-/** JSON-RPC reads a website may make through the wallet (they go through the mixnet like every wallet request). */
+/** JSON-RPC reads a website may make through the wallet (they go on the account route: through the Nym mixnet unless the network mode is Fast). */
 export const DAPP_READ_METHODS: readonly string[] = [
   'eth_blockNumber',
   'eth_call',
@@ -1270,3 +1299,19 @@ export const DAPP_READ_METHODS: readonly string[] = [
 
 /** The RPC routing and the checks for the user's own RPC URL (SnapConfig.rpcUrl); no network, safe for any UI. */
 export { LOGS_MAX_ADDRESSES, LOGS_MAX_BLOCKS, LOGS_RPC_URLS, PREBSC_RPC_URL, PUBLIC_RPC_URLS, maskRpcUrl, normalizeRpcUrl, rpcOrder, rpcUrlProblem, scrubRpcUrl } from './rpc.ts';
+/** Network privacy: route classes, network modes and what goes direct or through Nym (routing.ts); no network. */
+export {
+  DEFAULT_NETWORK_MODE,
+  NETWORK_MODES,
+  ROUTE_CLASSES,
+  isNetworkMode,
+  migrateNetworkMode,
+  noteRelayerJob,
+  ownRpcAllowed,
+  relayerRoute,
+  switchNeedsReload,
+  viaFor,
+  type NetworkMode,
+  type RouteClass,
+  type Via,
+} from './routing.ts';

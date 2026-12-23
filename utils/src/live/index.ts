@@ -53,10 +53,12 @@ import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAb
 import { memoryStore, roleOf } from '../keys.ts';
 import type { Session } from '../keys.ts';
 import { LOGS_MAX_BLOCKS } from '../rpc.ts';
+import { DEFAULT_NETWORK_MODE, viaFor, type NetworkMode, type RouteClass, type Via } from '../routing.ts';
 import { createAccess } from './access.ts';
 import { createApprovals } from './approvals.ts';
 import { createDecryptCache } from './decryptCache.ts';
 import { createGas, type LiveGas, type MainGas } from './gas.ts';
+import { offerGasPrice, withUnderpricedRetry } from './gasPrice.ts';
 import type { LiveModuleDeps, Write } from './deps.ts';
 import { createPublicView } from './publicView.ts';
 import { createMarkets, MARKETS } from './markets.ts';
@@ -69,12 +71,17 @@ import { createRecovery } from './recover.ts';
 import { createRelay } from './relay.ts';
 import { createSponsor, type LiveSponsor } from './sponsor.ts';
 import { createRequests, PAYMENT_REQUESTS } from './requests.ts';
-import { rpcTransport } from './transport.ts';
+import { createSpacer, rpcTransport } from './transport.ts';
 import { createZama, type Zama } from './zama.ts';
 
 /**
- * Live mode on BNB testnet. Every request goes through `config.fetch` (the Nym-routed fetch in the apps).
- * Local records (tickets, requests, sub-wallet names) are encrypted at rest (live/records.ts).
+ * Live mode on BNB testnet. Every request has a route class (routing.ts), fixed by the client or fetch it is made with:
+ * - `publicClient` / `transport` and `fetch`: route main (+ public reads, which share its batch). Direct in Balanced.
+ * - `soloClient` / `soloTransport` / `siteClient` and `accountFetch`: route account. Nym in Balanced and Maximum, never
+ *   the user's own RPC outside Fast, starts spaced a random 250 to 900 ms apart.
+ * - `publicFetch`: route public (names nobody).
+ * `config.fetchFor(route)` (the routed fetch in the apps) decides direct or Nym per request from the network mode, so a
+ * switch applies at once. Local records (tickets, requests, sub-wallet names) are encrypted at rest (live/records.ts).
  */
 
 const wbnbAbi = parseAbi(['function deposit() payable']);
@@ -98,6 +105,8 @@ const AHEAD_GAS_READ_MS = 4_000;
 
 /** Per RPC provider, once the network is ready: through the mixnet a first request to a new host takes 7 to 23 s. */
 const RPC_TIMEOUT_MS = { mixnet: 25_000, direct: 10_000 };
+/** Least and most ms between two account-route RPC requests starting (SnapConfig.accountSpacingMs). */
+const ACCOUNT_SPACING_MS = { min: 250, max: 900 };
 
 export function createLive({ config, session, store: baseStore }: LiveDeps) {
   // Every call goes to the RPCs for its method in turn (live/transport.ts, utils/src/rpc.ts): event logs to
@@ -108,19 +117,42 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     const url = typeof config.rpcUrl === 'function' ? config.rpcUrl() : config.rpcUrl;
     return url?.trim() || undefined;
   };
-  const rpcOptions = { own, fetchFn: config.fetch, timeout: config.fetch ? RPC_TIMEOUT_MS.mixnet : RPC_TIMEOUT_MS.direct, ready: config.networkReady };
-  const rpc = (batch?: { batchSize: number; wait: number }) => rpcTransport({ ...rpcOptions, batch });
-  // Reads made together go out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
-  const transport = rpc({ batchSize: 40, wait: 25 });
+  /** The network mode, read on every request (routing.ts): a switch applies at once. */
+  const mode = (): NetworkMode => (typeof config.networkMode === 'function' ? config.networkMode() : config.networkMode) ?? DEFAULT_NETWORK_MODE;
+  /** The fetch for a route class: the apps' routed fetch decides direct or Nym per request. */
+  const fetchOf = (route: RouteClass): typeof fetch => config.fetchFor?.(route) ?? config.fetch ?? globalThis.fetch.bind(globalThis);
+  /** How a route goes now. A legacy single fetch (tests, scripts) counts as the mixnet for timeouts, as before. */
+  const viaOf = (route: RouteClass): Via => (config.fetchFor ? viaFor(mode(), route) : config.fetch ? 'nym' : 'direct');
+  // Account requests start a random 250 to 900 ms apart (none in Fast), so several accounts aren't read in the same
+  // second through the same Nym exit.
+  const accountSpacer = createSpacer(() => (mode() === 'fast' ? undefined : (config.accountSpacingMs ?? ACCOUNT_SPACING_MS)));
+  const rpc = (route: RouteClass, batch?: { batchSize: number; wait: number }) =>
+    rpcTransport({
+      route,
+      own,
+      mode,
+      batch,
+      fetchFn: fetchOf(route),
+      timeout: () => (viaOf(route) === 'nym' ? RPC_TIMEOUT_MS.mixnet : RPC_TIMEOUT_MS.direct),
+      ready: config.networkReady ? () => config.networkReady!(route) : undefined,
+      spacer: route === 'account' ? accountSpacer : undefined,
+    });
+  // Route main (public reads ride it too: both go direct in Balanced, through Nym in Maximum). Reads made together go
+  // out as one JSON-RPC batch: through the mixnet every round trip costs seconds.
+  const transport = rpc('main', { batchSize: 40, wait: 25 });
   // Plain contract reads (no sender, no gas) made together are folded into one Multicall3 call as well.
   const publicClient = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { wait: 25 } } }) as PublicClient;
-  // Websites' reads and sends get their own client with no JSON-RPC batching and no multicall: a site's eth_call
-  // must never travel in the same HTTP request as the main account's reads, or the RPC provider could link them.
-  const siteClient = createPublicClient({ chain: bscTestnet, transport: rpc() }) as PublicClient;
+  // Route account from here on. Websites' reads and sends get their own client with no JSON-RPC batching and no
+  // multicall: a site's eth_call must never travel in the same HTTP request as the main account's reads, or the RPC
+  // provider could link them.
+  const siteClient = createPublicClient({ chain: bscTestnet, transport: rpc('account') }) as PublicClient;
   // The same for the wallet's own sub-wallets and one-time receive addresses: batched, their reads would share an HTTP
   // request (one eth_call, with multicall) with each other's and the main account's, linking them for the RPC provider.
-  const soloTransport = rpc();
+  const soloTransport = rpc('account');
   const soloClient = createPublicClient({ chain: bscTestnet, transport: soloTransport }) as PublicClient;
+  const mainFetch = fetchOf('main');
+  const publicFetch = fetchOf('public');
+  const accountFetch = fetchOf('account');
   const isMain = (address: Address) => {
     try {
       return getAddress(address) === session().main.address;
@@ -140,7 +172,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   // Decrypted values and permits, sealed in the local records (live/decryptCache.ts). `records` is read through a getter:
   // it is made a few lines below, and only read once a decryption runs.
   const decryptCache = createDecryptCache({ records: () => records, session });
-  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain }, { cache: decryptCache, store: baseStore ?? config.storage });
+  const zama: Zama = createZama(publicClient, permitContracts, undefined, { client: soloClient, isMain }, { cache: decryptCache, store: baseStore ?? config.storage, publicFetch });
   const wallet = (account: HDAccount) => createWalletClient({ chain: bscTestnet, transport: isMain(account.address) ? transport : soloTransport, account });
   const rate = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDecimals - assetOf(asset).decimals);
 
@@ -197,11 +229,11 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     const ref = refOfAccount(session().main.address, account);
     if (!ref) return undefined;
     const client = clientFor(account.address);
-    const read = Promise.all([client.getGasPrice(), client.getBalance({ address: account.address })]);
+    const read = Promise.all([offerGasPrice(client), client.getBalance({ address: account.address })]);
     const got = await Promise.race([read, timeout]);
     if (!got) return undefined;
-    const [quoted, balance] = got;
-    const fee = AHEAD_GAS_UNITS * quoted * 2n;
+    const [offer, balance] = got;
+    const fee = AHEAD_GAS_UNITS * offer;
     if (balance >= (fee * 3n) / 2n) return undefined;
     return gasNote(ref, fee * AUTO_GAS_TARGET - balance);
   }
@@ -221,9 +253,12 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     soloTransport,
     session,
     backendUrl: config.backendUrl ?? 'http://localhost:8787',
-    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
+    fetch: mainFetch,
+    publicFetch,
+    accountFetch,
     gate,
     autoGas: () => autoGas(),
+    gasBalanceRead: () => (gas ? gas.balanceNow() : Promise.resolve(undefined)),
     gasBalance: () => gas?.lastBalance(),
     onGasBalance: (b) => gas?.noteBalance(b),
     gasStationNow: () => gas?.stationOn(),
@@ -232,9 +267,10 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   });
 
   /**
-   * Sends one transaction from the main account, reporting progress. Offers twice the quoted gas price (testnet nodes
-   * refuse the floor). With a confirmation hook, asks it after the simulation passes and before signing (unless the
-   * call was confirmed ahead, see Gate.ahead). `onSent` gets the hash before the wait for confirmation.
+   * Sends one transaction from the main account, reporting progress. Offers the network's price (gasPrice.ts
+   * offerGasPrice: recent blocks' median x 1.1, at least 0.2 gwei, at most eth_gasPrice), once more at eth_gasPrice if
+   * a node refuses it as underpriced. With a confirmation hook, asks it after the simulation passes and before signing
+   * (unless the call was confirmed ahead, see Gate.ahead). `onSent` gets the hash before the wait for confirmation.
    *
    * With SnapConfig.autoGas, a main account holding less BNB than 1.5x the estimated fee (plus the BNB it sends) first
    * gets BNB from the gas account (one drip, after the sheet, which says so), then the transaction goes ahead.
@@ -254,13 +290,12 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     const client = clientFor(account.address);
     // The fee estimate (and the balance, for automatic gas) ride in the same JSON-RPC batch as the gas price, so
     // asking costs no extra round trip for the main account.
-    const [quoted, gasUnits, balance] = await Promise.all([
-      client.getGasPrice(),
+    const [gasPrice, gasUnits, balance] = await Promise.all([
+      offerGasPrice(client),
       // By address, not the local account: viem would otherwise fill nonce and fees first, in extra round trips.
       ask || ref ? client.estimateContractGas({ ...call, account: account.address } as never).catch(() => undefined) : undefined,
       ref ? client.getBalance({ address: account.address }) : undefined,
     ]);
-    const gasPrice = quoted * 2n;
     const fee = gasUnits === undefined ? undefined : gasUnits * gasPrice;
     const value = call.value ?? 0n;
     const short = ref !== undefined && fee !== undefined && balance! < value + (fee * 3n) / 2n;
@@ -306,7 +341,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     }
     opts?.onProgress?.({ step: 'sending' });
     gas.forgetMainRead();
-    const hash = await wallet(account).writeContract({ ...(request as object), gasPrice } as never);
+    const hash = await withUnderpricedRetry(client, gasPrice, (price) => wallet(account).writeContract({ ...(request as object), gasPrice: price } as never));
     await onSent?.(hash);
     opts?.onProgress?.({ step: 'confirming' });
     const receipt = await client.waitForTransactionReceipt({ hash });
@@ -661,6 +696,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     },
   };
 
+  const routes = { mode, viaOf };
   const base = {
     publicClient,
     transport,
@@ -670,13 +706,16 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     records,
     session,
     backendUrl: config.backendUrl ?? 'http://localhost:8787',
-    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
+    fetch: mainFetch,
+    publicFetch,
+    accountFetch,
+    routes,
     write,
     gate,
     autoGas,
     sendCalls: sponsor.sendCalls,
     feeFor: sponsor.feeFor,
-    sponsor: { info: sponsor.info, plan: sponsor.plan, gasless: sponsor.gasless, feeReserve: sponsor.feeReserve },
+    sponsor: { info: sponsor.info, plan: sponsor.plan, gasless: sponsor.gasless, feeReserve: sponsor.feeReserve, quoteLive: sponsor.quoteLive },
   };
   const recovery = createRecovery(base, { startAfter: config.recoveryStartAfter });
   const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
@@ -746,6 +785,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   return {
     zama,
     publicClient,
+    /** The network mode now and how each route goes in it (routing.ts), for the UI and tests. */
+    routes,
     /** For websites only: no batching or multicall shared with the wallet's own requests. */
     siteClient,
     gate,

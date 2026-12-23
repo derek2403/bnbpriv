@@ -12,7 +12,11 @@ import { createPublicReads, GET_VERSION_SELECTOR, type PublicReadRules, type Pub
  * - a decrypt client, ready in seconds, to read your own balances;
  * - an encrypt client, which first downloads Zama's public key (about 4.6 MB) and checks it on Ethereum Sepolia, to
  *   make encrypted inputs.
- * The SDK calls the global `fetch`; the apps replace it with the Nym-routed fetch before creating the core.
+ * The SDK calls the global `fetch`; the apps replace it with the routed fetch before creating the core, which sends each
+ * relayer request by its route class (routing.ts relayerRoute: the main account's proofs and decryptions direct in
+ * Balanced, an account's through Nym, public decryption and keys direct). Its chain reads go through the clients
+ * given here: the main account's batched client (route main), each other account's own client over the unbatched
+ * account-route client, and the Sepolia key check on the public route (`ZamaOptions.publicFetch`).
  *
  * Fast through the mixnet, where every round trip costs a second or more:
  * - the SDK's public reads (contract versions, the KMS context, its signers and threshold, the Sepolia key check) are
@@ -132,6 +136,11 @@ export interface ZamaOptions {
   publicReads?: PublicReads;
   /** Makes the encrypt client (tests pass a fake; default @fhevm/sdk's createFhevmClient with the Sepolia key check). */
   makeEncryptor?: () => Encryptor;
+  /**
+   * The fetch for the Sepolia key check (route public: it names nobody; direct in Balanced, Nym in Maximum). Default:
+   * the global fetch.
+   */
+  publicFetch?: typeof fetch;
 }
 
 /** The part of @fhevm/sdk's encrypt client Zama uses. */
@@ -225,7 +234,10 @@ export function createZama(
         // (public, about Zama's key alone) go out together in one JSON-RPC batch.
         keyVerification: {
           chain: fhevmSepolia,
-          client: publicReads.wrap(createPublicClient({ transport: http(sepoliaRpcUrl ?? SEPOLIA_RPC, { batch: true, retryCount: 1 }) }) as PublicClient, SEPOLIA_RULES),
+          client: publicReads.wrap(
+            createPublicClient({ transport: http(sepoliaRpcUrl ?? SEPOLIA_RPC, { batch: true, retryCount: 1, ...(options.publicFetch ? { fetchFn: options.publicFetch } : {}) }) }) as PublicClient,
+            SEPOLIA_RULES,
+          ),
         },
       },
     }));

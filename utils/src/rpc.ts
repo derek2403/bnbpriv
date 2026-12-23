@@ -12,6 +12,8 @@
  *
  * Providers people bring (eth_getLogs, free plans): Alchemy serves 10 blocks a request on BNB testnet; NodeReal up to
  * 50,000. So event logs stay on bsc-prebsc-dataseed first whatever the user set, and their own RPC is tried after it.
+ * Their own RPC knows their API key, so it carries public and main-account requests only, never one naming one of
+ * their accounts (except in Fast mode, routing.ts).
  */
 
 export const PREBSC_RPC_URL = 'https://bsc-prebsc-dataseed.bnbchain.org';
@@ -29,6 +31,8 @@ export const LOGS_MAX_ADDRESSES = 10;
 /**
  * The RPCs to try for `method`, in order. `own`: the user's own RPC (SnapConfig.rpcUrl), first for every call but
  * eth_getLogs, which goes to bsc-prebsc-dataseed first (wide ranges, and free plans cap them, Alchemy's to 10 blocks).
+ * The transport passes `own` only when the request's route may use it (routing.ts ownRpcAllowed: never a request
+ * naming one of the user's accounts, outside Fast).
  */
 export function rpcOrder(method: string, own?: string): string[] {
   const base = method === 'eth_getLogs' ? LOGS_RPC_URLS : PUBLIC_RPC_URLS;
@@ -39,7 +43,7 @@ export function rpcOrder(method: string, own?: string): string[] {
 
 /**
  * Why `url` can't be used as the user's own RPC, in plain words, or undefined when it can. It must be an https URL
- * (requests leave through the Nym mixnet, which carries https only), without a user name, password or #fragment.
+ * (the wallet sends https only, direct or through the Nym mixnet), without a user name, password or #fragment.
  */
 export function rpcUrlProblem(url: string): string | undefined {
   const text = url.trim();
@@ -51,7 +55,7 @@ export function rpcUrlProblem(url: string): string | undefined {
   } catch {
     return "That isn't a web address. It should start with https://";
   }
-  if (u.protocol !== 'https:') return 'Use the https:// address: requests go through the mixnet, which carries https only.';
+  if (u.protocol !== 'https:') return 'Use the https:// address: the wallet only sends requests over https.';
   if (!u.hostname || !u.hostname.includes('.')) return "That address has no host name, like bnb-testnet.g.alchemy.com.";
   if (u.username || u.password) return 'Use the URL with the API key in its path, not a user name and password.';
   if (u.hash) return 'Leave out the # part of the URL.';

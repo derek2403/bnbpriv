@@ -13,7 +13,8 @@ import type { VenusActions } from './venus.ts';
  * In-app protocol integrations: a public protocol (PancakeSwap, Aster, Venus, Predict.fun, Flap) used from SNAP!'s
  * own screen by one of the user's sub-wallets. The sub-wallet is funded through the relay, so the protocol sees a
  * position with no on-chain link to the user. Every signature goes through the confirmation hook (SnapConfig.confirm)
- * and every request through the routed fetch (Nym), on the unbatched client whenever it names a sub-wallet.
+ * and every request that names the sub-wallet, or goes to the protocol's servers, on the account route (routing.ts:
+ * through Nym outside Fast) and the unbatched client; reads that name nobody may use the shared, direct client.
  *
  * One adapter per protocol, in utils/src/protocols/<key>.ts (live) and <key>.mock.ts (demo mode). Adapters never
  * touch keys, clients or fetch directly: they get a ProtocolContext (live) or MockProtocolContext (demo) that does
@@ -196,7 +197,7 @@ export type SendCallsOpts = ActionOptions & {
   nativeIn?: bigint;
 };
 
-/** JSON over the routed fetch. */
+/** JSON over the account route's fetch. */
 export interface JsonRequest {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   /** Sent as JSON unless it is already a string or URLSearchParams. */
@@ -228,8 +229,9 @@ export class NotBuiltYetError extends Error {
 }
 
 /**
- * What a live adapter gets (protocols/context.ts). Every read and send here is private by construction: the
- * clients route through config.fetch (Nym), `client` never batches, signatures pass the confirmation gate.
+ * What a live adapter gets (protocols/context.ts). Every read and send here is private by construction: `client`,
+ * `fetch` and `json` are on the account route (routing.ts: through Nym in Balanced and Maximum, never the user's own RPC
+ * outside Fast), `client` never batches, signatures pass the confirmation gate.
  */
 export interface ProtocolContext {
   /** SnapConfig.autoGas ("Cover network fees automatically"). Prefer gasless(i): accounts' fees are sponsored either way. */
@@ -250,14 +252,15 @@ export interface ProtocolContext {
   /** How much of `token` a Max should leave for the network fee: 0n unless that token is the only way this account can pay. */
   feeReserve(subWallet: number, token: Address | 'native'): Promise<bigint>;
   /**
-   * Unbatched, no multicall: one HTTP request per read. Use it for everything naming a sub-wallet (balances,
-   * allowances, positions, nonces) and, by default, for everything else an action reads too (quotes right before
-   * a sub-wallet's swap would otherwise share a batch with the main account's reads).
+   * The account route: through Nym in Balanced and Maximum, never the user's own RPC outside Fast. Unbatched, no
+   * multicall: one HTTP request per read. Use it for everything naming a sub-wallet (balances, allowances, positions,
+   * nonces) and anything that picks out one of the user's own positions or orders.
    */
   client: PublicClient;
   /**
-   * Batched (JSON-RPC batches and Multicall3), shared with the main account's reads. Only for market-wide reads that
-   * name none of the user's addresses and aren't part of a sub-wallet action (rates, caps, market lists).
+   * The public route: direct in Balanced and Fast, Nym in Maximum. Batched (JSON-RPC batches and Multicall3), shared
+   * with the main account's reads. Only for reads that name none of the user's addresses (pool reserves, quoter calls,
+   * rates, caps, market lists); never put an account's address in its calldata.
    */
   sharedClient: PublicClient;
   /** The sub-wallet's address (throws LockedError while locked). MAIN_ACCOUNT gives the main address. */
@@ -280,9 +283,12 @@ export interface ProtocolContext {
   signTypedDataAsAgent(subWallet: number, def: TypedDataDefinition, opts?: ActionOptions, extra?: Partial<Draft>): Promise<Hex>;
   /** Asks the confirmation hook about something that isn't a plain call or typed data (e.g. an API-only action). */
   confirm(subWallet: number, draft: Draft, opts?: ActionOptions): Promise<void>;
-  /** The routed fetch (Nym in the apps). Never put two of the user's addresses in one request. */
+  /**
+   * The account route's fetch (through Nym in Balanced and Maximum): every call to the app's servers. Never put two of
+   * the user's addresses in one request.
+   */
   fetch: typeof fetch;
-  /** fetch + JSON with a timeout; throws ProtocolHttpError on a non-2xx answer. */
+  /** fetch + JSON with a timeout, on the account route; throws ProtocolHttpError on a non-2xx answer. */
   json<T = unknown>(url: string, request?: JsonRequest): Promise<T>;
   /** On-demand funding before an action that needs more than the sub-wallet holds (see EnsureFunds). */
   ensureFunds: EnsureFunds;

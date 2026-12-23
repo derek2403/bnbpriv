@@ -241,9 +241,10 @@ export function createRequests(d: RequestsDeps) {
   const activity: ActivityApi = {
     async list(options) {
       const address = options?.address ?? main().address;
-      const items = await fetchActivity(d, address, options?.limit ?? 50);
-      // Decrypt the amounts this wallet may read (its own transfers); others stay hidden.
       const mine = address.toLowerCase() === main().address.toLowerCase();
+      // The main account's history on its route; any other address (an account's) on the account route.
+      const items = await fetchActivity(d, address, options?.limit ?? 50, mine ? 'main' : 'account');
+      // Decrypt the amounts this wallet may read (its own transfers); others stay hidden.
       const amounts = mine ? await decryptAmounts(items, (token, handles) => d.zama.decrypt(main(), token, handles)) : new Map<Hex, bigint | null>();
       // A token's transfer-and-call returns any refused part with a second transfer; when it is zero there is
       // nothing to show.

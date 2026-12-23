@@ -129,14 +129,17 @@ export function createReceive(d: LiveModuleDeps) {
     return holdingsOf(d, account, Object.values(ASSETS));
   }
 
-  /** One sweep of the address's public funds (wrapped on the way) or of its confidential funds. */
-  /** The sweep fee cap of `asset` from its relay's fee on-chain (reads name only the relay). */
+  /**
+   * The sweep fee cap of `asset` from its relay's fee on-chain. The read names only the relay, but it is made inside one
+   * address's sweep, picking the relay its deposit will use: on the account route (routing.ts, the rule for flows).
+   */
   async function sweepFee(asset: AssetSymbol): Promise<bigint> {
     if (asset === 'USDC') return SWEEP_FEE;
-    const fee = await d.publicClient.readContract({ address: relayInfo(asset).address, abi: snapRelayAbi, functionName: 'relayFee' });
+    const fee = await d.soloClient.readContract({ address: relayInfo(asset).address, abi: snapRelayAbi, functionName: 'relayFee' });
     return sweepFeeOf(asset, fee);
   }
 
+  /** One sweep of the address's public funds (wrapped on the way) or of its confidential funds. */
   async function sweepOne(index: number, account: HDAccount, asset: AssetSymbol, fee: bigint, wrap: boolean, held: bigint, opts?: ActionOptions): Promise<TxResult> {
     const relay = relayInfo(asset).address;
     const a = assetOf(asset);
@@ -149,7 +152,8 @@ export function createReceive(d: LiveModuleDeps) {
     const deposit = wrap ? wrapAmount / rate : held - fee;
     if (deposit <= 0n) throw new Error(`Too little ${asset} to sweep: the amount does not cover the fee`);
 
-    const submitter = (await d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address;
+    // Inside this address's sweep: on the account route, like the fee read.
+    const submitter = (await d.soloClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'submitter' })) as Address;
     const terms = { relay, submitter: getAddress(submitter), wrap, amount: wrapAmount, maxFee, nonce: randomNonce(), deadline: BigInt(Math.floor(Date.now() / 1000) + ORDER_SECONDS) };
     const typed = (encryptedAmount: Hex, encryptedLock: Hex) => ({
       domain: { name: 'SnapSubAccount', version: '1', chainId: CHAIN_ID, verifyingContract: account.address },
@@ -179,7 +183,8 @@ export function createReceive(d: LiveModuleDeps) {
     const order = { ...terms, encryptedAmount: handles[0]!, encryptedLock: handles[1]! };
     const signature = await account.signTypedData(typed(order.encryptedAmount, order.encryptedLock));
 
-    // Recorded before the backend sends it: if its answer is lost, relayStatus finds the deposit from this record.
+    // Recorded before the backend sends it: if its answer is lost, relayStatus finds the deposit from this record. The
+    // block number names nobody (route public, on the main client).
     const fromBlock = await d.publicClient.getBlockNumber();
     const t: ReceiveTicket = {
       id: `relay-${voucher}`, direction: 'to-main', receive: index, asset, amount: deposit.toString(), createdAt: Date.now(),
@@ -188,7 +193,8 @@ export function createReceive(d: LiveModuleDeps) {
     await tickets.add(t);
 
     opts?.onProgress?.({ step: 'sending', detail: 'The SNAP! backend sends the sweep and pays its gas' });
-    const res = await d.fetch(`${d.backendUrl}/receive/sweep`, {
+    // Names the receive address (and its authorization): the account route, through Nym outside Fast.
+    const res = await d.accountFetch(`${d.backendUrl}/receive/sweep`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ address: account.address, authorization, sweep: order, inputProof, signature }),

@@ -172,7 +172,8 @@ export function createAccess(d: AccessDeps): AccessApi {
       }
 
       opts?.onProgress?.({ step: 'decrypting', detail: 'Reading the shared activity' });
-      const items = await fetchActivity(d, o, 50);
+      // The owner is a third party the main account deals with (route main: direct in Balanced).
+      const items = await fetchActivity(d, o, 50, 'main');
       const amounts = await decryptAmounts(items, (token, hs) => d.zama.decryptAs(me, o, shared, token, hs), (token) => shared.includes(getAddress(token)));
       return { owner: o, until, balances, transactions: activityRows(items, o, amounts, true) };
     },

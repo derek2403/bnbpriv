@@ -10,9 +10,14 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, ty
 /**
  * The live context each protocol adapter gets: the account's key never leaves the core; an account's calls go out as
  * one sponsored batch through the core's sendCalls (live/sponsor.ts: one sheet, SNAP! pays the BNB and is paid back in
- * the account's USDC/WBNB or by the gas account); every read naming an account through the unbatched client; every
- * HTTP request through the routed fetch (Nym in the apps). MAIN_ACCOUNT (-1) acts as the main account (main-account
- * mode, types.ts): its calls are sent one by one from the main key through write(), with the same sheets.
+ * the account's USDC/WBNB or by the gas account). Routes (routing.ts):
+ * - `client`: the account route (unbatched; Nym in Balanced and Maximum, never the user's own RPC outside Fast), for
+ *   every read naming an account;
+ * - `sharedClient`: the main/public route (batched; direct in Balanced), for reads that name nobody;
+ * - `fetch` / `json`: the account route. A third-party app server (Aster, Predict.fun, Flap, Venus) is only contacted
+ *   because an account uses the app, so even its public data goes through Nym outside Fast.
+ * MAIN_ACCOUNT (-1) acts as the main account (main-account mode, types.ts): its calls are sent one by one from the main
+ * key through write(), with the same sheets.
  */
 /**
  * `used(i)`: called once an action signed anything as account `i` (a transaction, a signature, an API action the user
@@ -66,7 +71,7 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
     const raw = r.body;
     const isText = typeof raw === 'string' || raw instanceof URLSearchParams;
     const headers: Record<string, string> = { accept: 'application/json', ...(raw !== undefined && !isText ? { 'content-type': 'application/json' } : {}), ...r.headers };
-    const res = await d.fetch(url, {
+    const res = await d.accountFetch(url, {
       method: r.method ?? (raw === undefined ? 'GET' : 'POST'),
       headers,
       body: raw === undefined ? undefined : isText ? (raw as string | URLSearchParams) : JSON.stringify(raw, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)),
@@ -122,7 +127,7 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
       return mark(i, a.signTypedData(def));
     },
     confirm: (i, draft, opts) => mark(i, d.gate.check(account(i), draft, as(i, opts))),
-    fetch: d.fetch,
+    fetch: d.accountFetch,
     json,
     ensureFunds,
     planFunding,
