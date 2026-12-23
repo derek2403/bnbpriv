@@ -18,6 +18,20 @@ const NAMES = ['relay', 'voucher', 'subwallets', 'receive', 'requests', 'swaps',
 const INDEX = 'records';
 const keyOf = (what: string, main: Address) => `snap:${what}:${main}`;
 
+/**
+ * Who watches which stored record (by its full name, so per wallet), shared by every Records over the same page: the
+ * live core's records write the sub-wallets and the fast-open handle (index.ts createFastOpen) reads them, and a
+ * watcher on either hears a write through the other. Local only: nothing here touches the network.
+ */
+const watchers = new Map<string, Set<() => void>>();
+function changed(name: string) {
+  for (const l of [...(watchers.get(name) ?? [])]) {
+    try {
+      l();
+    } catch {}
+  }
+}
+
 interface Sealed {
   sealed: 1;
   iv: Hex;
@@ -34,6 +48,11 @@ export interface Records {
   update<T>(what: string, fallback: T, change: (value: T) => T): Promise<T>;
   /** Deletes every record of wallet `main` from the device. */
   forget(main: Address): Promise<void>;
+  /**
+   * Calls `listener` after each write of record `what` of the wallet unlocked now (by any Records on this page), until
+   * the returned function is called. It says only that the record changed: load it to see how.
+   */
+  watch?(what: string, listener: () => void): () => void;
 }
 
 export function createRecords(base: KeyValueStore, session: () => Session): Records {
@@ -106,6 +125,7 @@ export function createRecords(base: KeyValueStore, session: () => Session): Reco
 
   async function write(name: string, value: string) {
     await base.set(name, await seal(name, value));
+    changed(name);
     await track(name);
   }
 
@@ -161,6 +181,18 @@ export function createRecords(base: KeyValueStore, session: () => Session): Reco
         indexed.delete(n);
       }
       keys.delete(main);
+    },
+    watch(what, listener) {
+      const name = keyOf(what, session().main.address);
+      let set = watchers.get(name);
+      if (!set) watchers.set(name, (set = new Set()));
+      const mine = () => listener();
+      set.add(mine);
+      return () => {
+        const now = watchers.get(name);
+        now?.delete(mine);
+        if (now && now.size === 0) watchers.delete(name);
+      };
     },
   };
 }

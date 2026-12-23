@@ -34,7 +34,7 @@ import {
 } from "@snap/utils/mock";
 
 import { isNoFeePayer, openGasAccount, type AccountsRequest } from "./accountsNav";
-import { addAccount, loadPlan, refreshAccount, reloadAccounts, seedQuick, useAccount, useAccountList, useFeePlan, type AccountView } from "./accountStore";
+import { addAccount, loadPlan, refreshAccount, takeRecords, useAccount, useAccountList, useFeePlan, type AccountView } from "./accountStore";
 import { quickList } from "./apps/fastOpen";
 import { usedInText } from "./AccountPicker";
 import { startPoll } from "./apps/pacing";
@@ -50,6 +50,8 @@ import { displayName } from "./stocks";
 import { fundManyIntent, itemList, relayAmount, relayEta, returnManyIntent } from "./subWalletIntents";
 
 const NAME_MAX = 32;
+/** A create taking longer than this (right after a restore, the new address is checked first) says why. */
+const CREATE_SLOW_MS = 2_500;
 /**
  * Testnet relay transfers usually take 1 to 3 minutes (the backend's runs: 90 to 100 s from funding to done): past
  * this, the page says it is slower than usual.
@@ -1021,9 +1023,16 @@ function AccountCard({
 function CreateForm({ initial, existing, cancel, created }: { initial: string; existing: AccountView[]; cancel: () => void; created: (a: AccountView) => void }) {
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState("");
   const clean = name.trim().slice(0, NAME_MAX);
   const dup = !!clean && existing.some((a) => a.label.trim().toLowerCase() === clean.toLowerCase());
+  useEffect(() => {
+    setSlow(false);
+    if (!busy) return;
+    const t = setTimeout(() => setSlow(true), CREATE_SLOW_MS);
+    return () => clearTimeout(t);
+  }, [busy]);
   return (
     <form
       className="dkCard acctCreate"
@@ -1049,6 +1058,11 @@ function CreateForm({ initial, existing, cancel, created }: { initial: string; e
       </label>
       {dup && <p className="acctMuted">You already have an account named {clean}</p>}
       <p className="acctMuted">A new address from your recovery phrase. Nothing goes on the chain until you add funds.</p>
+      {busy && slow && (
+        <p className="acctMuted" role="status">
+          Checking the new address hasn&apos;t been used before…
+        </p>
+      )}
       {error && (
         <p className="acctError" role="alert">
           {error}
@@ -1083,7 +1097,7 @@ export default function AccountsPage({
   selectForSend?(index: number): void;
   openSend?(): void;
 }) {
-  const { accounts, loading, error, reload } = useAccountList();
+  const { accounts, loading, error, recovering, reload } = useAccountList();
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [form, setForm] = useState<FormSpec | null>(null);
   const [creating, setCreating] = useState<{ name: string } | null>(null);
@@ -1103,45 +1117,20 @@ export default function AccountsPage({
       .then(setPrivate, () => undefined);
   useEffect(() => void readPrivate(), [refresh]);
 
-  // After a reload or a restore, before any list has been read: the accounts in the local records at once (their
-  // last cached balances, or "Reading…"), then each read on its own, one after another (live only).
+  // Live, the accounts in the local records at once, with no network (their last cached balances, or "Reading…"),
+  // merged into whatever is listed already, then each newly listed one read on its own (accountStore takeRecords).
+  // After a restore the store adds each account the recovery scan finds the moment it is recorded, and `recovering`
+  // says "Still finding your accounts…" while the scan's first pass runs.
   useEffect(() => {
-    if (accounts) return;
     let live = true;
     void (async () => {
       const q = await quickList().catch(() => null);
-      const records = await q?.all?.().catch(() => undefined);
-      if (!live || !records?.length) return;
-      const main = (await getSnap()).keys.address();
-      if (!seedQuick(records, main)) return;
-      for (const r of records) {
-        if (!live) break;
-        await refreshAccount(r.index);
-      }
-    })();
+      if (!q) return; // demo mode, or a core without it: the list is read as before (useAccountList)
+      const records = await q.all?.().catch(() => undefined);
+      if (live && records) takeRecords(records, (await getSnap()).keys.address());
+    })().catch(() => undefined);
     return () => {
       live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  // A restore's recovery scan still finding accounts: say so (only if it takes a moment), and list them once found.
-  const [recovering, setRecovering] = useState(false);
-  useEffect(() => {
-    let live = true;
-    let pending = true;
-    const t = setTimeout(() => live && pending && setRecovering(true), 400);
-    void quickList()
-      .then((q) => q?.untilRecovered?.())
-      .then((found) => {
-        pending = false;
-        if (!live) return;
-        setRecovering(false);
-        if (found) void reloadAccounts();
-      })
-      .catch(() => live && setRecovering(false));
-    return () => {
-      live = false;
-      clearTimeout(t);
     };
   }, []);
 
@@ -1297,13 +1286,17 @@ export default function AccountsPage({
         />
       )}
 
-      {recovering && (
+      {recovering && list.length > 0 && (
         <p className="acctMuted acctRecovering" role="status">
-          Still finding your accounts from your recovery phrase. Ones found so far are below; more can appear.
+          Still finding your accounts… Ones found so far are below; more can appear.
         </p>
       )}
 
-      {error && !accounts ? (
+      {recovering && list.length === 0 ? (
+        <div className="dkCard acctMuted acctRecovering" role="status" aria-busy="true">
+          Still finding your accounts… They appear here as your recovery phrase turns them up.
+        </div>
+      ) : error && !accounts ? (
         <div className="dkCard acctListError" role="alert">
           <span>Couldn&apos;t read your accounts.</span>
           <button type="button" className="asSmallButton" onClick={() => void reload()}>

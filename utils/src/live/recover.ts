@@ -95,9 +95,25 @@ export interface EnsureOptions {
   /**
    * 'subwallets': resolve once the sub-wallets the scan finds from their own reads are in the records (step 1), not
    * when the whole scan is done. For lists worth reading again; never before handing out a new address or voucher.
+   *
+   * 'subindex': resolve once the next sub-wallet index (the highest recorded one + 1) is known to be unused, without
+   * waiting for the scan or its start gate: that candidate is read on its own (one or two requests naming only it), and
+   * while it turns out used it is recorded as recovered and the next one is read. For handing out a new sub-wallet
+   * (subWallets.create) right after a restore; never for a voucher or a receive address, which need the whole scan.
    */
-  until?: 'subwallets';
+  until?: 'subwallets' | 'subindex';
 }
+
+/** A sub-wallet record as live/relay.ts stores it (the fields the scan writes). */
+interface SubRecord {
+  index: number;
+  label: string;
+  createdAt: number;
+  recovered?: boolean;
+}
+
+/** The most used sub-wallets in a row 'subindex' records before giving up (each is one or two requests). */
+const SUBINDEX_MAX_STEPS = 64;
 
 /**
  * Runs `n` copies of `worker` and waits for all of them. After the first failure the others stop at their next step
@@ -127,6 +143,28 @@ const fresh = (): Progress => ({
 
 export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>, options: RecoveryOptions = {}) {
   let running: { all: Promise<void>; subs: Promise<void> } | null = null;
+  /**
+   * Sub-wallet indices read in this session (by the scan or by 'subindex'), per wallet: whether each was used. Shared,
+   * so neither reads an index the other already did. A used one never becomes unused; an unused one is read again
+   * before it is handed out.
+   */
+  const subSeen = new Map<Address, Map<number, boolean>>();
+  const seenFor = (main: Address) => {
+    let m = subSeen.get(main);
+    if (!m) subSeen.set(main, (m = new Map()));
+    return m;
+  };
+  /** The 'subindex' check running now (calls meanwhile share it). */
+  let subIndexFlight: { main: Address; p: Promise<void> } | null = null;
+
+  /**
+   * Adds sub-wallet `i` to the records as recovered (its name and apps were only on the old device), unless it is there.
+   * New sub-wallets take the index after the highest recorded one, so recording the used ones puts the counter past them.
+   */
+  const recordSub = (i: number, createdAt = Date.now()) =>
+    d.records.update<SubRecord[]>('subwallets', [], (list) =>
+      list.some((r) => r.index === i) ? list : [...list, { index: i, label: `Account ${i + 1}`, createdAt, recovered: true }].sort((a, b) => a.index - b.index),
+    );
 
   /** The scan's saved progress, or a new one if there is none, it is from an older format or too old. */
   async function loadProgress(): Promise<Progress> {
@@ -267,13 +305,21 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>, options: Recove
       receive: (i) => s.receive(i).address,
     };
 
+    const seen = seenFor(s.main.address);
     async function used(branch: Branch, i: number, activity: Activity | null): Promise<boolean> {
       const address = derive[branch](i);
       if (activity && (activity.depositors.has(address) || activity.recipients.has(address))) return true;
-      const known = progress.checked[branch][i];
-      if (known !== undefined) return known;
+      const known = progress.checked[branch][i] ?? (branch === 'sub' ? seen.get(i) : undefined);
+      if (known !== undefined) {
+        if (progress.checked[branch][i] === undefined) {
+          progress.checked[branch][i] = known;
+          persist();
+        }
+        return known;
+      }
       const r = await readUsed(address);
       progress.checked[branch][i] = r.used;
+      if (branch === 'sub') seen.set(i, r.used);
       if (r.nonce !== undefined) progress.nonces[address] = r.nonce;
       persist();
       return r.used;
@@ -283,10 +329,7 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>, options: Recove
     // addresses take the index after the highest recorded one, so recording the used ones puts the counters past them.
     const record: Record<Branch, (i: number) => Promise<unknown>> = {
       // Marked recovered: their names and apps were only on the old device, so the app can offer them to an app.
-      sub: (i) =>
-        d.records.update<{ index: number; label: string; createdAt: number; recovered?: boolean }[]>('subwallets', [], (list) =>
-          list.some((r) => r.index === i) ? list : [...list, { index: i, label: `Account ${i + 1}`, createdAt: now, recovered: true }].sort((a, b) => a.index - b.index),
-        ),
+      sub: (i) => recordSub(i, now),
       receive: (i) =>
         d.records.update<{ index: number; label?: string; createdAt: number }[]>('receive', [], (list) =>
           list.some((r) => r.index === i) ? list : [...list, { index: i, createdAt: now }].sort((a, b) => b.index - a.index),
@@ -364,12 +407,50 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>, options: Recove
   }
 
   /**
+   * 'subindex': makes sure the next sub-wallet index (highest recorded + 1) is unused. Each candidate is read on its own
+   * (readUsed: one request naming only it, a second for its nonce when it holds nothing), never batched with another of
+   * the wallet's addresses; a used one is recorded and the next is read. Doesn't wait for the scan or its start gate.
+   */
+  async function nextSubIndexFree(): Promise<void> {
+    const s = d.session();
+    const main = s.main.address;
+    const seen = seenFor(main);
+    // Indices the saved scan progress already found used (a resumed scan): no request for those.
+    const saved = await d.records.load<Progress | null>(PROGRESS_RECORD, null).catch(() => null);
+    const savedUsed = saved && saved.v === 1 && Date.now() - saved.startedAt < PROGRESS_MAX_AGE_MS ? saved.checked.sub : {};
+    for (let step = 0; step < SUBINDEX_MAX_STEPS; step++) {
+      const records = await d.records.load<SubRecord[]>('subwallets', []);
+      const i = records.length === 0 ? 0 : Math.max(...records.map((r) => r.index)) + 1;
+      let isUsed = seen.get(i) === true || savedUsed[i] === true;
+      if (!isUsed) {
+        // Read again even if found unused earlier: the candidate is about to be handed out.
+        isUsed = (await readUsed(s.subWallet(i).address)).used;
+        seen.set(i, isUsed);
+      }
+      if (!isUsed) return;
+      await recordSub(i);
+    }
+    throw new Error("Couldn't find a free account address yet. Try again in a minute.");
+  }
+
+  /**
    * Runs the scan if a restore left it to do (it is retried here until it succeeds; a reload resumes it). Resolves
-   * when it is done, or with { until: 'subwallets' } once the sub-wallets are in the records.
+   * when it is done, or with { until: 'subwallets' } once the sub-wallets are in the records, or with
+   * { until: 'subindex' } once the next sub-wallet index is known to be free (the scan still runs behind).
    */
   async function ensure(o?: EnsureOptions) {
     if (!(await d.records.load<boolean>('recovery', false))) return;
     const r = start();
+    if (o?.until === 'subindex') {
+      const main = d.session().main.address;
+      if (!subIndexFlight || subIndexFlight.main !== main) {
+        const p = nextSubIndexFree().finally(() => {
+          if (subIndexFlight?.p === p) subIndexFlight = null;
+        });
+        subIndexFlight = { main, p };
+      }
+      return subIndexFlight.p;
+    }
     await (o?.until === 'subwallets' ? r.subs : r.all);
   }
 

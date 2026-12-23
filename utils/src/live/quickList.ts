@@ -17,6 +17,9 @@ import type { StateCache, SubWalletBalances } from './stateCache.ts';
  * client), so it is never linked to the main account or another sub-wallet.
  */
 
+/** Without records.watch: how often untilRecovered's onFound looks at the records while a scan runs (local, no network). */
+const FOLLOW_POLL_MS = 1_500;
+
 /** Multicall3, at the same address on every chain (viem's bscTestnet names it too). */
 export const MULTICALL3: Address = getAddress('0xcA11bde05977b3631167028862bE2a173976CA11');
 
@@ -117,8 +120,12 @@ export interface QuickList {
    * Resolves once a recovery scan a restore left to do has saved the sub-wallets it finds from their own reads (its
    * first pass; the rest of the scan goes on): true if one was pending (the records may hold sub-wallets it found, so
    * the list is worth reading again), false if there was none or it failed.
+   *
+   * `onFound`: while a scan is pending, called with every sub-wallet in the records (as all() lists them, no chain
+   * read) at once and again each time the scan records one, so a list can show each the moment it is found. It goes on
+   * after this resolves, while the rest of the scan may still find one, until the scan ends or `signal` aborts.
    */
-  untilRecovered(): Promise<boolean>;
+  untilRecovered(o?: { onFound?: (list: QuickSubWallet[]) => void; signal?: AbortSignal }): Promise<boolean>;
   /** One sub-wallet's USDC, other assets and BNB, in one eth_call naming only it; cached for the next open. */
   balancesOf(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<SubWalletBalances>;
 }
@@ -127,13 +134,13 @@ export interface QuickList {
  * `ready`: runs a recovery scan a restore left to do (live/recover.ts ensure). Started in the background by each
  * listing, never waited for, so the list answers at once from the records and a later one shows what the scan found.
  */
-export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'> & { ready?: (o?: { until?: 'subwallets' }) => Promise<void> }, cache?: StateCache): QuickList {
+export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 'soloClient'> & { ready?: (o?: { until?: 'subwallets' | 'subindex' }) => Promise<void> }, cache?: StateCache): QuickList {
   const multicallAddress = (d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
 
-  async function listed(keep: (r: StoredSubWallet) => boolean): Promise<QuickSubWallet[]> {
+  async function listed(keep: (r: StoredSubWallet) => boolean, kick = true): Promise<QuickSubWallet[]> {
     // Not waiting for a recovery scan (minutes through the mixnet): the records known now; the scan runs behind.
     const records = await d.records.load<StoredSubWallet[]>('subwallets', []);
-    void d.ready?.().catch(() => undefined);
+    if (kick) void d.ready?.().catch(() => undefined);
     const session = d.session();
     return Promise.all(
       records.filter(keep).map(async (r): Promise<QuickSubWallet> => {
@@ -145,14 +152,67 @@ export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 
     );
   }
 
+  /**
+   * Calls `onFound` with the records' sub-wallets now and after each change (records.watch, else a look every
+   * FOLLOW_POLL_MS), until the scan ends (or fails) or `signal` aborts. One look at a time; only a changed list is passed.
+   */
+  function follow(onFound: (list: QuickSubWallet[]) => void, signal?: AbortSignal) {
+    let last: string | undefined;
+    let flight: Promise<void> | null = null;
+    let again = false;
+    let stopped = false;
+    const look = (): Promise<void> => {
+      if (flight) {
+        again = true;
+        return flight;
+      }
+      flight = (async () => {
+        do {
+          again = false;
+          const list = await listed(() => true, false).catch(() => null);
+          if (stopped || !list) continue;
+          const sig = list.map((w) => `${w.index}:${w.label}:${w.address}`).join('|');
+          if (sig === last) continue;
+          last = sig;
+          try {
+            onFound(list);
+          } catch {}
+        } while (again && !stopped);
+      })().finally(() => {
+        flight = null;
+      });
+      return flight;
+    };
+    const unwatch = d.records.watch?.('subwallets', () => void look());
+    const timer = unwatch ? undefined : setInterval(() => void look(), FOLLOW_POLL_MS);
+    const stop = () => {
+      if (stopped) return;
+      // One last look first: what the scan recorded last is never missed.
+      void look().finally(() => {
+        stopped = true;
+        unwatch?.();
+        clearInterval(timer);
+      });
+    };
+    signal?.addEventListener('abort', () => {
+      stopped = true;
+      unwatch?.();
+      clearInterval(timer);
+    });
+    void look();
+    void d.ready!().then(stop, stop);
+  }
+
   return {
     subWalletsFor: (match) => listed((r) => matchesApp(r, match)),
     recovered: () => listed((r) => !!r.recovered && !r.protocol),
     all: () => listed(() => true),
 
-    async untilRecovered() {
+    async untilRecovered(o) {
       const pending = await d.records.load<boolean>('recovery', false).catch(() => false);
-      if (!pending || !d.ready) return false;
+      if (!pending || !d.ready || o?.signal?.aborted) return false;
+      const onFound = o?.onFound;
+      if (onFound) follow(onFound, o?.signal);
       // Once the scan's sub-wallet pass is in the records, not the whole scan (relay events, receive addresses).
       return d.ready({ until: 'subwallets' }).then(
         () => true,

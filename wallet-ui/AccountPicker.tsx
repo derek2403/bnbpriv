@@ -188,7 +188,7 @@ export function useMainWallet(read: boolean): SubWallet | null {
 // ------------------------------------------------------------------ the picker
 
 export default function AccountPicker({ appId, appName, value, onChange, hidden }: AccountPickerProps) {
-  const { accounts, loading, error, reload } = useAccountList();
+  const { accounts, loading, error, recovering, reload } = useAccountList();
   const { account } = useAccount(value !== null && value >= 0 ? value : null);
   const [open, setOpen] = useState(false);
   const [sitesOpen, setSitesOpen] = useState(false);
@@ -310,7 +310,12 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
               </div>
             )}
           </div>
-          {accounts === null && loading && <p className="apNote">Reading your accounts…</p>}
+          {accounts === null && loading && !recovering && <p className="apNote">Reading your accounts…</p>}
+          {recovering && (
+            <p className="apNote" role="status">
+              Still finding your accounts… More can appear here.
+            </p>
+          )}
           {error && (
             <p className="apNote" role="alert">
               Couldn&apos;t read your accounts.{" "}

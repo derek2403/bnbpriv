@@ -264,3 +264,21 @@ test("the Accounts page shows Create account at once, and the accounts before th
   await expect(page.getByRole("button", { name: "Create account", exact: true })).toBeVisible({ timeout: 1_000 });
   await expect(card(page, "Aster perps")).toBeVisible();
 });
+
+test("Create account answers at once, and the new account stays listed when the list is read again", async ({ page }) => {
+  await openAccounts(page);
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  await page.getByRole("textbox", { name: "Account name" }).fill("Quick one");
+  const started = Date.now();
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  await expect(card(page, "Quick one")).toBeVisible({ timeout: 3_000 });
+  expect(Date.now() - started).toBeLessThan(3_000);
+  await expect(page.getByRole("button", { name: "Creating…" })).toHaveCount(0);
+  // Nothing is being recovered in demo mode: no "Still finding" note, and the old accounts are all there.
+  await expect(page.getByText(/Still finding your accounts/)).toHaveCount(0);
+  for (const name of OLD) await expect(card(page, name)).toBeVisible();
+  // Leaving and coming back (Home reads the list again meanwhile): still listed.
+  await nav(page, "Home").click();
+  await openAccounts(page);
+  await expect(card(page, "Quick one")).toBeVisible();
+});

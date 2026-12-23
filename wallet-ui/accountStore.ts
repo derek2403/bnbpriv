@@ -9,9 +9,13 @@
 //   in use, for its active account) read it every 20 s (40 s in the extension), never while the page is hidden.
 // - After an app's own confirmed transaction: applyDeltas moves the amounts at once, then one re-read follows ~3 s
 //   later to confirm them. Never "wait for the next poll".
+// - After a restore (live): each account the recovery scan finds joins the list the moment the scan records it
+//   (followRecovery), then is read on its own; `recovering` says the scan's first pass still runs. A list() that
+//   started before an account was added here (created, or found) never drops it.
 import { useEffect, useSyncExternalStore } from "react";
 import { ASSETS, type AssetSymbol, type Balance, type FeePlan, type SubWallet } from "@snap/utils/mock";
 
+import { quickList } from "./apps/fastOpen";
 import { tokens } from "./data";
 import { errorText } from "./errors";
 import { clearPlans, notePlan, planOf } from "./gas";
@@ -46,6 +50,11 @@ let list: AccountView[] | null = null;
 let listError = "";
 let listFlight: Promise<void> | null = null;
 const entries = new Map<number, Entry>();
+/**
+ * When each account joined the list here without a list() read (created, or found in the records by mergeAccounts):
+ * a list() that started before then never drops it (its records were read before the account was in them).
+ */
+const addedAt = new Map<number, number>();
 let version = 0;
 const listeners = new Set<() => void>();
 
@@ -69,10 +78,14 @@ const getServerVersion = () => 0;
 function ownedBy(address: string | undefined) {
   if (!address || address.toLowerCase() === owner) return;
   owner = address.toLowerCase();
+  follow?.stop.abort();
+  follow = null;
+  recovering = false;
   list = null;
   listError = "";
   for (const e of entries.values()) clearTimeout(e.recheck);
   entries.clear();
+  addedAt.clear();
   planFor.clear();
   planAt.clear();
   clearPlans();
@@ -120,8 +133,52 @@ export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0): v
     e.readAt = now;
     return e.account;
   });
-  list = views;
+  // Accounts added here after this read started (created, or found by a restore's scan meanwhile) stay listed.
+  const later = (list ?? []).filter((a) => startedAt > 0 && (addedAt.get(a.index) ?? 0) >= startedAt && !seed.some((w) => w.index === a.index));
+  list = later.length ? [...views, ...later].sort((a, b) => a.index - b.index) : views;
   emit();
+}
+
+/**
+ * The accounts in the local records (snap.quick.all(), or a restore's scan as it finds them), merged into the list at
+ * once and without the network: one not listed yet is added with the balances last cached on this device, else as
+ * "Reading…" (pending); one listed keeps its balances and takes the records' name. With nothing listed yet, the records
+ * become the list (empty included: list() would read the same records). Returns the indices added, for the caller to
+ * read each (refreshAccount).
+ */
+export function mergeAccounts(records: (SubWallet & { balancesAt?: number })[], main?: string): number[] {
+  ownedBy(main);
+  const added: number[] = [];
+  const now = Date.now();
+  let next = list ? [...list] : [];
+  let touched = list === null;
+  for (const w of records) {
+    const at = next.findIndex((a) => a.index === w.index);
+    if (at >= 0) {
+      if (next[at]!.label !== w.label) {
+        next[at] = { ...next[at]!, label: w.label };
+        const e = entries.get(w.index);
+        if (e?.account) e.account = { ...e.account, label: w.label };
+        touched = true;
+      }
+      continue;
+    }
+    const e = entry(w.index);
+    if (!e.account) {
+      e.account = { ...toView(w), pending: w.balancesAt === undefined };
+      e.readAt = 0;
+    }
+    addedAt.set(w.index, now);
+    next.push(e.account);
+    added.push(w.index);
+    touched = true;
+  }
+  if (!touched) return added;
+  next = next.sort((a, b) => a.index - b.index);
+  list = next;
+  listError = "";
+  emit();
+  return added;
 }
 
 /**
@@ -132,22 +189,87 @@ export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0): v
 export function seedQuick(records: (SubWallet & { balancesAt?: number })[], main?: string): boolean {
   ownedBy(main);
   if (list !== null) return false;
-  list = records
-    .map((w) => {
-      const e = entry(w.index);
-      if (!e.account) {
-        e.account = { ...toView(w), pending: w.balancesAt === undefined };
-        e.readAt = 0;
-      }
-      return e.account;
-    })
-    .sort((a, b) => a.index - b.index);
-  emit();
+  mergeAccounts(records, main);
   return true;
+}
+
+/** Accounts waiting for their first read here, one after another (each read names only that account). */
+let readQueue: Promise<void> = Promise.resolve();
+function queueReads(indices: number[]) {
+  for (const i of indices)
+    readQueue = readQueue
+      .then(() => {
+        // Read meanwhile (a list() that answered first): not again.
+        if (Date.now() - (entries.get(i)?.readAt ?? 0) < FRESH_MS) return;
+        return refreshAccount(i);
+      })
+      .catch(() => undefined);
+}
+
+/**
+ * The accounts in the local records (snap.quick.all(), or what a restore's scan has found so far): listed at once
+ * (mergeAccounts), then each newly listed one read on its own, one after another.
+ */
+export function takeRecords(records: (SubWallet & { balancesAt?: number })[], main?: string): void {
+  queueReads(mergeAccounts(records, main));
+}
+
+// ------------------------------------------------------------------ a restore's recovery scan, followed
+
+/** A scan's first pass is said to be running ("Still finding your accounts…") only once it has taken this long. */
+const RECOVERING_AFTER_MS = 400;
+/** The scan being followed (one per wallet), and whether its first pass still runs. */
+let follow: { owner: string; stop: AbortController } | null = null;
+let recovering = false;
+
+/**
+ * Live, after a restore: every account the recovery scan records joins the list the moment it is saved (snap.quick
+ * untilRecovered's onFound: no chain read of its own), then is read on its own. `recovering` is true while the scan's
+ * first pass (the accounts' own reads) runs. Once per wallet at a time; nothing to do without a scan pending.
+ */
+async function followRecovery(): Promise<void> {
+  const snap = await getSnap().catch(() => null);
+  let main: string;
+  try {
+    main = snap!.keys.address().toLowerCase();
+  } catch {
+    return; // locked
+  }
+  if (follow?.owner === main) return;
+  const q = await quickList().catch(() => null);
+  if (!q?.untilRecovered || follow?.owner === main) return; // demo mode, or a core without it
+  ownedBy(main);
+  follow?.stop.abort();
+  const me = { owner: main, stop: new AbortController() };
+  follow = me;
+  const mine = () => follow === me && !me.stop.signal.aborted;
+  let settled = false;
+  const t = setTimeout(() => {
+    if (settled || !mine()) return;
+    recovering = true;
+    emit();
+  }, RECOVERING_AFTER_MS);
+  const found = await q
+    .untilRecovered({
+      // Nothing listed yet: the list read under way (snap.ts loadAccounts) reads these records itself.
+      onFound: (records) => mine() && list !== null && takeRecords(records, main),
+      signal: me.stop.signal,
+    })
+    .catch(() => false);
+  settled = true;
+  clearTimeout(t);
+  if (!mine()) return;
+  if (found) takeRecords((await q.all?.().catch(() => undefined)) ?? [], main);
+  if (follow === me) follow = null;
+  if (recovering) {
+    recovering = false;
+    emit();
+  }
 }
 
 /** An account just created or renamed here: listed at once (no read), and returned as the store holds it. */
 export function addAccount(w: SubWallet): AccountView {
+  if (!list?.some((a) => a.index === w.index)) addedAt.set(w.index, Date.now());
   put(w, entries.get(w.index)?.readAt || Date.now());
   if (!list) list = [toView(w)];
   emit();
@@ -304,8 +426,16 @@ export function applyDeltas(index: number, deltas: { asset: AssetSymbol; amount:
 }
 
 /** Every account: one snap.subWallets.list() in flight at a time, shared; seeded by snap.ts loadAccounts. */
-export function useAccountList(): { accounts: AccountView[] | null; loading: boolean; error: string; reload(): Promise<void> } {
+export function useAccountList(): {
+  accounts: AccountView[] | null;
+  loading: boolean;
+  error: string;
+  /** A restore's recovery scan is still finding accounts: more can appear (each joins the list as it is found). */
+  recovering: boolean;
+  reload(): Promise<void>;
+} {
   useSyncExternalStore(subscribeAccounts, getVersion, getServerVersion);
+  useEffect(() => void followRecovery(), []);
   useEffect(() => {
     // Live, the private balance is read first at start-up; the list (normally seeded by then) waits for it.
     let live = true;
@@ -316,7 +446,7 @@ export function useAccountList(): { accounts: AccountView[] | null; loading: boo
       live = false;
     };
   }, []);
-  return { accounts: list, loading: !!listFlight, error: list ? "" : listError, reload: reloadAccounts };
+  return { accounts: list, loading: !!listFlight, error: list ? "" : listError, recovering, reload: reloadAccounts };
 }
 
 /**

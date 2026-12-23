@@ -39,8 +39,11 @@ export interface UiQuick {
   balancesOf(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<{ index: number; balances: Balance[]; gas: bigint; at: number }>;
   /** Every sub-wallet in the records, no chain read (absent on an older core). */
   all?(): Promise<QuickWallet[]>;
-  /** Resolves once a pending recovery scan has finished: true if there was one (absent on an older core). */
-  untilRecovered?(): Promise<boolean>;
+  /**
+   * Resolves once a pending recovery scan has recorded the sub-wallets it finds: true if there was one (absent on an
+   * older core). `onFound` gets the records' sub-wallets each time the scan records one, until it ends or `signal` aborts.
+   */
+  untilRecovered?(o?: { onFound?: (list: QuickWallet[]) => void; signal?: AbortSignal }): Promise<boolean>;
 }
 
 let cacheNow: UiCache | null = null;
