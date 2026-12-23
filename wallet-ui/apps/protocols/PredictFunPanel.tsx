@@ -6,8 +6,11 @@
 // name nobody and load direct in Balanced, on their own; the account's balances, positions, orders, login and history go
 // through Nym, and a failure there shows in "Your bets" with a Retry, never blanking the markets. Every action shows one
 // confirmation sheet.
+//
+// The page is the "Weekly forecasts" strip and the market cards (PredictMarkets.tsx). A card's buttons open the bet
+// ticket in a dialog, with the market's chart, book and share actions folded below it; "Your bets" is a dialog too.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { LogIn, LogOut, Search } from "lucide-react";
+import { LogIn, LogOut, Search, SlidersHorizontal, Star } from "lucide-react";
 import { MAIN_ACCOUNT, type ProtocolAdapters, type ProtocolPosition } from "@snap/utils/mock";
 
 import {
@@ -38,16 +41,16 @@ import {
   type PanelProps,
 } from "./shared";
 import { mask } from "../../privacy";
+import Dialog from "../../Dialog";
+import { clearLinkedMarket, linkedMarket, onLinkedMarket } from "../marketLinks";
+import { CardSkeletons, groupMarkets, groupOfCategory, MarketCard, useStars, WeeklyForecasts, type Category, type Group, type Market } from "./PredictMarkets";
 
 type Predict = ProtocolAdapters["predictfun"];
 type Actions = Predict["actions"];
-type Market = Awaited<ReturnType<Actions["markets"]>>["markets"][number];
 type Quote = Awaited<ReturnType<Actions["quote"]>>;
 type Info = Awaited<ReturnType<Actions["marketInfo"]>>;
 type Book = Awaited<ReturnType<Actions["orderbook"]>>;
 type History = Awaited<ReturnType<Actions["history"]>>;
-type Category = Awaited<ReturnType<Actions["category"]>>;
-type Tag = Awaited<ReturnType<Actions["tags"]>>[number];
 type Trade = Awaited<ReturnType<Actions["trades"]>>[number];
 type Activity = Awaited<ReturnType<Actions["activity"]>>[number];
 type Side = "buy" | "sell";
@@ -60,7 +63,6 @@ type Log = "trades" | "activity" | "pnl";
 const E18 = 10n ** 18n;
 const cents = (p: number | null | undefined) => (p == null ? "–" : `${Math.round(p * 1000) / 10}¢`);
 const SLIPPAGES = [100, 200, 500] as const;
-const UPDOWN = "updown";
 const SORTS = [
   { value: "VOLUME_TOTAL_DESC", label: "Most traded" },
   { value: "VOLUME_24H_DESC", label: "Most traded today" },
@@ -142,10 +144,17 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
   const [listLoading, setListLoading] = useState(false);
   const [searchFallback, setSearchFallback] = useState(false);
   const [search, setSearch] = useState("");
-  const [tags, setTags] = useState<Tag[]>([]);
   const [topic, setTopic] = useState("");
+  const [cursor, setCursor] = useState<string | undefined>();
+  const [tools, setTools] = useState<"search" | "sort" | null>(null);
+  const [onlyStarred, setOnlyStarred] = useState(false);
+  const { stars, toggle: toggleStar } = useStars();
+  // Categories read by slug: a shared link's, and starred ones the list doesn't hold (null: nothing in it trades).
+  const [extra, setExtra] = useState<Record<string, Group | null>>({});
+  const [linked, setLinked] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState("");
+  const [dialog, setDialog] = useState<"bet" | "bets" | null>(null);
   const [sort, setSort] = useState<string>("VOLUME_TOTAL_DESC");
-  const [resolvedList, setResolvedList] = useState(false);
   const [selected, setSelected] = useState<Market | null>(null);
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
 
@@ -195,41 +204,98 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
   const action = useAction(after);
 
   const loadMarkets = useCallback(
-    async (q?: string) => {
+    async (q?: string, after?: string) => {
       setListLoading(true);
       setListError("");
       try {
         const a = await adapterOf("predictfun");
         setMeta(a.meta);
-        const r = await a.actions.markets({
-          ...(q ? { search: q } : {}),
-          ...(topic && topic !== UPDOWN ? { tagId: topic } : {}),
-          ...(topic === UPDOWN ? { variant: "CRYPTO_UP_DOWN" } : {}),
-          sort: sort as "VOLUME_TOTAL_DESC",
-          ...(resolvedList ? { status: "RESOLVED" as const } : {}),
-        });
-        setMarkets(r.markets);
+        const r = await a.actions.markets({ ...(q ? { search: q } : {}), ...(after ? { cursor: after } : {}), sort: sort as "VOLUME_TOTAL_DESC" });
+        setMarkets((cur) => (after && cur ? [...cur, ...r.markets.filter((m) => !cur.some((c) => c.id === m.id))] : r.markets));
+        setCursor(r.cursor);
         setSearchFallback(!!r.searchFallback);
-        setSelected((cur) => (cur ? (r.markets.find((m) => m.id === cur.id) ?? cur) : (r.markets[0] ?? null)));
+        setSelected((cur) => (cur ? (r.markets.find((m) => m.id === cur.id) ?? cur) : null));
       } catch (e) {
         setListError(plain(e));
       } finally {
         setListLoading(false);
       }
     },
-    [topic, sort, resolvedList],
+    [sort],
   );
   useEffect(() => {
     void loadMarkets(search.trim() || undefined);
-    // Search runs on Enter; filters reload at once.
+    // Search runs on Enter; the sort reloads at once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadMarkets]);
-  useEffect(() => {
-    void adapterOf("predictfun")
-      .then((a) => a.actions.tags())
-      .then((t) => setTags(t.filter((x) => !x.parentId).slice(0, 12)))
-      .catch(() => undefined);
+
+  const groups = useMemo(() => groupMarkets(markets ?? []), [markets]);
+  const topics = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const g of groups) for (const t of g.tags) count.set(t, (count.get(t) ?? 0) + 1);
+    return [...count].sort((x, y) => y[1] - x[1]).map(([t]) => t).slice(0, 14);
+  }, [groups]);
+
+  // A new list may not have the topic that was picked.
+  const activeTopic = topics.includes(topic) ? topic : "";
+
+  const readGroup = useCallback(async (slug: string) => {
+    const g = groupOfCategory(await (await adapterOf("predictfun")).actions.category(slug));
+    setExtra((x) => ({ ...x, [slug]: g }));
+    return g;
   }, []);
+  // A shared link (/#predict=<slug>): its market comes first in the grid, outlined.
+  useEffect(() => {
+    let live = true;
+    const show = () => {
+      const slug = linkedMarket();
+      if (!slug) return;
+      setLinkError("");
+      void readGroup(slug).then(
+        (g) => {
+          if (!live) return;
+          clearLinkedMarket();
+          if (g) setLinked(slug);
+          else setLinkError("The market from this link isn't trading right now.");
+        },
+        (e) => {
+          if (!live) return;
+          clearLinkedMarket();
+          setLinkError(`Couldn't open the market from this link: ${plain(e)}`);
+        },
+      );
+    };
+    show();
+    const off = onLinkedMarket(show);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [readGroup]);
+  // Starred markets the loaded list doesn't hold are read when the stars are shown.
+  useEffect(() => {
+    if (!onlyStarred || !markets) return;
+    let live = true;
+    void (async () => {
+      for (const slug of stars) {
+        if (!live) return;
+        if (!(slug in extra) && !groups.some((g) => g.slug === slug)) await readGroup(slug).catch(() => live && setExtra((x) => ({ ...x, [slug]: null })));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onlyStarred, markets, stars, readGroup]);
+
+  const openBet = (m: Market, i = 0) => {
+    action.clear();
+    setSelected(m);
+    setOutcome(i);
+    setSide("buy");
+    setAmount("");
+    setDialog("bet");
+  };
   useEffect(() => {
     let live = true;
     void refreshAccount().catch(() => undefined);
@@ -399,6 +465,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
     setOutcome(Math.max(0, m.outcomes.findIndex((o) => o.tokenId === tokenId)));
     setSide("sell");
     setAmount("");
+    setDialog("bet");
   }
 
   async function openLog(which: Log) {
@@ -438,7 +505,9 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
       ]
     : [];
 
-  const shown = markets ?? [];
+  const linkedGroup = linked ? extra[linked] : null;
+  const starredGroups = stars.map((slug) => groups.find((g) => g.slug === slug) ?? extra[slug]).filter((g): g is Group => !!g);
+  const cards = onlyStarred ? starredGroups : [...(linkedGroup ? [linkedGroup] : []), ...groups.filter((g) => g.slug !== linkedGroup?.slug && (!activeTopic || g.tags.includes(activeTopic)))];
   const busy = !!action.busy;
   const orders = state?.positions.filter((p) => p.kind === "order") ?? [];
   const wonAny = state?.positions.some((p) => p.rows.some((r) => r.label === "Status" && r.value.startsWith("Won"))) ?? false;
@@ -459,6 +528,15 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
     return s + (v.startsWith("−") ? -x : x);
   }, 0);
 
+  const feedback = (
+    <>
+      <ErrorText text={action.error} />
+      <Notice text={action.notice} />
+      <Cancelled show={action.cancelled} />
+      {busy && action.busy !== "order" && action.busy !== "login" && <ProgressSteps progress={action.progress} />}
+    </>
+  );
+
   return (
     <div className="ppPanel">
       {mode === "main" ? (
@@ -473,72 +551,79 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
         </p>
       )}
       <Notes notes={meta?.notes} mainNotes={meta?.mainNotes} mode={mode} />
-      <div className="ppCols">
-        <Card title="Markets" extra={<Reload onClick={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />}>
-          <div className="prField">
-            <div className="prAmount">
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void loadMarkets(search.trim() || undefined)}
-                placeholder="Search markets"
-                aria-label="Search markets"
-              />
-              <button type="button" className="prMax" onClick={() => void loadMarkets(search.trim() || undefined)} aria-label="Search">
-                <Search size={14} />
-              </button>
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "6px 0" }}>
-            <TokenSelect
-              ariaLabel="Topic"
-              value={topic}
-              onChange={setTopic}
-              options={[{ value: "", label: "All topics" }, ...tags.map((t) => ({ value: t.id, label: t.name })), { value: UPDOWN, label: "Up/down rounds" }]}
-            />
-            <TokenSelect ariaLabel="Sort" value={sort} onChange={setSort} options={SORTS.map((s) => ({ value: s.value, label: s.label }))} />
-            <Segmented<string>
-              ariaLabel="Open or resolved"
-              value={resolvedList ? "resolved" : "open"}
-              onChange={(v) => setResolvedList(v === "resolved")}
-              options={[
-                { value: "open", label: "Open" },
-                { value: "resolved", label: "Resolved" },
-              ]}
-            />
-          </div>
-          {searchFallback && <p className="prHint">Predict.fun&apos;s search is down on testnet, so these are its most traded markets that match.</p>}
-          <ReadError text={listError} onRetry={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />
-          {!markets && !listError && <Loading text="Reading Predict.fun's markets…" />}
-          {markets && shown.length === 0 && <p className="prHint">{resolvedList ? "No resolved market here." : "No open market with a price right now."}</p>}
-          {shown.length > 0 && (
-            <ul className="prList" aria-label="Predict.fun markets" style={{ maxHeight: 380, overflowY: "auto" }}>
-              {shown.map((m) => (
-                <li key={m.id}>
-                  <button
-                    type="button"
-                    aria-pressed={selected?.id === m.id}
-                    onClick={() => {
-                      setSelected(m);
-                      setOutcome(0);
-                      setAmount("");
-                    }}
-                    style={{ display: "block", width: "100%", padding: "8px 10px", borderRadius: 10, textAlign: "left", background: selected?.id === m.id ? "var(--soft)" : "transparent" }}
-                  >
-                    <b style={{ display: "block" }}>{m.question}</b>
-                    <small className="prMuted">
-                      {m.status === "RESOLVED" ? "Resolved" : m.outcomes.map((x) => `${x.name} ${cents(x.bestAsk ?? x.bestBid)}`).join(" · ")}
-                      {m.tradingStatus === "MATCHING_NOT_ENABLED" ? " · matching off" : ""}
-                      {m.protocol === "PREDICT" ? " · new protocol" : ""}
-                      {m.isNegRisk ? " · linked markets" : ""}
-                    </small>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
+      <WeeklyForecasts groups={groups} pick={(m) => openBet(m)} />
 
+      <section className="pfMarkets" aria-label="All markets">
+        <div className="pfBar">
+          <h3>All markets</h3>
+          <button
+            type="button"
+            className="prGhost"
+            onClick={() => {
+              action.clear();
+              setDialog("bets");
+            }}
+          >
+            Your bets
+          </button>
+          <button type="button" className="prIcon" aria-label="Search markets" aria-expanded={tools === "search"} onClick={() => setTools((t) => (t === "search" ? null : "search"))}>
+            <Search size={18} />
+          </button>
+          <button type="button" className="prIcon" aria-label="Sort markets" aria-expanded={tools === "sort"} onClick={() => setTools((t) => (t === "sort" ? null : "sort"))}>
+            <SlidersHorizontal size={18} />
+          </button>
+          <button type="button" className="prIcon" aria-label="Starred markets" aria-pressed={onlyStarred} onClick={() => setOnlyStarred((x) => !x)}>
+            <Star size={18} fill={onlyStarred ? "currentColor" : "none"} />
+          </button>
+          <Reload onClick={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />
+        </div>
+        {tools === "search" && (
+          <div className="prAmount">
+            <input
+              autoFocus
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && void loadMarkets(search.trim() || undefined)}
+              placeholder="Search markets"
+              aria-label="Search for a market"
+            />
+            <button type="button" className="prMax" onClick={() => void loadMarkets(search.trim() || undefined)}>
+              Search
+            </button>
+          </div>
+        )}
+        {tools === "sort" && <Segmented<string> ariaLabel="Sort" value={sort} onChange={setSort} options={SORTS.map((x) => ({ value: x.value, label: x.label }))} />}
+        {!onlyStarred && topics.length > 0 && (
+          <div className="pfTopics" role="radiogroup" aria-label="Topic">
+            {["", ...topics].map((t) => (
+              <button key={t} type="button" role="radio" aria-checked={activeTopic === t} onClick={() => setTopic(t)}>
+                {t || "All"}
+              </button>
+            ))}
+          </div>
+        )}
+        {searchFallback && <p className="prHint">Predict.fun&apos;s search is down on testnet, so these are its most traded markets that match.</p>}
+        <ErrorText text={linkError} />
+        <ReadError text={listError} onRetry={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />
+        {!markets && !listError && <CardSkeletons />}
+        {markets && cards.length === 0 && <p className="prHint">{onlyStarred ? "No starred market is trading. Star a market to keep it here." : "No open market with a price right now."}</p>}
+        {cards.length > 0 && (
+          <ul className="pfGrid" aria-label="Predict.fun markets">
+            {cards.map((g) => (
+              <MarketCard key={g.slug} group={g} starred={stars.includes(g.slug)} toggleStar={() => toggleStar(g.slug)} pick={openBet} linked={g.slug === linked} />
+            ))}
+          </ul>
+        )}
+        {cursor && !onlyStarred && cards.length > 0 && (
+          <button type="button" className="prGhost pfLoadMore" onClick={() => void loadMarkets(search.trim() || undefined, cursor)} disabled={listLoading}>
+            {listLoading ? "Loading…" : "Show more markets"}
+          </button>
+        )}
+      </section>
+
+      {dialog === "bet" && selected && (
+        <Dialog title="Place a bet" close={() => setDialog(null)}>
+          <div className="pfDialog">
         <Card title="Bet">
           {!selected || !o ? (
             <p className="prHint">Pick a market.</p>
@@ -620,7 +705,14 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
               )}
               <Rows rows={quoteRows} />
               <ErrorText text={quoteError} />
-              {usdtBalance === 0n && side === "buy" && state && <p className="prHint">This account has no test USDT yet. Get some below: Predict&apos;s faucet is free and public.</p>}
+              {usdtBalance === 0n && side === "buy" && state && (
+                <div className="ppNeed">
+                  <span>This account has no test USDT yet. Predict&apos;s faucet is free and public.</span>
+                  <button type="button" className="prGhost" onClick={() => void run("mint", (a, opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts))} disabled={busy}>
+                    {action.busy === "mint" ? "Getting test USDT…" : "Get 100 test USDT"}
+                  </button>
+                </div>
+              )}
               {accountBlocked && (
                 <p className="prHint" role="note">
                   Orders on Predict.fun&apos;s new markets can&apos;t be placed from a SNAP! account yet: Predict.fun can&apos;t check signatures from accounts running SNAP!&apos;s account code (it gets it with its first transaction). Use a legacy market from this account, or your main account.
@@ -634,15 +726,9 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             </div>
           )}
         </Card>
-      </div>
-
-      <ErrorText text={action.error} />
-      <Notice text={action.notice} />
-      <Cancelled show={action.cancelled} />
-      {busy && action.busy !== "order" && action.busy !== "login" && <ProgressSteps progress={action.progress} />}
-
-      {selected && (
-        <div className="ppCols">
+            {feedback}
+            <details>
+              <summary>Chart and order book</summary>
           <Card title="Market" extra={<Reload onClick={() => void loadDetails()} />}>
             <ReadError text={detailError} onRetry={() => void loadDetails()} />
             {!info && !detailError && <Loading />}
@@ -692,10 +778,10 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             {o && <p className="prHint">{o.name}: Predict.fun keeps one book; the other outcome&apos;s prices are 1 minus these.</p>}
             {book && o ? <BookView book={book} outcome={o.name} /> : <Loading />}
           </Card>
-        </div>
-      )}
-
-      {selected && selected.status !== "RESOLVED" && (
+            </details>
+            {selected.status !== "RESOLVED" && (
+              <details>
+                <summary>Split, merge and convert shares</summary>
         <Card title="Shares">
           <Segmented<ShareOp> ariaLabel="Share action" value={shareOp} onChange={setShareOp} options={shareOps} disabled={busy} />
           <p className="prHint">
@@ -741,8 +827,15 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             {action.busy === "shares" ? "Working…" : shareOp === "split" ? "Split" : shareOp === "merge" ? "Merge" : shareOp === "convert" ? "Convert" : SET_LABELS[setOp]}
           </button>
         </Card>
+              </details>
+            )}
+          </div>
+        </Dialog>
       )}
-
+      {dialog === "bets" && (
+        <Dialog title="Your bets" close={() => setDialog(null)}>
+          <div className="pfDialog">
+            {feedback}
       <Card title="Your bets" extra={<><Freshness stale={stale} loading={stateLoading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={stateLoading} /></>}>
         <ReadError text={stateError} onRetry={() => void reload()} loading={stateLoading} />
         {!state && !stateError && <Loading />}
@@ -836,7 +929,8 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
           </>
         )}
       </Card>
-
+            <details>
+              <summary>History</summary>
       <Card title="History">
         <p className="prHint">Read from Predict.fun on request: each read names this account only.</p>
         <Segmented<string>
@@ -902,6 +996,10 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             </p>
           ))}
       </Card>
+            </details>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

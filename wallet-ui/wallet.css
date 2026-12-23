@@ -4,6 +4,7 @@
 @import "./apps/markets.css";
 @import "./apps/protocol.css";
 @import "./apps/protocols.css";
+@import "./apps/predictfun.css";
 @import "./send.css";
 @import "./receive.css";
 @import "./private-receive.css";
@@ -15,6 +16,7 @@
 @import "./gas.css";
 @import "./onboarding-help.css";
 @import "./accounts.css";
+/* One import per screen; the shared rules follow. */
 * {
   box-sizing: border-box;
 }

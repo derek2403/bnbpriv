@@ -93,6 +93,7 @@ const DEMO: DemoMarket[] = SEEDS.map((m) => ({
   status: 'REGISTERED',
   conditionId: conditionId(String(m.id)),
   volume24hUsd: Math.round(1000 + m.mid * 9000),
+  volumeTotalUsd: Math.round(1000 + m.mid * 9000) * 14,
   liquidityUsd: Math.round(5000 + m.mid * 20000),
   questionIndex: null,
   ...m,
@@ -119,6 +120,12 @@ function marketOf(d: DemoMarket, now = Date.now()): PredictMarket {
   };
 }
 
+/** A market as lists show it: with its category's title, end and tags. */
+function listed(d: DemoMarket): PredictMarket {
+  const c = categoryOf(d.categorySlug);
+  return { ...marketOf(d), category: { title: c.title, endsAt: c.endsAt, variant: c.variant ?? null, tags: c.tags } };
+}
+
 function categoryOf(slug: string): PredictCategory {
   const ms = DEMO.filter((d) => d.categorySlug === slug).map((d) => marketOf(d));
   if (ms.length === 0) throw new Error('No such category');
@@ -134,7 +141,8 @@ function categoryOf(slug: string): PredictCategory {
     status: ms.every((m) => m.status === 'RESOLVED') ? 'RESOLVED' : 'OPEN',
     tags: [fed || ms[0]!.id === 901 ? { id: '1', name: 'Politics', parentId: null } : ms[0]!.id === 904 ? { id: '4', name: 'Sports', parentId: null } : { id: '2', name: 'Crypto', parentId: null }],
     markets: ms,
-    endsAt: null,
+    endsAt: ms[0]!.id === 905 ? new Date(started + 4 * 60_000).toISOString() : new Date(started + (fed ? 40 : 6) * 86_400_000).toISOString(),
+    variant: ms[0]!.id === 905 ? 'CRYPTO_UP_DOWN' : 'DEFAULT',
   };
 }
 
@@ -293,7 +301,7 @@ export function createPredictFunMock(ctx: MockProtocolContext): ProtocolAdapter<
       await ctx.sleep(500, o?.signal);
       const q = o?.search?.toLowerCase();
       const resolvedOnly = o?.status === 'RESOLVED';
-      const list = DEMO.map((d) => marketOf(d))
+      const list = DEMO.map((d) => listed(d))
         .filter((m) => (resolvedOnly ? m.status === 'RESOLVED' : o?.all || m.status !== 'RESOLVED'))
         .filter((m) => !q || m.question.toLowerCase().includes(q))
         .filter((m) => !o?.tagId || categoryOf(m.categorySlug).tags.some((t) => t.id === o.tagId))
