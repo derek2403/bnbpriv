@@ -527,7 +527,8 @@ test('markets() carries each category\'s title, end and tags, from one read per 
   const asked: string[] = [];
   const api = (id: number) => ({ ...market({ id, categorySlug: 'fed' }), outcomes: [{ name: 'Yes', indexSet: 1, onChainId: '1', bestAsk: { price: 0.4, size: 1 } }], stats: { volumeTotalUsd: 50, volume24hUsd: 5 } });
   const ctx = {
-    json: async (url: string) => {
+    json: async (route: AppRoute, url: string) => {
+      assert.equal(route, 'public');
       const path = new URL(url).pathname;
       asked.push(path);
       if (path === '/v1/markets') return { success: true, data: [api(1), api(2)] };
