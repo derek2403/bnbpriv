@@ -9,6 +9,7 @@ import {
   parseEventLogs,
   type HDAccount,
   type Log,
+  type PublicClient,
 } from 'viem';
 
 import type {
@@ -114,8 +115,20 @@ export const DEFAULT_MIN_CROWD = 3;
 const RECOVER_AFTER_MS = 20 * 60_000;
 /** Public BNB testnet RPCs refuse large log ranges (the backend uses the same chunk). */
 export const LOG_CHUNK = 3_000n;
-/** How far past a ticket's first block to look for its deposit: over an hour of blocks. */
+/** How far past a ticket's first block to look for its deposit: about 45 minutes of blocks (0.45 s each). */
 const SEARCH_BLOCKS = 6_000n;
+/** A sponsored deposit not found this long after its batch's deadline never ran (a node can be a few blocks behind). */
+const SETTLE_MARGIN_MS = 60_000;
+/**
+ * "Not found" in event logs counts as "never sent" only this close to the head: publicnode prunes logs past about 22k
+ * blocks and may answer an old range with nothing instead of an error, so an older search can't prove an absence.
+ */
+const TRUSTED_LOG_DEPTH = 15_000n;
+/** An unsure deposit is looked for on the account route at most this often (through a dead Nym exit each try is slow). */
+const ACCOUNT_CHECK_MS = 60_000;
+/** Pruned logs and a recorded lock handle: the newest deposits read by handle, at most this many, this many a read. */
+const HANDLE_SCAN_MAX = 1_200n;
+const HANDLE_SCAN_BATCH = 200n;
 /** Most log chunks read to find a bucket's other deposits (they are usually minutes apart). */
 const MAX_BUCKET_CHUNKS = 60;
 /** A sent withdrawal the RPC doesn't know yet may still be on its way to it; after this it is sent again. */
@@ -176,6 +189,15 @@ export interface StoredTicket {
   depositor?: Address;
   /** A block just before the deposit was sent: where to look for it if the answer was lost. */
   fromBlock?: string;
+  /**
+   * The encrypted lock's handle, as the deposit stores it (FHE.fromExternal keeps an input's handle): public and naming
+   * nobody, so the deposit is recognised by depositHandles(index) when the logs near its send are pruned everywhere.
+   */
+  lockHandle?: Hex;
+  /** A sponsored deposit (a move back): its signed batch's deadline (ms since epoch). It can't run after this. */
+  deadline?: number;
+  /** Its bucket was seen full (it stays full): no count read is needed. */
+  bucketFull?: boolean;
   /** The deposit (or sweep) transaction, once sent. */
   hash?: Hex;
   /** The deposit's index in the relay, once confirmed (its bucket is index / bucketSize). */
@@ -386,7 +408,7 @@ export function createRelay(d: RelayDeps): Pick<
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
     opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
     const { handles, inputProof } = await d.zama.encrypt(relay.address, from.address, [BigInt(base.amount), lock]);
-    const t: StoredTicket = { ...base, id: `relay-${voucher}`, createdAt: Date.now(), relay: relay.address, voucher, depositor: from.address };
+    const t: StoredTicket = { ...base, id: `relay-${voucher}`, createdAt: Date.now(), relay: relay.address, voucher, depositor: from.address, lockHandle: handles[1]! };
     return { t, call: { address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [handles[0]!, handles[1]!, inputProof] } };
   }
 
@@ -527,45 +549,180 @@ export function createRelay(d: RelayDeps): Pick<
   }
 
   /**
-   * A deposit found among the relay's events from `t.fromBlock`, for a ticket whose answer was lost. The log reads
-   * pick out one of the user's deposits (by its block range), so they go on the account route; the head is public.
+   * Ticket `t`'s deposit among a relay's Deposited events: the first one by its depositor (in index order) that no other
+   * ticket owns, so two lost deposits from the same address into one relay are matched in order. Picked out here, on
+   * the device: the read itself named no address.
    */
-  async function searchDeposit(t: StoredTicket): Promise<Partial<StoredTicket> | undefined> {
-    const from = BigInt(t.fromBlock!);
-    const head = await d.publicClient.getBlockNumber();
-    const to = from + SEARCH_BLOCKS < head ? from + SEARCH_BLOCKS : head;
-    const logs = await depositedLogs({ publicClient: d.soloClient }, t.relay, from, to);
-    // Skip deposits other tickets already own. Two lost deposits from the same address are matched in order.
+  async function pickDeposit(t: StoredTicket, logs: Awaited<ReturnType<typeof depositedLogs>>) {
     const others = (await tickets.all()).filter((x) => x.id !== t.id && getAddress(x.relay) === getAddress(t.relay));
-    const takenIndex = new Set(others.map((x) => x.depositIndex).filter((x) => x !== undefined));
-    const takenHash = new Set(others.map((x) => x.hash?.toLowerCase()).filter((x) => x !== undefined));
-    const ev = logs
-      .filter((l) => getAddress(l.args.depositor!) === getAddress(t.depositor!))
-      .filter((l) => !takenIndex.has(l.args.index!.toString()) && !takenHash.has(l.transactionHash.toLowerCase()))
+    const taken = new Set(others.map((x) => x.depositIndex).filter((x) => x !== undefined));
+    return logs
+      .filter((l) => getAddress(l.args.depositor!) === getAddress(t.depositor!) && !taken.has(l.args.index!.toString()))
       .sort((a, b) => (a.args.index! < b.args.index! ? -1 : 1))[0];
-    if (!ev) return undefined;
-    return { hash: t.hash ?? ev.transactionHash, depositIndex: ev.args.index!.toString(), depositBlock: ev.blockNumber.toString() };
   }
 
-  /** Finishes a ticket recorded before its deposit was sent: finds the deposit, or marks it failed (nothing moved). */
-  async function recoverDeposit(t: StoredTicket): Promise<StoredTicket | RelayStatus> {
-    if (t.hash) {
-      const receipt = await d.soloClient.getTransactionReceipt({ hash: t.hash }).catch(() => null);
+  /** A search's outcome: the deposit, or nothing in blocks `from`..`to` (the head was `head`). Throws when it couldn't read. */
+  type Search = { found: Partial<StoredTicket> } | { from: bigint; to: bigint; head: bigint };
+
+  /** What to record for a deposit found among `logs` (all of the relay's, so a later deposit filling its bucket shows too). */
+  function foundDeposit(t: StoredTicket, ev: NonNullable<Awaited<ReturnType<typeof pickDeposit>>>, logs: Awaited<ReturnType<typeof depositedLogs>>): Partial<StoredTicket> {
+    const size = ticketRelay(t).bucketSize;
+    const last = (ev.args.index! / size + 1n) * size - 1n;
+    // The bucket filled inside the window: no count read (account route) is needed, and its random wait counts from now.
+    const full = logs.some((l) => l.args.index! >= last);
+    return {
+      hash: t.hash ?? ev.transactionHash,
+      depositIndex: ev.args.index!.toString(),
+      depositBlock: ev.blockNumber.toString(),
+      ...(full ? { bucketFull: true, ...(t.filledAt ? {} : { filledAt: Date.now() }) } : {}),
+    };
+  }
+
+  /**
+   * Ticket `t`'s deposit among every Deposited event of its relay in a window from the ticket's first block. Two paths:
+   * - `public` (direct in Balanced): the relay's public data. Not filtered by depositor, so no read names an address,
+   *   and the window starts on a LOG_CHUNK boundary, so it says which 3,000-block stretch, not which block.
+   * - `account` (through Nym in Balanced and Maximum): the second path, for when the public reads fail. Its window is
+   *   the ticket's own, so it picks out one of the user's deposits.
+   * Either way each read goes to the next RPC when one answers "pruned history" or refuses logs (live/transport.ts).
+   */
+  async function searchWindow(t: StoredTicket, route: 'public' | 'account'): Promise<Search> {
+    const first = BigInt(t.fromBlock!);
+    const head = await d.publicClient.getBlockNumber();
+    const to = first + SEARCH_BLOCKS < head ? first + SEARCH_BLOCKS : head;
+    const from = route === 'public' ? (first / LOG_CHUNK) * LOG_CHUNK : first;
+    const logs = await depositedLogs({ publicClient: route === 'public' ? d.publicClient : d.soloClient }, t.relay, from, to);
+    const ev = await pickDeposit(t, logs);
+    return ev ? { found: foundDeposit(t, ev, logs) } : { from, to, head };
+  }
+
+  /**
+   * The logs near the send pruned everywhere: the relay's newest deposits read by handle (public, naming nobody; whole
+   * ranges, never one index), looking for the lock handle the ticket recorded. Undefined when not among them.
+   */
+  async function handleSearch(t: StoredTicket): Promise<Partial<StoredTicket> | undefined> {
+    const count = await d.publicClient.readContract({ address: t.relay, abi: snapRelayAbi, functionName: 'depositCount' });
+    const want = t.lockHandle!.toLowerCase();
+    const size = ticketRelay(t).bucketSize;
+    const others = new Set((await tickets.all()).filter((x) => x.id !== t.id && getAddress(x.relay) === getAddress(t.relay)).map((x) => x.depositIndex));
+    const floor = count > HANDLE_SCAN_MAX ? count - HANDLE_SCAN_MAX : 0n;
+    for (let hi = count; hi > floor; ) {
+      const lo = hi - HANDLE_SCAN_BATCH > floor ? hi - HANDLE_SCAN_BATCH : floor;
+      const indices = Array.from({ length: Number(hi - lo) }, (_, i) => lo + BigInt(i));
+      const got = (await d.publicClient.multicall({
+        allowFailure: true,
+        batchSize: 1 << 20,
+        contracts: indices.map((i) => ({ address: t.relay, abi: snapRelayAbi, functionName: 'depositHandles', args: [i] }) as const),
+      })) as { status: string; result?: readonly [Hex, Hex] }[];
+      const k = got.findIndex((r, i) => r.status === 'success' && r.result?.[1]?.toLowerCase() === want && !others.has(indices[i]!.toString()));
+      if (k >= 0) {
+        const index = indices[k]!;
+        const full = count >= (index / size + 1n) * size;
+        return { depositIndex: index.toString(), ...(full ? { bucketFull: true, ...(t.filledAt ? {} : { filledAt: Date.now() }) } : {}) };
+      }
+      hi = lo;
+    }
+    return undefined;
+  }
+
+  /** When an unsure deposit can no longer land: its batch's deadline (plus a margin), else RECOVER_AFTER_MS after it was recorded. */
+  const settleBy = (t: StoredTicket) => (t.deadline !== undefined ? t.deadline + SETTLE_MARGIN_MS : t.createdAt + RECOVER_AFTER_MS);
+
+  /**
+   * Whether a search that found nothing proves the deposit never landed: past settleBy, its window recent enough to
+   * trust an empty answer, and reaching a block made after settleBy (its time read on the public route).
+   */
+  async function provesAbsent(t: StoredTicket, s: { from: bigint; to: bigint; head: bigint }): Promise<boolean> {
+    const by = settleBy(t);
+    if (Date.now() <= by || s.head - s.from > TRUSTED_LOG_DEPTH) return false;
+    const block = await d.publicClient.getBlock({ blockNumber: s.to }).catch(() => null);
+    return !!block && Number(block.timestamp) * 1000 > by;
+  }
+
+  /** When each unsure ticket was last looked for on the account route (this session). */
+  const accountChecked = new Map<string, number>();
+
+  /** Where an unsent deposit's funds stayed. */
+  const stillThere = (t: StoredTicket) =>
+    t.direction === 'to-sub-wallet' ? 'still in your private balance' : t.receive !== undefined ? 'still at the receive address' : 'still in the account';
+
+  /**
+   * Finishes a ticket whose deposit's answer was lost (recorded before sending): finds the deposit, or marks it failed
+   * once it provably never landed. A main-account deposit's transaction first, by its hash (main route); then the relay's
+   * public data (searchWindow 'public', or handleSearch when those logs are pruned); then the account route for an
+   * account's deposit (its transaction by hash, and searchWindow 'account' only when the public data couldn't be read). Neither able to answer: 'checking' until settleBy, then 'unknown' (the funds are where they came from or
+   * safe in the relay); it keeps looking on every check.
+   * `force`: Retry asked (the account route's pacing is skipped).
+   */
+  async function recoverDeposit(t: StoredTicket, force = false): Promise<StoredTicket | RelayStatus> {
+    // A deposit from the main account (Add funds) is its own transaction: the main route. One from an account (a move
+    // back, a sweep) names that account: the account route, asked after the public data (through a dead Nym exit each
+    // read can take minutes).
+    const fromMain = !!t.depositor && getAddress(t.depositor) === main().address;
+    const byHash = async (client: PublicClient): Promise<StoredTicket | RelayStatus | undefined> => {
+      const receipt = await client.getTransactionReceipt({ hash: t.hash! }).catch(() => null);
       if (receipt) {
         const ev = receipt.status === 'success' ? depositIn(receipt.logs, t) : undefined;
         if (!ev) return fail(t, 'The deposit transaction failed, so nothing was moved');
         return tickets.patch(t.id, { depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
       }
-      const pending = await d.soloClient.getTransaction({ hash: t.hash }).then(() => true, () => false);
-      if (pending) return { state: 'depositing', detail: 'The deposit is waiting to be confirmed' };
+      const pending = await client.getTransaction({ hash: t.hash! }).then(() => true, () => false);
+      return pending ? { state: 'depositing', detail: 'The deposit is waiting to be confirmed' } : undefined;
+    };
+    if (t.hash && fromMain) {
+      const r = await byHash(d.publicClient);
+      if (r) return r;
     }
-    if (t.depositor && t.fromBlock) {
-      const found = await searchDeposit(t);
-      if (found) return tickets.patch(t.id, found);
+    const searchable = !!(t.depositor && t.fromBlock);
+    let absent = false;
+    let logsRead = false;
+    if (searchable) {
+      try {
+        const s = await searchWindow(t, 'public');
+        if ('found' in s) return tickets.patch(t.id, s.found);
+        // An empty answer from deep history may be a pruned range answered with nothing: not an answer then.
+        logsRead = s.head - s.from <= TRUSTED_LOG_DEPTH;
+        absent = await provesAbsent(t, s);
+      } catch {
+        // Pruned or refused on every RPC: the lock handle, then the account route.
+      }
+      if (!logsRead && t.lockHandle) {
+        const found = await handleSearch(t).catch(() => undefined);
+        if (found) return tickets.patch(t.id, found);
+      }
+    }
+    // The account route, at most once a minute unless Retry asked: the transaction by its hash, and the same window only
+    // when the public data couldn't be read (an empty public window already answered, and the account route's window
+    // would only point at the user's deposit again).
+    const due = force || Date.now() - (accountChecked.get(t.id) ?? 0) >= ACCOUNT_CHECK_MS;
+    if (!absent && !fromMain && due && (t.hash || (searchable && !logsRead))) {
+      accountChecked.set(t.id, Date.now());
+      if (t.hash) {
+        const r = await byHash(d.soloClient);
+        if (r) return r;
+      }
+      if (searchable && !logsRead) {
+        try {
+          const s = await searchWindow(t, 'account');
+          if ('found' in s) return tickets.patch(t.id, s.found);
+          absent = await provesAbsent(t, s);
+        } catch {
+          // The account route couldn't answer either (a dead Nym exit): asked again on a later check.
+        }
+      }
     }
     // The voucher stays used: it is never handed out again, whatever happened.
-    if (Date.now() - t.createdAt > RECOVER_AFTER_MS) return fail(t, 'The deposit never reached the chain, so nothing was moved');
-    return { state: 'depositing', detail: 'Looking for the deposit on-chain' };
+    if (absent) return fail(t, `It never reached the relay, so nothing moved: the funds are ${stillThere(t)}`);
+    // An old ticket with nothing to search by: as before, given up once it can no longer land.
+    if (!searchable && Date.now() > settleBy(t)) return fail(t, 'The deposit never reached the chain, so nothing was moved');
+    if (Date.now() > settleBy(t)) {
+      return {
+        state: 'depositing',
+        unsure: 'unknown',
+        detail: `Couldn't confirm whether it reached the relay yet: the funds are either ${stillThere(t)} or safe in the relay, locked to your wallet`,
+      };
+    }
+    return { state: 'depositing', unsure: 'checking', detail: 'Checking whether it went through' };
   }
 
   /** This wallet's addresses: the main account and every sub-wallet and receive address it has a record of. */
@@ -1269,6 +1426,8 @@ export function createRelay(d: RelayDeps): Pick<
       let current: Set<number> | undefined;
       const tried = new Set<number>();
       const inFlight = (i: number) => !current || current.has(i);
+      /** Transfers whose ticket carries a signed batch's deadline (onSigned). */
+      const dated = new Set<string>();
       // A token fee held back to what stays: a quote above it throws FeeRoseError before anything is signed or sent
       // (live/sponsor.ts) instead of asking again for more than the account keeps.
       const sendOpts: SendCallsOptions = {
@@ -1277,9 +1436,23 @@ export function createRelay(d: RelayDeps): Pick<
         ...(leave ? { tightFee: true } : {}),
         groups: groups.map((g) => g.length),
         spends: returnSpends(items, amounts),
-        onChunk: (list) => {
+        onChunk: async (list) => {
           current = new Set(list);
           for (const i of list) tried.add(i);
+          // A transaction about to go: only a signed sponsored batch has a deadline (onSigned sets it). One the account
+          // sends itself (the fallback, even after a sponsored try) has none, so an earlier try's deadline goes.
+          for (const i of list) {
+            const id = recorded[i]?.id;
+            if (id && dated.delete(id)) await tickets.patch(id, { deadline: undefined });
+          }
+        },
+        onSigned: async (deadline) => {
+          // After this the batch can't run: an unsure deposit not found by then (plus a margin) never landed.
+          for (const [i, t] of recorded.entries()) {
+            if (done.has(t.id) || !inFlight(i)) continue;
+            dated.add(t.id);
+            await tickets.patch(t.id, { deadline: Number(deadline) * 1000 });
+          }
         },
         onSent: async (hash) => {
           pendingHash = hash;
@@ -1660,7 +1833,7 @@ export function createRelay(d: RelayDeps): Pick<
     if (t.done) return { state: 'done' };
     if (t.error) return { state: 'failed', detail: t.error };
     if (t.depositIndex === undefined) {
-      const r = await recoverDeposit(t);
+      const r = await recoverDeposit(t, force);
       if ('state' in r) return r;
       t = r;
     }
@@ -1673,10 +1846,14 @@ export function createRelay(d: RelayDeps): Pick<
     // retryWithdrawals.
     if (!t.withdrawHash && t.blocked === 'top-up' && !force && Date.now() - (t.withdrawFailedAt ?? 0) < GAS_RETRY_MS) return blockedStatus(t);
     if (!t.withdrawHash) {
-      // Polled for one of the user's tickets: the account route (the count alone names nobody, but its timing does).
-      const count = await d.soloClient.readContract({ ...relay, functionName: 'depositCount' });
-      if (count < (bucket + 1n) * size) {
-        return { state: 'waiting-bucket', bucketFill: { have: Number(count - bucket * size), need: Number(size) } } satisfies RelayStatus;
+      // Polled for one of the user's tickets: the account route (the count alone names nobody, but its timing does). A
+      // bucket seen full stays full: no read then (a deposit settled from public data may already have seen it fill).
+      if (!t.bucketFull) {
+        const count = await d.soloClient.readContract({ ...relay, functionName: 'depositCount' });
+        if (count < (bucket + 1n) * size) {
+          return { state: 'waiting-bucket', bucketFill: { have: Number(count - bucket * size), need: Number(size) } } satisfies RelayStatus;
+        }
+        t = await tickets.patch(t.id, { bucketFull: true });
       }
       // A full bucket never changes, so its count is kept once every deposit in it has been read.
       // A minimum of one (tests on a quiet testnet) is always met: no need to read the bucket's deposits.
