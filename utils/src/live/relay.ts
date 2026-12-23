@@ -21,6 +21,7 @@ import type {
   Hex,
   MultiOptions,
   MultiResult,
+  PlannedSignature,
   Protocol,
   RelayStatus,
   RelayTicket,
@@ -30,7 +31,7 @@ import type {
 } from '../api.ts';
 import { BNB_GAS_KEEP } from '../api.ts';
 import { ASSETS, CHAIN_ID, assetOf, relayAt, relayOf, type RelayDeployment } from '../chain.ts';
-import { followUp, PLACEHOLDER_HANDLE } from '../confirm.ts';
+import { followUp, PLACEHOLDER_HANDLE, type Draft } from '../confirm.ts';
 import {
   accountName,
   appsOf,
@@ -38,6 +39,7 @@ import {
   defaultFundIntent,
   defaultReturnIntent,
   firstProblem,
+  fundManySteps,
   fundingAmountText,
   fundingDeposit,
   newBatch,
@@ -48,6 +50,7 @@ import {
 } from '../funding.ts';
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { BatchCall, LiveModuleDeps, TokenSpend } from './deps.ts';
+import type { MainGas } from './gas.ts';
 import { accountBalances, MULTICALL3, readBalancesOnce } from './quickList.ts';
 import { isUnsure, type AccountBalances } from './sponsor.ts';
 
@@ -206,6 +209,10 @@ export interface RelayDeps extends LiveModuleDeps {
   noteBalances?: (address: Address, b: Omit<AccountBalances, 'at'>) => void;
   /** An account's USDC, WBNB and BNB, cached 60 s (live/sponsor.ts). */
   sponsorBalances?: (address: Address, fresh?: boolean) => Promise<AccountBalances>;
+  /** Plans the main account's network fee before a deposit's sheet (live/index.ts; absent in tests: no plan). */
+  mainGas?: MainGas;
+  /** Starts the main account's BNB and gas price read while the add-funds form is filled (the plan then needs none). */
+  warmMainGas?: () => void;
 }
 
 const infoOf = (r: RelayDeployment) => ({ address: getAddress(r.address), bucketSize: r.bucketSize, submitter: getAddress(r.submitter), token: getAddress(r.token) });
@@ -362,17 +369,38 @@ export function createRelay(d: RelayDeps): Pick<
     }
   }
 
-  /** Asks the deposit's sheet (unless asked ahead already), with what the transfer sets going. */
-  async function askDeposit(from: HDAccount, asset: AssetSymbol, direction: RelayTicket['direction'], opts?: ActionOptions) {
+  /**
+   * Asks the deposit's sheet (unless asked ahead already), with what the transfer sets going and, from the main
+   * account, the network fee's plan (`extra`: MainGas.plan).
+   */
+  async function askDeposit(from: HDAccount, asset: AssetSymbol, direction: RelayTicket['direction'], opts?: ActionOptions, extra?: Partial<Draft>) {
     const relay = relayInfo(asset);
     const placeholder = { address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] };
     if (d.gate.isAhead(opts, from, placeholder)) return opts;
-    return d.gate.ahead(from, placeholder, opts, { later: relayLater(direction) });
+    const lines = { ...extra, later: relayLater(direction) };
+    return d.mainGas ? d.mainGas.ahead(from, placeholder, opts, lines) : d.gate.ahead(from, placeholder, opts, lines);
+  }
+
+  /**
+   * The main account's network fee for `items`' deposits, planned before the sheet (each may need setOperator too):
+   * nothing can pay throws here, before any sheet. Without a planner (tests), no plan.
+   */
+  async function planDeposits(items: readonly { asset: AssetSymbol; amount: bigint }[], opts: ActionOptions | undefined, title: string, own: PlannedSignature[]) {
+    if (!d.mainGas) return { opts, extra: undefined, prepare: async (_o?: ActionOptions) => {} };
+    const calls = items.flatMap(() => ['setOperator', 'relayDeposit'] as const);
+    const spendUsdc = items.reduce((t, x) => t + (x.asset === 'USDC' ? x.amount : 0n), 0n);
+    return d.mainGas.plan(calls, opts, { title, own, spendUsdc, nothing: 'Nothing was sent to the relay.' });
   }
 
   /** Deposits from the main account (fund): asked first, before the operator approval and the slow encryption. */
   async function deposit(from: HDAccount, base: DepositBase, opts?: ActionOptions): Promise<StoredTicket> {
-    const o = await askDeposit(from, base.asset, base.direction, opts);
+    const amount = BigInt(base.amount);
+    const g = await planDeposits([{ asset: base.asset, amount }], opts, `Add ${fmt(base.asset, amount)} ${base.asset}`, [
+      { label: `Allow the ${base.asset} relay`, functionName: 'setOperator', contract: assetOf(base.asset).confidential, optional: true },
+      { label: `Deposit ${base.asset} into the relay`, functionName: 'deposit', contract: relayInfo(base.asset).address },
+    ]);
+    const o = (await askDeposit(from, base.asset, base.direction, g.opts, g.extra)) ?? g.opts;
+    await g.prepare(o);
     const prepared = await prepareDeposit(from, base, o);
     return sendDeposit(from, prepared, await d.publicClient.getBlockNumber(), o);
   }
@@ -1027,7 +1055,8 @@ export function createRelay(d: RelayDeps): Pick<
     },
     async create(label, protocol) {
       const name = accountName(label);
-      await d.ready();
+      // Only the next index has to be known unused (read on its own), not the whole recovery scan behind a restore.
+      await d.ready({ until: 'subindex' });
       let record: StoredSubWallet | undefined;
       await d.records.update<StoredSubWallet[]>('subwallets', [], (records) => {
         const index = records.length === 0 ? 0 : Math.max(...records.map((r) => r.index)) + 1;
@@ -1086,7 +1115,11 @@ export function createRelay(d: RelayDeps): Pick<
       // Not recorded (no such record yet, or the write failed): tried again on the next use.
       if (!found) recorded.delete(key);
     },
-    quoteFund: (index, items) => quoteFund(index, items),
+    quoteFund: (index, items) => {
+      // The form is being filled: the main account's BNB and the gas price are read now, so its sheet needs no read.
+      d.warmMainGas?.();
+      return quoteFund(index, items);
+    },
     async fundMany(index, items, opts) {
       const r = await recordOf(index);
       if (!items.length) throw new Error('Add at least one token');
@@ -1106,8 +1139,19 @@ export function createRelay(d: RelayDeps): Pick<
       const { quotes: _q, ...rest } = opts ?? {};
       const intent = opts?.intent ?? defaultFundIntent(r.label, items);
       const m = main();
+      // The network fee is planned before the sheet (nothing can pay: refused here, nothing asked or sent), and its
+      // steps (a gas top-up first, an advance) join the same sheet.
+      const g = await planDeposits(items, { ...rest, intent }, intent.title, intent.steps ?? fundManySteps(items));
       // The one sheet first (the first deposit's, asked ahead); the others find their planned slot in the same intent.
-      const o = (await askDeposit(m, items[0]!.asset, 'to-sub-wallet', { ...rest, intent })) ?? { ...rest, intent };
+      const o = (await askDeposit(m, items[0]!.asset, 'to-sub-wallet', g.opts, g.extra)) ?? g.opts ?? { ...rest, intent };
+      // A top-up first, when planned: every row shows its progress; a failure rejects with nothing sent to the relay.
+      await g.prepare({
+        ...o,
+        onProgress: (p) => {
+          o.onProgress?.(p);
+          items.forEach((_x, i) => rest.onItemProgress?.(i, p));
+        },
+      });
       // Every amount encrypted at once, then the deposits one after the other (the main account's nonce).
       const prepared = await Promise.all(
         items.map((item) => prepareDeposit(m, { direction: 'to-sub-wallet', subWallet: index, asset: item.asset, amount: item.amount.toString(), recipient, batch }, o)),

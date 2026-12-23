@@ -107,6 +107,8 @@ export interface LiveModuleDeps {
   /**
    * Resolves once a restored wallet's addresses and voucher counter have been found again (live/recover.ts).
    * Call it before handing out a new voucher, sub-wallet or receive address, so none is ever reused.
+   * `until: 'subindex'` resolves once the next sub-wallet index is known unused (subWallets.create), 'subwallets' once
+   * the sub-wallets the scan finds are recorded (lists only); without it, once the whole scan is done.
    */
-  ready: () => Promise<void>;
+  ready: (o?: { until?: 'subwallets' | 'subindex' }) => Promise<void>;
 }

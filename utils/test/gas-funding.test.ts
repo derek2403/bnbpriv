@@ -10,7 +10,7 @@ import { GasAccountEmptyError, RelayHeldError, type RelayStatus, type RelayTicke
 import { ZAMA_ACL } from '../src/chain.ts';
 import { createGate } from '../src/confirm.ts';
 import { fundAndWaitWith, fundingDeposit } from '../src/funding.ts';
-import { gasDripTyped, refOfAccount } from '../src/gas.ts';
+import { gasDripTyped, MainGasError, refOfAccount } from '../src/gas.ts';
 import { createKeys, deriveAccount, memoryStore } from '../src/keys.ts';
 import { aclAbi } from '../src/live/access.ts';
 import type { LiveModuleDeps } from '../src/live/deps.ts';
@@ -170,7 +170,8 @@ void describe('automatic gas from the gas account', () => {
   void it('fails clearly, with nothing sent, when the gas account is empty', async () => {
     const net = fakeNetwork({ balance: 0n, gasAccount: 'empty' });
     const { live } = await liveWith(net, true, async () => true);
-    await assert.rejects(live.access.grant(VIEWER, 7), (e: unknown) => e instanceof GasAccountEmptyError && /Top up your gas account or add BNB/.test(e.message));
+    // The station's answer, and what was (not) sent: never a silent wait.
+    await assert.rejects(live.access.grant(VIEWER, 7), (e: unknown) => e instanceof MainGasError && /Top up your gas account or add BNB/.test(e.message) && /Nothing was sent/.test(e.message));
     assert.ok(!net.events.includes('rpc:eth_sendRawTransaction'), 'nothing was sent');
   });
 

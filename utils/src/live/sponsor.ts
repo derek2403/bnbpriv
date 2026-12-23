@@ -3,6 +3,7 @@ import {
   encodeFunctionData,
   getAddress,
   hashTypedData,
+  isAddressEqual,
   parseEventLogs,
   parseGwei,
   zeroAddress,
@@ -570,6 +571,8 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   // ------------------------------------------------------------ sending
   async function sendCalls(account: HDAccount, calls: BatchCall[], opts: SendCallsOptions = {}): Promise<BatchResult> {
     if (calls.length === 0) throw new Error('Nothing to send');
+    // The main account never uses EIP-7702: it pays its own fees, with BNB from the gas station when short (live/index.ts write).
+    if (isAddressEqual(account.address, d.session().main.address)) throw new Error('The main account pays its own network fees: it is never sent as a sponsored batch');
     return serial(getAddress(account.address), () => run(account, calls, opts));
   }
 

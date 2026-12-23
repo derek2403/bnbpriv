@@ -1,11 +1,32 @@
 import { getAddress, type PublicClient } from 'viem';
 
-import type { AccountRef, ActionOptions, Address, EnsureGasResult, GasApi, GasInfo, Hex, PaymentsApi } from '../api.ts';
+import type { AccountRef, ActionOptions, Address, EnsureGasResult, GasApi, GasInfo, Hex, PaymentsApi, PlannedSignature } from '../api.ts';
 import { GasAccountEmptyError } from '../api.ts';
 import { ASSETS } from '../chain.ts';
-import { registerContracts } from '../confirm.ts';
+import { registerContracts, type ContractCall, type Draft } from '../confirm.ts';
 import { confidentialAssetAbi } from '../generated/abis.ts';
-import { dripNonce, dripOptions, gasAccountTyped, gasDripTyped, gasJson, parseGasAccount, parseGasInfo, topUpIntent } from '../gas.ts';
+import {
+  advanceOptions,
+  DEFAULT_MAX_ADVANCE_WEI,
+  dripNonce,
+  dripOptions,
+  gasAccountTyped,
+  gasAdvanceTyped,
+  gasDripTyped,
+  gasJson,
+  gasPlanned,
+  markPlanned,
+  withAdvance,
+  MAIN_GAS_MARGIN,
+  MAIN_GAS_UNITS,
+  NoMainGasError,
+  parseGasAccount,
+  parseGasInfo,
+  planMainGasFrom,
+  topUpIntent,
+  type MainGasCall,
+  type MainGasPlan,
+} from '../gas.ts';
 import type { LiveModuleDeps } from './deps.ts';
 
 /**
@@ -15,8 +36,10 @@ import type { LiveModuleDeps } from './deps.ts';
 
 /** GET /gas/info is cached this long (the BNB price in it moves slowly). */
 const INFO_TTL_MS = 60_000;
-/** How long a drip request may stay valid. */
+/** How long a drip or advance request may stay valid. */
 const DRIP_DEADLINE_S = 600;
+/** The main account's BNB and the gas price, reused this long by the planner (a write clears it). */
+const MAIN_READ_TTL_MS = 15_000;
 /** Tries to get a top-up credited right after it is mined (the station decrypts the amount first). */
 const TOPUP_TRIES = 3;
 const TOPUP_RETRY_MS = 5_000;
@@ -27,11 +50,48 @@ export interface GasDeps extends Pick<LiveModuleDeps, 'publicClient' | 'soloClie
   send: PaymentsApi['send'];
   /** Waits between top-up credit tries (tests pass a fast one). */
   sleep?: (ms: number) => Promise<void>;
+  /** SnapConfig.autoGas (the planner offers the gas station only with it on). */
+  autoGas?: () => boolean;
+  /** The private USDC balance (a recent read is fine), for a top-up the planner puts first. */
+  privateUsdc?: () => Promise<bigint>;
+}
+
+
+/** What the planner reads first (one batched round trip for the main account). */
+export interface MainRead {
+  /** The quoted gas price; transactions offer twice it. */
+  quoted: bigint;
+  balance: bigint;
+}
+
+export interface PlanOptions {
+  /** BNB the action sends with its calls. */
+  value?: bigint;
+  /** Private USDC the action spends (a top-up must leave it). */
+  spendUsdc?: bigint;
+  /** Planning the gas top-up itself. */
+  forTopUp?: boolean;
 }
 
 interface GasRecord {
   /** Top-ups sent but not credited yet. */
   pending: Hex[];
+}
+
+/** Plans a main-account action's network fee before its sheet (createLive's mainGas). */
+export interface MainGas {
+  /**
+   * Plans the gas for `calls`. Throws NoMainGasError when nothing can pay. Returns the options to ask and send with (the
+   * intent with the gas steps first), the sheet's fee lines, and `prepare`, to run once the sheet is confirmed (a
+   * top-up first; nothing for the other plans).
+   */
+  plan(
+    calls: readonly MainGasCall[],
+    opts: ActionOptions | undefined,
+    o: { title: string; own: PlannedSignature[]; value?: bigint; spendUsdc?: bigint; /** What a failed top-up leaves unsent, e.g. "Nothing was sent to the relay." */ nothing?: string },
+  ): Promise<{ opts: ActionOptions | undefined; extra?: Partial<Draft>; plan?: MainGasPlan; prepare: (opts?: ActionOptions) => Promise<void> }>;
+  /** Gate.ahead with the plan's fee lines instead of the generic estimate. */
+  ahead(account: { address: Address }, call: ContractCall, opts: ActionOptions | undefined, extra?: Partial<Draft>): Promise<ActionOptions | undefined>;
 }
 
 export interface LiveGas extends GasApi {
@@ -46,11 +106,28 @@ export interface LiveGas extends GasApi {
   noteBalance(balance: bigint): void;
   /** Whether the station is on, as GET /gas/info last said; undefined before the first answer. No network. */
   stationOn(): boolean | undefined;
+  /**
+   * BNB for a main account that has none (and a gas account that can't pay a drip): the station sends `wantWei`
+   * (at most GasInfo.maxAdvanceWei) and books it as debt, repaid first from the next top-up. Signed by the main
+   * account (GasAdvance): no sheet when the action's plan has the step (ADVANCE_STEP), else its own.
+   */
+  advance(wantWei: bigint, opts?: ActionOptions): Promise<{ hash: Hex; amount: bigint; debt?: bigint }>;
+  /**
+   * How a main-account action's network fee gets paid, read before its sheet (gas.ts planMainGasFrom): `wantWei` is
+   * the BNB it needs at the main address with margin; `o.minWei` the least it could do with, `o.feeWei` the fees alone.
+   */
+  planMainGas(wantWei: bigint, o?: PlanOptions & { minWei?: bigint; feeWei?: bigint; read?: MainRead }): Promise<MainGasPlan>;
+  /** planMainGas for these calls, sized from their gas (gas.ts MAIN_GAS_UNITS) at the gas price offered now. */
+  planFor(calls: readonly MainGasCall[], o?: PlanOptions): Promise<MainGasPlan>;
+  /** The main account's BNB and the gas price, kept MAIN_READ_TTL_MS. Starts the read early (a form being filled). */
+  mainRead(): Promise<MainRead>;
+  /** A main-account transaction went out: the next plan reads its BNB again. */
+  forgetMainRead(): void;
 }
 
 export function createGas(d: GasDeps): LiveGas {
   /** The last balance seen, per main account. */
-  let known: { main: Address; balance: bigint } | undefined;
+  let known: { main: Address; balance: bigint; debt?: bigint } | undefined;
   const mainNow = () => {
     try {
       return d.session().main.address;
@@ -58,9 +135,9 @@ export function createGas(d: GasDeps): LiveGas {
       return undefined;
     }
   };
-  const remember = (balance: bigint | undefined) => {
+  const remember = (balance: bigint | undefined, debt?: bigint) => {
     const m = mainNow();
-    if (m && balance !== undefined) known = { main: m, balance };
+    if (m && balance !== undefined) known = { main: m, balance, ...(debt !== undefined ? { debt } : known?.main === m && known.debt !== undefined ? { debt: known.debt } : {}) };
   };
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const main = () => d.session().main;
@@ -114,10 +191,10 @@ export function createGas(d: GasDeps): LiveGas {
    * POST /gas/topup for one sent transfer. The station credits each hash once (`credited` is false when it already
    * had), so asking again is safe; signed, the answer names the amount and the balance.
    */
-  async function credit(hash: Hex): Promise<{ ok: boolean; amount?: bigint; balance?: bigint }> {
+  async function credit(hash: Hex): Promise<{ ok: boolean; amount?: bigint; balance?: bigint; debt?: bigint }> {
     const r = await call('/gas/topup', { ...(await accountAuth()), hash });
     if (r.status !== 200) return { ok: false };
-    return { ok: true, amount: uint(r.body.amount), balance: uint(r.body.balance) };
+    return { ok: true, amount: uint(r.body.amount), balance: uint(r.body.balance), debt: uint(r.body.debt) };
   }
 
   const pendingList = () => d.records.load<GasRecord>('gas', { pending: [] }).then((r) => r.pending);
@@ -183,9 +260,113 @@ export function createGas(d: GasDeps): LiveGas {
     };
   }
 
+  // ---------------------------------------------------------------- the main account's gas (no EIP-7702)
+
+  let mainCache: { main: Address; at: number; read: Promise<MainRead> } | undefined;
+  /** The gas price and the main account's BNB: one JSON-RPC batch on the main account's client, kept briefly. */
+  function mainRead(): Promise<MainRead> {
+    const m = main().address;
+    if (mainCache && mainCache.main === m && Date.now() - mainCache.at < MAIN_READ_TTL_MS) return mainCache.read;
+    const read = Promise.all([d.publicClient.getGasPrice(), d.publicClient.getBalance({ address: m })]).then(([quoted, balance]) => ({ quoted, balance }));
+    const kept = { main: m, at: Date.now(), read };
+    mainCache = kept;
+    read.catch(() => {
+      if (mainCache === kept) mainCache = undefined;
+    });
+    return read;
+  }
+  const forgetMainRead = () => void (mainCache = undefined);
+
+  /** The gas account's balance and debt alone (POST /gas/account): no pending credits, no names. */
+  async function balanceAndDebt(): Promise<{ balance: bigint; debt: bigint }> {
+    // A top-up sent earlier but not credited yet (the station was still reading it) is asked for first, so a plan
+    // never puts a second top-up first for money already on its way. Usually none: a local read only.
+    for (const hash of await pendingList().catch(() => [] as Hex[])) {
+      if ((await credit(hash).catch(() => ({ ok: false }))).ok) await setPending((l) => l.filter((h) => h !== hash));
+    }
+    const r = await call('/gas/account', await accountAuth());
+    if (r.status !== 200) throw new Error(failure(r));
+    const { balance, debt } = parseGasAccount(r.body, () => undefined);
+    remember(balance, debt);
+    return { balance, debt };
+  }
+
+  async function planMainGas(wantWei: bigint, o: PlanOptions & { minWei?: bigint; feeWei?: bigint; read?: MainRead } = {}): Promise<MainGasPlan> {
+    const read = o.read ?? (await mainRead());
+    const gasPriceWei = read.quoted * 2n;
+    const base = { wantWei, minWei: o.minWei ?? wantWei, feeWei: o.feeWei ?? 0n, balance: read.balance, gasPriceWei, autoGas: d.autoGas ? d.autoGas() : true, spendUsdc: o.spendUsdc, forTopUp: o.forTopUp };
+    // Enough BNB: nothing more is read (the common case costs the one batched read above).
+    if (read.balance >= wantWei) return planMainGasFrom(base);
+    if (!base.autoGas) return planMainGasFrom(base);
+    // Short: the station's terms, the gas account and the private USDC, at once. A read that fails counts as unknown.
+    const [i, ga, usdc] = await Promise.all([
+      info().catch(() => undefined),
+      balanceAndDebt().catch(() => undefined),
+      o.forTopUp || !d.privateUsdc ? Promise.resolve(undefined) : d.privateUsdc().catch(() => undefined),
+    ]);
+    return planMainGasFrom({ ...base, info: i, gasAccount: ga, privateUsdc: usdc });
+  }
+
+  async function planFor(calls: readonly MainGasCall[], o: PlanOptions = {}): Promise<MainGasPlan> {
+    const read = await mainRead();
+    const units = calls.reduce((t, c) => t + MAIN_GAS_UNITS[c], 0n);
+    const feeWei = units * read.quoted * 2n;
+    const value = o.value ?? 0n;
+    return planMainGas(value + (feeWei * MAIN_GAS_MARGIN.num) / MAIN_GAS_MARGIN.den, { ...o, minWei: value + feeWei, feeWei, read });
+  }
+
+  /** The station's answer to an advance it refused, in plain words. */
+  function advanceFailure(r: { status: number; body: Record<string, unknown> }): string {
+    const code = r.body.code;
+    const said = typeof r.body.error === 'string' ? r.body.error : typeof r.body.reason === 'string' ? r.body.reason : undefined;
+    if (code === 'nonce-used') return 'The gas station had already seen this request: try again';
+    if (code === 'advance-outstanding' || (r.status === 409 && !code)) return "The gas station's last advance to this wallet isn't repaid yet: add BNB to your main account";
+    if (code === 'not-eligible' || r.status === 402) return `The gas station can't advance BNB to this wallet${said ? `: ${said}` : ''}`;
+    if (code === 'rate-limited' || r.status === 429) {
+      const at = typeof r.body.retryAt === 'number' ? r.body.retryAt : undefined;
+      const mins = at ? Math.max(1, Math.ceil(((at < 1e12 ? at * 1000 : at) - Date.now()) / 60_000)) : undefined;
+      return `The gas station is busy: try again ${mins ? `in about ${mins} minute${mins === 1 ? '' : 's'}` : 'later'}, or add BNB to your main account`;
+    }
+    if (code === 'off' || r.status === 503) return `The gas station can't advance BNB right now${said ? ` (${said})` : ''}: add BNB to your main account, or try again later`;
+    return failure(r);
+  }
+
+  async function advance(wantWei: bigint, opts?: ActionOptions): Promise<{ hash: Hex; amount: bigint; debt?: bigint }> {
+    const i = await info();
+    const max = i.maxAdvanceWei ?? DEFAULT_MAX_ADVANCE_WEI;
+    const want = wantWei > max ? max : wantWei;
+    const m = main();
+    const message = { main: m.address, wantWei: want, nonce: dripNonce(), deadline: BigInt(Math.floor(Date.now() / 1000) + DRIP_DEADLINE_S) };
+    const typed = gasAdvanceTyped(message);
+    // Planned in the action's sheet (ADVANCE_STEP): no second sheet. Asked on its own: a sheet of its own.
+    await d.gate.typedData(m, typed, advanceOptions(opts, want));
+    opts?.onProgress?.({ step: 'signing', detail: 'The gas station is advancing the BNB for the network fee' });
+    const signature = await m.signTypedData(typed);
+    const r = await call('/gas/advance', { ...message, deadline: Number(message.deadline), signature });
+    if (r.status !== 200 || typeof r.body.hash !== 'string') {
+      // The code and reason stay on the error: the write path drips instead on 'gas-account-covers' (live/index.ts).
+      throw Object.assign(new Error(advanceFailure(r)), {
+        ...(typeof r.body.code === 'string' ? { code: r.body.code } : {}),
+        ...(typeof r.body.reason === 'string' ? { reason: r.body.reason } : {}),
+      });
+    }
+    const hash = r.body.hash as Hex;
+    // The station waited for its receipt; this wallet's RPC may lag, and the top-up that follows is simulated on it.
+    await d.publicClient.waitForTransactionReceipt({ hash });
+    forgetMainRead();
+    const debt = uint(r.body.debt);
+    if (debt !== undefined && known) known = { ...known, debt };
+    return { hash, amount: uint(r.body.amount) ?? want, ...(debt !== undefined ? { debt } : {}) };
+  }
+
   return {
     info,
     drip,
+    advance,
+    planMainGas,
+    planFor,
+    mainRead,
+    forgetMainRead,
     lastBalance: () => (known && known.main === mainNow() ? known.balance : undefined),
     stationOn: () => lastEnabled,
     noteBalance: remember,
@@ -197,27 +378,38 @@ export function createGas(d: GasDeps): LiveGas {
       const r = await call('/gas/account', await accountAuth());
       if (r.status !== 200) throw new Error(failure(r));
       const accounts = await accountsByAddress();
-      const { balance, history } = parseGasAccount(r.body, (to) => accounts.get(getAddress(to)));
-      remember(balance);
-      return { balance, balanceUsd: Number(balance) / 1e6, history, pending: (await pendingList()).length };
+      const { balance, debt, history } = parseGasAccount(r.body, (to) => accounts.get(getAddress(to)));
+      remember(balance, debt);
+      return { balance, balanceUsd: Number(balance) / 1e6, history, pending: (await pendingList()).length, ...(debt > 0n ? { debt } : {}) };
     },
     async topUp(amount, opts) {
       const i = await info();
       if (amount < i.minTopUp) throw new Error(`Top up at least ${Number(i.minTopUp) / 1e6} USDC`);
       const m = main();
       const token = ASSETS.USDC.confidential;
+      // The top-up's own network fee, planned before its sheet: the main account's BNB, a drip from what is left in the
+      // gas account, or (no BNB at all) an advance the top-up repays. Inside an action, the action planned it already.
+      let o: ActionOptions = { ...opts };
+      if (!gasPlanned(opts)) {
+        const plan = await planFor(['confidentialTransfer'], { forTopUp: true });
+        if (plan.kind === 'none') throw new NoMainGasError(plan.reason);
+        const advanceIt = plan.kind === 'topup-first';
+        o = { ...o, intent: opts?.intent ?? topUpIntent(amount, i.station, { advance: advanceIt, drip: plan.kind === 'drip' }) };
+        if (advanceIt) o = withAdvance(o);
+      }
+      o = markPlanned(o);
       // Checked first: a confidential transfer above the balance moves zero, and the station would credit nothing.
       opts?.onProgress?.({ step: 'decrypting', detail: 'Checking your private balance' });
       const handle = (await d.publicClient.readContract({ address: token, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [m.address] })) as Hex;
       const have = handle === ZERO_HANDLE ? 0n : (await d.zama.decrypt(m, token, [handle]))[0]!;
       if (amount > have) throw new Error(`Not enough private USDC: you have ${Number(have) / 1e6}`);
-      const { hash } = await d.send('USDC', i.station, amount, { ...opts, intent: opts?.intent ?? topUpIntent(amount, i.station) });
+      const { hash } = await d.send('USDC', i.station, amount, { ...o, intent: o.intent ?? topUpIntent(amount, i.station) });
       await setPending((l) => [...l, hash]);
       opts?.onProgress?.({ step: 'decrypting', detail: 'The gas station is reading the amount' });
       for (let n = 0; n < TOPUP_TRIES; n++) {
         const c = await credit(hash).catch(() => ({ ok: false as const, balance: undefined }));
         if (c.ok) {
-          remember(c.balance);
+          remember(c.balance, c.debt);
           await setPending((l) => l.filter((h) => h !== hash));
           return { hash, credited: true, amount: c.amount, balanceUsd: c.balance === undefined ? undefined : Number(c.balance) / 1e6 };
         }

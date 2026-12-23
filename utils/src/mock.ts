@@ -44,7 +44,7 @@ import type {
 } from './api.ts';
 import { GasAccountEmptyError, NoFeePayerError } from './api.ts';
 import { ASSETS, BATCHERS, ZAMA_ACL, assetOf, relayOf } from './chain.ts';
-import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './confirm.ts';
+import { createGate, followUp, PLACEHOLDER_HANDLE, type ContractCall, type Draft, type Gate } from './confirm.ts';
 import { BUNDLED_SUB_ACCOUNT, networkFee, planText } from './sponsor.ts';
 import {
   accountName,
@@ -60,7 +60,31 @@ import {
   withTotal,
   type FundingPlan,
 } from './funding.ts';
-import { dripOptions, gasDripTyped, dripNonce, topUpIntent } from './gas.ts';
+import {
+  advanceOptions,
+  AUTO_GAS_TARGET,
+  DEFAULT_MAX_ADVANCE_WEI,
+  DRIP_STEP,
+  dripOptions,
+  gasAdvanceTyped,
+  gasDripTyped,
+  dripNonce,
+  gasPlanned,
+  MAIN_GAS_MARGIN,
+  MAIN_GAS_UNITS,
+  MainGasError,
+  markPlanned,
+  NoMainGasError,
+  planMainGasFrom,
+  topUpIntent,
+  viaAdvance,
+  weiToMicroUsd,
+  withAdvance,
+  withMainGas,
+  type MainGasCall,
+  type MainGasPlan,
+} from './gas.ts';
+import type { PlannedSignature } from './api.ts';
 import deployment from './generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, paymentRequestsAbi, snapMarketsAbi, snapPerpsAbi, snapRelayAbi } from './generated/abis.ts';
 import { roleOf, type Session } from './keys.ts';
@@ -96,7 +120,27 @@ export interface MockDeps {
   confirm?: (request: SignRequest) => Promise<boolean>;
   /** SnapConfig.autoGas: the demo gas account pays an account's fee when the account can't. */
   autoGas?: () => boolean;
+  /**
+   * A demo wallet for the gas cases (default: read from localStorage 'snap-demo-scenario', else the usual one):
+   * 'no-gas' has no BNB at the main address and an empty gas account; 'nothing-pays' has no private USDC either.
+   */
+  scenario?: MockScenario;
 }
+
+export type MockScenario = 'default' | 'no-gas' | 'nothing-pays';
+/** The demo scenario this page asked for (e2e sets it before the page loads). */
+function scenarioFromStorage(): MockScenario {
+  try {
+    const v = (globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage?.getItem('snap-demo-scenario');
+    return v === 'no-gas' || v === 'nothing-pays' ? v : 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+/** The demo's gas price: quoted 1 gwei, offered twice that (as live). */
+const MOCK_QUOTED_GAS = 1_000_000_000n;
+const MOCK_GAS_PRICE = 2n * MOCK_QUOTED_GAS;
 
 /** The demo sponsor's fee per batch: 0.02 USDC from the account (or $0.02 from the gas account); the cap signed is twice it. */
 const SPONSOR_FEE = 20_000n;
@@ -123,7 +167,8 @@ const rateOf = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDe
 /** A mock position id ("p12") as the number the contract would use. */
 const idOf = (positionId: string) => BigInt(positionId.replace(/\D/g, '') || '0');
 
-export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
+export function createMock({ session, speed, confirm, autoGas, scenario: scenarioIn }: MockDeps) {
+  const scenario = scenarioIn ?? scenarioFromStorage();
   const sleep = (ms: number, signal?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
@@ -154,8 +199,8 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
 
   // ---------------------------------------------------------------- state
   const now = Date.now();
-  const privateBal = holding({ USDC: 2450.25, BNB: 1.84, NVDA: 3.2, TSLA: 1.1, AAPL: 1.5, MSFT: 0.8, PLTR: 2.4 });
-  const publicBal = holding({ USDC: 120, BNB: 0.21 });
+  const privateBal = holding({ USDC: scenario === 'nothing-pays' ? 0 : 2450.25, BNB: 1.84, NVDA: 3.2, TSLA: 1.1, AAPL: 1.5, MSFT: 0.8, PLTR: 2.4 });
+  const publicBal = holding({ USDC: 120, BNB: scenario === 'default' ? 0.21 : 0 });
   const subWallets: SubWallet[] = [];
   const subWalletsReady = (() => {
     let done = false;
@@ -244,8 +289,11 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
   }
   const gate: Gate = createGate({ confirm, accountOf });
   /** Asks the hook about each call in turn, as live mode would before signing them (nothing changes on a no). */
-  async function ask(account: HDAccount, calls: ContractCall[], opts?: ActionOptions, later?: string[]) {
-    for (const [i, call] of calls.entries()) await gate.transaction(account, call, opts, MOCK_FEE, i === 0 && later ? { later } : undefined);
+  async function ask(account: HDAccount, calls: ContractCall[], opts?: ActionOptions, later?: string[], extra?: Partial<Draft>) {
+    for (const [i, call] of calls.entries()) {
+      const first = i === 0 ? { ...extra, ...(later ? { later } : {}) } : undefined;
+      await gate.transaction(account, call, opts, extra?.fee ?? MOCK_FEE, first && Object.keys(first).length ? first : undefined);
+    }
   }
   const main = () => session().main;
 
@@ -285,11 +333,22 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
       if ((publicBal[asset] ?? 0n) < amount) throw new Error(`Not enough public ${asset}`);
       const a = assetOf(asset);
       const raw = amount * rateOf(asset);
+      const calls: MainGasCall[] = [...(asset === 'BNB' ? (['wbnbDeposit'] as const) : []), 'approve', 'wrap'];
+      const g = await mainGasFor(calls, opts, {
+        title: `Shield ${asset}`,
+        own: [
+          ...(asset === 'BNB' ? [{ label: 'Turn BNB into WBNB', functionName: 'deposit', contract: a.underlying, optional: true }] : []),
+          { label: `Allow wrapping ${asset}`, functionName: 'approve', contract: a.underlying, optional: true },
+          { label: `Make ${asset} private`, functionName: 'wrap', contract: a.confidential },
+        ],
+      });
       await ask(main(), [
         ...(asset === 'BNB' ? [{ address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: raw }] : []),
         { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] },
         { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [main().address, raw] },
-      ], opts);
+      ], g.opts, undefined, g.extra);
+      await g.prepare();
+      for (const c of calls) await payMainFee(c, g.plan, g.opts);
       const r = await tx(opts, PLAIN_STEPS);
       publicBal[asset] -= amount;
       privateBal[asset] += amount;
@@ -298,7 +357,14 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
     },
     async unshield(asset, amount, opts) {
       checkSpend(asset, amount);
-      await ask(main(), [{ address: assetOf(asset).confidential, abi: unwrapAbi, functionName: 'unwrap', args: [main().address, main().address, PH, '0x'] }], opts);
+      const g = await mainGasFor(['unwrap'], opts, {
+        title: `Unshield ${asset}`,
+        own: [{ label: `Unshield ${asset}`, functionName: 'unwrap', contract: assetOf(asset).confidential }],
+        spendUsdc: asset === 'USDC' ? amount : 0n,
+      });
+      await ask(main(), [{ address: assetOf(asset).confidential, abi: unwrapAbi, functionName: 'unwrap', args: [main().address, main().address, PH, '0x'] }], g.opts, undefined, g.extra);
+      await g.prepare();
+      await payMainFee('unwrap', g.plan, g.opts);
       spend(asset, amount);
       const r = await tx(opts, [...DEFAULT_STEPS, ['unwrapping', 2500, 'Waiting for the decryption to release public tokens']]);
       publicBal[asset] += amount;
@@ -307,7 +373,14 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
     },
     async send(asset, to, amount, opts) {
       checkSpend(asset, amount);
-      await ask(main(), [{ address: assetOf(asset).confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [getAddress(to), PH, '0x'] }], opts);
+      const g = await mainGasFor(['confidentialTransfer'], opts, {
+        title: `Send ${asset}`,
+        own: [{ label: 'Send', functionName: 'confidentialTransfer', contract: assetOf(asset).confidential }],
+        spendUsdc: asset === 'USDC' ? amount : 0n,
+      });
+      await ask(main(), [{ address: assetOf(asset).confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [getAddress(to), PH, '0x'] }], g.opts, undefined, g.extra);
+      await g.prepare();
+      await payMainFee('confidentialTransfer', g.plan, g.opts);
       spend(asset, amount);
       const r = await tx(opts);
       log({ kind: 'send', counterparty: to, asset, amount, description: `Sent ${fmt(amount)} ${asset}` }, r.hash);
@@ -389,7 +462,14 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
       const batcher = BATCHERS.find((b) => b.from === from && b.to === to)?.batcher;
       if (!batcher) throw new Error(`No private swap from ${from} to ${to}`);
       checkSpend(from, amountIn);
-      await ask(main(), [{ address: assetOf(from).confidential, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(batcher), PH, '0x', '0x'] }], opts);
+      const g = await mainGasFor(['transferAndCall'], opts, {
+        title: `Swap ${from} for ${to}`,
+        own: [{ label: 'Swap', functionName: 'confidentialTransferAndCall', contract: assetOf(from).confidential }],
+        spendUsdc: from === 'USDC' ? amountIn : 0n,
+      });
+      await ask(main(), [{ address: assetOf(from).confidential, abi: transferAndCallAbi, functionName: 'confidentialTransferAndCall', args: [getAddress(batcher), PH, '0x', '0x'] }], g.opts, undefined, g.extra);
+      await g.prepare();
+      await payMainFee('transferAndCall', g.plan, g.opts);
       spend(from, amountIn);
       const r = await tx(opts);
       const ticket: SwapTicket = { id: r.hash, from, to, amountIn, batchId: BigInt(40 + swaps.length), createdAt: Date.now() };
@@ -553,7 +633,15 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
   async function fundWith(index: number, asset: AssetSymbol, amount: bigint, scale: number, opts?: ActionOptions): Promise<RelayTicket> {
     const w = sub(index);
     checkSpend(asset, amount);
-    await ask(main(), [{ address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], opts, relayLater('to-sub-wallet'));
+    const g = await mainGasFor(['setOperator', 'relayDeposit'], opts, {
+      title: `Add ${fmt(amount)} ${asset}`,
+      own: [{ label: `Deposit ${asset} into the relay`, functionName: 'deposit', contract: relayFor(asset) }],
+      spendUsdc: asset === 'USDC' ? amount : 0n,
+      nothing: 'Nothing was sent to the relay.',
+    });
+    await ask(main(), [{ address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], g.opts, relayLater('to-sub-wallet'), g.extra);
+    await g.prepare();
+    await payMainFee('relayDeposit', g.plan, g.opts);
     spend(asset, amount);
     const r = await tx(opts);
     const ticket: RelayTicket = { id: r.hash, direction: 'to-sub-wallet', subWallet: index, asset, amount, createdAt: Date.now() };
@@ -678,11 +766,26 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
       const problem = firstProblem(quote(index, items));
       if (problem) throw new Error(problem);
       const intent = opts?.intent ?? defaultFundIntent(w.label, items);
-      const o = { ...opts, intent };
+      // The network fee is planned before the sheet (as live): nothing can pay refuses here; a top-up first joins it.
+      const g = await mainGasFor(items.flatMap(() => ['setOperator', 'relayDeposit'] as const), { ...opts, intent }, {
+        title: intent.title,
+        own: intent.steps ?? [],
+        spendUsdc: items.reduce((t, x) => t + (x.asset === 'USDC' ? x.amount : 0n), 0n),
+        nothing: 'Nothing was sent to the relay.',
+      });
+      const o = { ...g.opts, intent: g.opts?.intent ?? intent };
       // ONE sheet: the first deposit asks with the whole plan, the others are planned steps of it.
-      await ask(main(), items.map((x) => ({ address: relayFor(x.asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] })), o, relayLater('to-sub-wallet'));
+      await ask(main(), items.map((x) => ({ address: relayFor(x.asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] })), o, relayLater('to-sub-wallet'), g.extra);
+      await g.prepare({
+        ...o,
+        onProgress: (p) => {
+          o.onProgress?.(p);
+          items.forEach((_x, i) => opts?.onItemProgress?.(i, p));
+        },
+      });
       const batch = newBatch();
       return runMany(items, batch, o, async ({ asset, amount }, _i, io) => {
+        await payMainFee('relayDeposit', g.plan, io);
         spend(asset, amount);
         const r = await tx(io, DEPOSIT_STEPS);
         const ticket: RelayTicket = { id: r.hash, batch, direction: 'to-sub-wallet', subWallet: index, asset, amount, createdAt: Date.now() };
@@ -982,14 +1085,115 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
   // ---------------------------------------------------------------- the gas station
   const STATION = fakeAddress('snap-gas-station');
   const BNB_USD = PRICES.BNB ?? 620.4;
-  const GAS_INFO = { enabled: true, station: STATION, feeBps: 500, minTopUp: unit(1), maxDripWei: 5_000_000_000_000_000n, bnbUsd: BNB_USD };
+  const GAS_INFO = { enabled: true, station: STATION, feeBps: 500, minTopUp: unit(1), maxDripWei: 5_000_000_000_000_000n, bnbUsd: BNB_USD, maxAdvanceWei: DEFAULT_MAX_ADVANCE_WEI };
   /** The station's own transfer: 21,000 gas at 2 gwei. */
   const DRIP_GAS_WEI = 21_000n * 2_000_000_000n;
-  let gasBalance = unit(2.4);
-  const gasHistory: GasHistoryItem[] = [
-    { at: now - 4 * DAY, kind: 'topup', amount: unit(3), usd: 3, hash: fakeHash() },
-    { at: now - 2 * DAY, kind: 'drip', amount: unit(0.6), usd: 0.6, hash: fakeHash() },
-  ];
+  let gasBalance = scenario === 'default' ? unit(2.4) : 0n;
+  /** What an advance left owing (micro-USD): the next top-up pays it first. */
+  let gasDebt = 0n;
+  const gasHistory: GasHistoryItem[] = scenario === 'default'
+    ? [
+        { at: now - 4 * DAY, kind: 'topup', amount: unit(3), usd: 3, hash: fakeHash() },
+        { at: now - 2 * DAY, kind: 'drip', amount: unit(0.6), usd: 0.6, hash: fakeHash() },
+      ]
+    : [];
+
+  // ---------------------------------------------------------------- the main account's gas (as live: no EIP-7702)
+
+  /** The plan for `calls` from the main account (gas.ts planMainGasFrom), from the demo's state. */
+  function planMain(calls: readonly MainGasCall[], o: { value?: bigint; spendUsdc?: bigint; forTopUp?: boolean } = {}): MainGasPlan {
+    const feeWei = calls.reduce((t, c) => t + MAIN_GAS_UNITS[c], 0n) * MOCK_GAS_PRICE;
+    const value = o.value ?? 0n;
+    return planMainGasFrom({
+      wantWei: value + (feeWei * MAIN_GAS_MARGIN.num) / MAIN_GAS_MARGIN.den,
+      minWei: value + feeWei,
+      feeWei,
+      balance: ledger.gas(MAIN_ACCOUNT),
+      gasPriceWei: MOCK_GAS_PRICE,
+      autoGas: autoGas ? autoGas() : true,
+      info: GAS_INFO,
+      gasAccount: { balance: gasBalance, debt: gasDebt },
+      privateUsdc: privateBal.USDC ?? 0n,
+      spendUsdc: o.spendUsdc,
+      forTopUp: o.forTopUp,
+    });
+  }
+
+  /** As live's MainGas.plan: throws NoMainGasError before any sheet; the gas steps join the action's intent. */
+  async function mainGasFor(
+    calls: readonly MainGasCall[],
+    opts: ActionOptions | undefined,
+    o: { title: string; own: PlannedSignature[]; value?: bigint; spendUsdc?: bigint; nothing?: string },
+  ): Promise<{ opts: ActionOptions | undefined; extra?: Partial<Draft>; plan?: MainGasPlan; prepare: (after?: ActionOptions) => Promise<void> }> {
+    if (gasPlanned(opts)) return { opts, prepare: async () => {} };
+    await sleep(100);
+    const plan = planMain(calls, o);
+    if (plan.kind === 'none') throw new NoMainGasError(plan.reason);
+    const { intent, extra } = withMainGas(opts?.intent, plan, { title: o.title, own: o.own });
+    const planned = markPlanned(intent === opts?.intent ? opts : { ...opts, intent });
+    return {
+      opts: planned,
+      extra,
+      plan,
+      prepare: async (after) => {
+        if (plan.kind !== 'topup-first') return;
+        const amount = `${fmt(plan.usdc)} USDC`;
+        const run = after ?? planned;
+        const step = (p: { step: Step; detail?: string }) => run.onProgress?.(p.step === 'sending' ? { step: 'signing', detail: p.detail ?? 'Topping up your gas account' } : { ...p, detail: p.detail ?? 'Topping up your gas account' });
+        try {
+          const r = await gas.topUp(plan.usdc, plan.advance ? withAdvance({ ...run, onProgress: step }) : { ...run, onProgress: step });
+          if (!r.credited) throw new MainGasError(`Your gas account top-up of ${amount} went out, but the gas station hasn't credited it yet. ${o.nothing ?? 'Nothing was sent.'} Try again in a minute.`);
+        } catch (error) {
+          if (error instanceof MainGasError || (error instanceof Error && error.name === 'UserRejectedError')) throw error;
+          const why = error instanceof Error ? error.message : String(error);
+          throw new MainGasError(`Couldn't top up your gas account for the network fee: ${why}. ${o.nothing ?? 'Nothing was sent.'}`);
+        }
+      },
+    };
+  }
+
+  /**
+   * One main-account transaction's fee, when its plan isn't 'own' (or it is an advanced top-up): the BNB comes first (a
+   * drip, or the advance), then the fee is spent from it. 'own' plans keep the demo's BNB as it was.
+   */
+  async function payMainFee(call: MainGasCall, plan: MainGasPlan | undefined, opts: ActionOptions | undefined) {
+    const advanceIt = viaAdvance(opts);
+    if (!advanceIt && (!plan || plan.kind === 'own')) return;
+    const fee = MAIN_GAS_UNITS[call] * MOCK_GAS_PRICE;
+    const have = ledger.gas(MAIN_ACCOUNT);
+    if (have < (fee * MAIN_GAS_MARGIN.num) / MAIN_GAS_MARGIN.den) {
+      const onProgress = (p: { step: Step; detail?: string }) => opts?.onProgress?.(p.step === 'sending' ? { ...p, step: 'signing' } : p);
+      try {
+        if (advanceIt) await advance(fee * AUTO_GAS_TARGET, { intent: opts?.intent, onProgress, signal: opts?.signal });
+        else await gas.ensureGas({ kind: 'main' }, fee * AUTO_GAS_TARGET, { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress, signal: opts?.signal });
+      } catch (error) {
+        if (have >= fee) return;
+        if (error instanceof Error && error.name === 'UserRejectedError') throw error;
+        const why = error instanceof Error ? error.message : String(error);
+        throw new MainGasError(`${advanceIt ? "The gas station couldn't advance the BNB for the network fee" : "The network fee couldn't be paid from your gas account"}: ${why}. Nothing was sent.`);
+      }
+    }
+    ledger.spendGas(MAIN_ACCOUNT, fee);
+  }
+
+  /** The demo advance (live: POST /gas/advance): one at a time, at most maxAdvanceWei, booked as debt. */
+  async function advance(wantWei: bigint, opts?: ActionOptions): Promise<{ hash: Hex; amount: bigint; debt: bigint }> {
+    if (gasDebt > 0n) throw new Error("The gas station's last advance to this wallet isn't repaid yet: add BNB to your main account");
+    const want = wantWei > GAS_INFO.maxAdvanceWei ? GAS_INFO.maxAdvanceWei : wantWei;
+    const m = main();
+    const typed = gasAdvanceTyped({ main: m.address, wantWei: want, nonce: dripNonce(), deadline: BigInt(Math.floor(Date.now() / 1000) + 600) });
+    await gate.typedData(m, typed, advanceOptions(opts, want));
+    opts?.onProgress?.({ step: 'signing', detail: 'The gas station is advancing the BNB for the network fee' });
+    await sleep(800, opts?.signal);
+    const cost = weiToMicroUsd(want + DRIP_GAS_WEI, BNB_USD) * BigInt(10_000 + GAS_INFO.feeBps) / 10_000n + 1n;
+    ledger.addGas(MAIN_ACCOUNT, want);
+    const fromBalance = gasBalance < cost ? gasBalance : cost;
+    gasBalance -= fromBalance;
+    gasDebt += cost - fromBalance;
+    const hash = fakeHash();
+    gasHistory.unshift({ at: Date.now(), kind: 'drip', amount: cost, usd: Number(cost) / 1e6, to: m.address, sentWei: want, hash });
+    return { hash, amount: want, debt: gasDebt };
+  }
   const gasRefAddress = (ref: AccountRef): Address => {
     if (ref.kind === 'main') return main().address;
     if (ref.kind === 'subWallet') return sub(ref.index).address;
@@ -1010,16 +1214,29 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
         const account = h.to === main().address ? { kind: 'main' as const } : w ? { kind: 'subWallet' as const, index: w.index, label: w.label } : undefined;
         return { ...h, ...(account ? { account } : {}) };
       }).sort((a, c) => c.at - a.at);
-      return { balance: gasBalance, balanceUsd: Number(gasBalance) / 1e6, history, pending: 0 };
+      return { balance: gasBalance, balanceUsd: Number(gasBalance) / 1e6, history, pending: 0, ...(gasDebt > 0n ? { debt: gasDebt } : {}) };
     },
     async topUp(amount, opts) {
       if (amount < GAS_INFO.minTopUp) throw new Error(`Top up at least ${fmt(GAS_INFO.minTopUp)} USDC`);
       checkSpend('USDC', amount);
-      const o = { ...opts, intent: opts?.intent ?? topUpIntent(amount, STATION) };
+      // The top-up's own fee, planned before its sheet (as live): an advance when the main account has no BNB.
+      let o: ActionOptions = { ...opts };
+      let plan: MainGasPlan | undefined;
+      if (!gasPlanned(opts)) {
+        plan = planMain(['confidentialTransfer'], { forTopUp: true });
+        if (plan.kind === 'none') throw new NoMainGasError(plan.reason);
+        o = { ...o, intent: opts?.intent ?? topUpIntent(amount, STATION, { advance: plan.kind === 'topup-first', drip: plan.kind === 'drip' }) };
+        if (plan.kind === 'topup-first') o = withAdvance(o);
+      }
+      o = markPlanned(o);
       await ask(main(), [{ address: assetOf('USDC').confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [STATION, PH, '0x'] }], o);
+      await payMainFee('confidentialTransfer', plan, o);
       spend('USDC', amount);
       const r = await tx(o);
-      gasBalance += amount;
+      // An advance is repaid first, the rest is credit.
+      const repaid = gasDebt < amount ? gasDebt : amount;
+      gasDebt -= repaid;
+      gasBalance += amount - repaid;
       gasHistory.unshift({ at: Date.now(), kind: 'topup', amount, usd: Number(amount) / 1e6, hash: r.hash });
       log({ kind: 'send', counterparty: STATION, asset: 'USDC', amount, description: `Topped up the gas account with ${fmt(amount)} USDC` }, r.hash);
       return { ...r, credited: true, amount, balanceUsd: Number(gasBalance) / 1e6 };

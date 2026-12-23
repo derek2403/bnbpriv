@@ -1043,6 +1043,8 @@ export interface GasInfo {
   maxDripWei: bigint;
   /** The BNB price the station charges at; null while it has no fresh price (drips wait for one). */
   bnbUsd: number | null;
+  /** The most one advance sends a main account with no BNB, in wei (POST /gas/advance); absent: 0.003 tBNB. */
+  maxAdvanceWei?: bigint;
 }
 
 export interface GasHistoryItem {
@@ -1068,6 +1070,11 @@ export interface GasAccountView {
   history: GasHistoryItem[];
   /** Top-ups sent but not credited yet (each read tries to credit them again). */
   pending: number;
+  /**
+   * BNB the station advanced to the main account (it had none for a top-up's fee), in micro-USD, not repaid yet: the
+   * next credited top-up pays it first. 0 or absent when nothing is owed.
+   */
+  debt?: bigint;
 }
 
 export interface GasTopUpResult extends TxResult {

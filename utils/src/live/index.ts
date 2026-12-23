@@ -20,6 +20,8 @@ import type {
   Hex,
   KeyValueStore,
   PaymentsApi,
+  PlannedSignature,
+  Progress,
   SigningAccount,
   SnapConfig,
   SubWallet,
@@ -28,9 +30,25 @@ import type {
   SwapTicket,
 } from '../api.ts';
 import { ASSETS, BATCHERS, CONTRACTS, assetOf } from '../chain.ts';
-import { createGate, followUp, PLACEHOLDER_HANDLE, type Gate } from '../confirm.ts';
+import { createGate, followUp, PLACEHOLDER_HANDLE, type ContractCall, type Draft, type Gate } from '../confirm.ts';
 import { fundAndWaitWith, priced, withTotal } from '../funding.ts';
-import { AUTO_GAS_TARGET, DRIP_STEP, gasNote, refOfAccount } from '../gas.ts';
+import { UserRejectedError } from '../api.ts';
+import {
+  AUTO_GAS_TARGET,
+  DEFAULT_MAX_ADVANCE_WEI,
+  DRIP_STEP,
+  gasNote,
+  gasPlanned,
+  MainGasError,
+  markPlanned,
+  NoMainGasError,
+  refOfAccount,
+  viaAdvance,
+  withAdvance,
+  withMainGas,
+  type MainGasCall,
+  type MainGasPlan,
+} from '../gas.ts';
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, priceFeedAbi, snapOracleAbi } from '../generated/abis.ts';
 import { memoryStore, roleOf } from '../keys.ts';
 import type { Session } from '../keys.ts';
@@ -38,7 +56,7 @@ import { LOGS_MAX_BLOCKS } from '../rpc.ts';
 import { createAccess } from './access.ts';
 import { createApprovals } from './approvals.ts';
 import { createDecryptCache } from './decryptCache.ts';
-import { createGas, type LiveGas } from './gas.ts';
+import { createGas, type LiveGas, type MainGas } from './gas.ts';
 import type { LiveModuleDeps, Write } from './deps.ts';
 import { createPublicView } from './publicView.ts';
 import { createMarkets, MARKETS } from './markets.ts';
@@ -64,6 +82,7 @@ const wbnbAbi = parseAbi(['function deposit() payable']);
 const unwrapAbi = parseAbi(['function unwrap(address from, address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
 const confidentialTransferAbi = parseAbi(['function confidentialTransfer(address to, bytes32 encryptedAmount, bytes inputProof) returns (bytes32)']);
 const transferAndCallAbi = parseAbi(['function confidentialTransferAndCall(address to, bytes32 encryptedAmount, bytes inputProof, bytes data) returns (bytes32)']);
+
 
 export interface LiveDeps {
   config: SnapConfig;
@@ -173,6 +192,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       return got ? { networkFee: got } : undefined;
     }
     if (!autoGas()) return undefined;
+    // A planned action's sheet gets its gas lines from the plan (MainGas.ahead), not this estimate.
+    if (call && plannedAhead.has(plannedKey(call))) return undefined;
     const ref = refOfAccount(session().main.address, account);
     if (!ref) return undefined;
     const client = clientFor(account.address);
@@ -184,6 +205,9 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     if (balance >= (fee * 3n) / 2n) return undefined;
     return gasNote(ref, fee * AUTO_GAS_TARGET - balance);
   }
+  /** Calls whose sheet is being asked with a gas plan (gasExtra leaves those alone). */
+  const plannedAhead = new Set<string>();
+  const plannedKey = (call: ContractCall) => `${getAddress(call.address)}:${call.functionName}`;
   const gate: Gate = createGate({ confirm: config.confirm, accountOf, gasExtra });
 
   /** SnapConfig.autoGas, read before every transaction. */
@@ -248,16 +272,40 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     const { request } = await client.simulateContract({ ...call, account, ...(short ? {} : { gasPrice }) } as never);
     if (ask) await gate.transaction(account, call, opts, fee, short ? gasNote(ref!, target - balance!) : undefined);
     if (short) {
-      // Confirmed with the transaction above (or by the action's plan, or the autoGas setting): no second sheet.
+      // The BNB comes first: a drip from the gas account, or (a top-up from a wallet with no BNB, planned so) an
+      // advance the top-up repays. Confirmed with the transaction above (or by the action's plan, or the autoGas
+      // setting): no second sheet. Its progress never reads 'sending': nothing of the action's is sent yet (a relay
+      // deposit counts its transfer as under way from 'sending' on).
+      const onProgress = (p: Progress) => opts?.onProgress?.(p.step === 'sending' ? { ...p, step: 'signing' } : p);
+      const advanceIt = viaAdvance(opts);
       try {
-        await gas.drip(ref!, target, balance!, { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress: opts?.onProgress });
+        if (advanceIt) {
+          const max = (await gas.info()).maxAdvanceWei ?? DEFAULT_MAX_ADVANCE_WEI;
+          if (value + fee! > max) throw new Error('network fees are too high right now for the gas station to advance them: add BNB to your main account');
+          try {
+            await gas.advance(target, { intent: opts?.intent, onProgress });
+          } catch (error) {
+            const reason = (error as { reason?: unknown }).reason;
+            // The station says the gas account can pay a drip after all (it was credited meanwhile): a drip, then.
+            if (reason === 'gas-account-covers') await gas.drip(ref!, target, balance!, { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress });
+            // The main account got the BNB meanwhile: nothing to ask for.
+            else if (reason !== 'has-bnb') throw error;
+          }
+        } else {
+          await gas.drip(ref!, target, balance!, { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress });
+        }
       } catch (error) {
         // The account holds the fee, only not the 1.5x margin: a station that can't help (empty, off, unreachable)
         // shouldn't stop a transaction that can pay for itself.
-        if (balance! < value + fee!) throw error;
+        if (balance! < value + fee!) {
+          if (error instanceof UserRejectedError) throw error;
+          const why = error instanceof Error ? error.message.split('\n')[0]! : String(error);
+          throw new MainGasError(`${advanceIt ? "The gas station couldn't advance the BNB for the network fee" : "The network fee couldn't be paid from your gas account"}: ${why}. Nothing was sent.`);
+        }
       }
     }
     opts?.onProgress?.({ step: 'sending' });
+    gas.forgetMainRead();
     const hash = await wallet(account).writeContract({ ...(request as object), gasPrice } as never);
     await onSent?.(hash);
     opts?.onProgress?.({ step: 'confirming' });
@@ -265,6 +313,64 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     if (receipt.status !== 'success') throw new Error(`The transaction failed: ${hash}`);
     return { hash };
   };
+
+  /**
+   * The main account's network fee for an action, planned BEFORE its sheet (gas.ts planMainGasFrom): the plan's steps
+   * and fee lines go into the one sheet, and nothing can pay ('none') stops here, before anything is signed. The main
+   * account never uses EIP-7702: its BNB, a drip from the gas account, or a top-up first (with an advance when it has
+   * no BNB for the top-up itself).
+   */
+  const mainGas: MainGas = {
+    async plan(calls, opts, o) {
+      if (gasPlanned(opts)) return { opts, prepare: async () => {} };
+      // A plan that can't be read (an RPC hiccup) doesn't stop the action: the write path still drips if it must.
+      const plan = await gas.planFor(calls, { value: o.value, spendUsdc: o.spendUsdc }).catch(() => undefined);
+      if (!plan) return { opts: markPlanned(opts), prepare: async () => {} };
+      if (plan.kind === 'none') throw new NoMainGasError(plan.reason);
+      const { intent, extra } = withMainGas(opts?.intent, plan, { title: o.title, own: o.own });
+      const planned = markPlanned(intent === opts?.intent ? opts : { ...opts, intent });
+      return { opts: planned, extra, plan, prepare: (after) => topUpFirst(plan, after ?? planned, o.nothing ?? 'Nothing was sent.') };
+    },
+    async ahead(account, call, opts, extra) {
+      const key = plannedKey(call);
+      plannedAhead.add(key);
+      try {
+        return await gate.ahead(account, call, opts, extra);
+      } finally {
+        plannedAhead.delete(key);
+      }
+    },
+  };
+
+  /** A 'topup-first' plan's top-up (and advance), after the sheet: a failure says what was and wasn't sent. */
+  async function topUpFirst(plan: MainGasPlan, opts: ActionOptions, nothing: string): Promise<void> {
+    if (plan.kind !== 'topup-first') return;
+    const amount = `${Number(plan.usdc) / 1e6} USDC`;
+    let sent = false;
+    const o: ActionOptions = {
+      ...opts,
+      onProgress: (p) => {
+        if (p.step === 'confirming') sent = true;
+        // The action's own transfer isn't under way yet: never 'sending' for the top-up (see write).
+        opts.onProgress?.(p.step === 'sending' ? { step: 'signing', detail: p.detail ?? 'Topping up your gas account' } : { ...p, detail: p.detail ?? 'Topping up your gas account' });
+      },
+    };
+    let r: Awaited<ReturnType<LiveGas['topUp']>>;
+    try {
+      r = await gas.topUp(plan.usdc, plan.advance ? withAdvance(o) : o);
+    } catch (error) {
+      if (error instanceof UserRejectedError || error instanceof MainGasError) throw error;
+      const why = error instanceof Error ? error.message.split('\n')[0]! : String(error);
+      throw new MainGasError(
+        sent
+          ? `The ${amount} top-up of your gas account went out, but its answer couldn't be read (${why}). ${nothing} Check your gas account and try again.`
+          : `Couldn't top up your gas account for the network fee: ${why}. ${nothing}`,
+      );
+    }
+    if (!r.credited) {
+      throw new MainGasError(`Your gas account top-up of ${amount} went out, but the gas station hasn't credited it yet. ${nothing} Try again in a minute.`);
+    }
+  }
 
   async function encryptFor(token: Address, user: Address, amount: bigint, opts?: ActionOptions) {
     opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
@@ -389,20 +495,46 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const s = session();
       const a = assetOf(asset);
       const underlying = amount * rate(asset);
-      if (asset === 'BNB') {
-        const wbnb = await publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [s.main.address] });
-        if (wbnb < underlying) await write(s.main, { address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: underlying - wbnb }, opts);
+      const [wbnb, allowance] = await Promise.all([
+        asset === 'BNB' ? publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [s.main.address] }) : 0n,
+        publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [s.main.address, a.confidential] }),
+      ]);
+      const wrapBnb = asset === 'BNB' && wbnb < underlying ? underlying - wbnb : 0n;
+      // The network fee is planned first (shielding BNB sends BNB too); the gas lines join the screen's sheet.
+      const calls: MainGasCall[] = [...(wrapBnb > 0n ? (['wbnbDeposit'] as const) : []), ...(allowance < underlying ? (['approve'] as const) : []), 'wrap'];
+      const own: PlannedSignature[] = [
+        ...(asset === 'BNB' ? [{ label: 'Turn BNB into WBNB', functionName: 'deposit', contract: a.underlying, optional: true }] : []),
+        { label: `Allow wrapping ${asset}`, functionName: 'approve', contract: a.underlying, optional: true },
+        { label: `Make ${asset} private`, functionName: 'wrap', contract: a.confidential },
+      ];
+      const g = await mainGas.plan(calls, opts, { title: `Shield ${asset}`, own, value: wrapBnb });
+      let o = g.opts;
+      if (g.extra && gate.active) {
+        // The first transaction's sheet carries the plan (the others are planned steps of it).
+        const first = wrapBnb > 0n
+          ? { address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: wrapBnb }
+          : allowance < underlying
+            ? { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, underlying] }
+            : { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [s.main.address, underlying] };
+        o = await mainGas.ahead(s.main, first as ContractCall, o, g.extra);
       }
-      const allowance = await publicClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [s.main.address, a.confidential] });
-      if (allowance < underlying) await write(s.main, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, underlying] }, opts);
-      return write(s.main, { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [s.main.address, underlying] }, opts);
+      await g.prepare(o);
+      if (wrapBnb > 0n) await write(s.main, { address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: wrapBnb }, o);
+      if (allowance < underlying) await write(s.main, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, underlying] }, o);
+      return write(s.main, { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [s.main.address, underlying] }, o);
     },
     async unshield(asset, amount, opts) {
       const s = session();
       const token = assetOf(asset).confidential;
       const call = (handle: Hex, inputProof: Hex) => ({ address: token, abi: unwrapAbi, functionName: 'unwrap', args: [s.main.address, s.main.address, handle, inputProof] });
-      // Asked before the slow encryption, so the user doesn't wait 30 s for the sheet.
-      const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
+      // The network fee planned, then asked before the slow encryption, so the user doesn't wait 30 s for the sheet.
+      const g = await mainGas.plan(['unwrap'], opts, {
+        title: `Unshield ${asset}`,
+        own: [{ label: `Unshield ${asset}`, functionName: 'unwrap', contract: token }],
+        spendUsdc: asset === 'USDC' ? amount : 0n,
+      });
+      const o = await mainGas.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), g.opts, g.extra);
+      await g.prepare(o);
       const { handle, inputProof } = await encryptFor(token, s.main.address, amount, o);
       const result = await write(s.main, call(handle, inputProof), o);
       // The SNAP! backend finalizes the unwrap once the amount is decrypted; the public tokens follow.
@@ -418,7 +550,14 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
         functionName: 'confidentialTransfer',
         args: [getAddress(to), handle, inputProof],
       });
-      const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
+      // A gas top-up comes through here with its gas planned already (gas.ts markPlanned): no second plan.
+      const g = await mainGas.plan(['confidentialTransfer'], opts, {
+        title: `Send ${asset}`,
+        own: [{ label: 'Send', functionName: 'confidentialTransfer', contract: token }],
+        spendUsdc: asset === 'USDC' ? amount : 0n,
+      });
+      const o = await mainGas.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), g.opts, g.extra);
+      await g.prepare(o);
       const { handle, inputProof } = await encryptFor(token, s.main.address, amount, o);
       return write(s.main, call(handle, inputProof), o);
     },
@@ -478,7 +617,13 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
         functionName: 'confidentialTransferAndCall',
         args: [batcher, handle, inputProof, '0x'],
       });
-      const o = await gate.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), opts);
+      const g = await mainGas.plan(['transferAndCall'], opts, {
+        title: `Swap ${from} for ${to}`,
+        own: [{ label: 'Swap', functionName: 'confidentialTransferAndCall', contract: token }],
+        spendUsdc: from === 'USDC' ? amountIn : 0n,
+      });
+      const o = await mainGas.ahead(s.main, call(PLACEHOLDER_HANDLE, '0x'), g.opts, g.extra);
+      await g.prepare(o);
       const { handle, inputProof } = await encryptFor(token, s.main.address, amountIn, o);
       const batchId = await publicClient.readContract({ address: batcher, abi: pancakeSwapBatcherAbi, functionName: 'currentBatchId' });
       const { hash } = await write(s.main, call(handle, inputProof), o);
@@ -542,9 +687,16 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     return balances.private();
   };
 
-  gas = createGas({ ...deps, send: payments.send });
+  gas = createGas({
+    ...deps,
+    send: payments.send,
+    autoGas,
+    privateUsdc: async () => (await recentPrivate()).find((b) => b.asset === 'USDC')?.amount ?? 0n,
+  });
   const relay = createRelay({
     ...deps,
+    mainGas,
+    warmMainGas: () => void gas.mainRead().catch(() => undefined),
     delayMs: config.relayDelayMs,
     minCrowd: config.relayMinCrowd,
     privateBalances: recentPrivate,
