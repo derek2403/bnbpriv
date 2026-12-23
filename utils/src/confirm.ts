@@ -309,7 +309,7 @@ export interface Gate {
    * sheet. Otherwise one sheet (SignRequest.calls lists every call; contract/functionName/args are the main call's,
    * the last that isn't an approval) whose yes confirms the plan and uses up every matched step.
    */
-  batch(account: { address: Address }, calls: readonly (ContractCall | RawCall)[], opts?: ActionOptions, extra?: Partial<Draft>): Promise<void>;
+  batch(account: { address: Address }, calls: readonly (ContractCall | RawCall)[], opts?: ActionOptions, extra?: Partial<Draft>): Promise<boolean>;
 }
 
 const AHEAD = Symbol('snap-confirmed-ahead');
@@ -369,8 +369,9 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
     }
   }
 
+  /** True when a sheet was shown (and confirmed); false when none was needed (no hook, or a plan already confirmed). */
   const batch: Gate['batch'] = async (account, calls, opts, extra) => {
-    if (!confirm || calls.length === 0) return;
+    if (!confirm || calls.length === 0) return false;
     const listed = calls.map((c) => describeBatchCall(c, account.address));
     const drafts: Draft[] = listed.map((c) => ({ kind: 'transaction', contract: c.contract, functionName: c.functionName }));
     const intent = opts?.intent;
@@ -395,7 +396,7 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
     const step = state ? ++state.step : 1;
     if (state && all && state.confirmed) {
       state.used = used;
-      return;
+      return false;
     }
     const main = listed.filter((c) => c.functionName !== 'approve').at(-1) ?? listed.at(-1)!;
     const value = calls.reduce((t, c) => t + (c.value ?? 0n), 0n);
@@ -420,6 +421,7 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
       state.confirmed = true;
       state.used = used;
     }
+    return true;
   };
 
   const transaction: Gate['transaction'] = async (account, call, opts, fee, extra) => {

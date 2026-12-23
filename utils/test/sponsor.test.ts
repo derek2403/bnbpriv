@@ -10,6 +10,7 @@ import {
   erc20Abi,
   getAddress,
   hashTypedData,
+  parseAbi,
   parseTransaction,
   recoverAddress,
   recoverTypedDataAddress,
@@ -27,7 +28,8 @@ import { snapRelayAbi } from '../src/generated/abis.ts';
 import { createKeys, memoryStore } from '../src/keys.ts';
 import type { LiveModuleDeps } from '../src/live/deps.ts';
 import { createRelay, type StoredTicket } from '../src/live/relay.ts';
-import { choosePayer, createSponsor, parseSponsorInfo } from '../src/live/sponsor.ts';
+import { createMockProtocolContext } from '../src/protocols/mock-context.ts';
+import { choosePayer, createSponsor, groupsOf, parseSponsorInfo, scaleQuote, sumQuotes, type Quote } from '../src/live/sponsor.ts';
 import {
   BATCH_TYPES,
   batchDomain,
@@ -36,6 +38,7 @@ import {
   callGas,
   feeText,
   GAS_SPONSOR_TYPES,
+  networkFee,
   splitGroups,
 } from '../src/sponsor.ts';
 
@@ -68,7 +71,7 @@ const QUOTE = (needsAuthorization = true) => ({
 type Answer = { status: number; body: Record<string, unknown> } | 'drop';
 
 /** A fake world: the backend (scripted execute answers), the account's balances and code, and the clients. */
-async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: Record<string, unknown>; autoGas?: boolean; gasBalance?: bigint; execute?: Answer[]; quote?: Answer[]; nonceUsedAfter?: number; maxCalls?: number; nonceRead?: () => Promise<boolean>; code?: Hex } = {}) {
+async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: Record<string, unknown>; autoGas?: boolean; gasBalance?: bigint; execute?: Answer[]; quote?: Answer[]; nonceUsedAfter?: number; maxCalls?: number; nonceRead?: () => Promise<boolean>; code?: Hex; gasStation?: boolean; txCount?: number } = {}) {
   const keys = createKeys(memoryStore());
   await keys.restore(PHRASE, 'pass1234');
   const session = keys.session();
@@ -111,7 +114,7 @@ async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: 
     getContractEvents: async () => [{ transactionHash: HASH }],
     getCode: async () => o.code,
     estimateGas: async () => 500_000n,
-    getTransactionCount: async () => 4,
+    getTransactionCount: async () => o.txCount ?? 4,
   } as unknown as PublicClient;
   const publicClient = { getGasPrice: async () => 100_000_000n, getCode: async () => '0x6080' } as unknown as PublicClient;
   const soloTransport = custom({
@@ -129,6 +132,7 @@ async function world(o: { usdc?: bigint; wbnb?: bigint; native?: bigint; info?: 
   const sponsor = createSponsor({
     publicClient, soloClient, soloTransport, session: () => session, backendUrl: 'https://api.test', fetch, gate,
     autoGas: () => !!o.autoGas, gasBalance: () => o.gasBalance, labelOf: async () => 'Trading',
+    gasStationNow: () => o.gasStation, gasStation: async () => o.gasStation,
     now: () => t, sleep: async (ms) => void (sleeps.push(ms), (t += ms)), pollMs: 3_000,
   });
   const executes = () => posts.filter((p) => p.path === '/sponsor/execute');
@@ -494,9 +498,15 @@ void describe('sponsored batches: what the review found', () => {
   });
 
   void it('a split batch whose second part fails says the first went through (never "Nothing was sent")', async () => {
-    const w = await world({ usdc: 10_000_000n, maxCalls: 2, quote: [{ status: 200, body: QUOTE() }, { status: 400, body: { error: 'The batch would fail: call 0 reverted', code: 'would-fail', call: 0 } }] });
+    // Quotes: the first chunk's and the second's while the sheet is open, then the second's again before it is sent.
+    const fails = { status: 400, body: { error: 'The batch would fail: call 0 reverted', code: 'would-fail', call: 0 } };
+    const w = await world({ usdc: 10_000_000n, maxCalls: 2, quote: [{ status: 200, body: QUOTE() }, { status: 200, body: QUOTE() }, fails] });
     await assert.rejects(w.sponsor.sendCalls(w.account, [approve, approve, swap, swap], { groups: [2, 2] }), (e: Error & { partial?: number }) => e.partial === 1 && /^1 of 2 transactions went through, then: /.test(e.message) && !/Nothing/.test(e.message));
     assert.equal(w.executes().length, 1);
+    // The second chunk already failing in its quote while the sheet was open: nothing is sent at all.
+    const early = await world({ usdc: 10_000_000n, maxCalls: 2, quote: [{ status: 200, body: QUOTE() }, fails] });
+    await assert.rejects(early.sponsor.sendCalls(early.account, [approve, approve, swap, swap], { groups: [2, 2] }), (e: Error & { partial?: number }) => e.partial === undefined && /call 0 reverted/.test(e.message));
+    assert.equal(early.executes().length, 0);
   });
 
   void it('the second part of a split never signs above what is left of the confirmed cap', async () => {
@@ -577,5 +587,155 @@ void describe('a move back whose answer is lost or refused', () => {
     const wrapped = BigInt(`0x${wrap.data.slice(74, 138)}`);
     const wbnbLeft = wbnb + BigInt(deposit.value) - wrapped;
     assert.ok(wbnbLeft >= BigInt(batch.maxFee), `WBNB left ${wbnbLeft} covers the cap ${batch.maxFee}`);
+  });
+});
+
+void describe('sponsored batches: the adversarial review', () => {
+  void it('a 401 or an authorization for a stale nonce signs the authorization again for the nonce the account is at now', async () => {
+    const stale = await world({ usdc: 10_000_000n, txCount: 3, execute: [{ status: 401, body: { error: 'The batch is not signed by this address' } }] });
+    await stale.sponsor.sendCalls(stale.account, [approve], {});
+    const nonces = stale.executes().map((e) => (e.body.authorization as { nonce: number }).nonce);
+    assert.deepEqual(nonces, [0, 3], "the quote's nonce first, then the account's own read again");
+    const moved = await world({ usdc: 10_000_000n, txCount: 1, execute: [{ status: 400, body: { error: 'The authorization is for nonce 0, the address is at 1', code: 'authorization-nonce', nonce: 1 } }] });
+    await moved.sponsor.sendCalls(moved.account, [approve], {});
+    assert.deepEqual(moved.executes().map((e) => (e.body.authorization as { nonce: number }).nonce), [0, 1]);
+    // Only once: a second refusal is the server's answer.
+    const twice = await world({ usdc: 10_000_000n, execute: [1, 2].map(() => ({ status: 400, body: { error: 'The authorization is for nonce 0, the address is at 1', code: 'authorization-nonce' } })) });
+    await assert.rejects(twice.sponsor.sendCalls(twice.account, [approve], {}), /authorization is for nonce/);
+    assert.equal(twice.executes().length, 2);
+  });
+
+  void it("a split batch's sheet shows every transaction's fee, not just the first one's", async () => {
+    const w = await world({ usdc: 10_000_000n, maxCalls: 2 });
+    await w.sponsor.sendCalls(w.account, [approve, approve, swap, swap], { groups: [2, 2] });
+    const later = await w.shown[0]!.networkFeeLater!;
+    assert.equal(later!.amount, 120_000n, 'two quotes of 0.06 USDC');
+    assert.equal(later!.transactions, 2);
+    assert.match(later!.text, /^2 transactions · About 0\.12 USDC from Trading$/);
+    // A later chunk's quote failing: the first one's, scaled by the estimated gas.
+    const q: Quote = { gas: 100n, needsAuthorization: false, authorizationNonce: null, fees: [{ symbol: 'USDC', token: USDC, fee: 10n, suggestedMaxFee: 20n }], gasAccountCost: 10n, suggestedMaxCost: 20n };
+    assert.deepEqual(sumQuotes([q, q]).fees[0], { symbol: 'USDC', token: USDC, fee: 20n, suggestedMaxFee: 40n });
+    assert.equal(scaleQuote(q, 300n, 100n).fees[0]!.fee, 30n);
+    assert.deepEqual(groupsOf([4, 4, 1], [4, 5, 6, 7, 8]), [1, 2]);
+  });
+
+  void it('never offers the gas account while the gas station is off (sheet, card, Max)', async () => {
+    const off = await world({ autoGas: true, gasBalance: 5_000_000n, gasStation: false });
+    await assert.rejects(off.sponsor.sendCalls(off.account, [approve], {}), NoFeePayerError);
+    assert.equal(off.shown.length, 0);
+    assert.equal((await off.sponsor.plan(0)).payer, 'none');
+    const on = await world({ autoGas: true, gasBalance: 5_000_000n, gasStation: true });
+    assert.equal((await on.sponsor.plan(0)).payer, 'gas-account');
+    assert.equal((await on.sponsor.plan(0)).text, 'Network fees: paid by your gas account');
+  });
+
+  void it('a plan confirmed earlier (no sheet now) still asks before the gas account pays', async () => {
+    const w = await world({ autoGas: true, gasBalance: 5_000_000n });
+    await w.sponsor.sendCalls(w.account, [approve], { intent: { title: 'Launch', preConfirmed: true } });
+    assert.equal(w.shown.length, 1);
+    assert.equal(w.shown[0]!.intent!.title, 'The network fee comes from your gas account');
+    assert.ok(w.shown[0]!.notes!.some((n) => /learns that Trading is yours/.test(n)));
+    // Paid in USDC instead: the confirmed plan needs no sheet.
+    const u = await world({ usdc: 10_000_000n });
+    await u.sponsor.sendCalls(u.account, [approve], { intent: { title: 'Launch', preConfirmed: true } });
+    assert.equal(u.shown.length, 0);
+  });
+
+  void it("a Max of BNB keeps the fee back only when the account's BNB is the only way to pay", async () => {
+    const onlyBnb = await world({ native: 10n ** 16n });
+    assert.ok((await onlyBnb.sponsor.feeReserve(onlyBnb.account, 'native')) > 0n);
+    const withUsdc = await world({ native: 10n ** 16n, usdc: 10_000_000n });
+    assert.equal(await withUsdc.sponsor.feeReserve(withUsdc.account, 'native'), 0n);
+    // The gas account could pay, but that links the account to the main account: its own BNB keeps the fee back.
+    const viaGas = await world({ native: 10n ** 16n, autoGas: true, gasBalance: 5_000_000n });
+    assert.ok((await viaGas.sponsor.feeReserve(viaGas.account, 'native')) > 0n);
+    // Max of USDC with nothing else to pay: the fee's cap stays in USDC, even with a gas account.
+    const usdcOnly = await world({ usdc: 10_000_000n, autoGas: true, gasBalance: 5_000_000n });
+    assert.ok((await usdcOnly.sponsor.feeReserve(usdcOnly.account, USDC)) > 0n);
+  });
+
+  void it('BNB that an earlier call delivers (a USDC to BNB swap before a buy) adds no WBNB unwrap', async () => {
+    const w = await world({ usdc: 10_000_000n, wbnb: 10n ** 16n });
+    const buy = { address: ROUTER, data: '0x12345678' as Hex, value: 4n * 10n ** 15n };
+    await w.sponsor.sendCalls(w.account, [approve, swap, buy], { spends: [{ token: USDC, amount: 5_000_000n }], nativeIn: 4n * 10n ** 15n });
+    const calls = (w.executes()[0]!.body.batch as { calls: { target: Hex }[] }).calls;
+    assert.equal(calls.length, 3);
+    assert.ok(!calls.some((c) => getAddress(c.target) === WBNB), 'no WBNB.withdraw in front');
+  });
+});
+
+void describe('a split move back whose second answer is lost', () => {
+  void it('keeps the sent and the maybe-sent transfers, and drops (and reports) the ones never tried', async () => {
+    const w = await world({ usdc: 30_000_000n, maxCalls: 4, code: '0xef0100' as Hex, execute: [{ status: 200, body: { hash: HASH, gasUsed: '1', delegated: true, feeToken: USDC, fee: '60000' } }, 'drop'], nonceRead: async () => Promise.reject(new Error('mixnet drop')) });
+    const store = new Map<string, unknown>([['subwallets', [{ index: 0, label: 'Trading', createdAt: 1 }]]]);
+    const records = {
+      load: async <T>(name: string, fallback: T) => (store.has(name) ? (store.get(name) as T) : fallback),
+      update: async <T>(name: string, fallback: T, change: (v: T) => T) => {
+        const next = change(store.has(name) ? (store.get(name) as T) : fallback);
+        store.set(name, next);
+        return next;
+      },
+    };
+    const nvda = ASSETS.NVDA!;
+    const tsla = ASSETS.TSLA!;
+    const holdings = new Map<string, bigint>([[USDC, 30_000_000n], [getAddress(nvda.underlying), 2n * 10n ** 18n], [getAddress(tsla.underlying), 3n * 10n ** 18n]]);
+    const usdcRelay = getAddress(relayOf('USDC')!.address);
+    w.receipts.push({
+      logs: [{ address: usdcRelay, topics: encodeEventTopics({ abi: snapRelayAbi, eventName: 'Deposited', args: { index: 16n, depositor: w.account.address } }), data: '0x', blockNumber: 10n, transactionHash: HASH, logIndex: 0, blockHash: HASH, transactionIndex: 0, removed: false }],
+    });
+    const solo = {
+      chain: undefined,
+      multicall: async ({ contracts }: { contracts: { address: string; functionName: string }[] }) =>
+        contracts.map((c) => ({
+          status: 'success',
+          result: c.functionName === 'getEthBalance' ? 0n : c.functionName === 'balanceOf' ? (holdings.get(getAddress(c.address)) ?? 0n) : c.functionName === 'isOperator' ? false : c.functionName === 'confidentialBalanceOf' ? `0x${'0'.repeat(64)}` : 0n,
+        })),
+    };
+    const deps = {
+      session: () => w.session, ready: async () => {}, records,
+      publicClient: { getBlockNumber: async () => 9n },
+      soloClient: solo,
+      gate: { isAhead: () => false, batch: async () => {} },
+      zama: { encrypt: async () => ({ handles: [HASH, HASH], inputProof: '0x' }) },
+      write: async () => assert.fail('nothing goes through write()'),
+      sendCalls: w.sponsor.sendCalls,
+      feeFor: w.sponsor.feeFor,
+    } as unknown as LiveModuleDeps;
+    const relay = createRelay(deps);
+    const r = await relay.returnMany(0, [{ asset: 'USDC', amount: 20_000_000n }, { asset: 'NVDA' }, { asset: 'TSLA' }]);
+    assert.equal(w.executes().length, 2, 'the third transaction is never tried');
+    assert.deepEqual(r.tickets.map((t) => t.asset), ['USDC', 'NVDA']);
+    assert.equal(r.tickets[0]!.hash, HASH);
+    assert.equal(r.tickets[1]!.hash, undefined, "the lost one never got the first transaction's hash");
+    assert.deepEqual(r.failed.map((f) => [f.i, f.asset]), [[2, 'TSLA']]);
+    assert.match(r.failed[0]!.error, /^Not sent/);
+    assert.deepEqual((store.get('relay') as StoredTicket[]).map((t) => t.asset).sort(), ['NVDA', 'USDC']);
+  });
+});
+
+void describe('the demo sponsor', () => {
+  void it('takes the fee as the transaction goes out, not after the progress ends; and BNB an earlier call delivers is not spent', async () => {
+    const keys = createKeys(memoryStore());
+    await keys.restore(PHRASE, 'pass1234');
+    const session = keys.session();
+    const events: string[] = [];
+    const spendsSeen: { asset: string; amount: bigint }[][] = [];
+    const ctx = createMockProtocolContext(
+      {
+        session: () => session,
+        speed: 0.001,
+        gate: createGate({ accountOf: async (a) => ({ kind: 'sub-wallet', address: a.address, index: 0, label: 'Trading' }) }),
+        ledger: { balance: () => 0n, adjust: () => {}, gas: () => 0n, spendGas: () => {}, addGas: () => {} },
+        funding: {} as never,
+        sponsor: {
+          fee: (_i, spends, estimate) => (spendsSeen.push([...spends]), networkFee({ payer: 'account', token: 'USDC', amount: 20_000n, max: 40_000n, usd: 0.02, estimate, gas: 1n, transactions: 1 }, 'Trading')),
+          charge: () => void events.push('charge'),
+        },
+      },
+      'flap',
+    );
+    await ctx.sendCalls(0, [approve, { address: ROUTER, abi: parseAbi(['function buy() payable']), functionName: 'buy', value: 10n ** 15n }], { onProgress: (p) => void events.push(p.step), nativeIn: 10n ** 15n });
+    assert.deepEqual(events, ['signing', 'charge', 'sending', 'confirming']);
+    assert.ok(spendsSeen.every((l) => !l.some((x) => x.asset === 'BNB')), 'the swap delivered the BNB the buy sends');
   });
 });

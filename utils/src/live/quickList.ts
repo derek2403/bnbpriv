@@ -161,7 +161,7 @@ export function createQuickList(d: Pick<LiveModuleDeps, 'records' | 'session' | 
     },
 
     async balancesOf(index, prices) {
-      if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');
+      if (!Number.isInteger(index) || index < 0) throw new Error('No such account');
       const session = d.session();
       const address = session.subWallet(index).address;
       const assets = Object.values(ASSETS);

@@ -202,6 +202,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     autoGas: () => autoGas(),
     gasBalance: () => gas?.lastBalance(),
     onGasBalance: (b) => gas?.noteBalance(b),
+    gasStationNow: () => gas?.stationOn(),
+    gasStation: async () => (gas ? gas.info().then((i) => i.enabled, () => undefined) : undefined),
     labelOf,
   });
 

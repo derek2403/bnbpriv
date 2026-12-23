@@ -44,6 +44,8 @@ export interface LiveGas extends GasApi {
   lastBalance(): bigint | undefined;
   /** A balance the station answered elsewhere (a sponsored batch it charged). */
   noteBalance(balance: bigint): void;
+  /** Whether the station is on, as GET /gas/info last said; undefined before the first answer. No network. */
+  stationOn(): boolean | undefined;
 }
 
 export function createGas(d: GasDeps): LiveGas {
@@ -84,11 +86,14 @@ export function createGas(d: GasDeps): LiveGas {
     typeof r.body.error === 'string' ? r.body.error : `The gas station answered ${r.status}`;
 
   let cached: { at: number; info: Promise<GasInfo> } | undefined;
+  /** The station's on/off as last answered (sponsored batches don't offer the gas account while it is off). */
+  let lastEnabled: boolean | undefined;
   function info(): Promise<GasInfo> {
     if (cached && Date.now() - cached.at < INFO_TTL_MS) return cached.info;
     const p = call('/gas/info').then((r) => {
       if (r.status !== 200) throw new Error(failure(r));
       const i = parseGasInfo(r.body);
+      lastEnabled = i.enabled;
       registerContracts([{ address: i.station, name: 'SNAP! gas station' }]);
       return i;
     });
@@ -182,6 +187,7 @@ export function createGas(d: GasDeps): LiveGas {
     info,
     drip,
     lastBalance: () => (known && known.main === mainNow() ? known.balance : undefined),
+    stationOn: () => lastEnabled,
     noteBalance: remember,
     async account() {
       // Top-ups whose credit was missed (closed tab, network) are asked for again first.

@@ -935,15 +935,27 @@ export function createRelay(d: RelayDeps): Pick<
     const done = new Set<string>();
     /** A transaction sent whose receipt hasn't been read yet (a split batch sends one per chunk). */
     let pendingHash: Hex | undefined;
+    /**
+     * The items (groups) of the transaction going out now, and of every one tried so far. A batch split in several
+     * transactions says so before each one (onChunk); without that, every item counts as in the one transaction.
+     */
+    let current: Set<number> | undefined;
+    const tried = new Set<number>();
+    const inFlight = (i: number) => !current || current.has(i);
     try {
       await d.sendCalls(sub, calls, {
         ...o,
         confirmedFee: fee,
         groups: groups.map((g) => g.length),
         spends: returnSpends(items, amounts),
+        onChunk: (list) => {
+          current = new Set(list);
+          for (const i of list) tried.add(i);
+        },
         onSent: async (hash) => {
           pendingHash = hash;
-          for (const t of recorded) if (!done.has(t.id)) await tickets.patch(t.id, { hash });
+          // Only the transfers this transaction carries: a later chunk's never went out with it.
+          for (const [i, t] of recorded.entries()) if (!done.has(t.id) && inFlight(i)) await tickets.patch(t.id, { hash });
         },
         onReceipt: async (receipt) => {
           pendingHash = undefined;
@@ -967,10 +979,18 @@ export function createRelay(d: RelayDeps): Pick<
       const message = error instanceof Error ? error.message : String(error);
       const reverted = /^The transaction failed/.test(message) || (error as { reverted?: boolean }).reverted === true;
       if ((pendingHash || isUnsure(error)) && !reverted) {
-        // Maybe sent, its answer lost: every transfer not yet seen is kept as under way. relayStatus finds each
-        // deposit through the logs (by depositor, from fromBlock), or marks it failed once it never reached the chain.
+        // Maybe sent, its answer lost: every transfer of a transaction that went out (or may have) is kept as under
+        // way. relayStatus finds each deposit through the logs (by depositor, from fromBlock), or marks it failed once
+        // it never reached the chain. A split batch's later transactions were never tried: those transfers go now.
+        const never = recorded.flatMap((t, i) => (!done.has(t.id) && current && !tried.has(i) ? [i] : []));
+        for (const i of never) await tickets.remove(recorded[i]!.id);
         const all = await tickets.all();
-        return { batch, tickets: recorded.map((t) => toTicket(all.find((x) => x.id === t.id) ?? { ...t, ...(pendingHash ? { hash: pendingHash } : {}) })), failed: [] };
+        const kept = recorded.filter((_, i) => !never.includes(i));
+        return {
+          batch,
+          tickets: kept.map((t) => toTicket(all.find((x) => x.id === t.id) ?? { ...t, ...(pendingHash ? { hash: pendingHash } : {}) })),
+          failed: never.map((i) => ({ i, asset: items[i]!.asset, error: "Not sent: the transaction before it couldn't be confirmed yet. Check your activity, then try this one again." })),
+        };
       }
       // Not sent, or it reverted (atomic: nothing moved): those tickets go.
       for (const t of recorded) if (!done.has(t.id)) await tickets.remove(t.id);

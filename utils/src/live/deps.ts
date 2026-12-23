@@ -42,6 +42,16 @@ export interface SendCallsOptions extends ActionOptions {
   noGasAccount?: boolean;
   /** "All of it" actions: the calls rebuilt to leave `fee.max` of the fee's token behind. */
   leaveFee?: (fee: NetworkFee) => BatchCall[];
+  /**
+   * Native BNB that earlier calls of the batch deliver to the account before later ones send it (a USDC to BNB swap
+   * ahead of a buy paying BNB): that much of the calls' value needs none of the account's own BNB or WBNB.
+   */
+  nativeIn?: bigint;
+  /**
+   * Before each transaction goes out: the indexes of the groups (`groups`, in order) it carries. A batch split in
+   * several transactions tells this way which groups were never tried when a later one fails or its answer is lost.
+   */
+  onChunk?: (groups: number[]) => Promise<unknown> | void;
   /** As soon as a transaction's hash is known, before its receipt. */
   onSent?: (hash: Hex) => Promise<unknown> | void;
   /** Each transaction's receipt (one per chunk), e.g. to read events from it. */

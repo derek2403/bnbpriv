@@ -93,6 +93,10 @@ export interface SponsorDeps extends Pick<LiveModuleDeps, 'publicClient' | 'solo
   gasBalance?(): bigint | undefined;
   /** The gas account's balance the server answered after charging a batch. */
   onGasBalance?(balance: bigint): void;
+  /** Whether the SNAP! gas station is on, as last read (GET /gas/info); undefined when not read yet (counted as maybe). */
+  gasStationNow?(): boolean | undefined;
+  /** The same, read when not known (cached): for an account card's fee plan. */
+  gasStation?(): Promise<boolean | undefined>;
   /** The account's name for the sheet ("Trading"). */
   labelOf(account: { address: Address }): Promise<string>;
   now?(): number;
@@ -218,7 +222,7 @@ export function parseQuote(body: Record<string, unknown>): Quote {
 }
 
 /** What each token the calls spend comes to: USDC, WBNB, native BNB (the calls' value included). */
-function spent(calls: readonly BatchCall[], spends: readonly TokenSpend[] = []) {
+function spent(calls: readonly BatchCall[], spends: readonly TokenSpend[] = [], nativeIn = 0n) {
   let usdc = 0n;
   let wbnb = 0n;
   // Native BNB: what the calls send, or what the action says it spends if more (adapters often list the calls'
@@ -229,8 +233,58 @@ function spent(calls: readonly BatchCall[], spends: readonly TokenSpend[] = []) 
     else if (getAddress(s.token) === USDC) usdc += s.amount;
     else if (getAddress(s.token) === WBNB) wbnb += s.amount;
   }
-  const value = valueOf(calls);
+  const value = valueOwn(calls, nativeIn);
   return { usdc, wbnb, native: nativeSpends > value ? nativeSpends : value };
+}
+
+/** The BNB the calls send out of the account's own BNB: their value, less what earlier calls deliver (nativeIn). */
+const valueOwn = (calls: readonly BatchCall[], nativeIn = 0n) => {
+  const v = valueOf(calls);
+  return v > nativeIn ? v - nativeIn : 0n;
+};
+
+/** The indexes of the groups (sizes `groups`, in order) that the calls at `indexes` belong to. */
+export function groupsOf(groups: readonly number[], indexes: readonly number[]): number[] {
+  const out: number[] = [];
+  let start = 0;
+  groups.forEach((size, g) => {
+    const end = start + size;
+    if (indexes.some((j) => j >= start && j < end)) out.push(g);
+    start = end;
+  });
+  return out;
+}
+
+/** Several chunks' quotes as one, for the sheet: gas and every fee added up. */
+export function sumQuotes(list: readonly Quote[]): Quote {
+  const first = list[0]!;
+  const fees = first.fees.map((f) => {
+    const all = list.map((q) => q.fees.find((x) => x.symbol === f.symbol));
+    return all.every(Boolean)
+      ? { ...f, fee: all.reduce((t, x) => t + x!.fee, 0n), suggestedMaxFee: all.reduce((t, x) => t + x!.suggestedMaxFee, 0n) }
+      : undefined;
+  }).filter((f): f is Quote['fees'][number] => !!f);
+  return {
+    gas: list.reduce((t, q) => t + q.gas, 0n),
+    needsAuthorization: first.needsAuthorization,
+    authorizationNonce: first.authorizationNonce,
+    fees,
+    gasAccountCost: list.reduce((t, q) => t + q.gasAccountCost, 0n),
+    suggestedMaxCost: list.reduce((t, q) => t + q.suggestedMaxCost, 0n),
+  };
+}
+
+/** One chunk's quote scaled to the whole batch by the estimated gas (`whole` over `part`), when the others' quotes failed. */
+export function scaleQuote(q: Quote, whole: bigint, part: bigint): Quote {
+  if (part <= 0n || whole <= part) return q;
+  const x = (v: bigint) => (v * whole + part - 1n) / part;
+  return {
+    ...q,
+    gas: x(q.gas),
+    fees: q.fees.map((f) => ({ ...f, fee: x(f.fee), suggestedMaxFee: x(f.suggestedMaxFee) })),
+    gasAccountCost: x(q.gasAccountCost),
+    suggestedMaxCost: x(q.suggestedMaxCost),
+  };
 }
 
 /** The fee terms for `gas`, from the cached info (estimate) or a quote. */
@@ -420,27 +474,30 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     info: SponsorInfo | null;
     bal: AccountBalances;
     price: bigint;
-    /** The gas account may pay (autoGas on, and not a follow-up with no sheet: SendCallsOptions.noGasAccount). */
+    /** The gas account may pay (autoGas on, the station not known to be off, and not a follow-up with no sheet: SendCallsOptions.noGasAccount). */
     gasAccountOk: boolean;
+    /** SendCallsOptions.nativeIn: BNB earlier calls deliver for later ones' value. */
+    nativeIn: bigint;
   }
 
   /** Native BNB the calls send beyond what the account holds comes from its WBNB first (one withdraw in front). */
-  function withShortfall(calls: BatchCall[], bal: AccountBalances): { calls: BatchCall[]; extraWbnb: bigint } {
-    const value = valueOf(calls);
+  function withShortfall(calls: BatchCall[], bal: AccountBalances, nativeIn: bigint): { calls: BatchCall[]; extraWbnb: bigint } {
+    const value = valueOwn(calls, nativeIn);
     if (value <= bal.native) return { calls, extraWbnb: 0n };
     const short = value - bal.native;
     if (bal.wbnb < short) return { calls, extraWbnb: 0n };
     return { calls: [{ address: WBNB, abi: wbnbAbi, functionName: 'withdraw', args: [short] }, ...calls], extraWbnb: short };
   }
 
-  async function planFor(account: HDAccount, input: BatchCall[], opts: Pick<SendCallsOptions, 'spends' | 'leaveFee' | 'groups' | 'noGasAccount'>, label: string): Promise<Plan> {
+  async function planFor(account: HDAccount, input: BatchCall[], opts: Pick<SendCallsOptions, 'spends' | 'leaveFee' | 'groups' | 'noGasAccount' | 'nativeIn'>, label: string): Promise<Plan> {
     const address = getAddress(account.address);
     const [i, kept] = await Promise.all([info(), balancesOf(address)]);
     const price = await gasPrice(i);
     let bal = kept;
     const needsAuth = delegated.get(address) !== true;
+    const nativeIn = opts.nativeIn ?? 0n;
     const build = (list: BatchCall[]) => {
-      const s = withShortfall(list, bal);
+      const s = withShortfall(list, bal, nativeIn);
       const groups = [...(opts.groups ?? [list.length])];
       // A withdraw put in front joins the first group (it pays for that group's value).
       if (s.calls.length > list.length) groups[0] = (groups[0] ?? 0) + 1;
@@ -448,12 +505,12 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       const all = gasOf(0, s.calls.length);
       const chunks = i && (all > i.maxGas || s.calls.length > i.maxCalls) ? splitGroups(groups, gasOf, i.maxGas, i.maxCalls) : [s.calls.map((_, k) => k)];
       const gas = chunks.reduce((t, c) => t + gasOf(c[0]!, c.at(-1)! + 1), 0n);
-      const use = spent(s.calls, opts.spends);
+      const use = spent(s.calls, opts.spends, nativeIn);
       use.wbnb += s.extraWbnb;
       return { calls: s.calls, chunks, gas, use, groups };
     };
     let b = build(input);
-    const gasAccountOk = d.autoGas() && !opts.noGasAccount;
+    const gasAccountOk = d.autoGas() && !opts.noGasAccount && d.gasStationNow?.() !== false;
     const pick = () => choosePayer(termsFromInfo(i, b.gas, price), bal, b.use, { sponsored: !!i, canLeave: !!opts.leaveFee, autoGas: gasAccountOk, gasBalance: d.gasBalance?.() });
     let choice = pick();
     if (!choice && now() - bal.at > 2_000) {
@@ -471,7 +528,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       b = rebuilt;
       choice = { ...choice, leave: false };
     }
-    return { calls: b.calls, chunks: b.chunks, groups: b.groups, needsAuth, gas: b.gas, use: b.use, choice, fee, info: i, bal, price, gasAccountOk };
+    return { calls: b.calls, chunks: b.chunks, groups: b.groups, needsAuth, gas: b.gas, use: b.use, choice, fee, info: i, bal, price, gasAccountOk, nativeIn };
   }
 
   /** The payer again with the sponsor's quote: the token the plan chose while it still covers the fee, else the same order. */
@@ -484,7 +541,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       const held = p.choice.token === 'USDC' ? p.bal.usdc - p.use.usdc : p.bal.wbnb - p.use.wbnb;
       if (t && held >= t.fee) pick = { payer: 'account', token: p.choice.token, amount: t.fee, max: t.max < held ? t.max : held };
     }
-    pick ??= choosePayer(terms, p.bal, p.use, { sponsored: true, canLeave: false, autoGas: p.gasAccountOk && d.autoGas(), gasBalance: d.gasBalance?.() });
+    pick ??= choosePayer(terms, p.bal, p.use, { sponsored: true, canLeave: false, autoGas: p.gasAccountOk && d.autoGas() && d.gasStationNow?.() !== false, gasBalance: d.gasBalance?.() });
     if (!pick) return undefined;
     return networkFee({ payer: pick.payer, ...(pick.token ? { token: pick.token } : {}), amount: pick.amount, max: pick.max, usd: usdOf(pick, p.info), estimate: false, gas, transactions: p.chunks.length }, label);
   }
@@ -539,7 +596,11 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
         .catch((e: unknown) => (e instanceof SponsorHttpError ? Promise.reject(e) : quote(address, list.map(encodeCall))))
         .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const firstQuote: Promise<Quote | Error> | undefined = sponsored ? quoteOnce(chunkCalls(0)) : undefined;
+    /** Every group's index: a transaction carrying all the calls (self-paid, or one chunk) carries all of them. */
+    const allGroups = p.groups.map((_, g) => g);
     let confirmed: NetworkFee;
+    /** A split batch's later chunks, quoted while the sheet is open (only when this function shows the sheet). */
+    let restQuotes: Promise<Quote | Error>[] = [];
     if (opts.confirmedFee) {
       confirmed = opts.confirmedFee;
       // Asked ahead without the gas account: switching to it now tells the server whose account this is.
@@ -553,13 +614,30 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       // this is, so that is never done without a sheet that says so.
       if (p.fee.payer === 'gas-account') await askAgain(account, p.calls, opts, 'The network fee comes from your gas account', p.fee, [gasAccountNote(label)]);
     } else {
-      const later = firstQuote?.then((q) => (q instanceof Error ? undefined : rechoose(p, q, label))).catch(() => undefined);
-      await d.gate.batch(account, p.calls, opts, { ...opts.sheet, networkFee: p.fee, ...(later ? { networkFeeLater: later } : {}), notes: [...notes, ...(opts.sheet?.notes ?? [])] });
+      // A batch split in several transactions: the sheet's fee is all of them, from every chunk's quote (asked in
+      // parallel), else the first chunk's scaled by the estimated gas.
+      restQuotes = sponsored && p.chunks.length > 1 ? p.chunks.slice(1).map((_, k) => quoteOnce(chunkCalls(k + 1))) : [];
+      const later = firstQuote
+        ?.then(async (q) => {
+          if (q instanceof Error) return undefined;
+          if (restQuotes.length === 0) return rechoose(p, q, label);
+          const rest = await Promise.all(restQuotes);
+          const whole = rest.every((x): x is Quote => !(x instanceof Error))
+            ? sumQuotes([q, ...rest])
+            : scaleQuote(q, p.gas, batchGas(chunkCalls(0), p.needsAuth));
+          return rechoose(p, whole, label);
+        })
+        .catch(() => undefined);
+      const shown = await d.gate.batch(account, p.calls, opts, { ...opts.sheet, networkFee: p.fee, ...(later ? { networkFeeLater: later } : {}), notes: [...notes, ...(opts.sheet?.notes ?? [])] });
       confirmed = p.fee;
+      // The action's plan was confirmed earlier (a login signature, a sheet asked by the protocol), so no sheet showed
+      // this fee: the gas account tells the server whose account this is, so that is never done without one.
+      if (!shown && p.fee.payer === 'gas-account') await askAgain(account, p.calls, opts, 'The network fee comes from your gas account', p.fee, [gasAccountNote(label)]);
     }
     if (!sponsored) {
       // Asked ahead with SNAP! paying: the account paying in its own BNB is a different fee, so it asks.
       if (confirmed.payer !== 'account-bnb') await askAgain(account, p.calls, opts, `${label} pays this network fee itself`, p.fee);
+      await opts.onChunk?.(allGroups);
       return selfExecute(account, p.calls, opts, p);
     }
 
@@ -570,19 +648,23 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       const chunks = tries < 3 ? resplit(p, q) : undefined;
       if (!chunks) throw new Error(`This is too big for one sponsored transaction: ${q.message}. Move fewer tokens at once.`);
       p.chunks = chunks;
+      restQuotes = []; // quoted for the old chunks
       q = await quoteOnce(chunkCalls(0));
     }
     if (q instanceof SponsorHttpError && q.status === 400) {
       // 'would-fail' (or an older backend's "The batch would fail: ..."): the action itself would fail.
       throw new Error(q.message);
     }
+    // A later chunk that would fail already, before anything is sent: stop now rather than leave the first ones done.
+    const failing = (await Promise.all(restQuotes)).find((x): x is SponsorHttpError => x instanceof SponsorHttpError && x.status === 400 && !tooMuchGas(x));
+    if (failing) throw new Error(failing.message);
     if (q instanceof Error) {
       // Off or paused (503), or the server couldn't be reached: the account's own BNB, if it holds enough.
-      return selfPaidFallback(account, p, opts, label, q.message);
+      return selfPaidFallback(account, p, opts, label, q.message, undefined, allGroups);
     }
     let fee = rechoose(p, q, label);
     // At the quoted fee only the account's own BNB (or no one) can pay: SNAP! can't send it, so it asks again.
-    if (!fee || fee.payer === 'account-bnb') return selfPaidFallback(account, p, opts, label, `${label} holds too little ${confirmed.token ?? 'USDC'} for the quoted fee`);
+    if (!fee || fee.payer === 'account-bnb') return selfPaidFallback(account, p, opts, label, `${label} holds too little ${confirmed.token ?? 'USDC'} for the quoted fee`, undefined, allGroups);
     if (!sameOrCheaper(fee, confirmed)) {
       const title = fee.payer === confirmed.payer && fee.token === confirmed.token ? 'The network fee went up' : 'The network fee changed';
       await askAgain(account, p.calls, opts, title, fee, fee.payer === 'gas-account' ? [gasAccountNote(label)] : []);
@@ -597,8 +679,9 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     /** The rest sent self-paid after some chunks went through: its errors say what already went. */
     const selfPaidRest = async (k: number, why: string, otherwise?: string, from: BatchCall[] = []) => {
       const rest = [...from, ...p.chunks.slice(k).flat().map((j) => p.calls[j]!)];
+      const restGroups = groupsOf(p.groups, [...(from.length && k > 0 ? p.chunks[k - 1]! : []), ...p.chunks.slice(k).flat()]);
       try {
-        const s = await selfPaidFallback(account, { ...p, calls: rest, chunks: [rest.map((_, j) => j)] }, opts, label, why, otherwise);
+        const s = await selfPaidFallback(account, { ...p, calls: rest, chunks: [rest.map((_, j) => j)] }, opts, label, why, otherwise, restGroups);
         return { hash: s.hash, hashes: [...hashes, ...s.hashes], fee: s.fee };
       } catch (e) {
         throw afterSome(hashes.length, p.chunks.length, e);
@@ -630,6 +713,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
           budget = confirmed = fee;
           spent = 0n;
         }
+        await opts.onChunk?.(groupsOf(p.groups, p.chunks[k]!));
         const r = await executeChunk(account, list, q, fee, budget, opts, label, p);
         if ('selfPaid' in r) return await selfPaidRest(k + 1, r.selfPaid, r.otherwise, list);
         hashes.push(r.hash);
@@ -657,7 +741,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
 
   /** Whether the account's own BNB pays for `calls` sent by itself (2x the estimate, after the BNB they send). */
   function canSelfPay(p: Plan, calls: readonly BatchCall[]): boolean {
-    return p.bal.native - valueOf(calls) >= batchGas(calls, true) * p.price * 2n;
+    return p.bal.native - valueOwn(calls, p.nativeIn) >= batchGas(calls, true) * p.price * 2n;
   }
 
   /** Sends one chunk through POST /sponsor/execute, with the fallbacks; or says to go self-paid. */
@@ -693,6 +777,8 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       cap = capOf(fee);
     };
     let needsAuth = q.needsAuthorization && delegated.get(address) !== true;
+    /** The account's transaction count the authorization must carry: the quote's, read again after a refusal. */
+    let authNonce = q.authorizationNonce;
     for (;;) {
       opts.onProgress?.({ step: 'signing' });
       const deadline = BigInt(Math.floor(now() / 1000) + DEADLINE_S);
@@ -710,7 +796,8 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       if (needsAuth) {
         if (!account.signAuthorization) throw new Error('This account cannot sign EIP-7702 authorizations');
         // The batch sheet covered it ("it also turns on SNAP!'s account code"): no sheet of its own.
-        const nonce = q.authorizationNonce ?? (await d.soloClient.getTransactionCount({ address }));
+        authNonce ??= await d.soloClient.getTransactionCount({ address });
+        const nonce = authNonce;
         authorization = await account.signAuthorization({ chainId: CHAIN_ID, contractAddress: BUNDLED_SUB_ACCOUNT, nonce });
       }
       let payment: Record<string, unknown> | undefined;
@@ -797,9 +884,12 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
           return { selfPaid: e.message };
         }
         if (status === 403) return { selfPaid: e.message };
-        if (status === 401 && tries.auth++ < 1) {
-          // A deadline too soon, or a signature the server couldn't check: sign again with a fresh nonce and deadline.
+        const authNonceRefused = status === 400 && needsAuth && (body.code === 'authorization-nonce' || /authorization is for nonce/i.test(e.message));
+        if ((status === 401 || authNonceRefused) && tries.auth++ < 1) {
+          // A deadline too soon, a signature the server couldn't check, or an authorization for a nonce the account
+          // has moved past: sign again with a fresh nonce and deadline, and an authorization for its nonce now.
           needsAuth = q.needsAuthorization && delegated.get(address) !== true;
+          authNonce = null;
           continue;
         }
         if (status === 409) {
@@ -893,15 +983,16 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   }
 
   /** The sponsor can't send it: the account's own BNB, asked again (the payer changes), else nothing is sent. */
-  async function selfPaidFallback(account: HDAccount, p: Plan, opts: SendCallsOptions, label: string, why: string, otherwise?: string): Promise<BatchResult> {
+  async function selfPaidFallback(account: HDAccount, p: Plan, opts: SendCallsOptions, label: string, why: string, otherwise?: string, groups?: number[]): Promise<BatchResult> {
     const gas = batchGas(p.calls, true);
     const bnb = gas * p.price;
-    const native = p.bal.native - valueOf(p.calls);
+    const native = p.bal.native - valueOwn(p.calls, p.nativeIn);
     if (native < bnb * 2n) {
       throw new NoFeePayerError(label, otherwise ?? `${label} can't pay the network fee: SNAP! can't send it right now (${why.replace(/\.$/, '')}), and ${label} holds too little BNB. Nothing was sent.`);
     }
     const fee = networkFee({ payer: 'account-bnb', amount: bnb, max: bnb * 2n, usd: null, estimate: true, gas, transactions: 1 }, label);
     await askAgain(account, p.calls, opts, `${label} pays this network fee itself`, fee, [`SNAP! can't send this right now (${why.replace(/\.$/, '')}).`]);
+    if (groups) await opts.onChunk?.(groups);
     return selfExecute(account, p.calls, opts, p);
   }
 
@@ -1009,9 +1100,10 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     async plan(index) {
       const account = d.session().subWallet(index);
       const label = await d.labelOf(account);
-      const [i, bal] = await Promise.all([info(), balancesOf(account.address)]);
+      const [i, bal, station] = await Promise.all([info(), balancesOf(account.address), d.gasStation ? d.gasStation().catch(() => undefined) : Promise.resolve(undefined)]);
       const price = await gasPrice(i).catch(() => MIN_TIP);
-      const c = choosePayer(termsFromInfo(i, TYPICAL_GAS, price), bal, { usdc: 0n, wbnb: 0n, native: 0n }, { sponsored: !!i, canLeave: false, autoGas: d.autoGas(), gasBalance: d.gasBalance?.() });
+      // The gas account only while the station is on: a card never says it pays while the station is off.
+      const c = choosePayer(termsFromInfo(i, TYPICAL_GAS, price), bal, { usdc: 0n, wbnb: 0n, native: 0n }, { sponsored: !!i, canLeave: false, autoGas: d.autoGas() && station !== false, gasBalance: d.gasBalance?.() });
       const payer = c?.payer ?? 'none';
       return { payer, ...(c?.token ? { token: c.token } : {}), text: planText(payer, c?.token, label) };
     },
@@ -1021,14 +1113,21 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       const bal = await balancesOf(account.address);
       const price = await gasPrice(i).catch(() => MIN_TIP);
       const terms = termsFromInfo(i, TYPICAL_GAS, price);
-      if (token === 'native') return i ? 0n : terms.bnb.max;
+      if (token === 'native') {
+        // Its own BNB keeps the fee back unless its USDC or WBNB pays: spending it all would leave only the gas
+        // account, which tells the server whose account this is.
+        if (!i) return terms.bnb.max;
+        const other = (terms.usdc && bal.usdc >= terms.usdc.max) || (terms.wbnb && bal.wbnb >= terms.wbnb.max);
+        return other ? 0n : terms.bnb.max;
+      }
       const t = getAddress(token);
       if (!i || (t !== USDC && t !== WBNB)) return 0n;
-      // The other token, or the gas account, pays: nothing to keep.
+      // The other token, or its own BNB, pays: nothing to keep. Otherwise the fee's cap stays in this token, so the
+      // account still pays for itself rather than through the gas account (which links it to the main account).
       const other = t === USDC ? terms.wbnb : terms.usdc;
       const otherHeld = t === USDC ? bal.wbnb : bal.usdc;
       if (other && otherHeld >= other.max) return 0n;
-      if (d.autoGas() && terms.gasAccount && (d.gasBalance?.() ?? terms.gasAccount.max) >= terms.gasAccount.max) return 0n;
+      if (bal.native >= terms.bnb.max) return 0n;
       return (t === USDC ? terms.usdc?.max : terms.wbnb?.max) ?? 0n;
     },
     noteBalances(address, b) {

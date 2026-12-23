@@ -380,7 +380,7 @@ describe('quick listing', () => {
   it('refuses the main account and fails plainly when USDC or BNB is unreadable', async () => {
     const dev = device();
     const quick = createQuickList({ ...dev, soloClient: fakeChain({ native: new Map(), tokens: new Map() }).client });
-    await assert.rejects(quick.balancesOf(-1), /No such sub-wallet/);
+    await assert.rejects(quick.balancesOf(-1), /No such account/);
     const broken = fakeChain({ native: new Map(), tokens: new Map(), failing: new Set([ASSETS.USDC.underlying.toLowerCase()]) });
     await assert.rejects(createQuickList({ ...dev, soloClient: broken.client }).balancesOf(0), /USDC/);
   });
