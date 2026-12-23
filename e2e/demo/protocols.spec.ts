@@ -152,7 +152,7 @@ test("Venus: get test USDC, supply it as collateral, then borrow against it", as
 });
 
 test("Predict.fun: get test USDT, then buy Yes at market (login, approval and order on one sheet)", async ({ page }) => {
-  const panel = await openPanel(page, "Predict Fun", "Predict.fun bets");
+  const panel = await openPanel(page, "Predict.fun", "Predict.fun bets");
   const markets = panel.getByRole("list", { name: "Predict.fun markets" });
   await markets.getByRole("button", { name: /Will the Fed cut rates/ }).click();
   const bets = panel.getByRole("region", { name: "Your bets" });
@@ -277,7 +277,7 @@ test("Venus: test USDT to VAI at the Peg Stability Module, then stake the VAI in
 });
 
 test("Predict.fun: a post-only limit buy, cancelled; then split test USDT into Yes and No and merge them back", async ({ page }) => {
-  const panel = await openPanel(page, "Predict Fun", "Predict.fun bets");
+  const panel = await openPanel(page, "Predict.fun", "Predict.fun bets");
   await panel.getByRole("list", { name: "Predict.fun markets" }).getByRole("button", { name: /Will the Fed cut rates/ }).click();
   const bets = panel.getByRole("region", { name: "Your bets" });
   await bets.getByRole("button", { name: "Get 100 test USDT" }).click();

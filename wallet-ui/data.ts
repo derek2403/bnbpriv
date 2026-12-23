@@ -1,10 +1,8 @@
+/** The Apps gallery's categories (Workspace.tsx filters by section; apps/catalog.ts categoryOf): name, section and mark. */
 export const categories = [
   {
     name: "Swaps",
     section: "Trade",
-    description: "Swap tokens or set a private limit order.",
-    mode: "Native swaps",
-    items: ["PancakeSwap"],
     background: "#25262a",
     ink: "#fff",
     mark: "M12 43Q12 21 38 21H49V12L68 28 49 44V35H34Q19 35 12 43ZM68 37Q68 59 42 59H31V68L12 52 31 36V45H46Q61 45 68 37Z",
@@ -12,9 +10,6 @@ export const categories = [
   {
     name: "Perpetuals",
     section: "Trade",
-    description: "Go long or short with a private stop-loss.",
-    mode: "Native or shielded",
-    items: ["SNAP! perps", "Aster"],
     background: "#e2eaff",
     ink: "#2c57cc",
     mark: "M9 58 34 20H49L24 58ZM32 58 51 29 71 58Z",
@@ -22,9 +17,6 @@ export const categories = [
   {
     name: "Prediction markets",
     section: "Predict",
-    description: "Take a position on an outcome until it settles.",
-    mode: "Native or shielded",
-    items: ["SNAP! markets", "Predict Fun"],
     background: "#ffe4cd",
     ink: "#a84a05",
     mark: "M12 40 35 17 52 34 29 57ZM37 58 55 40 68 53 50 71Z",
@@ -32,9 +24,6 @@ export const categories = [
   {
     name: "Options",
     section: "Trade",
-    description: "Buy and sell calls and puts through SOFA.",
-    mode: "Through a private account",
-    items: ["SOFA"],
     background: "#e8e1ff",
     ink: "#6442d8",
     mark: "M11 57H32L51 23H70V32H56L37 66H11ZM11 14H37L45 28 39 38 32 23H11ZM52 46 56 57H70V66H51L46 56Z",
@@ -42,9 +31,6 @@ export const categories = [
   {
     name: "Tokenized stocks",
     section: "RWA",
-    description: "Hold tokenized shares like NVDA and TSLA.",
-    mode: "Native stock tokens",
-    items: ["bStocks", "xStocks", "Ondo"],
     background: "#dff3eb",
     ink: "#0b805d",
     mark: "M11 28 40 12 69 28 40 44ZM11 36 40 52 69 36V44L40 60 11 44ZM11 51 40 67 69 51V56L40 72 11 56Z",
@@ -52,9 +38,6 @@ export const categories = [
   {
     name: "Treasuries and yield",
     section: "Earn",
-    description: "Hold tokenized T-bills or lend through Venus.",
-    mode: "Through a private account",
-    items: ["USYC", "BUIDL", "Venus", "Lista DAO"],
     background: "#fbefc5",
     ink: "#775308",
     mark: "M14 19Q39 19 39 46Q14 46 14 19ZM66 11Q66 41 41 41Q41 11 66 11ZM14 41Q39 41 39 68Q14 68 14 41ZM66 36Q66 68 41 68Q41 36 66 36Z",
@@ -62,9 +45,6 @@ export const categories = [
   {
     name: "Meme coins",
     section: "Trade",
-    description: "Trade launches on Flap, or explore Four.meme.",
-    mode: "Through a private account",
-    items: ["Flap", "Four.meme"],
     background: "#ebf6ca",
     ink: "#284707",
     mark: "M14 42 11 16 30 26Q40 23 50 26L69 16 66 42Q66 64 40 64Q14 64 14 42ZM23 37Q23 46 34 46Q34 37 23 37ZM57 37Q57 46 46 46Q46 37 57 37ZM35 51 40 57 45 51Z",
@@ -333,4 +313,28 @@ export function performance(assets: ReturnType<typeof holdings>) {
   );
   const change = balance - previous;
   return { balance, change, percent: previous ? (change / previous) * 100 : 0 };
+}
+
+/**
+ * Live, today's move from the live quotes (quotes.ts: Binance's 24-hour change, or Yahoo's since the previous close),
+ * weighted by what each asset is worth; assets with no quote are left out. Null until the quotes have answered (or
+ * when nothing held has one): the screens then show no change rather than the sample numbers above.
+ */
+export function livePerformance(
+  assets: ReturnType<typeof holdings>,
+  quotes: Record<string, { change: number }> | null,
+): { balance: number; change: number; percent: number } | null {
+  const balance = assets.reduce((sum, t) => sum + t.value, 0);
+  if (!quotes) return null;
+  let now = 0;
+  let previous = 0;
+  for (const t of assets) {
+    const q = quotes[t.symbol.split("-")[0]!];
+    if (!q || !Number.isFinite(q.change) || q.change <= -100) continue;
+    now += t.value;
+    previous += t.value / (1 + q.change / 100);
+  }
+  if (!previous) return null;
+  const change = now - previous;
+  return { balance, change, percent: (change / previous) * 100 };
 }

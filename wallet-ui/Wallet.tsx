@@ -1,12 +1,5 @@
 "use client";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import {
-  ChevronRight,
-  History,
-  House,
-  LayoutGrid,
-} from "lucide-react";
-import { explanations } from "./FeatureBanner";
 import TestTokens from "./TestTokens";
 import { useProtectionWatcher } from "./protection";
 import { useRelayWatcher } from "./relayWatcher";
@@ -18,17 +11,13 @@ import NetworkBanner from "./NetworkBanner";
 import ConnectRequests from "./connect/ConnectRequests";
 import ConfirmSheet from "./ConfirmSheet";
 
-import { Address } from "./Accounts";
-import { customize } from "./Apps";
-import {
-  accounts as samples,
-  categories,
-  holdings,
-  total,
-  usd,
-  type Account,
-} from "./data";
-import { coreMode, emptyMainAccount, getFreshness, lastKnownAccounts, loadAccounts, resetFreshness } from "./snap";
+import { onOpenTestTokens } from "./accountsNav";
+import { accounts as samples, holdings, usd, type Account } from "./data";
+import { coreMode, emptyMainAccount, getFreshness, lastKnownAccounts, loadAccounts, resetFreshness, sourceOf } from "./snap";
+
+/** Demo mode's Buy: what buying will be, and what testnet has instead (live opens the faucet itself, TestTokens). */
+const BUY_DEMO =
+  "Buying with a card or bank transfer comes with mainnet. On BNB testnet, Get test tokens sends you a little tBNB for gas and puts test USDC, NVDA and TSLA straight into your private balance.";
 
 import Desktop from "./Desktop";
 import WalletGate from "./Onboarding";
@@ -47,12 +36,6 @@ function useWide() {
   );
 }
 
-
-const nav = [
-  { name: "Home", icon: House },
-  { name: "Apps", icon: LayoutGrid },
-  { name: "Activity", icon: History },
-];
 
 const starKey = "snap-starred-tokens";
 function subscribeStars(update: () => void) {
@@ -111,9 +94,7 @@ function WalletApp() {
   useState(() => startupBegin(coreMode() === "live"));
   const watching = useAfterBalance(1_000);
   const { starred, toggleStar } = useTokenStars();
-  const [, setPage] = useState("Home");
   const wide = useWide();
-  const [, setPicker] = useState(false);
   // Accounts from the wallet core: the main account and its sub-wallets. Until it answers, demo mode shows samples
   // and live mode shows an empty main account, so no made-up balance ever flashes up.
   const [accounts, setAccounts] = useState(() =>
@@ -217,125 +198,25 @@ function WalletApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [active, setActive] = useState(0);
-  const [info] = useState(0);
+  // Home's dialogs: Buy (live: Get test tokens) and an asset's details (Holdings opens it by the asset's name).
   const [modal, open] = useState("");
-  const [query, setQuery] = useState("");
-  const [excluded, setExcluded] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const saved = JSON.parse(localStorage.getItem("snap-apps") || "[]");
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  // "Get test tokens" asked from elsewhere (a fee nothing can pay): Home's faucet dialog.
+  useEffect(() => onOpenTestTokens(() => open("Buy")), []);
   // A list read later can be shorter than the one shown before it (the last known one): fall back to the main account.
   const shown = active < accounts.length ? active : 0;
   const account = accounts[shown]!;
-  const detailAccount = accounts[info]!;
-  const category = categories.find((c) => c.name === modal);
   const asset = holdings(account).find((a) => a.name === modal);
-  function go(name: string) {
-    setPage(name);
-    open("");
-    setPicker(false);
-  }
-  function select(id: number) {
-    setActive(id);
-    go("Home");
-  }
-  function showPicker() {
-    open("");
-    setPicker(true);
-  }
-  function toggle(name: string) {
-    const next = excluded.includes(name)
-      ? excluded.filter((n) => n !== name)
-      : [...excluded, name];
-    setExcluded(next);
-    try {
-      localStorage.setItem("snap-apps", JSON.stringify(next));
-    } catch {}
-  }
-  const matches = [
-    ...holdings(account).map((a) => a.name),
-    ...categories.map((c) => c.name),
-  ].filter((n) => n.toLowerCase().includes(query.trim().toLowerCase()));
+  const live = coreMode() === "live";
+  // Live, every asset is a token on BNB Smart Chain testnet; the main account's figures are its private balance.
+  const assetWhere = !live ? asset?.network : sourceOf(account)?.kind === "sub-wallet" ? "BNB Smart Chain testnet · Public, at this account" : "BNB Smart Chain testnet · Private balance";
   const dialogs = (
     <>
       {modal && (
-        <Dialog key={modal} title={modal} close={() => open("")}>
-          {modal === "Menu" && (
-            <>
-              <button className="line" onClick={showPicker}>
-                Accounts
-                <ChevronRight />
-              </button>
-              {nav.map((n) => (
-                <button
-                  className="line"
-                  key={n.name}
-                  onClick={() => go(n.name)}
-                >
-                  {n.name}
-                  <ChevronRight />
-                </button>
-              ))}
-              <p>Snap wallet · Demo data</p>
-            </>
-          )}
-          {modal === "Search" && (
-            <>
-              <input
-                type="search"
-                placeholder="Search tokens and apps"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              {matches.map((n) => (
-                <button className="line" key={n} onClick={() => open(n)}>
-                  {n}
-                  <ChevronRight />
-                </button>
-              ))}
-              {!matches.length && <p>No results</p>}
-            </>
-          )}
-          {modal === customize && (
-            <>
-              {categories.map((c) => (
-                <label className="line" key={c.name}>
-                  {c.name}
-                  <input
-                    type="checkbox"
-                    checked={!excluded.includes(c.name)}
-                    onChange={() => toggle(c.name)}
-                  />
-                </label>
-              ))}
-              <button className="primary" onClick={() => open("")}>
-                Done
-              </button>
-            </>
-          )}
-          {modal === "Buy" && coreMode() === "live" ? (
-            <TestTokens done={() => void reload()} close={() => open("")} />
-          ) : (
-            Object.hasOwn(explanations, modal) && <p>{explanations[modal]}</p>
-          )}
-          {category && (
-            <>
-              <p>{category.mode} &middot; Preview only</p>
-              {category.items.map((n) => (
-                <div className="line" key={n}>
-                  {n}
-                </div>
-              ))}
-            </>
-          )}
+        <Dialog key={modal} title={modal === "Buy" && live ? "Get test tokens" : modal} close={() => open("")}>
+          {modal === "Buy" && (live ? <TestTokens done={() => void reload()} close={() => open("")} /> : <p>{BUY_DEMO}</p>)}
           {asset && (
             <>
-              <p>{asset.network}</p>
+              <p>{assetWhere}</p>
               <h2>
                 {asset.group === "Positions"
                   ? "Collateral"
@@ -343,54 +224,6 @@ function WalletApp() {
                 · {usd(asset.value)}
               </h2>
             </>
-          )}
-          {modal === "Account details" && (
-            <>
-              <h3>{detailAccount.name}</h3>
-              <Address account={detailAccount} />
-              <p>{usd(total(detailAccount))}</p>
-              <button className="primary" onClick={() => select(info)}>
-                Use account
-              </button>
-            </>
-          )}
-          {(modal === "Add account" || modal === "Add wallet") && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const name = String(
-                  new FormData(e.currentTarget).get("name"),
-                ).trim();
-                if (!name) return;
-                setAccounts([
-                  ...accounts,
-                  {
-                    name,
-                    address: "demo-" + (accounts.length + 1),
-                    values: [],
-                  },
-                ]);
-                open("");
-              }}
-            >
-              <p>
-                Create a demo{" "}
-                {modal === "Add wallet" ? "wallet with one account" : "account"}{" "}
-                for this session.
-              </p>
-              <input
-                required
-                pattern=".*\S.*"
-                aria-label="Name"
-                name="name"
-                maxLength={18}
-                defaultValue={
-                  (modal === "Add wallet" ? "Wallet " : "Account ") +
-                  (accounts.length + 1)
-                }
-              />
-              <button className="primary">Create</button>
-            </form>
           )}
         </Dialog>
       )}

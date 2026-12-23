@@ -29,6 +29,10 @@ import { pollEvery, startPoll } from "./apps/pacing";
 import { coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
+import { MainGasActions } from "./GasActions";
+
+/** The core's words when nothing can pay a main-account fee (NoMainGasError). */
+const MAIN_GAS_TEXT = /^Nothing can pay the (withdrawal's )?network fee|^Not enough BNB for the network fee/;
 
 type Status = ReceiveAddress["status"];
 type Polled = readonly [RelayTicket, RelayStatus];
@@ -223,7 +227,7 @@ function Show({ address, live }: { address: ReceiveAddress; live: boolean }) {
       </div>
       <p className="prvSmall prvCenter">
         {live
-          ? "Ask the payer to send USDC (or another SNAP! token) on BNB Smart Chain testnet. Use this address for one payment."
+          ? "Ask the payer to send USDC (or another SNAP! token) on BNB Smart Chain testnet. Not BNB: BNB or WBNB sent here can't be picked up. For BNB, the payer must pay your request link with SNAP!. Use this address for one payment."
           : "Demo only: a sample payment shows up here after about 20 seconds."}
       </p>
     </div>
@@ -551,7 +555,8 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
                   {sweeping ? sweep?.text : "Move to private balance"}
                 </button>
                 <p className="prvSmall">
-                  SNAP! takes {movable.map((b) => feeText(b.asset)).join(" and ")} per move for the gas it pays.
+                  SNAP! takes {movable.map((b) => feeText(b.asset)).join(" and ")} per move for the gas it pays into the relay; your main
+                  account pays the small fee to take it out.
                   {noRelay.length > 0 && ` ${noRelay.join(" and ")} has no relay, so it stays here.`}
                   {tooLittle.length > 0 && ` ${tooLittle.join(" and ")} is less than its fee, so it stays here.`}
                 </p>
@@ -601,9 +606,11 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
         )}
         {errors[a.index] && (
           <div className="prvMore">
-            <p className="prvError" role="alert">
+            <div className="prvError" role="alert">
               {errors[a.index]}
-            </p>
+              {/* The main account's fee for taking it out of the relay: the ways out. */}
+              {MAIN_GAS_TEXT.test(errors[a.index]!) && <MainGasActions />}
+            </div>
           </div>
         )}
       </li>
@@ -621,9 +628,16 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
               <summary>How it works</summary>
               <p>
                 Once paid, <b>Move to private balance</b> brings the money to you through the relay: a shared pool where your payment
-                waits in a batch with other people’s, so no one can tell which one was yours. It usually takes a few minutes, longer when few people are using it.
+                waits in a batch with other people’s, so no one can tell which one was yours.{" "}
+                {ON_TESTNET
+                  ? "It takes about 4 minutes on testnet: SNAP! fills the batch with cover deposits right away, then a short random wait."
+                  : "It usually takes a few minutes, longer when few people are using it."}
               </p>
-              <p>SNAP! pays the network fee and keeps 0.3 USDC per move (about $0.30 worth of another token).</p>
+              <p>
+                SNAP! pays the network fee for moving it into the relay and keeps 0.3 USDC per move (about $0.30 of another token). The last
+                step, taking it out of the relay into your private balance, is a transaction from your main account: its small network fee is
+                paid in BNB, or by your gas account if Cover network fees automatically is on.
+              </p>
               <p>
                 Still public: what was paid to the one-time address, that it went into the relay, and that your main account later
                 took a hidden amount out of the same batch.

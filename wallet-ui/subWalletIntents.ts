@@ -20,12 +20,15 @@ import { coreMode } from "./snap";
 import { mainFeePayer } from "./gas";
 
 /**
- * How long a relay transfer usually takes, from the deposit to the money arriving: on testnet the backend's cover
- * fills the batch, then a random 5 to 20 s (snap.ts relayDelayMs, counted from the fill), then the withdrawal and
- * release: 90 to 100 s fund-to-done in the backend's runs, so "1 to 3 minutes". The demo's simulated relay takes
- * about 10 seconds.
+ * How long a relay transfer usually takes from the moment the sheet is confirmed, as the user waits for it: on testnet
+ * the backend's cover fills the batch at once, then a random 5 to 20 s (snap.ts relayDelayMs), then the withdrawal.
+ * Into an account about 2.5 min (measured 152 s and 170 s); back to the private balance longer, since the main account
+ * then withdraws for itself after the account's sponsored deposit (measured 220 s and 267 s). The backend's own
+ * fund-to-done time (90 to 100 s) leaves out the deposit's confirmations and the polling. The demo's simulated relay
+ * takes about 10 seconds.
  */
-export const relayEta = () => (coreMode() === "demo" ? "about 10 seconds" : "1 to 3 minutes");
+export const relayEta = (direction: "to-sub-wallet" | "to-main") =>
+  coreMode() === "demo" ? "about 10 seconds" : direction === "to-main" ? "about 3 to 5 minutes" : "about 2 to 3 minutes";
 
 /** "Account name · 0x…": the full address, so it can be checked against the app. */
 const who = (w: { label: string; address: string }) => `${w.label} · ${w.address}`;
@@ -36,9 +39,9 @@ export function relayAmount(amount: bigint, asset: AssetSymbol): string {
 }
 
 /** When the money arrives, in plain words. */
-const arrives = () =>
+const arrives = (direction: "to-sub-wallet" | "to-main") =>
   ON_TESTNET
-    ? `Usually in ${relayEta()}. Few people use the relay on testnet: SNAP!'s cover deposits fill the batch and you continue right away. Keep SNAP! open until it arrives.`
+    ? `Usually in ${relayEta(direction)}. Few people use the relay on testnet: SNAP!'s cover deposits fill the batch and you continue right away. Keep SNAP! open until it arrives.`
     : "Once the relay batch fills, after a random wait. Longer when few people use the relay.";
 
 /** What the sheet admits about the crowd on testnet, where the rest of the batch is mostly SNAP!'s own cover. */
@@ -75,7 +78,7 @@ export function fundManyIntent(
       { label: "To", value: who(account) },
       ...items.map((x) => ({ label: x.asset, value: fundRow(x) })),
       { label: "From", value: "Your private balance" },
-      { label: "Arrives", value: arrives() },
+      { label: "Arrives", value: arrives("to-sub-wallet") },
     ],
     private: [
       `The amounts, at your main address: ${n === 1 ? "the deposit is" : "each deposit is"} encrypted`,
@@ -94,18 +97,19 @@ export function fundManyIntent(
 
 /**
  * Moving several tokens from an account back to the private balance, under ONE sheet and in one transaction: pass the
- * same object to snap.subWallets.returnMany. `amount` as shown. The sheet's fee row comes from the core (networkFee);
+ * same object to snap.subWallets.returnMany. `amount` as shown: for a Max, what the core will really move (its
+ * quoteReturn), with `note` saying what stays behind for the fee. The sheet's fee row comes from the core (networkFee);
  * the main account's later withdrawal fee is in its "Then, on its own" list.
  */
-export function returnManyIntent(account: { label: string; address: string }, items: { asset: AssetSymbol; amount: string }[]): SignIntent {
+export function returnManyIntent(account: { label: string; address: string }, items: { asset: AssetSymbol; amount: string; note?: string }[]): SignIntent {
   const label = account.label;
   return {
     title: `Move ${itemList(items)} from ${label} to your private balance`,
     rows: [
       { label: "From", value: who(account) },
-      ...items.map((x) => ({ label: x.asset, value: `${x.amount} ${x.asset} · no relay fee` })),
+      ...items.map((x) => ({ label: x.asset, value: `${x.amount} ${x.asset} · no relay fee${x.note ? ` ${x.note}` : ""}` })),
       { label: "To", value: "Your private balance" },
-      { label: "Arrives", value: arrives() },
+      { label: "Arrives", value: arrives("to-main") },
     ],
     private: [
       ON_TESTNET

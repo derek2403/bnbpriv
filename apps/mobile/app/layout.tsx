@@ -5,7 +5,7 @@ import "../../../wallet-ui/wallet.css";
 
 export const metadata: Metadata = {
   title: "Snap Wallet",
-  description: "Snap wallet preview with demo accounts",
+  description: "A private wallet for BNB Chain (BNB testnet)",
 };
 
 /** Edge to edge on notched phones (the wallet pads itself with the safe areas), with the bar in the theme's colour. */

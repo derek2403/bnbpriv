@@ -7,7 +7,9 @@ import { AlertTriangle, Globe, Link2, LoaderCircle, X } from "lucide-react";
 import { contractName, type DappConnection, type DappFeeEstimate } from "@snap/utils/mock";
 
 import { useAccountList } from "../accountStore";
-import { getSnap } from "../snap";
+import { autoGasEnabled } from "../gas";
+import { subscribeNetworkMode } from "../nym/mode";
+import { accountVia, fetchVia, getSnap, RPC_URL } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
 
 const useBridge = () => useSyncExternalStore(subscribe, getState, getServerState);
@@ -122,7 +124,55 @@ function AccountSelect({ connection, choice, choose }: { connection?: DappConnec
   );
 }
 
+/** Whether an account's requests go through the Nym mixnet right now (Balanced, Maximum; never Fast or demo). */
+const useAccountNym = () => useSyncExternalStore(subscribeNetworkMode, () => accountVia() === "nym", () => false);
+
+/**
+ * Whether the account runs code (it does once SNAP! has sent one sponsored transaction for it: EIP-7702 delegation to
+ * SnapSubAccount, which has no ERC-1271 isValidSignature). Read once per address, through the account's route.
+ */
+const codeChecks = new Map<string, Promise<boolean>>();
+function useDelegated(address?: string): boolean {
+  const [yes, setYes] = useState(false);
+  useEffect(() => {
+    if (!address) return;
+    const key = address.toLowerCase();
+    let p = codeChecks.get(key);
+    if (!p) {
+      p = fetchVia("account")(RPC_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [address, "latest"] }),
+      })
+        .then((r) => r.json() as Promise<{ result?: string }>)
+        .then((j) => !!j.result && j.result !== "0x");
+      p.catch(() => codeChecks.delete(key));
+      codeChecks.set(key, p);
+    }
+    let live = true;
+    void p.then((v) => live && setYes(v), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [address]);
+  return yes;
+}
+
+/** On the sign sheets: a delegated account's signature may be refused by sites that check smart-account signatures. */
+function DelegatedNote({ connection }: { connection?: DappConnection }) {
+  const delegated = useDelegated(connection?.address);
+  if (!delegated) return null;
+  return (
+    <p className="cnNote cnWarn">
+      <AlertTriangle size={16} aria-hidden /> This account runs SNAP!&apos;s account code since its first transaction. Some sites that check
+      smart-account signatures (ERC-1271, like Predict.fun&apos;s new markets) won&apos;t accept its signatures; sites that check signatures the
+      usual way still do. Use a fresh account for those.
+    </p>
+  );
+}
+
 function ConnectBody({ ask, choice, choose }: { ask: Ask; choice: AccountChoice; choose: (c: AccountChoice) => void }) {
+  const nym = useAccountNym();
   return (
     <>
       <AccountSelect connection={ask.connection} choice={choice} choose={choose} />
@@ -133,8 +183,12 @@ function ConnectBody({ ask, choice, choose }: { ask: Ask; choice: AccountChoice;
           Money reaches the account through the relay, so the chain shows no direct transfer from your main account. What
           the site does with it is public on the chain, like any address.
         </li>
-        <li>The site itself loads as usual and sees your IP address. Only the wallet&apos;s own requests go through the private network.</li>
+        <li>
+          The site itself loads as usual and sees your IP address.{" "}
+          {nym ? "The wallet's requests about this account go through the private network." : "The wallet's own requests go out directly too."}
+        </li>
       </ul>
+      <DelegatedNote connection={ask.connection} />
     </>
   );
 }
@@ -148,6 +202,7 @@ function SignBody({ ask }: { ask: Ask }) {
       <pre className="cnText">{text}</pre>
       {!readable && <p className="cnNote">This message isn&apos;t readable text.</p>}
       <p className="cnNote">Signing sends nothing, but it proves you control this account. Sign only messages you expect.</p>
+      <DelegatedNote connection={ask.connection} />
     </>
   );
 }
@@ -198,6 +253,7 @@ function TypedBody({ ask }: { ask: Ask }) {
         <AlertTriangle size={16} aria-hidden /> Signed data like this can let a contract spend the account&apos;s tokens. Sign only if
         you trust this site.
       </p>
+      <DelegatedNote connection={ask.connection} />
     </>
   );
 }
@@ -214,10 +270,13 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
   const data = tx.data && tx.data !== "0x" ? tx.data : undefined;
   const bytes = data ? (data.length - 2) / 2 : 0;
   const est = estimate instanceof Error ? undefined : estimate;
-  // Too little BNB to send it itself: SNAP! sends it as a sponsored transaction (est.networkFee says who pays), so
-  // no BNB shortfall check (an amount above its BNB can still come from its WBNB; the core refuses before sending).
+  // Too little BNB to send it itself: SNAP! sends it as a sponsored transaction (est.networkFee says who pays). No fee
+  // back means no one could pay it (its USDC, WBNB, BNB or the gas account): BNB is only one way. The amount itself
+  // is another matter: the gas account never pays value, so BNB sent with the call must be at the account.
+  const nym = useAccountNym();
   const sponsored = est?.networkFee;
-  const short_ = est && !est.error && !sponsored && est.balance < value + est.fee;
+  const shortValue = !!est && !est.error && est.balance < value;
+  const noPayer = !!est && !est.error && !sponsored && !shortValue && est.balance < value + est.fee;
   return (
     <>
       <SubWalletRow connection={ask.connection} />
@@ -247,19 +306,27 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
         )}
       </Row>
       {sponsored && <p className="cnNote">{sponsored.detail}</p>}
-      {est && <Row label="Account has">{formatBnb(est.balance)} BNB</Row>}
+      {est && !sponsored && <Row label="Account has">{formatBnb(est.balance)} BNB</Row>}
       {est?.error && (
         <p className="cnNote cnWarn">
           <AlertTriangle size={16} aria-hidden /> The network says this would fail: {est.error}
         </p>
       )}
-      {short_ && (
+      {shortValue && (
         <p className="cnNote cnWarn">
-          <AlertTriangle size={16} aria-hidden /> The account doesn&apos;t have enough BNB for this and its fee. Add BNB to it on the
-          Accounts page first.
+          <AlertTriangle size={16} aria-hidden /> The account doesn&apos;t have enough BNB for this amount. Add BNB to it on the Accounts page
+          first.
         </p>
       )}
-      <p className="cnNote">The transaction goes out through the private network, so it can take a little longer than usual.</p>
+      {noPayer && (
+        <p className="cnNote cnWarn">
+          <AlertTriangle size={16} aria-hidden /> The account can&apos;t pay this network fee: add USDC or BNB to it on the Accounts page, or{" "}
+          {autoGasEnabled() ? "let your gas account pay (top it up in Profile)" : "turn on Cover network fees automatically in Profile"}.
+        </p>
+      )}
+      <p className="cnNote">
+        {nym ? "The transaction goes out through the private network, so it can take a little longer than usual." : "The transaction goes out directly."}
+      </p>
     </>
   );
 }

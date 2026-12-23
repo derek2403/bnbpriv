@@ -14,7 +14,7 @@
 //   pay (then the SNAP! server learns the account is yours). snap.sponsor.plan(index) says which, for its card
 //   (accountStore.ts useFeePlan).
 //
-import type { FeePlan } from "@snap/utils/mock";
+import { ASSETS, parseAmount, type FeePlan, type GasInfo } from "@snap/utils/mock";
 
 // Apps never top an account up with tokens: that happens on the Accounts page only (apps/protocols/shared.tsx NeedFunds).
 
@@ -65,6 +65,18 @@ export function gasCoveredFor(account?: { index: number; gas?: bigint }): boolea
   return autoGasEnabled();
 }
 
+/**
+ * BNB a Max of BNB keeps back for fees in an app (`reserve`: the app's usual amount). An account keeps none only when
+ * its fees are paid some other way (its USDC or WBNB through SNAP!'s sponsor, or the gas account): when its own BNB is
+ * the payer (or the plan isn't known yet), a full Max would leave nothing for the fee (live/sponsor.ts feeReserve). The
+ * main account keeps none with "Cover network fees automatically" on.
+ */
+export function bnbReserveFor(index: number, reserve: bigint): bigint {
+  if (index < 0) return autoGasEnabled() ? 0n : reserve;
+  const payer = plans.get(index)?.payer;
+  return payer === "account" || payer === "gas-account" ? 0n : reserve;
+}
+
 // ------------------------------------------------------------------ BNB at the main address
 //
 // Two different things pay network fees, and the screens keep them apart:
@@ -92,6 +104,73 @@ export const mainGasWei = () => mainGas?.wei;
  * amount: this line never guesses that it will.
  */
 export function mainFeePayer(): string {
+  // This line shows only when the core planned the fee as the main account's own BNB, or didn't plan it (requests,
+  // perps, markets, access grants): after the sheet the core can then only have the station send BNB first, never top
+  // the gas account up from private USDC (a planned top-up gets its own line, ConfirmSheet.tsx).
   if (!autoGasEnabled()) return "Paid by your main account, in BNB";
-  return "Paid by your main account in BNB, or by your gas account if that runs low (topped up from your private USDC when it is short)";
+  return "Paid by your main account, in BNB (your gas account sends BNB first if it runs short)";
 }
+
+/**
+ * Public BNB the main address keeps back for fees when a screen offers "use it all" (Shield's Max). With "Cover network
+ * fees automatically" on, none: the core plans the fee before the sheet (a drip from the gas account, or a top-up
+ * first). Off, 0.01 tBNB (what the test-token faucet sends). In the BNB asset's units (ASSETS.BNB.decimals).
+ */
+export function mainBnbReserve(): bigint {
+  return autoGasEnabled() ? 0n : parseAmount("0.01", ASSETS.BNB.decimals);
+}
+
+// ------------------------------------------------------------------ the gas station's public info
+
+let info: { value: GasInfo; at: number } | undefined;
+let infoFlight: Promise<GasInfo | null> | undefined;
+const INFO_FRESH_MS = 5 * 60_000;
+/** GasCard.tsx: the station's info it just read (GET /gas/info), for the other screens. */
+export function noteGasInfo(i: GasInfo) {
+  info = { value: i, at: Date.now() };
+}
+/** The station's info as last read (undefined: not read yet). */
+export const gasInfoNow = (): GasInfo | undefined => info?.value;
+/** The station's info, read at most every 5 minutes (public: it names no one). Null when it can't be read. */
+export function loadGasInfo(): Promise<GasInfo | null> {
+  if (info && Date.now() - info.at < INFO_FRESH_MS) return Promise.resolve(info.value);
+  // snap.ts imports this module: loaded when first needed, not at start-up.
+  infoFlight ??= import("./snap")
+    .then((m) => m.getSnap())
+    .then((s) => s.gas.info())
+    .then(
+      (i) => (noteGasInfo(i), i),
+      () => info?.value ?? null,
+    )
+    .finally(() => {
+      infoFlight = undefined;
+    });
+  return infoFlight;
+}
+/** Whether the station is on, as last read (undefined: not read yet). Off, "Top up gas account" can't help. */
+export const gasStationOn = (): boolean | undefined => info?.value.enabled;
+/** Whether `address` is the gas station (where gas-account top-ups go): such a transfer is a top-up, not a send. */
+export const isGasStation = (address: string | undefined): boolean =>
+  !!address && !!info && info.value.station.toLowerCase() === address.toLowerCase();
+
+let credit: bigint | undefined;
+/** GasCard.tsx: the gas account's balance it just read (micro-USD). */
+export function noteGasCredit(balance: bigint) {
+  credit = balance;
+}
+
+/**
+ * Private USDC a Max of private USDC (Send, Unshield) leaves behind, in USDC units: with the switch on, a main account
+ * short on BNB and an empty gas account, the core pays the fee by topping the gas account up from the private USDC
+ * the action doesn't spend (utils gas.ts planMainGasFrom: at least GasInfo.minTopUp), so spending all of it would leave
+ * nothing that can pay. 0 otherwise, or while any of it is unknown.
+ */
+export function usdcMaxKeep(): bigint {
+  if (!autoGasEnabled() || gasStationOn() === false) return 0n;
+  const wei = mainGasWei();
+  if (wei === undefined || wei >= LOW_GAS_WEI || credit === undefined || credit > 0n) return 0n;
+  return info?.value.minTopUp ?? 1_000_000n;
+}
+
+/** A core error, by its words, that is about paying a network fee (NoMainGas, MainGas, NoFeePayer and the like). */
+export const isGasText = (text: string) => /network fee|gas account|Cover network fees automatically/i.test(text);

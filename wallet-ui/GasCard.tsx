@@ -10,7 +10,7 @@ import { isCancel } from "./ConfirmSheet";
 import Dialog from "./Dialog";
 import { usd } from "./data";
 import { errorText } from "./errors";
-import { autoGasEnabled, LOW_GAS_WEI, noteMainGas, setAutoGas } from "./gas";
+import { autoGasEnabled, LOW_GAS_WEI, noteGasCredit, noteGasInfo, noteMainGas, setAutoGas } from "./gas";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, getSnap } from "./snap";
 import { quickList } from "./apps/fastOpen";
@@ -112,9 +112,13 @@ function loadGas(): Promise<void> {
     const [a, i] = await Promise.allSettled([snap.gas.account(), snap.gas.info()]);
     if (gasState.owner !== main) return;
     const patch: Partial<GasState> = {};
-    if (i.status === "fulfilled") patch.info = i.value;
+    if (i.status === "fulfilled") {
+      patch.info = i.value;
+      noteGasInfo(i.value);
+    }
     if (a.status === "fulfilled") {
       patch.account = takeRead(a.value);
+      noteGasCredit(a.value.balance);
       patch.readAt = Date.now();
       patch.error = "";
     } else if (i.status !== "fulfilled" || i.value.enabled) {
@@ -238,6 +242,7 @@ function useMainGas(refresh = 0, ready = true): { amount: bigint | undefined; er
 /** The two things that pay network fees, side by side: what each is and how much there is. */
 function GasSources({ bnb, bnbError, credit, available }: { bnb: bigint | undefined; bnbError?: boolean; credit: string; available: boolean }) {
   const { hidden } = useHideBalances();
+  const auto = autoGasEnabled();
   const low = bnb !== undefined && toWei(bnb) < LOW_GAS_WEI;
   // Always a value: the amount, "reading…" while it is read, or "couldn't be read just now" (never a blank line).
   const bnbShown = bnb !== undefined ? mask(hidden, bnbText(bnb)) : bnbError ? "couldn't be read just now" : "reading…";
@@ -254,9 +259,9 @@ function GasSources({ bnb, bnbError, credit, available }: { bnb: bigint | undefi
       <p className="gasHint">
         <Info size={13} aria-hidden />
         <span>
-          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. Pays network fees for your main account
-          when it runs low on BNB, and for your accounts when they hold no USDC, WBNB or BNB to pay with (then the SNAP! server learns the account is
-          yours).
+          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. With Cover network fees automatically on,
+          it pays network fees for your main account when it is short on BNB, and for your accounts when they hold no USDC, WBNB or BNB to pay with,
+          after asking you (then the SNAP! server learns the account is yours).{auto ? "" : " That switch is off, so your credit isn't used."}
         </span>
       </p>
     </div>
@@ -303,6 +308,30 @@ export function historyText(h: GasHistoryItem, who: string | undefined): { title
   }
 }
 
+/** "up to 0.003 tBNB": the most one advance sends (GasInfo.maxAdvanceWei; the station's default when absent). */
+function advanceText(info: GasInfo | null): string {
+  const wei = info?.maxAdvanceWei ?? 3_000_000_000_000_000n;
+  return `${formatAmount(wei, 18, 4)} tBNB`;
+}
+
+/**
+ * "Added 5.00 USDC to your gas account", or, when part of it repaid the station's advance first (the station credits
+ * the rest), "Added 4.62 USDC to your gas account (0.38 USDC repaid the gas station's advance)". The repaid part comes
+ * from the station's answer when the core passes it on, else from the credit before and after.
+ */
+function addedText(value: bigint, r: GasTopUpResult, beforeUsd: number | undefined): string {
+  const amount = r.amount ?? value;
+  let repaid = (r as GasTopUpResult & { repaid?: bigint }).repaid ?? 0n;
+  if (!repaid && beforeUsd !== undefined && r.balanceUsd !== undefined) {
+    const added = BigInt(Math.max(0, Math.round((r.balanceUsd - beforeUsd) * 1e6)));
+    // Only a clear shortfall (over a cent) counts: rounding is not an advance.
+    if (added + 10_000n < amount) repaid = amount - added;
+  }
+  const fmt = (v: bigint) => formatAmount(v, USDC.decimals, 2);
+  if (repaid > 0n && repaid <= amount) return `Added ${fmt(amount - repaid)} USDC to your gas account (${fmt(repaid)} USDC repaid the gas station's advance)`;
+  return `Added ${fmt(amount)} USDC to your gas account`;
+}
+
 /** The top-up form: an amount of private USDC sent to the station. */
 function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
   const { hidden } = useHideBalances();
@@ -342,6 +371,8 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       return;
     }
     setBusy(true);
+    // The credit before, for what this top-up really added (an advance owed is repaid from it first).
+    const before = gasState.account?.balanceUsd;
     try {
       const { gas } = await getSnap();
       // The core gives the top-up its own confirmation sheet.
@@ -350,7 +381,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       setRead((n) => n + 1);
       setNotice(
         r.credited
-          ? `Added ${formatAmount(value, USDC.decimals, 2)} USDC to your gas account`
+          ? addedText(value, r, before)
           : `Sent ${formatAmount(value, USDC.decimals, 2)} USDC. The station credits it in a moment.`,
       );
       // The one store: the credit the station signed shows at once on Home and Profile, then a read confirms it.
@@ -397,9 +428,10 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
         ))}
       </div>
       <p className="gasHint">
-        <Info size={13} aria-hidden /> Sent privately from your USDC: the amount is encrypted. The station then pays network fees for your main account and,
-        when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}. No BNB at your address? The station
-        advances the BNB for this top-up&apos;s own fee and takes it back from the top-up.
+        <Info size={13} aria-hidden /> Sent privately from your USDC: the amount is encrypted. With Cover network fees automatically on, the station then
+        pays network fees for your main account and, when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}.
+        No BNB at your address? With that switch on, the station can advance a little BNB (up to {advanceText(info)}, once a day) for this top-up&apos;s
+        own fee and takes it back from the top-up.
       </p>
       {error && <p className="asError" role="alert">{error}</p>}
       {cancelled && (
@@ -474,7 +506,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
           <strong className="gasBalance">{available ? (account ? mask(hidden, usd(balance)) : "…") : "Not available"}</strong>
           <small>
             {!available
-              ? "The SNAP! gas station is off right now: accounts pay their network fees in USDC or BNB"
+              ? "The SNAP! gas station is off right now: accounts pay their network fees in USDC, WBNB or BNB; your main account in BNB"
               : awaitingCredit
                 ? "Credit: updating…"
                 : `Credit${cover ? ` · ${cover}` : ""}`}
@@ -518,7 +550,11 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
       >
         <span className="gasSwitchText">
           Cover network fees automatically
-          <small>{auto ? "When an account can't pay a fee itself, the gas account pays it" : "Off: accounts pay their network fees in USDC or BNB"}</small>
+          <small>
+            {auto
+              ? "Your gas account pays your main account's fees when it is short on BNB, and an account's fee when the account can't pay, after asking you"
+              : "Off: your main account pays its own fees in BNB; accounts pay in USDC, WBNB or BNB. Your gas credit isn't used."}
+          </small>
         </span>
         <span className={`dkSwitch ${auto ? "on" : ""}`} aria-hidden />
       </button>

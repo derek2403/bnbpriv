@@ -23,20 +23,20 @@ test("A mainnet-only app explains instead of offering a testnet account; the acc
   await expect(page.getByRole("button", { name: /Use privately|Create a sub-wallet|^Fund|Account for/ })).toHaveCount(0);
 
   // An app used with the main account stays that way: back to the gallery and in again, no question.
-  await openApp(page, "Predict Fun");
-  await expect(bar(page, "Predict Fun")).toHaveAccessibleName("Account for Predict Fun: Predict.fun bets");
-  await bar(page, "Predict Fun").click();
-  await page.getByRole("listbox", { name: "Account for Predict Fun" }).getByRole("option", { name: /^Main account \(public\)/ }).click();
-  await expect(bar(page, "Predict Fun")).toHaveAccessibleName("Account for Predict Fun: Main account (public)");
-  await expect(page.getByText("Predict Fun and anyone reading the chain see your main address")).toBeVisible();
+  await openApp(page, "Predict.fun");
+  await expect(bar(page, "Predict.fun")).toHaveAccessibleName("Account for Predict.fun: Predict.fun bets");
+  await bar(page, "Predict.fun").click();
+  await page.getByRole("listbox", { name: "Account for Predict.fun" }).getByRole("option", { name: /^Main account \(public\)/ }).click();
+  await expect(bar(page, "Predict.fun")).toHaveAccessibleName("Account for Predict.fun: Main account (public)");
+  await expect(page.getByText("Predict.fun and anyone reading the chain see your main address")).toBeVisible();
   await nav(page, "Apps").click();
-  await openApp(page, "Predict Fun");
-  await expect(bar(page, "Predict Fun")).toHaveAccessibleName("Account for Predict Fun: Main account (public)");
+  await openApp(page, "Predict.fun");
+  await expect(bar(page, "Predict.fun")).toHaveAccessibleName("Account for Predict.fun: Main account (public)");
 
   // And back to its account.
-  await bar(page, "Predict Fun").click();
-  await page.getByRole("listbox", { name: "Account for Predict Fun" }).getByRole("option", { name: /^Predict\.fun bets/ }).click();
-  await expect(page.getByText("Predict Fun sees Predict.fun bets's address, not who you are.")).toBeVisible();
+  await bar(page, "Predict.fun").click();
+  await page.getByRole("listbox", { name: "Account for Predict.fun" }).getByRole("option", { name: /^Predict\.fun bets/ }).click();
+  await expect(page.getByText("Predict.fun sees Predict.fun bets's address, not who you are.")).toBeVisible();
   // Nothing was signed.
   expect(await sheetsShown(page)).toEqual([]);
 });
@@ -73,4 +73,12 @@ test("Gas account: top up 5 USDC from Home through one sheet; Profile shows it i
   await auto.click();
   await expect(auto).toHaveAttribute("aria-checked", "false");
   expect(await page.evaluate(() => localStorage.getItem("snap-auto-gas"))).toBe("off");
+  // Off, the switch says the main account pays its own fees in BNB and the credit isn't used.
+  await expect(auto).toContainText("Off: your main account pays its own fees in BNB");
+
+  // Activity lists the top-up as one (a transfer to the gas station), not as a send to a stranger's address.
+  await nav(page, "Activity").click();
+  const top = page.locator(".actRow").filter({ hasText: "Gas account top-up" });
+  await expect(top.first()).toBeVisible();
+  await expect(top.first()).not.toContainText("0x");
 });

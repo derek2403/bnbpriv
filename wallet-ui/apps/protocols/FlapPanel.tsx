@@ -37,7 +37,8 @@ import {
   Freshness,
   type PanelProps,
 } from "./shared";
-import { gasCoveredFor } from "../../gas";
+import { autoGasEnabled, gasCoveredFor, planOf } from "../../gas";
+import { accountVia } from "../../snap";
 import { mask } from "../../privacy";
 
 type Flap = ProtocolAdapters["flap"];
@@ -96,6 +97,9 @@ function Progress({ value, label }: { value: number; label: string }) {
 }
 
 export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mode = "private" }: PanelProps) {
+  // Whether the launch's gas comes out of BNB here: the main account with Cover network fees automatically off, or an
+  // account whose own BNB pays (or that no one can pay for). Otherwise it is sponsored and the sheet shows the fee.
+  const bnbPaysGas = mode === "main" ? !autoGasEnabled() : planOf(subWallet)?.payer === "account-bnb" || !gasCoveredFor({ index: subWallet });
   const { state, error: stateError, loading: stateLoading, reload, stale, savedAt } = useProtocolState("flap", subWallet, 30_000);
   const [view, setView] = useState<View>("trade");
   const [meta, setMeta] = useState<Flap["meta"] | null>(null);
@@ -588,7 +592,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
           ? "Flap sees your main address and every trade or launch it makes, in public, tied to everything else that address does."
           : <>Flap sees this account&apos;s address and every trade or launch it makes, in public. It doesn&apos;t see you: the relay funded the account, with no on-chain link to your main account.</>}
       </p>
-      <Notes notes={meta?.notes} />
+      <Notes notes={meta?.notes} mode={mode} />
       <Segmented<View>
         ariaLabel="Flap section"
         value={view}
@@ -611,7 +615,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
             <Card title="Meme coins" extra={<Reload onClick={() => void loadTokens()} loading={listLoading} />}>
               <ErrorText text={listError} />
               {!tokens && !listError && <Loading text="Reading Flap's curves…" />}
-              {tokens && tokens.length === 0 && <p className="prHint">Nothing traded on Flap testnet in the last hour. Paste a token address below.</p>}
+              {tokens && tokens.length === 0 && <p className="prHint">Nothing traded on Flap testnet in the last 75 minutes. Paste a token address below.</p>}
               {tokens && tokens.length > 0 && (
                 <ul className="prList" aria-label="Flap tokens" style={{ maxHeight: 340, overflowY: "auto" }}>
                   {tokens.map((t) => (
@@ -828,7 +832,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                 </>
               )}
               <h4 className="prLabel" style={{ marginTop: 12 }}>
-                Trades{history ? (history.source === "flap" ? " (every curve trade, from Flap)" : " (last hour, from the chain)") : ""}
+                Trades{history ? (history.source === "flap" ? " (every curve trade, from Flap)" : " (last 75 minutes, from the chain)") : ""}
               </h4>
               {!history && <Loading text="Reading trades…" />}
               {history && history.trades.length === 0 && <p className="prHint">No trades yet.</p>}
@@ -906,7 +910,11 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                 <TextField label="Website" value={lWeb} onChange={setLWeb} placeholder="https://…" inputMode="url" disabled={busy} />
                 <TextField label="X (Twitter)" value={lX} onChange={setLX} placeholder="https://x.com/…" inputMode="url" disabled={busy} />
                 <TextField label="Telegram" value={lTg} onChange={setLTg} placeholder="https://t.me/…" inputMode="url" disabled={busy} />
-                <p className="prHint">The image, description and links go to Flap&apos;s IPFS after you confirm, through the mixnet: public and permanent, but not linked to your IP.</p>
+                <p className="prHint">
+                  {accountVia() === "nym" && mode !== "main"
+                    ? "The image, description and links go to Flap's IPFS after you confirm, through the mixnet: public and permanent, but not linked to your IP."
+                    : "The image, description and links go to Flap's IPFS after you confirm: public and permanent."}
+                </p>
               </>
             )}
             <Segmented<"standard" | "tax">
@@ -958,7 +966,11 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                 plan
                   ? [
                       ...(plan.bnbIn > 0n ? [{ label: "First buy", value: `about ${fmtUnits(plan.tokensOut, 18, 0)} ${lSymbol.trim()} for ${fmtUnits(plan.bnbIn, 18, 6)} BNB` }] : []),
-                      { label: "Gas", value: `up to ${fmtUnits(plan.gas, 18, 5)} BNB` },
+                      // An account's launch is sponsored (its fee in USDC, WBNB, its BNB or the gas account): no BNB gas
+                      // line unless its own BNB pays; the main account, only with Cover network fees automatically off.
+                      bnbPaysGas
+                        ? { label: "Gas", value: `up to ${fmtUnits(plan.gas, 18, 5)} BNB` }
+                        : { label: "Network fee", value: mode === "main" ? "On the confirmation sheet" : "On the confirmation sheet (paid through SNAP!)" },
                       ...(plan.lockFee > 0n ? [{ label: "Reserve fee", value: `${fmtUnits(plan.lockFee, 18, 3)} BNB` }] : []),
                       { label: "Address", value: `ends in ${lKind === "tax" ? "7777" : "8888"} (Flap requires it; found when you launch)` },
                     ]
@@ -983,7 +995,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
         <Card title="Tokens you launched" extra={<Reload onClick={() => void loadLaunched()} loading={launchedLoading} />}>
           <ErrorText text={launchedError} />
           {!launched && !launchedError && <Loading text="Reading your launches…" />}
-          {launched && launched.length === 0 && <p className="prHint">This account hasn&apos;t launched a token yet (SNAP! remembers its launches; the chain&apos;s last hour of launches is checked too).</p>}
+          {launched && launched.length === 0 && <p className="prHint">This account hasn&apos;t launched a token yet (SNAP! remembers its launches; the chain&apos;s last 75 minutes of launches are checked too).</p>}
           {launched && launched.length > 0 && (
             <ul className="ppPositions" aria-label="Tokens you launched" style={{ listStyle: "none", padding: 0 }}>
               {launched.map((l) => (

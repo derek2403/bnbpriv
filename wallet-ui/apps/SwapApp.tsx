@@ -771,7 +771,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
 const direction = (change: number) => (change >= 0.005 ? "up" : change <= -0.005 ? "down" : "");
 /** What a live quote is, for its tooltip. */
 const quoteNote = (q: Quotes[string]) =>
-  `Market price from ${q.source}, change ${q.source === "Binance" ? "over the last 24 hours" : "since the previous close"}. Trades use the SNAP! oracle price.`;
+  `Market price from ${q.source}, change ${q.source === "Binance" ? "over the last 24 hours" : "since the previous close"}. Trades go through PancakeSwap, within 3% of the SNAP! oracle price, or the batch is cancelled and you get your tokens back.`;
 
 /** The chosen stock, its live price, and Buy or Sell. */
 function StockHead({

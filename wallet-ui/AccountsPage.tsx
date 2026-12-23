@@ -44,7 +44,9 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { nextRelayCheck, noteTransfers, pollRelay } from "./relayWatcher";
 import ViaNym from "./ViaNym";
-import SmallCrowdStep from "./SmallCrowd";
+import SmallCrowdStep, { ON_TESTNET } from "./SmallCrowd";
+import { AccountFeeActions, MainGasActions, mainGasHelp } from "./GasActions";
+import { autoGasEnabled, gasStationOn } from "./gas";
 import { cachedBalances, coreMode, getSnap } from "./snap";
 import { displayName } from "./stocks";
 import { fundManyIntent, itemList, relayAmount, relayEta, returnManyIntent } from "./subWalletIntents";
@@ -53,10 +55,10 @@ const NAME_MAX = 32;
 /** A create taking longer than this (right after a restore, the new address is checked first) says why. */
 const CREATE_SLOW_MS = 2_500;
 /**
- * Testnet relay transfers usually take 1 to 3 minutes (the backend's runs: 90 to 100 s from funding to done): past
- * this, the page says it is slower than usual.
+ * Testnet relay transfers take about 2.5 minutes into an account and 3.5 to 4.5 minutes back (measured from the
+ * confirmed sheet; subWalletIntents.ts relayEta): past these, the page says it is slower than usual.
  */
-const SLOW_MS = 6 * 60_000;
+const SLOW_MS = { "to-sub-wallet": 5 * 60_000, "to-main": 7 * 60_000 } as const;
 /** Quotes the add-funds form read this recently are reused by its submit (fundMany's own limit is 60 s). */
 const QUOTE_FRESH_MS = 50_000;
 /** Transfers older than this are not rebuilt after a reload (they finished long ago, or failed). */
@@ -66,8 +68,8 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const decimalsOf = (asset: AssetSymbol) => ASSETS[asset]?.decimals ?? 6;
 const shown = (amount: bigint, asset: AssetSymbol) => relayAmount(amount, asset);
 const live = () => coreMode() === "live";
-/** "usually 1 to 3 minutes on testnet" (demo: "usually about 10 seconds"). */
-const usually = () => `usually ${relayEta()}${live() ? " on testnet" : ""}`;
+/** "usually about 2 to 3 minutes on testnet" (back: 3 to 5; demo: "usually about 10 seconds"). */
+const usually = (direction: Batch["direction"]) => `usually ${relayEta(direction)}${live() ? " on testnet" : ""}`;
 /** Unknown, never $0: the read failed and nothing was read before. */
 const unread = (a: AccountView) => !!a.balancesError && a.balancesAt === undefined && a.balances.length === 0;
 const rejected = (e: unknown) => e instanceof Error && e.name === "UserRejectedError";
@@ -126,9 +128,15 @@ const finalState = (s?: RelayStatus) => s?.state === "done" || s?.state === "fai
 const lineFinal = (l: Line) => !!l.error || (finalState(l.status) && !l.arriving);
 const batchOpen = (b: Batch) => b.sending || b.lines.some((l) => !lineFinal(l));
 
+/**
+ * A deposit's progress before its ticket exists. The core may first get the main account's network fee ready (a
+ * gas-account top-up, an advance, a drip): those carry their own words (p.detail), and nothing has gone to the relay yet.
+ */
 function progressText(p: Progress): string {
+  if (p.detail) return `${p.detail.replace(/[.…]+$/, "")}…`;
   if (p.step === "encrypting") return "Hiding the amount…";
-  return "Sending…";
+  if (p.step === "sending") return "Sending…";
+  return "Getting the network fee ready…";
 }
 
 function lineText(l: Line, now: number): string {
@@ -147,6 +155,8 @@ function lineText(l: Line, now: number): string {
     case "withdrawing":
       // Held (RelayStatus.blocked): the block below says why and what to do; never just "Withdrawing…" forever.
       if (s.blocked) return s.blocked.action === "top-up" ? "Waiting for the network fee" : "Not withdrawn yet";
+      // A withdrawal that failed and is tried again on the next check: the core's reason, never a bare "Withdrawing…".
+      if (s.detail && /^Not withdrawn yet/.test(s.detail)) return `Not withdrawn yet: ${s.detail.replace(/^Not withdrawn yet[^:]*: /, "").replace(/\.$/, "")}. Trying again…`;
       return "Withdrawing…";
     case "unwrapping":
       return "Arriving…";
@@ -300,6 +310,8 @@ function MoveForm({
   const [failure, setFailure] = useState("");
   /** The failure was "no one can pay the network fee": offer Add USDC and the gas account. */
   const [noPayer, setNoPayer] = useState(false);
+  /** The failure was the main account's own fee (adding funds): the faucet, the gas account or the switch. */
+  const [mainGas, setMainGas] = useState(false);
   // Once the sheet is confirmed and the deposits go out, the progress block below takes over; the form comes back
   // with its rows if nothing could be sent.
   const [sending, setSending] = useState(false);
@@ -396,6 +408,7 @@ function MoveForm({
     setMessage("");
     setFailure("");
     setNoPayer(false);
+    setMainGas(false);
     const parsed = rows.map((r) => ({ r, value: (parseRow(r) as { value: bigint }).value }));
     const items = parsed.map((x) => ({ asset: x.r.asset, amount: x.value }));
     const words = items.map((x) => ({ asset: x.asset, amount: shown(x.amount, x.asset) }));
@@ -446,7 +459,15 @@ function MoveForm({
       } else {
         // Max of a token: "all it holds", so dust read since doesn't stay behind (and the core leaves the fee when
         // it is paid in that token). One sheet and one transaction for every token.
-        const intent = returnManyIntent(account, words);
+        // A Max row says what the core will really move (its fresh quote) and that the rest stays for the fee.
+        const resolved = back?.key === quoteKey ? back.items : undefined;
+        const sheetWords = parsed.map((x, i) => {
+          const q = resolved?.[x.r.key];
+          if (!isMax(x.r, x.value) || !q || q.asset !== x.r.asset || q.problem || q.amount <= 0n || q.amount >= x.value) return words[i]!;
+          const note = x.r.asset === "BNB" ? "(a little BNB stays for its fee)" : `(the network fee stays behind in ${x.r.asset})`;
+          return { asset: x.r.asset, amount: shown(q.amount, x.r.asset), note };
+        });
+        const intent = returnManyIntent(account, sheetWords);
         result = await snap.subWallets.returnMany(account.index, returnItemsOf(parsed), { intent, onItemProgress });
       }
       open();
@@ -476,6 +497,7 @@ function MoveForm({
       if (rejected(e)) setMessage("Cancelled. Nothing was sent.");
       else {
         setNoPayer(isNoFeePayer(e));
+        setMainGas(mainGasHelp(e));
         setFailure(errorText(e, "Couldn't send it. Nothing was sent. Try again."));
         if (!fund) movedBack?.(false);
       }
@@ -567,7 +589,7 @@ function MoveForm({
       >
         <Plus size={16} aria-hidden /> Add another token
       </button>
-      <p className="acctFoot">{fund ? `From your private balance · ${usually()}` : `Back to your private balance, encrypted · ${usually()}`}</p>
+      <p className="acctFoot">{fund ? `From your private balance · ${usually("to-sub-wallet")}` : `Back to your private balance, encrypted · ${usually("to-main")}`}</p>
       {backFee && <p className="acctMuted acctFeeLine">{feeLine(backFee)}</p>}
       {message && (
         <p className="acctMuted" role="status">
@@ -577,16 +599,8 @@ function MoveForm({
       {failure && (
         <div className="acctError" role="alert">
           <span>{failure}</span>
-          {noPayer && (
-            <span className="acctNoticeButtons">
-              <button type="button" className="asSmallButton" onClick={() => openFund([newRow("USDC")])}>
-                Add USDC
-              </button>
-              <button type="button" className="asSmallButton" onClick={openGasAccount}>
-                Top up gas account
-              </button>
-            </span>
-          )}
+          {noPayer && <AccountFeeActions text={failure} addUsdc={() => openFund([newRow("USDC")])} />}
+          {mainGas && <MainGasActions />}
         </div>
       )}
       <div className="acctFormButtons">
@@ -705,9 +719,9 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
       {open ? (
         <>
           <p className="acctMuted">
-            {minutes < 1 ? "Less than 1 min" : `${minutes} min`} so far · {usually()}
+            {minutes < 1 ? "Less than 1 min" : `${minutes} min`} so far · {usually(batch.direction)}
             {/* Never an endless "slower than usual": a held withdrawal says why above; a failing one, its last error. */}
-            {!block && elapsed > SLOW_MS ? (lastError ? `. Slower than usual: ${lastError.replace(/^Not withdrawn yet[^:]*: /, "")}` : ". Slower than usual.") : ""}
+            {!block && elapsed > SLOW_MS[batch.direction] ? (lastError ? `. Slower than usual: ${lastError.replace(/^Not withdrawn yet[^:]*: /, "")}` : ". Slower than usual.") : ""}
           </p>
           <p className="acctMuted">You can leave this page. SNAP! keeps moving it while the wallet is open.</p>
           {back && (
@@ -960,15 +974,28 @@ function AccountCard({
               {plan && (
                 <p className="acctGas">
                   {plan.payer === "none" ? (
+                    // The gas account helps an account only with the switch and the station on (live/sponsor.ts).
                     <>
                       {plan.text} ·{" "}
                       <button type="button" className="acctLink" onClick={() => openForm("fund", [newRow("USDC")])}>
                         Add USDC
                       </button>{" "}
-                      or{" "}
-                      <button type="button" className="acctLink" onClick={openGasAccount}>
-                        top up your gas account
-                      </button>
+                      or BNB
+                      {!autoGasEnabled() ? (
+                        <>
+                          , or{" "}
+                          <button type="button" className="acctLink" onClick={openGasAccount}>
+                            turn on Cover network fees automatically
+                          </button>
+                        </>
+                      ) : gasStationOn() !== false ? (
+                        <>
+                          , or{" "}
+                          <button type="button" className="acctLink" onClick={openGasAccount}>
+                            top up your gas account
+                          </button>
+                        </>
+                      ) : null}
                     </>
                   ) : plan.uncertain ? (
                     <>
@@ -993,16 +1020,7 @@ function AccountCard({
               {heldError && (
                 <div className="acctError" role="alert">
                   <span>{heldError}</span>
-                  {heldNoPayer && (
-                    <span className="acctNoticeButtons">
-                      <button type="button" className="asSmallButton" onClick={() => openForm("fund", [newRow("USDC")])}>
-                        Add USDC
-                      </button>
-                      <button type="button" className="asSmallButton" onClick={openGasAccount}>
-                        Top up gas account
-                      </button>
-                    </span>
-                  )}
+                  {heldNoPayer && <AccountFeeActions text={heldError} addUsdc={() => openForm("fund", [newRow("USDC")])} />}
                 </div>
               )}
             </>
@@ -1238,6 +1256,7 @@ export default function AccountsPage({
     if (isSiteAccount(target)) setSitesOpen(true);
     setExpanded((s) => new Set([...s, index]));
     if (request.fund?.length) setForm({ index, kind: "fund", rows: request.fund.map((f) => newRow(f.asset, f.amount ?? "")) });
+    else if (request.moveBack) setForm({ index, kind: "return", rows: [] });
     requestAnimationFrame(() => document.getElementById(`account-${index}`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
   }, [request, accounts]);
 
@@ -1349,8 +1368,9 @@ export default function AccountsPage({
         )}
       </div>
       <p className="acctIntro">
-        Separate addresses for using apps. Add funds from your private balance through the relay, and nothing on the chain links an account to you. Using one account in
-        several apps links that activity together.
+        Separate addresses for using apps. Add funds from your private balance through the relay: the chain shows no direct transfer from you.
+        {ON_TESTNET && " On testnet few people use the relay, so an account can still be linked to you."} Using one account in several apps links that
+        activity together.
       </p>
 
       {creating && (

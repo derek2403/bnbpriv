@@ -121,7 +121,7 @@ export default function SecurityCard() {
       </button>
       <button onClick={() => setOpen("phrase")}>
         Recovery phrase
-        <span className="dkMuted">Show · restores every account</span>
+        <span className="dkMuted">Show · restores your main account and every account you used (names stay on this device)</span>
       </button>
       <button className="secDangerRow" onClick={() => setOpen("remove")}>
         Remove wallet from this device

@@ -5,7 +5,7 @@
 import { DAPP_READ_METHODS, type ActionOptions, type DappConnection, type DappTransaction, type Hex, type Progress } from "@snap/utils/mock";
 
 import { reloadAccounts } from "../accountStore";
-import { getSnap } from "../snap";
+import { accountVia, getSnap } from "../snap";
 import { CHAIN_ID_HEX, ERR, PANEL_PORT, WRONG_CHAIN, type PanelInbound, type PanelOutbound, type RpcError } from "./protocol";
 
 interface ChromePort {
@@ -174,7 +174,9 @@ async function onRequest(id: string, origin: string, method: string, params: unk
   }
 }
 
-const STEP: Partial<Record<Progress["step"], string>> = { signing: "Signing", sending: "Sending through the private network" };
+/** The send's progress words: "through the private network" only while an account's requests go through Nym. */
+const stepText = (step: Progress["step"]): string | undefined =>
+  step === "signing" ? "Signing" : step === "sending" ? (accountVia() === "nym" ? "Sending through the private network" : "Sending") : undefined;
 
 /**
  * The request sheet (ConnectRequests.tsx) is this request's confirmation: the core's confirmation sheet would only
@@ -220,7 +222,7 @@ export async function approve(id: string, account?: number | "new") {
       const opts = siteIntent(a);
       if (a.kind === "sign") result = await signer.signMessage(a.message!, opts);
       else if (a.kind === "typed") result = await signer.signTypedData(a.message!, opts);
-      else result = (await signer.sendTransaction(a.tx!, { ...opts, onProgress: (p) => patchAsk(id, { progress: STEP[p.step] ?? p.detail }) })).hash;
+      else result = (await signer.sendTransaction(a.tx!, { ...opts, onProgress: (p) => patchAsk(id, { progress: stepText(p.step) ?? p.detail }) })).hash;
     }
     respond(id, result);
     dropAsk(id);

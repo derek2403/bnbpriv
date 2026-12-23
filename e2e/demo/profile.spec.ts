@@ -99,7 +99,7 @@ test("Create account opens the Accounts page, and the new account appears under 
   await page.getByRole("button", { name: "Create account", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Created Savings. Add funds to start using it." })).toBeVisible();
   await nav(page, "Profile").click();
-  await expect(page.getByRole("button", { name: /^S Savings Account · not linked to you/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^S Savings Account · its own address/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Settings for Savings" })).toBeVisible();
 });
 

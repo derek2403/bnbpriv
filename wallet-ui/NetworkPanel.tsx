@@ -127,7 +127,7 @@ export function NetworkModeSetting() {
           )}
           {error && <p className="asError">{error}</p>}
           <p className="netModeNote">Your main account is public on-chain already. Zama keeps its amounts encrypted in every mode.</p>
-          {demo && <p className="netModeNote">Applies in live mode. Demo mode makes no network requests.</p>}
+          {demo && <p className="netModeNote">Applies in live mode. Demo mode only asks for public prices, directly.</p>}
         </div>
       )}
     </>

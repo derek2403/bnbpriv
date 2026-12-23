@@ -79,7 +79,7 @@ export default function FirstRunChecklist({
     {
       done: hasUsedApp,
       title: "Try an app",
-      hint: "Create an account, add funds to it privately through the relay, then swap, lend or trade from it.",
+      hint: "Swap or trade with SNAP!'s own apps straight from your private balance, or create an account to use PancakeSwap, Venus and others.",
       action: onOpenApps,
     },
   ];

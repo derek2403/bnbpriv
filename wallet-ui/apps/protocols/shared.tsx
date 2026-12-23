@@ -8,7 +8,7 @@
 // up: a missing token shows NeedFunds, whose "Add funds" opens the Accounts page.
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { TokenIcon } from "../../Icons";
-import { Check, CircleAlert, Fuel, Info, LoaderCircle, RefreshCw, WalletCards } from "lucide-react";
+import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, WalletCards } from "lucide-react";
 import {
   ASSETS,
   MAIN_ACCOUNT,
@@ -26,7 +26,8 @@ import {
 } from "@snap/utils/mock";
 import { formatUnits, parseUnits } from "viem";
 
-import { openAccounts, openGasAccount } from "../../accountsNav";
+import { openAccounts } from "../../accountsNav";
+import { AccountFeeActions } from "../../GasActions";
 import { applyDeltas } from "../../accountStore";
 import { isCancel } from "../../ConfirmSheet";
 import Dropdown, { type DropdownOption } from "../../Dropdown";
@@ -186,24 +187,20 @@ const NO_FEE_PAYER = /can't pay the network fee/;
 export function ErrorText({ text }: { text?: string }) {
   const panel = useContext(PanelAccount);
   if (!text) return null;
-  // An account that can't pay a network fee: the two ways out, as buttons (nothing was sent).
+  // An account that can't pay a network fee: the ways out, as buttons (nothing was sent). The gas account only helps
+  // with "Cover network fees automatically" and the station on; when SNAP!'s sponsor can't be reached, none does.
   const noPayer = !!panel && panel.index >= 0 && NO_FEE_PAYER.test(text);
   return (
     <div className="prError" role="alert">
       <CircleAlert size={15} /> {text}
       {noPayer && (
-        <span className="ppErrorButtons">
-          <button
-            type="button"
-            className="prGhost"
-            onClick={() => openAccounts({ account: panel.index, fund: [{ asset: "USDC", amount: "" }], from: { appId: panel.appId, appName: panel.appName } })}
-          >
-            <WalletCards size={14} aria-hidden /> Add USDC
-          </button>
-          <button type="button" className="prGhost" onClick={openGasAccount}>
-            <Fuel size={14} aria-hidden /> Top up gas account
-          </button>
-        </span>
+        <AccountFeeActions
+          text={text}
+          className="prGhost"
+          icons
+          wrapClass="ppErrorButtons"
+          addUsdc={() => openAccounts({ account: panel.index, fund: [{ asset: "USDC", amount: "" }], from: { appId: panel.appId, appName: panel.appName } })}
+        />
       )}
     </div>
   );
@@ -228,8 +225,26 @@ export function Cancelled({ show }: { show: boolean }) {
   );
 }
 
-/** Plain-language notes (meta.notes): test tokens, odd testnet prices, minimums. */
-export function Notes({ notes }: { notes?: string[] }) {
+/**
+ * The adapters' notes are written for an account funded through the relay. Used from the main account (in public),
+ * the lines about the relay, "it doesn't see your main account" and an account's sponsored fees are not true: they
+ * are reworded here for the main address, and any other line that names the relay or the Accounts page is left out.
+ */
+function forMain(note: string): string | null {
+  if (/does not see your main account/.test(note)) return note.replace(/^([^:]+?) sees this account as one trader: (.+?)\. It does not see your main account\./, "$1 sees your main address as one trader, in public: $2.");
+  if (/so it needs no BNB/.test(note)) return "Each action is one transaction from your main address: its network fee is paid in BNB, or by your gas account.";
+  if (/goes back to your private balance from the Accounts page/.test(note))
+    return note.replace(/goes back to your private balance from the Accounts page/, "goes back to your private balance with Shield");
+  const out = note
+    .replace(/the account mints its own/g, "your main address mints its own")
+    .replace(/,? and winnings can't come back through the relay/g, "")
+    .replace(/ and can't go back through the relay/g, "");
+  return /relay|Accounts page/.test(out) ? null : out;
+}
+
+/** Plain-language notes (meta.notes): test tokens, odd testnet prices, minimums. `mode` "main": worded for the main address. */
+export function Notes({ notes: given, mode = "private" }: { notes?: string[]; mode?: "private" | "main" }) {
+  const notes = mode === "main" ? given?.map(forMain).filter((n): n is string => !!n) : given;
   if (!notes?.length) return null;
   return (
     <details className="ppAbout">
@@ -379,7 +394,9 @@ export function Balances({ balances, hidden, wallet, title }: { balances: TokenA
     <div className="ppBalances">
       <h4>{heading}</h4>
       <ul>
-        {!balances.length && <li>Nothing here yet. Add funds to this account on the Accounts page.</li>}
+        {!balances.length && (
+          <li>{wallet?.index === MAIN_ACCOUNT ? "Nothing at your main address yet." : "Nothing here yet. Add funds to this account on the Accounts page."}</li>
+        )}
         {balances.map((b) => (
           <li key={`${b.symbol}:${b.token ?? "native"}`}>
             <span>

@@ -130,7 +130,7 @@ function BookView({ book, outcome }: { book: Book; outcome: string }) {
   );
 }
 
-export default function PredictFunPanel({ subWallet, wallet, changed, hidden }: PanelProps) {
+export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mode = "private" }: PanelProps) {
   const { state, error: stateError, loading: stateLoading, reload, stale, savedAt } = useProtocolState("predictfun", subWallet, 45_000);
   const [meta, setMeta] = useState<Predict["meta"] | null>(null);
   const [markets, setMarkets] = useState<Market[] | null>(null);
@@ -457,11 +457,18 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden }: 
 
   return (
     <div className="ppPanel">
-      <p className="ppSummary">
-        Predict.fun sees this account&apos;s address, its login, and every order, fill, split, merge and position it makes. It doesn&apos;t see you: the relay funded the account with no
-        on-chain link to your main account, and it mints its own test USDT from Predict&apos;s public faucet.
-      </p>
-      <Notes notes={meta?.notes} />
+      {mode === "main" ? (
+        <p className="ppSummary">
+          Predict.fun sees your main address, its login, and every order, fill and position, in public. Your main address mints its own test USDT
+          from Predict&apos;s public faucet.
+        </p>
+      ) : (
+        <p className="ppSummary">
+          Predict.fun sees this account&apos;s address, its login, and every order, fill, split, merge and position it makes. It doesn&apos;t see you: the relay funded the account with no
+          on-chain link to your main account, and it mints its own test USDT from Predict&apos;s public faucet.
+        </p>
+      )}
+      <Notes notes={meta?.notes} mode={mode} />
       <div className="ppCols">
         <Card title="Markets" extra={<Reload onClick={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />}>
           <div className="prField">
@@ -787,7 +794,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden }: 
                       {action.busy === "cancel" ? "Cancelling…" : "Cancel"}
                     </button>
                     {signed.includes(orderOf(p).hash) && (
-                      <button type="button" className="prGhost" onClick={() => void run("cancelChain", (a, opts) => a.actions.cancelOnChain(subWallet, [orderOf(p).hash], opts))} disabled={busy} title="Makes its signature unusable for good; costs a little BNB">
+                      <button type="button" className="prGhost" onClick={() => void run("cancelChain", (a, opts) => a.actions.cancelOnChain(subWallet, [orderOf(p).hash], opts))} disabled={busy} title="Makes its signature unusable for good; one transaction, with a small network fee">
                         {action.busy === "cancelChain" ? "Cancelling…" : "Cancel on-chain"}
                       </button>
                     )}

@@ -14,7 +14,8 @@ import { getSnap } from "../snap";
 import { pollEvery, usePoll } from "./pacing";
 import type { AppViewProps } from "./catalog";
 import { errorText } from "../errors";
-import { mainFeePayer } from "../gas";
+import { mainFeePayer, mainGasWei } from "../gas";
+import { STOCK_SYMBOLS } from "../stocks";
 import { recheckProtection } from "../protection";
 
 // ------------------------------------------------------------------ formatting
@@ -34,9 +35,31 @@ function priceInput(text: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : NaN;
 }
 
-/** Where a position gets liquidated, as an estimate: 90% of the margin lost. */
-const liquidation = (side: "long" | "short", entry: number, leverage: number) =>
-  side === "long" ? entry * (1 - 0.9 / leverage) : entry * (1 + 0.9 / leverage);
+/**
+ * A market's terms, as fractions: what SnapPerps keeps as maintenance margin and charges per side as a trading fee.
+ * From the core when it passes them (PerpMarket), else the deployed terms (contracts/scripts/deploy-modules.ts):
+ * crypto 1% and 0.05%, stocks 2% and 0.08%.
+ */
+function termsOf(market: PerpMarket): { maintenance: number; fee: number } {
+  const m = market as PerpMarket & { maintenanceRate?: number; tradingFeeRate?: number };
+  const stock = (STOCK_SYMBOLS as readonly string[]).includes(market.symbol);
+  return { maintenance: m.maintenanceRate ?? (stock ? 0.02 : 0.01), fee: m.tradingFeeRate ?? (stock ? 0.0008 : 0.0005) };
+}
+
+/**
+ * How far the price can move against a new position before it is liquidated, as a fraction: margin/size less both
+ * trading fees and the maintenance margin (the core's liquidationPrice, at opening: borrowing adds up later).
+ */
+const liquidationMove = (market: PerpMarket, leverage: number) => {
+  const t = termsOf(market);
+  return Math.max(0, 1 / leverage - (2 * t.fee + t.maintenance));
+};
+const liquidation = (side: "long" | "short", entry: number, move: number) => (side === "long" ? entry * (1 - move) : entry * (1 + move));
+
+/** SnapPerps' smallest margin (utils live/perps.ts MIN_MARGIN): 10 USDC. */
+const MIN_MARGIN = 10_000_000n;
+/** BNB sent with each order for the keepers (2 × SnapPerps.keeperFee, 0.0005 BNB), back if it's cancelled before it fills. */
+const KEEPER_FEES_WEI = 1_000_000_000_000_000n;
 
 /** Checks a stop-loss and take-profit against a reference price; returns plain-words problems. */
 function checkRules(side: "long" | "short", ref: number, sl: number | undefined, tp: number | undefined, liq?: number) {
@@ -96,7 +119,7 @@ function openIntent(o: {
             { label: "Stop-loss", value: o.stopLoss !== undefined ? price(o.stopLoss) : "None" },
             { label: "Take-profit", value: o.takeProfit !== undefined ? price(o.takeProfit) : "None" },
           ]),
-      { label: "Keeper fees", value: "A little BNB with the order, back if you cancel before it fills" },
+      { label: "Keeper fees", value: "0.001 BNB from your main address (the gas account can't pay these), back if you cancel before it fills" },
     ],
     private: [
       "Side, size, margin and leverage",
@@ -465,6 +488,7 @@ function Ticket({
     try {
       margin = parseAmount(marginText);
       if (margin <= 0n) marginError = "Enter an amount above zero";
+      else if (margin < MIN_MARGIN) marginError = "At least 10 USDC of margin";
       else if (balance !== null && margin > balance) marginError = "More than your private USDC";
     } catch (e) {
       marginError = errorText(e);
@@ -476,12 +500,22 @@ function Ticket({
   const limitPrice = limit ? priceInput(limitText) : undefined;
   const limitError = limit && limitPrice !== undefined && Number.isNaN(limitPrice) ? "Enter a price above zero" : undefined;
   const entry = limitPrice !== undefined && !Number.isNaN(limitPrice) ? limitPrice : market.markPrice;
-  const liq = liquidation(side, entry, leverage);
+  const move = liquidationMove(market, leverage);
+  const liq = liquidation(side, entry, move);
   const sl = priceInput(slText);
   const tp = priceInput(tpText);
   const rules = checkRules(side, entry, sl, tp, liq);
 
-  const missing = !marginText.trim() ? "Enter margin" : limit && limitPrice === undefined ? "Enter a limit price" : undefined;
+  // The keeper fees go with the order as BNB from the main address: the gas station pays network fees, never this.
+  const bnb = mainGasWei();
+  const noKeeperBnb = bnb !== undefined && bnb <= KEEPER_FEES_WEI;
+  const missing = !marginText.trim()
+    ? "Enter margin"
+    : limit && limitPrice === undefined
+      ? "Enter a limit price"
+      : noKeeperBnb
+        ? "Needs a little over 0.001 BNB at your main address for keeper fees"
+        : undefined;
   const invalid = !!(marginError || limitError || rules.sl || rules.tp);
   const sideName = side === "long" ? "Long" : "Short";
 
@@ -556,7 +590,9 @@ function Ticket({
 
           <div className="ppField">
             <div className="ppFieldHead">
-              <label htmlFor="pp-margin">Margin</label>
+              <label htmlFor="pp-margin">
+                Margin <span className="ppMuted">· min 10 USDC</span>
+              </label>
               <span className="ppMuted">
                 Private balance: {balance === null ? "…" : mask(hidden, `${formatAmount(balance, 6, 2)} USDC`)}
               </span>
@@ -705,7 +741,7 @@ function Ticket({
               <dt>Est. liquidation</dt>
               <dd>
                 ~{price(liq)}
-                <small>{((0.9 / leverage) * 100).toFixed(1)}% move against you</small>
+                <small>{(move * 100).toFixed(1)}% move against you</small>
               </dd>
             </div>
           </dl>
@@ -726,7 +762,7 @@ function Ticket({
           </button>
           {action.run && <Steps run={action.run} />}
           <Notice error={action.error} done={action.done} note={action.note} />
-          <p className="ppFoot">Liquidation is an estimate: it assumes 90% of the margin lost, before fees and funding.</p>
+          <p className="ppFoot">Estimated at opening: maintenance margin and both trading fees included; borrowing moves it closer over time.</p>
         </div>
       </div>
     </section>

@@ -200,6 +200,11 @@ export function nymEnabled(): boolean {
   if (coreMode() !== "live" || !nymAvailable()) return false;
   return networkMode() !== "fast";
 }
+/** How a request on `route` travels right now: 'main' through Nym only in Maximum, 'account' in Balanced and Maximum. */
+export function routeVia(route: RouteClass): Via {
+  if (coreMode() !== "live" || !nymAvailable()) return "direct";
+  return viaFor(networkMode(), route);
+}
 /** How a request naming one of the user's accounts travels right now: through Nym (Balanced, Maximum) or direct. */
 export function accountVia(): Via {
   if (coreMode() !== "live" || !nymAvailable()) return "direct";

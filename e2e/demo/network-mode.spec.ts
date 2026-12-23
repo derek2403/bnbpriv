@@ -1,6 +1,6 @@
 // Profile > Privacy > Network privacy: Balanced by default, the three modes with their copy, Fast's warning, the
 // choice kept across a reload, and the migration from the old Nym switch ("snap-nym" = "off" → Fast, anything else →
-// Balanced). Demo mode makes no network requests, so the choice is only saved here; it applies in live mode.
+// Balanced). Demo mode only asks for public prices (directly), so the choice is only saved here; it applies in live mode.
 import { type Page } from "@playwright/test";
 
 import { expect, nav, openWallet, PASSCODE, test } from "../support/fixtures";
@@ -40,7 +40,7 @@ test("Balanced by default, with the three modes and Fast's warning", async ({ pa
   await expect(group.getByText(MAXIMUM, { exact: true })).toBeVisible();
   await expect(group.getByText(FAST, { exact: true })).toBeVisible();
   await expect(page.getByText("Your main account is public on-chain already. Zama keeps its amounts encrypted in every mode.")).toBeVisible();
-  await expect(page.getByText("Applies in live mode. Demo mode makes no network requests.")).toBeVisible();
+  await expect(page.getByText("Applies in live mode. Demo mode only asks for public prices, directly.")).toBeVisible();
 
   await group.getByRole("radio", { name: "Fast", exact: true }).check();
   await expect(group.getByRole("radio", { name: "Fast", exact: true })).toBeChecked();

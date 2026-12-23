@@ -41,7 +41,7 @@ import {
   Freshness,
   type PanelProps,
 } from "./shared";
-import { gasCoveredFor } from "../../gas";
+import { bnbReserveFor } from "../../gas";
 import { mask } from "../../privacy";
 
 type Pancake = ProtocolAdapters["pancakeswap"];
@@ -83,10 +83,11 @@ const WARN_IMPACT_BPS = 100;
 const MAX_IMPACT_BPS = 300;
 const GAS_RESERVE_WEI = 300_000_000_000_000n;
 /**
- * Native BNB a form keeps back for network fees: none for an account whose fees are sponsored (paid in its USDC or
- * WBNB, or by the gas account: gas.ts gasCoveredFor); the main account pays its own in BNB.
+ * Native BNB a form's Max keeps back for network fees: only when the holder's own BNB pays them (gas.ts bnbReserveFor):
+ * none for an account paying in its USDC or WBNB or through the gas account, nor for the main account with "Cover
+ * network fees automatically" on.
  */
-const reserveFor = (subWallet: number, mode: "private" | "main") => (mode === "main" || !gasCoveredFor({ index: subWallet }) ? GAS_RESERVE_WEI : 0n);
+const reserveFor = (subWallet: number, mode: "private" | "main") => bnbReserveFor(mode === "main" ? -1 : subWallet, GAS_RESERVE_WEI);
 
 const pct = (bps: number) => `${(bps / 100).toFixed(bps < 100 ? 2 : 1)}%`;
 const price = (n: number) => (!Number.isFinite(n) || n <= 0 ? "–" : n >= 1e9 ? n.toExponential(3) : n.toLocaleString("en-US", { maximumFractionDigits: n >= 100 ? 2 : n >= 1 ? 4 : n >= 0.0001 ? 8 : 12 }));
@@ -205,7 +206,7 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, a
           )}
         </Card>
       </div>
-      <Notes notes={meta?.notes} />
+      <Notes notes={meta?.notes} mode={mode} />
     </div>
   );
 }

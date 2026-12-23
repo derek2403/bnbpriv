@@ -2,7 +2,7 @@
 import { Label, Pie, PieChart, ResponsiveContainer, Sector } from "recharts";
 import { useEffect, useState, useMemo } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import { holdings, performance, signedPct, usd, type Account } from "./data";
+import { holdings, livePerformance, performance, signedPct, usd, type Account } from "./data";
 import Dropdown from "./Dropdown";
 import LoadingNote from "./LoadingNote";
 import ProtocolPositions, { type HomePosition } from "./ProtocolPositions";
@@ -10,6 +10,7 @@ import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { STOCK_SYMBOLS } from "./stocks";
 import { useQuotes } from "./useQuotes";
+import { coreMode } from "./snap";
 
 // Each category runs from its base to a deeper tone of the same colour. Symbol-specific shades keep stars
 // recognizable across account and filter changes.
@@ -243,7 +244,15 @@ export default function Portfolio({
     const view = focus && focus in palette ? breakdown(included, focus as keyof typeof palette) : all;
     return { included, all, view };
   }, [accounts, scope, starred, focus]);
-  const { slices, total, change, percent } = view;
+  const { slices, total } = view;
+  // Today's move: live, weighted from the live quotes (the core sets prices only, never a daily change), and nothing
+  // until they answer; demo, the sample data's own numbers.
+  const today = useMemo(
+    () => (coreMode() === "live" ? livePerformance(holdings(...included), quotes) : { change: view.change, percent: view.percent }),
+    [included, quotes, view],
+  );
+  const change = today?.change ?? 0;
+  const percent = today?.percent ?? 0;
   // The picked account's own platform positions (a sub-wallet's Venus supply, Aster trade...).
   const scoped = scope === "all" ? [] : positions.filter((p) => p.account === scope);
   const categories = [...new Map(all.slices.map((s) => [s.group, palette[s.group as keyof typeof palette].base])).entries()];
@@ -392,9 +401,11 @@ export default function Portfolio({
                         >
                           {focus
                             ? focusShare
-                            : hidden
-                              ? `${signedPct(percent)} today`
-                              : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)})`}
+                            : !today
+                              ? ""
+                              : hidden
+                                ? `${signedPct(percent)} today`
+                                : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)})`}
                         </tspan>
                       </text>
                     );

@@ -37,7 +37,7 @@ import Alerts from "./Alerts";
 import ActivityList from "./Activity";
 import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
-import { holdings, performance, signedPct, usd, type Account } from "./data";
+import { holdings, livePerformance, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
@@ -63,6 +63,7 @@ import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
 import PublicBalance from "./PublicBalance";
 import GasCard, { GasRow } from "./GasCard";
+import { isGasStation, loadGasInfo } from "./gas";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
@@ -188,36 +189,43 @@ function usePositions(refresh: number, enabled: boolean, owner: string) {
 }
 
 /**
- * Whether the main account ever sent privately, for the first-run checklist. Once true it is remembered on this
- * device, so the activity is only read while the answer is still no (and only while the checklist could show).
+ * Whether the main account ever sent privately, and ever swapped with SNAP!'s own swap, for the first-run checklist.
+ * A gas-account top-up is a confidential transfer to the gas station, which the activity index lists as a send: it
+ * doesn't count (the core makes one on its own before a first action when the main account has no BNB). Each answer,
+ * once yes, is remembered on this device, so the activity is only read while one is still no (and only while the
+ * checklist could show).
  */
-function useHasSent(address: string, refresh: number, wanted: boolean): boolean | undefined {
+function useFirstRunActivity(address: string, refresh: number, wanted: boolean): { sent?: boolean; swapped?: boolean } {
   const key = `snap-first-run-sent-${address.toLowerCase()}`;
-  const [sent, setSent] = useState<boolean | undefined>(undefined);
+  const swapKey = `snap-first-run-swapped-${address.toLowerCase()}`;
+  const [state, setState] = useState<{ sent?: boolean; swapped?: boolean }>({});
   useEffect(() => {
     if (!address || !wanted) return;
+    const was = { sent: false, swapped: false };
     try {
-      if (localStorage.getItem(key) === "1") return setSent(true);
+      was.sent = localStorage.getItem(key) === "1";
+      was.swapped = localStorage.getItem(swapKey) === "1";
     } catch {}
+    if (was.sent && was.swapped) return setState(was);
     let live = true;
-    void getSnap()
-      .then((s) => s.activity.list({ limit: 50 }))
+    void Promise.all([getSnap().then((s) => s.activity.list({ limit: 50 })), loadGasInfo()])
       .then(
-        (items) => {
-          const yes = items.some((a) => a.kind === "send");
-          if (yes)
-            try {
-              localStorage.setItem(key, "1");
-            } catch {}
-          if (live) setSent(yes);
+        ([items]) => {
+          const sent = was.sent || items.some((a) => a.kind === "send" && !isGasStation(a.counterparty));
+          const swapped = was.swapped || items.some((a) => a.kind === "swap");
+          try {
+            if (sent) localStorage.setItem(key, "1");
+            if (swapped) localStorage.setItem(swapKey, "1");
+          } catch {}
+          if (live) setState({ sent, swapped });
         },
-        () => live && setSent((was) => was ?? false),
+        () => live && setState((s) => ({ sent: s.sent ?? was.sent, swapped: s.swapped ?? was.swapped })),
       );
     return () => {
       live = false;
     };
-  }, [address, key, refresh, wanted]);
-  return sent;
+  }, [address, key, swapKey, refresh, wanted]);
+  return state;
 }
 
 /**
@@ -495,10 +503,15 @@ function Home({
   const showList = !compact || view === "list";
   const showChart = !compact || view === "chart";
   const viewToggle = compact && <ViewToggle view={view} set={setView} />;
-  const { balance, change, percent } = performance(holdings(...accounts));
   const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!;
   const mainAddress = sourceOf(main)?.address ?? "";
   const live = coreMode() === "live";
+  // Today's move: live, from the live quotes (the core sets prices, never a daily change); none until they answer.
+  // Demo: the sample data's own numbers.
+  const { quotes } = useQuotes();
+  const held = holdings(...accounts);
+  const today = live ? livePerformance(held, quotes) : performance(held);
+  const balance = held.reduce((sum, t) => sum + t.value, 0);
   // Live, the private balance is read first; the rest of Home follows once it has answered (apps/pacing.ts), a little
   // apart, so the mixnet carries the balance alone and then one thing at a time.
   const readPositions = useAfterBalance();
@@ -543,8 +556,10 @@ function Home({
   const firstRunKey = `${FIRST_RUN_KEY}-${mainAddress.toLowerCase()}`;
   const { dismissed } = useFirstRunDismissed(firstRunKey);
   const hasTokens = main.values.some((v) => v > 0);
-  const hasUsedApp = hasPlatformWallet;
-  const hasSent = useHasSent(mainAddress, refresh, !!mainAddress && !loading && !dismissed && readFirstRun);
+  const firstRun = useFirstRunActivity(mainAddress, refresh, !!mainAddress && !loading && !dismissed && readFirstRun);
+  const hasSent = firstRun.sent;
+  // SNAP!'s own apps (swap, perps, markets) run from the private balance with no account: they count too.
+  const hasUsedApp = hasPlatformWallet || positions.length > 0 || !!firstRun.swapped;
   const showFirstRun = useFirstRun(firstRunKey, !!mainAddress && !loading && hasSent !== undefined, hasTokens && !!hasSent && hasUsedApp);
   const assets = holdings(account);
   return (
@@ -566,9 +581,11 @@ function Home({
                     <LoadingNote step="balance" compact onRetry={reloadToReconnect} />
                   </>
                 ) : (
-                  <span className={`dkChange ${change < 0 ? "loss" : change > 0 ? "gain" : ""}`}>
-                    {hidden ? `${signedPct(percent)} today` : `${change > 0 ? "+" : ""}${usd(change)} (${signedPct(percent)}) today`}
-                  </span>
+                  today && (
+                    <span className={`dkChange ${today.change < 0 ? "loss" : today.change > 0 ? "gain" : ""}`}>
+                      {hidden ? `${signedPct(today.percent)} today` : `${today.change > 0 ? "+" : ""}${usd(today.change)} (${signedPct(today.percent)}) today`}
+                    </span>
+                  )
                 )}
               </>
             )}
@@ -578,9 +595,10 @@ function Home({
           </button>
         </div>
         <div className="dkActions">
+          {/* Live (testnet) this opens only the test-token faucet, so it says so; demo keeps "Buy" and its explanation. */}
           <button onClick={() => open("Buy")}>
             <CircleDollarSign size={20} />
-            Buy
+            {live ? "Get test tokens" : "Buy"}
           </button>
           <button onClick={() => open("Send")}>
             <ArrowUpRight size={20} />
@@ -682,28 +700,6 @@ function Home({
   );
 }
 
-/**
- * The main account's settings, opened at "What anyone can see" with the lookup started: where "See your public view"
- * leads from Home and Receive.
- */
-function PublicViewDialog({ account, close, changed }: { account: Account; close: () => void; changed: () => void }) {
-  const done = useRef(false);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (done.current) return;
-      done.current = true;
-      const dialog = document.querySelector('dialog[open][aria-label="Account settings"]');
-      const section = [...(dialog?.querySelectorAll(".asSection") ?? [])].find((s) => s.querySelector("h3")?.textContent === "What anyone can see");
-      if (!section) return;
-      section.scrollIntoView({ block: "start", behavior: "smooth" });
-      const look = [...section.querySelectorAll("button")].find((b) => b.textContent === "Show what's public");
-      look?.click();
-    }, 50);
-    return () => clearTimeout(timer);
-  }, []);
-  return <AccountSettingsDialog account={account} close={close} changed={changed} />;
-}
-
 /** One account in the Profile tree: pick it to make it active, or open its settings from the gear. */
 function AccountNode({ account, active, select, settings }: { account: Account; active: boolean; select: () => void; settings: () => void }) {
   const { hidden } = useHideBalances();
@@ -721,7 +717,9 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
         )}
         <span className="dkAccText">
           <strong>{account.name}</strong>
-          <small>{sub ? "Account · not linked to you" : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
+          {/* A site's own account (made when a website connected) is marked as such, as on the Accounts page. On testnet
+              few people use the relay, so an account isn't promised to be unlinkable: it has its own address. */}
+          <small>{sub ? `${source?.protocol === "other" ? "Site account" : "Account"} · its own address` : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
         </span>
         <span className="dkAccValue" title={unread ? "This account's balance couldn't be read just now; it is read again on the next refresh" : undefined}>
           {unread ? "Unavailable" : mask(hidden, usd(account.values.reduce((t, v) => t + v, 0)))}
@@ -955,8 +953,6 @@ export default function Desktop({
     setTab((n) => n + 1);
   };
   const narrow = layout === "narrow";
-  // "See your public view" (Home and Receive): the main account's settings at its public view.
-  const [publicFor, setPublicFor] = useState<Account | null>(null);
   const launch = (id?: string) => {
     setLaunchApp(id);
     setPage("Apps");
@@ -1080,7 +1076,6 @@ export default function Desktop({
           ))}
         </nav>
       )}
-      {publicFor && <PublicViewDialog key={publicFor.address} account={publicFor} close={() => setPublicFor(null)} changed={reload} />}
     </div>
   );
 }

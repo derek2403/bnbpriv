@@ -34,8 +34,10 @@ import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProte
 import { coreMode, getSnap, ownRpcNeedsReload, ownRpcUrl, setOwnRpcUrl, sourceOf, subscribeOwnRpc, testRpcUrl } from "./snap";
 import { useNetworkMode } from "./nym/hooks";
 import { openAccounts, type AccountsRequest } from "./accountsNav";
+import { useFeePlan } from "./accountStore";
 import { errorText } from "./errors";
-import { mainFeePayer } from "./gas";
+import { autoGasEnabled, mainFeePayer } from "./gas";
+import { AccountFeeActions, accountFeeHelpText } from "./GasActions";
 
 const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -193,7 +195,7 @@ function PublicViewSection({ address, isSub }: { address: string; isSub?: boolea
       title="What anyone can see"
       note={
         isSub
-          ? "Anyone can look this account up on-chain. Funded through the relay, it shows no direct transfer from your main account."
+          ? "Anyone can look this account up on-chain. Funded through the relay, it shows no direct transfer from your main account. After its first transaction it runs SNAP!'s account code and SNAP!'s sponsor usually sends its transactions, so anyone can tell it's a SNAP! account (not whose)."
           : "Anyone can look your address up on-chain. This is what they find."
       }
     >
@@ -400,7 +402,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
  * Liquidation protection for SNAP! perps on the main account (protection.ts): a hidden stop-loss at the price where a
  * position's health would fall to the chosen level, which the keeper enforces. SnapPerps can't add margin or close
  * part of a position, so the only action is closing it. Sub-wallet positions live on public protocols, where a stop
- * needs that protocol's own close action: those are set from the position in its app.
+ * needs that protocol's own close action: the core can keep one (subWallets.setStopLoss), but no app offers it yet.
  */
 function Protection({ settings, save, isSub }: { settings: AccountSettings; save: (p: Partial<AccountSettings>) => void; isSub?: boolean }) {
   const watcher = useProtection();
@@ -429,7 +431,11 @@ function Protection({ settings, save, isSub }: { settings: AccountSettings; save
               position at once if its health is already at your level. You won&apos;t see a confirmation for these: turning protection on is your
               approval. Turn it off any time.
             </p>
-            <p className="asNote">Each is a transaction from your main account, with a small network fee in BNB.</p>
+            <p className="asNote">
+              {autoGasEnabled()
+                ? "Each is a transaction from your main account. Its network fee is paid in BNB, or by your gas account when the BNB runs low."
+                : "Each is a transaction from your main account, with a small network fee in BNB."}
+            </p>
             <p className="asNote">Public: {PROTECTION_PUBLIC[0]!.toLowerCase() + PROTECTION_PUBLIC.slice(1)}.</p>
             <p className="asNote">Private: {PROTECTION_PRIVATE[0]!.toLowerCase() + PROTECTION_PRIVATE.slice(1)}.</p>
             <div className="asKeyActions">
@@ -655,6 +661,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
     openAccounts({ account: index, ...req });
   };
   const held = wallet?.balances.some((b) => b.amount > 0n) ?? false;
+  const plan = useFeePlan(index);
 
   async function load() {
     const snap = await getSnap();
@@ -720,20 +727,22 @@ function SubSections({ index, settings, save, close }: { index: number; settings
           </div>
         ))}
         {wallet && !held && <p className="asEmpty">Empty. Add funds on the Accounts page.</p>}
-        {wallet && (
-          <div className="asItem">
-            <span className="asItemText">
-              <strong>Gas</strong>
-              <small>BNB</small>
-            </span>
-            <span className="asValue">{mask(hidden, `${formatAmount(wallet.gas, 18, 4)} BNB`)}</span>
-          </div>
+        {/* No separate "Gas" row: BNB above already counts native BNB with WBNB, and an account needs no BNB for fees.
+            How it pays them, as on its Accounts card (snap.sponsor.plan). */}
+        {plan && (
+          <p className="asNote">
+            {plan.text}
+            {plan.payer === "none" && ` · ${accountFeeHelpText(wallet?.label)}.`}
+          </p>
+        )}
+        {plan?.payer === "none" && (
+          <AccountFeeActions addUsdc={() => manage({ fund: [{ asset: "USDC", amount: "" }] })} className="asSmallButton" wrapClass="asKeyActions" />
         )}
         <button className="asWide" onClick={() => manage({ fund: [{ asset: "USDC", amount: "" }] })}>
           Add funds
         </button>
         {held && (
-          <button className="asWide" onClick={() => manage({})}>
+          <button className="asWide" onClick={() => manage({ moveBack: true })}>
             Move to private balance
           </button>
         )}
@@ -741,7 +750,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
       {approvals !== undefined && (
       <Section
         title="Approvals"
-        note="What this account lets an app or contract take from it. Revoking is a transaction from the account, paid with its BNB."
+        note="What this account lets an app or contract take from it. Revoking is one transaction from the account: its network fee is paid like its others (in its USDC, WBNB or BNB, or by your gas account), and the sheet shows how much before you confirm."
       >
         {approvals === null && <p className="asEmpty">Checking…</p>}
         {approvals && !approvals.length && <p className="asEmpty">None.</p>}
@@ -769,7 +778,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
         <div className="asSub">
           <strong>Stop-losses</strong>
           {rules === undefined ? null : rules === null || !rules.length ? (
-            <p className="asEmpty">None yet. Set one from a position in its app.</p>
+            <p className="asEmpty">None. Stop-losses for accounts can&apos;t be set from the apps yet.</p>
           ) : (
             rules.map((r) => (
               <div className="asItem" key={String(r.ruleId)}>
@@ -806,7 +815,7 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
       note={
         isSub
           ? "Opens just this account in another wallet, like MetaMask. Your other accounts stay out of it."
-          : "Opens just your main account in another wallet. Your accounts have their own keys; your recovery phrase restores them all."
+          : "Opens just your main account in another wallet. Your accounts have their own keys; your recovery phrase finds again every account you used."
       }
     >
       {key ? (
@@ -1025,7 +1034,7 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
           )}
           <small>
             {isSub
-              ? `Account ${(source?.subWallet ?? 0) + 1} · from your recovery phrase · not linked to you on-chain`
+              ? `Account ${(source?.subWallet ?? 0) + 1} · from your recovery phrase · no direct transfer from your main account`
               : "Your private balance and the root of every account"}
           </small>
         </span>
@@ -1056,14 +1065,14 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
           <>
             <Limit
               label="Per transaction"
-              hint="A send, or money moved into an account"
+              hint="A send, a paid request, or money moved into an account"
               value={settings.perTransaction}
               fallback={500}
               onChange={(perTransaction) => save({ perTransaction })}
             />
             <Limit
               label="Per day"
-              hint="Everything that leaves your private balance"
+              hint="Private sends, paid requests and money moved into accounts"
               value={settings.perDay}
               fallback={2000}
               extra={`${usd(spent)} today`}

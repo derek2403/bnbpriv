@@ -1,7 +1,8 @@
 "use client";
 // A slim row in the Home balance card: public tokens sitting at the main address that could be
-// shielded. Shown only when there is something worth it (any public USDC or stock, or BNB beyond what gas
-// needs). It never throws: on any error it shows nothing.
+// shielded. Shown only when there is something worth it (any public USDC or stock, or BNB beyond what the main
+// account keeps for fees: none with "Cover network fees automatically" on, as on the Shield page, gas.ts
+// mainBnbReserve). It never throws: on any error it shows nothing.
 import { useEffect, useState } from "react";
 import { Eye } from "lucide-react";
 import { ASSETS, parseAmount } from "@snap/utils/mock";
@@ -9,9 +10,9 @@ import { ASSETS, parseAmount } from "@snap/utils/mock";
 import { usd } from "./data";
 import { mask, useHideBalances } from "./privacy";
 import { getSnap } from "./snap";
+import { mainBnbReserve } from "./gas";
 
-/** Public BNB is the native balance, which pays gas: only BNB above this is worth shielding. */
-const BNB_KEEP = parseAmount("0.05", ASSETS.BNB.decimals);
+const DUST = parseAmount("0.001", ASSETS.BNB.decimals);
 
 export default function PublicBalance({ shield, refresh }: { shield: () => void; refresh: number }) {
   const { hidden } = useHideBalances();
@@ -24,6 +25,9 @@ export default function PublicBalance({ shield, refresh }: { shield: () => void;
       .then(
         (balances) => {
           if (!live) return;
+          // Below 0.001 BNB is what a drip leaves behind: not worth a nudge.
+          const reserve = mainBnbReserve();
+          const BNB_KEEP = reserve > DUST ? reserve : DUST;
           const worth = balances.filter((b) => (b.asset === "BNB" ? b.amount > BNB_KEEP : b.amount > 0n));
           // BNB counts only beyond what gas needs.
           const dollars = (b: (typeof worth)[number]) =>

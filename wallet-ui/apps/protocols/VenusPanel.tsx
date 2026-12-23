@@ -36,7 +36,8 @@ import {
 } from "./shared";
 import { BoostCard, Chips, EModeCard, HistoryCard, HubCard, RewardsCard, TextField, VaiCard, VaultsCard, healthText } from "./VenusMore";
 import { usd } from "../../data";
-import { gasCoveredFor } from "../../gas";
+import { autoGasEnabled, gasCoveredFor } from "../../gas";
+import { accountFeeHelpText } from "../../GasActions";
 import { mask } from "../../privacy";
 import { useStaleWhileRevalidate } from "../fastOpen";
 
@@ -49,8 +50,13 @@ export type ActionHook = ReturnType<typeof useAction>;
 
 export const MIN_HEALTH = 1.1;
 export const WARN_HEALTH = 1.2;
-/** BNB kept for gas when supplying or wrapping BNB (as the adapter's GAS_RESERVE). */
+/** BNB kept for gas when supplying or wrapping BNB (as the adapter's GAS_RESERVE), when the account doesn't say. */
 const GAS_RESERVE = 200_000_000_000_000n;
+/**
+ * What a Max keeps back in BNB: the core's own figure (Account.gasReserve from ctx.feeReserve: 0 when the account pays
+ * its fees in USDC or WBNB through SNAP!'s sponsor), else the adapter's default.
+ */
+const reserveOf = (a: Account) => (a as Account & { gasReserve?: bigint }).gasReserve ?? GAS_RESERVE;
 
 const risk = (h: number) => (Number.isFinite(h) ? Math.max(0, Math.min(1, 1 / h)) : 0);
 export const pct = (n: number) => `${n < 0.01 && n > 0 ? "<0.01" : n.toFixed(2)}%`;
@@ -110,11 +116,15 @@ function alertsOf(a: Account, index: number): string[] {
   // An account's fees are sponsored (paid in its USDC or WBNB, or by the gas account): no BNB warning unless none of
   // them can pay (gas.ts gasCoveredFor). The main account pays its own fees in BNB.
   if (a.gas < GAS_RESERVE && !gasCoveredFor({ index }))
-    out.push(index >= 0 ? "This account can't pay network fees: add USDC to it, or top up your gas account" : "Low on BNB for network fees: add BNB to your main address, or turn on Cover network fees automatically in Profile");
+    out.push(
+      index >= 0
+        ? `This account can't pay network fees: ${accountFeeHelpText().replace(/^Add/, "add")}${autoGasEnabled() ? "" : " in Profile"}`
+        : "Low on BNB for network fees: add BNB to your main address, or turn on Cover network fees automatically in Profile",
+    );
   return out;
 }
 
-export default function VenusPanel({ subWallet, wallet, changed, hidden }: PanelProps) {
+export default function VenusPanel({ subWallet, wallet, changed, hidden, mode: holder = "private" }: PanelProps) {
   const [meta, setMeta] = useState<Venus["meta"] | null>(null);
   const [pool, setPool] = useState<PoolId>("core");
   const [asset, setAsset] = useState("USDC");
@@ -149,7 +159,7 @@ export default function VenusPanel({ subWallet, wallet, changed, hidden }: Panel
 
   return (
     <div className="ppPanel">
-      <Notes notes={meta?.notes} />
+      <Notes notes={meta?.notes} mode={holder} />
       <Segmented<PoolId>
         ariaLabel="Venus pool"
         value={pool}
@@ -335,7 +345,9 @@ function Faucet({ account: a, subWallet, action, hidden, asset }: { account: Acc
   return (
     <Card title="Venus test tokens" extra={<Droplets size={16} aria-hidden />}>
       <p className="prHint">
-        Venus on testnet lends its own test tokens, not the USDC the relay sent. This account mints them itself from public faucets: free, worthless, and visible on chain.
+        {subWallet < 0
+          ? "Venus on testnet lends its own test tokens, not your USDC. Your main address mints them from public faucets: free, worthless and public."
+          : "Venus on testnet lends its own test tokens, not the USDC the relay sent. This account mints them itself from public faucets: free, worthless, and visible on chain."}
       </p>
       <div className="ppPositionActions" style={{ flexWrap: "wrap" }}>
         {adapter &&
@@ -418,8 +430,9 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
     if (!adapter) return 0n;
     switch (mode) {
       case "supply": {
-        const room = m.wallet + (m.wrapped && a.gas > GAS_RESERVE ? a.gas - GAS_RESERVE : 0n);
-        return m.underlying ? room : m.wallet > GAS_RESERVE ? m.wallet - GAS_RESERVE : 0n;
+        const keep = reserveOf(a);
+        const room = m.wallet + (m.wrapped && a.gas > keep ? a.gas - keep : 0n);
+        return m.underlying ? room : m.wallet > keep ? m.wallet - keep : 0n;
       }
       case "withdraw":
         return adapter.actions.maxWithdraw(a, m.id);
@@ -595,7 +608,9 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
       <p className="prHint">
         {behalf
           ? "Paying for another address links it to this account on chain: Venus and everyone can see who paid."
-          : "Venus sees this account's address and its whole position, like anyone on chain. Nothing links it to your main account."}
+          : subWallet < 0
+            ? "Venus sees your main address and its whole position, in public, tied to everything else that address does."
+            : "Venus sees this account's address and its whole position, like anyone on chain. Nothing on-chain sends to it from your main account directly."}
       </p>
     </Card>
   );

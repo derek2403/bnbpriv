@@ -94,8 +94,9 @@ test("live: tunnel, self-test, faucet and a private send through Nym", async ({ 
 
   await timed("faucet", async () => {
     await nav(page, "Home").click();
-    await page.getByRole("button", { name: "Buy", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Buy" });
+    // Live, Home's Buy is the test-token faucet, and says so.
+    await page.getByRole("button", { name: "Get test tokens", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Get test tokens" });
     await dialog.getByRole("button", { name: "Get test tokens" }).click({ timeout: STEP });
     await expect(dialog.getByText("They're in your private balance. Only you can see the amounts.")).toBeVisible({ timeout: STEP });
     await dialog.getByRole("button", { name: "Close" }).click();

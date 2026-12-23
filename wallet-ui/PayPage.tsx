@@ -14,6 +14,7 @@ import { cachedBalances, coreMode, getSnap } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
+import { MainGasActions, mainGasHelp } from "./GasActions";
 
 const plain = (e: unknown) => errorText(e);
 const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -76,6 +77,8 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
   const [own, setOwn] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** The error was that nothing can pay the network fee: the ways out, as buttons. */
+  const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
   const [done, setDone] = useState<{ amount: string; to: string } | null>(null);
@@ -131,6 +134,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
   async function pay() {
     if (!ready || !request) return;
     setError("");
+    setGasHelp(false);
     setNotice("");
     setProgress("Waiting for you to confirm…");
     try {
@@ -146,7 +150,10 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
-      else setError(plain(e));
+      else {
+        setError(plain(e));
+        setGasHelp(mainGasHelp(e));
+      }
     }
     setProgress("");
   }
@@ -261,9 +268,10 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
               </p>
             )}
             {error && (
-              <p className="sndError" role="alert">
+              <div className="sndError" role="alert">
                 {error}
-              </p>
+                {gasHelp && <MainGasActions />}
+              </div>
             )}
             {notice && (
               <p className="sndNote" role="status">

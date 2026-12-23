@@ -19,7 +19,7 @@ import { loadPlan, refreshAccount, useAccount, useAccountList, useFeePlan } from
 import LoadingNote from "../LoadingNote";
 import { reloadToReconnect } from "../nym/tunnel";
 import { useHideBalances } from "../privacy";
-import { coreMode, getSnap } from "../snap";
+import { coreMode, getSnap, routeVia } from "../snap";
 import { errorText } from "../errors";
 import type { AppViewProps } from "./catalog";
 import { prefetchApp } from "./fastOpen";
@@ -170,7 +170,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
             <LoadingNote
               step="custom"
               title="Reading your main account's public balances…"
-              hint="Read through the mixnet, so the server doesn't see your IP address."
+              hint={routeVia("main") === "nym" ? "Read through the mixnet, so the server doesn't see your IP address." : undefined}
               live={coreMode() === "live"}
               onRetry={reloadToReconnect}
             />

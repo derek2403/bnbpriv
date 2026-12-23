@@ -9,6 +9,8 @@ export interface AccountsRequest {
   account?: number;
   /** Open that account's "Add funds" form with these rows (amount as text, may be ""). */
   fund?: { asset: AssetSymbol; amount?: string }[];
+  /** Open that account's "Move to private balance" form. */
+  moveBack?: true;
   /** Open "Create account", the name prefilled if given. */
   create?: { name?: string };
   /** The app that asked: Back (and "Back to <app>" after funding starts) reopens it. */
@@ -40,3 +42,16 @@ export function onOpenGasAccount(handler: () => void): () => void {
 
 /** A NoFeePayerError from the core (by name: the mock and live cores each have the class). */
 export const isNoFeePayer = (e: unknown): e is Error & { label?: string } => e instanceof Error && e.name === "NoFeePayerError";
+
+/**
+ * Opening "Get test tokens" (the faucet: tBNB and private USDC on testnet) from anywhere, e.g. when nothing can pay a
+ * main-account fee. Wallet.tsx listens and opens Home's dialog.
+ */
+const TOKENS_EVENT = "snap-open-test-tokens";
+export function openTestTokens() {
+  window.dispatchEvent(new Event(TOKENS_EVENT));
+}
+export function onOpenTestTokens(handler: () => void): () => void {
+  window.addEventListener(TOKENS_EVENT, handler);
+  return () => window.removeEventListener(TOKENS_EVENT, handler);
+}

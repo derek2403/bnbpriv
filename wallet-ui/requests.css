@@ -6,7 +6,8 @@
   flex-direction: column;
 }
 .req .reqForm p.sndNote,
-.req .reqForm p.sndError {
+.req .reqForm p.sndError,
+.req .reqForm div.sndError {
   text-align: left;
 }
 .reqToken {

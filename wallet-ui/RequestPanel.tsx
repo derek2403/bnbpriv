@@ -18,6 +18,7 @@ import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS, displayName } from "./stocks";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
+import { MainGasActions, mainGasHelp } from "./GasActions";
 
 /** A normal request is a transaction from the main account (PaymentRequests.create): what it does, for the confirmation sheet. */
 function requestIntent(asset: AssetSymbol, amount: bigint, memo: string): SignIntent {
@@ -158,6 +159,8 @@ export default function RequestPanel() {
   const [priv, setPriv] = useState(true);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** The error was that nothing can pay the network fee: the ways out, as buttons. */
+  const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
   const [created, setCreated] = useState<PaymentRequest | null>(null);
@@ -213,6 +216,7 @@ export default function RequestPanel() {
   async function create() {
     if (!ready) return;
     setError("");
+    setGasHelp(false);
     setNotice("");
     setProgress(isPrivate ? "Making a one-time address…" : "Waiting for you to confirm…");
     try {
@@ -228,7 +232,10 @@ export default function RequestPanel() {
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
-      else setError(plain(e));
+      else {
+        setError(plain(e));
+        setGasHelp(mainGasHelp(e));
+      }
     }
     setProgress("");
   }
@@ -353,7 +360,9 @@ export default function RequestPanel() {
                 {!canPrivate
                   ? `${asset} can't be received privately yet.`
                   : isPrivate
-                    ? "Pays a one-time address, so the payer never learns your main address."
+                    ? asset === "BNB"
+                      ? "Pays a one-time address, so the payer never learns your main address. The payer must pay this link with SNAP!: BNB sent straight to the address can't be moved."
+                      : "Pays a one-time address, so the payer never learns your main address."
                     : "The payer sees your address. The amount stays hidden on-chain, and only you can see whether it was paid in full."}
               </small>
             </span>
@@ -364,9 +373,10 @@ export default function RequestPanel() {
           )}
 
           {error && (
-            <p className="sndError" role="alert">
+            <div className="sndError" role="alert">
               {error}
-            </p>
+              {gasHelp && <MainGasActions />}
+            </div>
           )}
           {notice && (
             <p className="sndNote" role="status">

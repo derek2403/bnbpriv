@@ -84,7 +84,7 @@ test("every tab and every app opens without a page error", async ({ page, proble
     else await expect(page.getByRole("heading", { level: 1, name: tab })).toBeVisible();
   }
   await nav(page, "Apps").click();
-  const names = ["Private swap", "SNAP! perps", "SNAP! markets", "SNAP! stocks", "PancakeSwap", "Aster", "Predict Fun", "SOFA", "bStocks", "Ondo", "Venus", "Lista DAO", "Flap", "Four.meme"];
+  const names = ["Private swap", "SNAP! perps", "SNAP! markets", "SNAP! stocks", "PancakeSwap", "Aster", "Predict.fun", "SOFA", "bStocks", "Ondo", "Venus", "Lista DAO", "Flap", "Four.meme"];
   for (const name of names) {
     await page.getByRole("button", { name: new RegExp(`^${name.replace(/[.!]/g, "\\$&")} `) }).click();
     await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();

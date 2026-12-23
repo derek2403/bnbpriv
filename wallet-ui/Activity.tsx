@@ -8,10 +8,11 @@
 // with nothing. A row whose counterparty is one of the user's accounts carries a "via Nym" marker (ViaNym): what names
 // an account is read and sent through Nym.
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, FileText, Gift, Lock, Shuffle, TrendingUp, Unlock, Vote } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, FileText, Fuel, Gift, Lock, Shuffle, TrendingUp, Unlock, Vote } from "lucide-react";
 import { formatAmount, type ActivityItem } from "@snap/utils/mock";
 
 import LoadingNote from "./LoadingNote";
+import { isGasStation, loadGasInfo } from "./gas";
 import { useNetworkMode } from "./nym/hooks";
 import { mask, useHideBalances } from "./privacy";
 import { coreMode, fetchVia, getSnap, isOwnAccount, RPC_URL } from "./snap";
@@ -39,6 +40,17 @@ function when(at: number) {
 }
 
 const ZERO = /^0x0{40}$/i;
+
+/**
+ * Whether a row is money coming in. The core uses one kind for both directions of a request ("Paid a request in X" out,
+ * "Payment received for a request, in X" in), and of a relay or swap leg; it marks the direction when it can
+ * (`outgoing`), else the words say it.
+ */
+function incoming(a: ActivityItem): boolean {
+  const outgoing = (a as ActivityItem & { outgoing?: boolean }).outgoing;
+  if (outgoing !== undefined) return !outgoing;
+  return /^Payment received/.test(a.description);
+}
 
 // ---- Test tokens ---------------------------------------------------------------------------------------------------
 // The index lists any credit minted into the private balance as "shield", whoever made it. The test-token faucet wraps
@@ -100,7 +112,8 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
       busy.current = true;
       try {
         const s = await getSnap();
-        const list = await s.activity.list({ limit: 50 });
+        // The gas station's address (public), so a gas-account top-up reads as one, not as a send to a stranger.
+        const [list] = await Promise.all([s.activity.list({ limit: 50 }), loadGasInfo()]);
         if (!live) return;
         setItems(list);
         setFailures(0);
@@ -149,18 +162,26 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
           <ul className="actList">
             {m.items.map((a) => {
               const gift = a.kind === "shield" && !!a.hash && gifts.has(a.hash);
-              const Icon = gift ? Gift : (icons[a.kind] ?? ArrowLeftRight);
-              // Money in shows "+", money out "−"; moves within the wallet (swaps, relay, shield) show no sign.
-              const sign = a.kind === "receive" || gift ? "in" : a.kind === "send" || a.kind === "request" ? "out" : "move";
-              // A shield is minted from no one: the zero address means nothing to the reader.
-              const counterparty = a.counterparty && !ZERO.test(a.counterparty) ? a.counterparty : undefined;
+              // A confidential transfer to the gas station is a gas-account top-up (the index lists it as a send).
+              const topUp = a.kind === "send" && isGasStation(a.counterparty);
+              const Icon = gift ? Gift : topUp ? Fuel : (icons[a.kind] ?? ArrowLeftRight);
+              // Money in shows "+", money out "−"; moves within the wallet (swaps, relay, shield) show no sign. A
+              // request is either: a payment to your request comes in.
+              const sign =
+                a.kind === "receive" || gift || (a.kind === "request" && incoming(a))
+                  ? "in"
+                  : a.kind === "send" || a.kind === "request"
+                    ? "out"
+                    : "move";
+              // A shield is minted from no one: the zero address means nothing to the reader; the gas station neither.
+              const counterparty = a.counterparty && !ZERO.test(a.counterparty) && !topUp ? a.counterparty : undefined;
               return (
                 <li key={a.id} className="actRow">
-                  <span className={`actIcon ${gift ? "receive" : a.kind}`}>
+                  <span className={`actIcon ${gift ? "receive" : topUp ? "gas" : a.kind}`}>
                     <Icon size={17} />
                   </span>
                   <span className="actText">
-                    <strong>{gift ? "Test tokens received" : a.description}</strong>
+                    <strong>{gift ? "Test tokens received" : topUp ? "Gas account top-up" : a.description}</strong>
                     <small>
                       {when(a.at)}
                       {gift ? " · into your private balance" : counterparty && ` · ${counterparty.slice(0, 6)}…${counterparty.slice(-4)}`}

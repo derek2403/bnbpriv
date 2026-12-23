@@ -1,7 +1,7 @@
 // Sponsored accounts (demo mode): an account never needs BNB. Each of its actions is one transaction that SNAP!'s
 // sponsor sends; the account pays the fee back in its own USDC (demo: 0.02 USDC), else it pays with its own BNB
 // (0.0001), else the gas account pays ($0.02). The confirmation sheet's fee row says which, and an account with no way to pay gets "Add USDC" and
-// "Top up gas account" instead of a sheet. Demo accounts get no BNB with their first payout.
+// "Top up gas account" (or, with Cover network fees automatically off, a button that turns it on) instead of a sheet. Demo accounts get no BNB with their first payout.
 import type { Page } from "@playwright/test";
 
 import { amountIn, confirmSheet, expect, nav, openApp, openWallet, sheet, sheetsShown, test } from "../support/fixtures";
@@ -60,7 +60,8 @@ async function held(page: Page, symbol: string) {
 }
 
 test("an account holding only USDC: no BNB row, fees paid in USDC, and a swap's sheet says so", async ({ page }) => {
-  const c = await createFunded(page, "Trading", [["USDC", "20"]]);
+  // 21 sent, 20 arrives (the relay's 1 USDC fee).
+  const c = await createFunded(page, "Trading", [["USDC", "21"]]);
   // No BNB arrived with the payout, and nothing asks for any.
   await expect(c.getByRole("table").getByRole("row", { name: /^BNB/ })).toHaveCount(0);
   await expect(c.getByText("Network fees: paid in USDC by Trading. SNAP! sends its transactions.")).toBeVisible();
@@ -139,7 +140,7 @@ test("an account with only NVDA: the gas account pays, and the sheet says the se
 test("an account holding BNB pays its own fee before the gas account would (the gas account links it to you)", async ({ page }) => {
   // "Cover network fees automatically" is on (the default), yet the account's own BNB pays: nothing tells the server.
   const c = await createFunded(page, "Own gas", [["NVDA", "1"], ["BNB", "0.01"]]);
-  await expect(c.getByText("Network fees: paid in BNB by Own gas")).toBeVisible();
+  await expect(c.getByText("Network fees: paid in BNB by Own gas, which sends its own transactions")).toBeVisible();
   await expect(page.getByText(/sub-wallet/i)).toHaveCount(0);
 
   await pickInPancake(page, "Own gas");
@@ -170,7 +171,9 @@ test("no one can pay: the action says so with Add USDC, and no sheet opens", asy
   await swap.getByRole("button", { name: /^(Allow NVDA and swap|Swap)$/ }).click();
   const error = swap.getByRole("alert").filter({ hasText: /can't pay the network fee: add USDC to/ });
   await expect(error).toBeVisible();
-  await expect(error.getByRole("button", { name: "Top up gas account" })).toBeVisible();
+  // With the switch off, topping up the gas account wouldn't help: the button turns the switch on instead.
+  await expect(error.getByRole("button", { name: "Turn on Cover network fees automatically" })).toBeVisible();
+  await expect(error.getByRole("button", { name: "Top up gas account" })).toHaveCount(0);
   expect((await sheetsShown(page)).length).toBe(before);
   // Add USDC opens this account's add-funds form with a USDC row.
   await error.getByRole("button", { name: "Add USDC" }).click();

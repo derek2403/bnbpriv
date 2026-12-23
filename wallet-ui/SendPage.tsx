@@ -18,6 +18,8 @@ import { SaveContact } from "./AddressBook.tsx";
 import { addressProblem, checkAddress, searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
+import { isGasStation, isNoMainGas, loadGasInfo, usdcMaxKeep } from "./gas";
+import { MainGasActions, mainGasHelp } from "./GasActions";
 
 interface Held {
   symbol: AssetSymbol;
@@ -106,15 +108,15 @@ function useHeld(account: Account, quotes: Quotes | null): Held[] | null {
     .sort((a, b) => worth(b) - worth(a));
 }
 
-/** Addresses this wallet has sent to, latest first. */
+/** Addresses this wallet has sent to, latest first. Gas-account top-ups (transfers to the gas station) are left out. */
 function useRecent() {
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
-    void getSnap()
-      .then((snap) => snap.activity.list({ limit: 50 }))
+    void Promise.all([getSnap().then((snap) => snap.activity.list({ limit: 50 })), loadGasInfo()])
       .then(
-        (items) => live && setRecent([...new Set(items.flatMap((a) => (a.kind === "send" && a.counterparty) || []))].slice(0, 6)),
+        ([items]) =>
+          live && setRecent([...new Set(items.flatMap((a) => (a.kind === "send" && a.counterparty && !isGasStation(a.counterparty) ? a.counterparty : [])))].slice(0, 6)),
         () => {},
       );
     return () => {
@@ -345,6 +347,8 @@ export default function SendPage({
   const [step, setStep] = useState<{ progress: Progress; at: number } | null>(null);
   const seconds = useSeconds(step?.at ?? null);
   const [error, setError] = useState("");
+  /** The error was that nothing can pay the network fee: the ways out, as buttons. */
+  const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
   const [done, setDone] = useState<{ amount: string; to: string; demo: boolean } | null>(null);
@@ -363,9 +367,15 @@ export default function SendPage({
   const live = coreMode() === "live";
   const ready = canSend && !!token && isAddress(to) && amount > 0n && !short && !progress;
 
+  // Sending all the USDC with no BNB and an empty gas account leaves nothing to pay the fee with: Max keeps the
+  // smallest gas-account top-up (gas.ts usdcMaxKeep).
+  const keep = token?.symbol === "USDC" ? usdcMaxKeep() : 0n;
+  const maxAmount = token ? (token.amount > keep ? token.amount - keep : 0n) : 0n;
+
   async function submit() {
     if (!ready || !token) return;
     setError("");
+    setGasHelp(false);
     setNotice("");
     setProgress("Waiting for you to confirm…");
     const text = formatAmount(amount);
@@ -387,7 +397,12 @@ export default function SendPage({
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
-      else setError(errorText(e));
+      else {
+        let text = errorText(e);
+        if (isNoMainGas(e) && token.symbol === "USDC" && amount === token.amount) text += ". Send 1 USDC less: it can top up your gas account for the fee.";
+        setError(text);
+        setGasHelp(mainGasHelp(e));
+      }
     }
     setStep(null);
     setProgress("");
@@ -543,12 +558,12 @@ export default function SendPage({
               <button
                 type="button"
                 className="sndMax"
-                title="Use the whole balance"
-                aria-label={`Balance ${mask(hidden, formatAmount(token.amount))} ${token.symbol}. Use all of it`}
-                disabled={!!progress || !token.amount}
+                title={keep > 0n ? "Use all but 1 USDC" : "Use the whole balance"}
+                aria-label={`Balance ${mask(hidden, formatAmount(token.amount))} ${token.symbol}. Use ${keep > 0n ? "all but 1 USDC" : "all of it"}`}
+                disabled={!!progress || !maxAmount}
                 onClick={() => {
                   setInDollars(false);
-                  setText(formatAmount(token.amount).replace(/,/g, ""));
+                  setText(formatAmount(maxAmount).replace(/,/g, ""));
                 }}
               >
                 <Wallet size={15} />
@@ -562,10 +577,12 @@ export default function SendPage({
             Not enough {token.symbol} in this account
           </p>
         )}
+        {keep > 0n && <p className="sndNote">Max leaves 1 USDC to top up your gas account for the network fee.</p>}
         {error && (
-          <p className="sndError" role="alert">
+          <div className="sndError" role="alert">
             {error}
-          </p>
+            {gasHelp && <MainGasActions />}
+          </div>
         )}
         {notice && (
           <p className="sndNote" role="status">

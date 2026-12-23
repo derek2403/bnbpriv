@@ -63,6 +63,12 @@ const hostOf = (origin: string) => {
 };
 
 /** wei → "0.000312" BNB: at most 6 decimals, never shown as 0 when it isn't. */
+/** "$0.03", "less than $0.01": a gas-account charge in dollars, as the account sheets show theirs. */
+function usdText(n: number): string {
+  if (n > 0 && n < 0.01) return "less than $0.01";
+  return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+}
+
 function bnb(wei: bigint): string {
   const whole = wei / 10n ** 18n;
   const frac = (wei % 10n ** 18n).toString().padStart(18, "0").slice(0, 6).replace(/0+$/, "");
@@ -156,7 +162,11 @@ function feeText(r: SignRequest, fee?: NetworkFee): { value: string; payer?: str
     const advanced = r.intent?.steps?.some((s) => s.kind === "typed-data" && s.functionName === "GasAdvance");
     const payer = topUpFirst
       ? `Paid from your gas account, topped up first from your private balance${advanced ? " (the SNAP! gas station advances the BNB for that top-up)" : ""}`
-      : "Paid from your gas account: the SNAP! gas station sends the BNB first";
+      : `Paid from your gas account: the SNAP! gas station sends up to ${bnb(gas.wei)} BNB to your main account first; what's left stays there`;
+    // The gas account is charged in dollars: the BNB it sends (up to a few times the fee), the station's transfer and
+    // its fee. The core passes that charge (MainGasPlan.costUsd) when it has it; else the fee alone, in BNB.
+    const cost = (gas as { wei: bigint; costUsd?: number }).costUsd;
+    if (cost !== undefined) return { value: `About ${usdText(cost)} from your gas account`, payer };
     return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer };
   }
   const payer = isPublicMain(r) ? mainFeePayer() : r.intent?.feePayer;

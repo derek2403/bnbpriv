@@ -7,7 +7,7 @@ import { AlertCircle, Check, CircleCheck, Clock, Info, LoaderCircle, Lock, Shiel
 import { formatAmount, parseAmount, type Position, type PredictionMarket, type SignIntent, type Step } from "@snap/utils/mock";
 
 import { isCancel } from "../ConfirmSheet";
-import { getSnap } from "../snap";
+import { coreMode, getSnap } from "../snap";
 import { pollEvery, startPoll } from "./pacing";
 import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
@@ -81,7 +81,7 @@ function stakeIntent(m: PredictionMarket, side: string, amount: bigint): SignInt
       { label: "Your pick", value: side },
       { label: "Amount", value: `${usdc}, from your private balance` },
       { label: "Closes", value: dateText(m.closesAt) },
-      { label: "If it wins", value: "You share the pool in proportion to your stake" },
+      { label: "If it wins", value: "You share the pool, less a 1% fee, in proportion to your stake (no fee if nobody backed the winner)" },
     ],
     private: [
       "Your pick and your amount: you stake on every outcome, with zero on all but yours",
@@ -489,6 +489,9 @@ function MarketPanel({
   onStake: () => void;
   onClaim: () => void;
 }) {
+  const live = coreMode() === "live";
+  // A market cancelled on-chain refunds every stake (SnapMarkets Cancelled), when the core says so.
+  const cancelled = (market as PredictionMarket & { status?: string }).status === "cancelled";
   const balanceText = balance === null ? "…" : mask(hidden, `${formatAmount(balance, 6, 2)} USDC`);
   const quick = [10, 25, 50, 100];
 
@@ -555,7 +558,7 @@ function MarketPanel({
             <Lock size={15} />
             <span>
               Your side and amount are both hidden: you stake on every outcome, zero on all but your choice. If your
-              pick wins, you share the pool in proportion to your stake.
+              pick wins, you share the pool, less a 1% fee, in proportion to your stake (no fee if nobody backed the winner).
             </span>
           </p>
 
@@ -582,7 +585,12 @@ function MarketPanel({
 
       {status === "closed" && (
         <p className="pmNotice">
-          <Clock size={16} /> Staking has closed. Claims open once the result is in.
+          <Clock size={16} />{" "}
+          {cancelled
+            ? "Cancelled: every stake is refunded to your private USDC."
+            : live
+              ? "Staking has closed. Once the result is posted, SNAP! sends every payout to private USDC automatically."
+              : "Staking has closed. Claims open once the result is in."}
         </p>
       )}
 
@@ -595,18 +603,26 @@ function MarketPanel({
               <small>Pool totals are public now. Your stake and payout stay private.</small>
             </span>
           </div>
-          <button type="button" className="pmPrimary" disabled={busy || claimed} onClick={onClaim}>
-            {action?.kind === "claim" ? (
-              <>
-                <LoaderCircle size={17} className="pmSpin" /> Claiming…
-              </>
-            ) : claimed ? (
-              "Claimed"
-            ) : (
-              "Claim winnings"
-            )}
-          </button>
-          <p className="pmHint">Only you learn your payout. It goes to your private USDC balance.</p>
+          {/* Live, the SNAP! backend claims settled markets for every staker (backend jobs/markets.ts), as private swap
+              does for batches: no button. The demo keeps the manual claim. */}
+          {live ? (
+            <p className="pmHint">Payouts go to your private USDC automatically once the totals are posted. Only you learn yours.</p>
+          ) : (
+            <>
+              <button type="button" className="pmPrimary" disabled={busy || claimed} onClick={onClaim}>
+                {action?.kind === "claim" ? (
+                  <>
+                    <LoaderCircle size={17} className="pmSpin" /> Claiming…
+                  </>
+                ) : claimed ? (
+                  "Claimed"
+                ) : (
+                  "Claim winnings"
+                )}
+              </button>
+              <p className="pmHint">Only you learn your payout. It goes to your private USDC balance.</p>
+            </>
+          )}
         </>
       )}
 

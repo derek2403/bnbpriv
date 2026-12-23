@@ -15,14 +15,13 @@ import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS } from "./stocks";
 import { errorText } from "./errors";
-import { mainFeePayer } from "./gas";
+import { autoGasEnabled, isNoMainGas, mainBnbReserve, mainFeePayer, usdcMaxKeep } from "./gas";
+import { MainGasActions, mainGasHelp } from "./GasActions";
 
 type Mode = "shield" | "unshield";
 /** Every asset the core knows (stocks included), from its asset list. */
 const SYMBOLS: AssetSymbol[] = ASSET_SYMBOLS;
-/** Public BNB is the native balance, which also pays gas: shielding leaves this much behind. */
-const GAS_RESERVE = parseAmount("0.01", ASSETS.BNB.decimals);
-/** Below this, a shield or unshield may not be able to pay its network fee. */
+/** Below this, a shield or unshield may not be able to pay its network fee from the main account's own BNB. */
 const LOW_GAS = parseAmount("0.002", ASSETS.BNB.decimals);
 /** cachedBalances only looks at the kind: the main account's last loaded private balances. */
 const MAIN: AccountSource = { kind: "main", address: "0x" };
@@ -215,17 +214,26 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   const [text, setText] = useState("");
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  /** The error was that nothing can pay the network fee: the ways out, as buttons. */
+  const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
   const [done, setDone] = useState<{ mode: Mode; symbol: AssetSymbol; amount: string; demo: boolean } | null>(null);
 
   const source = mode === "shield" ? pub : priv;
   const loaded = Array.isArray(source);
-  /** What can cross in this direction: for BNB shields, the native balance less the gas reserve. */
+  // With "Cover network fees automatically" on, the core plans the fee before the sheet (a drip from the gas account, or
+  // a top-up first), so Max shields all the BNB; off, it keeps 0.01 tBNB at the address for fees (gas.ts mainBnbReserve).
+  const reserve = mainBnbReserve();
+  // Unshielding USDC with no BNB and an empty gas account: the fee is paid by topping the gas account up from what
+  // stays, so Max leaves that much (gas.ts usdcMaxKeep).
+  const usdcKeep = mode === "unshield" ? usdcMaxKeep() : 0n;
+  /** What can cross in this direction: for BNB shields, the native balance less any reserve. */
   const available = (s: AssetSymbol) => {
     if (!Array.isArray(source)) return 0n;
     const have = amountIn(source, s);
-    if (mode === "shield" && s === "BNB") return have > GAS_RESERVE ? have - GAS_RESERVE : 0n;
+    if (mode === "shield" && s === "BNB") return have > reserve ? have - reserve : 0n;
+    if (s === "USDC" && usdcKeep > 0n) return have > usdcKeep ? have - usdcKeep : 0n;
     return have;
   };
   // Until the user picks one, start on the first token with something to move (once the balances are in).
@@ -237,7 +245,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   const amount = typed > 0 && symbol ? parseAmount(text, decimals) : 0n;
   const held = symbol && Array.isArray(source) ? amountIn(source, symbol) : 0n;
   const short = loaded && amount > max;
-  const intoReserve = short && mode === "shield" && symbol === "BNB" && amount <= held;
+  const intoReserve = short && amount <= held && ((mode === "shield" && symbol === "BNB") || (symbol === "USDC" && usdcKeep > 0n));
   const price = (() => {
     if (!symbol) return 0;
     for (const side of [pub, priv]) {
@@ -247,7 +255,8 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
     return tokens.find((t) => t.symbol === symbol)?.price ?? 0;
   })();
   const nativeBnb = Array.isArray(pub) ? amountIn(pub, "BNB") : null;
-  const lowGas = !demo && nativeBnb !== null && nativeBnb < LOW_GAS;
+  // Only with the switch off: on, the core plans the fee itself (a drip, or a top-up first) and says so if nothing can pay.
+  const lowGas = !demo && !autoGasEnabled() && nativeBnb !== null && nativeBnb < LOW_GAS;
   const ready = !!symbol && loaded && amount > 0n && !short && !progress;
   const verb = mode === "shield" ? "Shield" : "Unshield";
 
@@ -266,6 +275,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   async function submit() {
     if (!ready || !symbol) return;
     setError("");
+    setGasHelp(false);
     setNotice("");
     setProgress("Waiting for you to confirm…");
     const onProgress = (p: Progress) => setProgress(p.detail ?? STEP_TEXT[p.step]);
@@ -280,7 +290,14 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
       // Chain errors carry a long technical dump in `message`; their `shortMessage` is the readable part.
-      else setError(errorText(e));
+      else {
+        let text = errorText(e);
+        // Shielding all the BNB, or unshielding all the USDC, left nothing for the fee: say how much to leave.
+        if (isNoMainGas(e) && amount === held && symbol === "BNB" && mode === "shield") text += ". Shield a little less, leaving about 0.01 tBNB for the fee.";
+        else if (isNoMainGas(e) && amount === held && symbol === "USDC") text += ". Unshield 1 USDC less: it can top up your gas account for the fee.";
+        setError(text);
+        setGasHelp(mainGasHelp(e));
+      }
     }
     setProgress("");
   }
@@ -409,7 +426,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
               <button
                 type="button"
                 className="sndMax"
-                title={mode === "shield" && symbol === "BNB" ? "Use all but 0.01 tBNB" : "Use the whole balance"}
+                title={mode === "shield" && symbol === "BNB" && reserve > 0n ? "Use all but 0.01 tBNB" : symbol === "USDC" && usdcKeep > 0n ? "Use all but 1 USDC" : "Use the whole balance"}
                 aria-label={`Available ${mask(hidden, fmt(symbol, max))} ${symbol}. Use all of it`}
                 disabled={!!progress || !max}
                 onClick={() => {
@@ -447,13 +464,18 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
 
         {short && (
           <p className="sndError" role="alert">
-            {intoReserve ? "Keep 0.01 tBNB at your address for network fees" : `Not enough ${mode === "shield" ? "public" : "private"} ${symbol}`}
+            {intoReserve
+              ? symbol === "BNB"
+                ? "Keep 0.01 tBNB at your address for network fees"
+                : "Keep 1 USDC to top up your gas account for the network fee"
+              : `Not enough ${mode === "shield" ? "public" : "private"} ${symbol}`}
           </p>
         )}
         {error && (
-          <p className="sndError" role="alert">
+          <div className="sndError" role="alert">
             {error}
-          </p>
+            {gasHelp && <MainGasActions />}
+          </div>
         )}
         {notice && (
           <p className="sndNote" role="status">
@@ -477,16 +499,19 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
               : "Unshielded tokens are public at your address, and the amount is public."}
           </span>
         </p>
-        {mode === "shield" && symbol === "BNB" && (
+        {mode === "shield" && symbol === "BNB" && reserve > 0n && (
           <p className="sndNote">Max leaves 0.01 tBNB at your address to pay network fees.</p>
         )}
+        {symbol === "USDC" && usdcKeep > 0n && <p className="sndNote">Max leaves 1 USDC to top up your gas account for the network fee.</p>}
         {mode === "unshield" && !demo && (
           <p className="sndNote">
             The SNAP! server releases the public tokens a few minutes after you unshield.
             {symbol === "BNB" && " BNB comes back as WBNB (wrapped BNB): it counts in your public BNB, but network fees need tBNB itself."}
           </p>
         )}
-        {lowGas && <p className="sndNote">You need a little public tBNB at your address to pay the network fee.</p>}
+        {lowGas && (
+          <p className="sndNote">Not enough BNB for the network fee: add BNB to your main account, or turn on Cover network fees automatically in Profile.</p>
+        )}
         {demo && <p className="sndNote">This is the demo wallet: no real funds move.</p>}
 
         <footer className="sndFoot">

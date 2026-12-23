@@ -9,6 +9,7 @@ import { Eye, LoaderCircle } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
 
 import { usd } from "../../data";
+import { bnbReserveFor } from "../../gas";
 import { mask } from "../../privacy";
 import { useStaleWhileRevalidate } from "../fastOpen";
 import { pollEvery } from "../pacing";
@@ -178,7 +179,7 @@ export default function AsterPanel({ subWallet, wallet, changed, hidden, app, mo
           ))}
         {/* SNAP!'s tokens in this account, from the shared balance read (Aster takes its own test tokens). */}
         <Balances balances={holdingsOf(wallet)} hidden={hidden} wallet={wallet} />
-        <Notes notes={aster?.meta.notes} />
+        <Notes notes={aster?.meta.notes} mode={mode} />
       </Card>
 
       {ready && (
@@ -811,8 +812,9 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
   const [dAsset, setDAsset] = useState("USDT");
   const [dAmount, setDAmount] = useState("");
   const dToken = chain?.find((c) => c.asset === dAsset);
-  // Keep tBNB for gas when depositing BNB itself.
-  const dMax = dToken ? (dAsset === "BNB" ? (dToken.amount > 3_000_000_000_000_000n ? dToken.amount - 3_000_000_000_000_000n : 0n) : dToken.amount) : 0n;
+  // Depositing BNB itself: keep some for the fee only when this account's BNB pays it (gas.ts bnbReserveFor).
+  const dKeep = bnbReserveFor(subWallet, 3_000_000_000_000_000n);
+  const dMax = dToken ? (dAsset === "BNB" ? (dToken.amount > dKeep ? dToken.amount - dKeep : 0n) : dToken.amount) : 0n;
 
   // Withdraw
   const [wAsset, setWAsset] = useState("USDT");
@@ -906,7 +908,9 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
             </>
           )}
           <p className="prHint">
-            Aster takes its own test USDT, USDF and ASTER (get them by withdrawing first) and tBNB. It doesn't take SNAP!'s test USDC. A deposit is a BNB testnet transaction: public, paid in tBNB by this account.
+            Aster takes its own test USDT, USDF and ASTER (get them by withdrawing first) and tBNB. It doesn't take SNAP!'s test USDC. {subWallet < 0
+              ? "A deposit is a public BNB testnet transaction from your main address, paid in BNB or by your gas account."
+              : "A deposit is a public BNB testnet transaction from this account. Its network fee is shown on the confirmation sheet (usually paid in its USDC; SNAP! sends it)."}
           </p>
         </div>
       </Card>

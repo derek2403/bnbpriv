@@ -9,6 +9,7 @@ import { formatUnits, isAddress } from "viem";
 import { AmountInput, Cancelled, Card, ErrorText, Loading, Notice, ProgressSteps, Reload, Rows, Segmented, adapterOf, fmtUnits, parseInput, plain, useAction } from "./shared";
 import type { Account, PoolId, Venus } from "./VenusPanel";
 import { mask } from "../../privacy";
+import { routeVia } from "../../snap";
 
 type Vai = Awaited<ReturnType<Venus["actions"]["vai"]>>;
 type Vaults = Awaited<ReturnType<Venus["actions"]["vaults"]>>;
@@ -292,7 +293,7 @@ export function VaultsCard({ subWallet, address, after, hidden, tick }: { subWal
   const [open, setOpen] = useState(false);
   return (
     <Card title="Vaults, Prime and voting" extra={<button type="button" className="prGhost" onClick={() => setOpen((x) => !x)} aria-expanded={open}>{open ? "Hide" : "Show"}</button>}>
-      {!open ? <p className="prHint">Stake VAI or XVS for XVS, claim Prime, delegate and vote. Opens with about 20 reads through the mixnet.</p> : <VaultsBody subWallet={subWallet} address={address} after={after} hidden={hidden} tick={tick} />}
+      {!open ? <p className="prHint">Stake VAI or XVS for XVS, claim Prime, delegate and vote. Opens with about 20 reads{routeVia(subWallet < 0 ? "main" : "account") === "nym" ? " through the mixnet" : ""}.</p> : <VaultsBody subWallet={subWallet} address={address} after={after} hidden={hidden} tick={tick} />}
     </Card>
   );
 }

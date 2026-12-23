@@ -273,11 +273,13 @@
 }
 
 .snd p.sndError,
+.snd div.sndError,
 .snd p.sndNote {
   margin: 10px 0 0;
   font-size: 14px;
 }
-.snd p.sndError {
+.snd p.sndError,
+.snd div.sndError {
   color: var(--down);
 }
 /* "Private send: …" under the form, so the privacy is clear before the confirmation sheet. */

@@ -178,7 +178,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
       <div className="wsHead">
         <div>
           <h1>Apps</h1>
-          <p>Trade, predict and earn from your wallet. Nobody can link what you do here to you.</p>
+          <p>Trade, predict and earn: privately in SNAP!&apos;s own apps, or from accounts that nothing on-chain links to you.</p>
         </div>
         <label className="wsSearch">
           <Search size={17} />

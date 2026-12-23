@@ -126,7 +126,7 @@ test("Main account (public): the hint says it is public, and the sheet signs as 
 });
 
 test("No choice screen, no Sub-wallets tab, no automatic top-ups, and no Low on BNB with the gas station on", async ({ page }) => {
-  for (const app of ["PancakeSwap", "Aster", "Venus", "Predict Fun", "Flap"]) {
+  for (const app of ["PancakeSwap", "Aster", "Venus", "Predict.fun", "Flap"]) {
     await openApp(page, app);
     await expect(bar(page, app)).toBeVisible();
     await expect(host(page, app)).toBeVisible();
