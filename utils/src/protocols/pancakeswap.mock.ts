@@ -274,7 +274,8 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
     const enough = bal >= p.amountIn + reserve;
     const warnings = impactWarnings(q.impactBps);
     if (!from.address && bal >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(reserve, 18)} BNB for network fees.`);
-    return { ...q, needsApproval: !!q.spender && allowanceOf(i, from.address!, q.spender) < p.amountIn, balance: bal, enough, warnings, at: Date.now(), account: ctx.address(i) };
+    // The demo reads both parts at once: never provisional (live: accountPending until the account part answers).
+    return { ...q, needsApproval: !!q.spender && allowanceOf(i, from.address!, q.spender) < p.amountIn, balance: bal, enough, warnings, at: Date.now(), account: ctx.address(i), accountPending: false };
   }
 
   async function swap(i: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }> {

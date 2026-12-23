@@ -163,7 +163,7 @@ export const CONTRACTS = {
 /**
  * One SnapRelay: the private path between the main account and its sub-wallets (and private receive) for one
  * asset. `fee` and `minDeposit` are what the deploy set (token units); the chain is the authority and the live
- * core reads relayFee/minGasPayout from it before moving anything.
+ * core reads relayFee, gasAllowance and minGasPayout from it before moving anything.
  */
 export interface RelayDeployment {
   symbol: AssetSymbol;
@@ -175,7 +175,7 @@ export interface RelayDeployment {
   submitter: Address;
   /** Relay fee, token units, as deployed. */
   fee?: bigint;
-  /** Least payout that brings a new sub-wallet its gas allowance (minGasPayout), token units, as deployed. */
+  /** The deploy's first-payout minimum (minGasPayout). Unused while the relay's gasAllowance is 0. */
   minDeposit?: bigint;
   /** Superseded by another relay of the same asset: kept so transfers already in it can finish. */
   retired: boolean;

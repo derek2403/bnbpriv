@@ -238,7 +238,7 @@ export function createFlapMock(ctx: MockProtocolContext): ProtocolAdapter<FlapAc
     summary: 'Trade, launch and track meme coins on Flap from this account',
     notes: [
       'Demo: sample meme coins and a simulated curve. Nothing is sent.',
-      'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.25%). Some tokens add their own tax.',
+      'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.2% on testnet). Some tokens add their own tax.',
     ],
     contracts: [
       { address: FLAP_PORTAL, name: 'Flap Portal', abi: flapPortalAbi },

@@ -1,8 +1,10 @@
 "use client";
 // PancakeSwap inside SNAP!: everything PancakeSwap's contracts offer on BNB testnet, from the picked account.
 // Swap (any listed or pasted token, best v2 route or a v3 pool, slippage and deadline), Liquidity (v2 add, remove and
-// import; v3 positions), Farms (MasterChef v2 and v3) and Approvals. Every action is one confirmation sheet; every
-// read and send goes through snap.protocols (Nym, unbatched) in live mode, or the demo.
+// import; v3 positions), Farms (MasterChef v2 and v3) and Approvals. Every action is one confirmation sheet. Live,
+// reads that name the account and every send go through snap.protocols on the account route (Nym, unbatched); pool
+// reads name nobody and go on the public route (direct in Balanced), so a swap quote shows in about a second, computed
+// on the device from the pools' reserves, while the account's balance is still being checked.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowDownUp, CircleAlert, LoaderCircle, Search } from "lucide-react";
 import type { AssetSymbol, ProtocolAdapters } from "@snap/utils/mock";
@@ -53,6 +55,14 @@ type PairInfo = Awaited<ReturnType<A["pair"]>>;
 type V3Quote = Awaited<ReturnType<A["v3Quote"]>>;
 type V3Pool = Awaited<ReturnType<A["v3Pools"]>>[number];
 type Approval = Awaited<ReturnType<A["approvals"]>>[number];
+/**
+ * A quote whose pool part is in but whose account part (balance, allowances: read through Nym in Balanced) isn't yet:
+ * `enough` and `needsApproval` are provisional until `onAccount` brings the completed quote.
+ */
+const accountPending = (q: Quote | null) => !!(q as (Quote & { accountPending?: boolean }) | null)?.accountPending;
+/** The adapter's quote with its `onAccount` callback (utils pancakeswap.ts: the completed quote once the account part is in). */
+const quoteOf = (a: Pancake) =>
+  a.actions.quote as unknown as (subWallet: number, p: Parameters<A["quote"]>[1], signal?: AbortSignal, o?: { onAccount?: (q: Quote) => void }) => Promise<Quote>;
 
 type View = "swap" | "liquidity" | "farms" | "approvals";
 const VIEWS: { value: View; label: string }[] = [
@@ -259,13 +269,25 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
     if (parsed === null) return;
     const ctl = new AbortController();
     setQuoting(true);
+    // The pools' part answers first (public: direct in Balanced, computed on the device from the reserves); the
+    // account's balance and allowances follow through Nym (onAccount), and Swap waits for them.
+    // The completed quote (onAccount) is never replaced by the provisional one, whichever answers first.
+    let complete = false;
     const t = setTimeout(() => {
       void adapterOf("pancakeswap")
-        .then((a) => a.actions.quote(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps }, ctl.signal))
-        .then((q) => !ctl.signal.aborted && setQuote(q))
+        .then((a) =>
+          quoteOf(a)(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps }, ctl.signal, {
+            onAccount: (q) => {
+              if (ctl.signal.aborted) return;
+              complete = true;
+              setQuote(q);
+            },
+          }),
+        )
+        .then((q) => !ctl.signal.aborted && !complete && setQuote(q))
         .catch((e) => !ctl.signal.aborted && setQuoteError(plain(e)))
         .finally(() => !ctl.signal.aborted && setQuoting(false));
-    }, 500);
+    }, 300);
     return () => {
       ctl.abort();
       clearTimeout(t);
@@ -296,7 +318,9 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
   const fromAsset = assetOf(F);
   const needRaw = parsed === null || !F ? null : F.address ? parsed : parsed + reserve;
   const short = needRaw !== null && fromBalance !== undefined && needRaw > fromBalance;
-  const canSwap = !!quote && quote.enough && !short && !tooBig && !action.busy && !quoting;
+  // Never a swap on a provisional balance: Swap waits for the account's part of the quote.
+  const checking = accountPending(quote);
+  const canSwap = !!quote && !checking && quote.enough && !short && !tooBig && !action.busy && !quoting;
   const swap = () => {
     if (parsed === null) return;
     action.clear();
@@ -335,7 +359,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
               { label: "Route", value: quote.route.join(" → ") },
               { label: "Pool", value: quote.kind === "v3" ? `v3, ${(quote.fee ?? 0) / 10_000}% fee` : `v2, 0.25% fee${quote.route.length > 2 ? " per hop" : ""}` },
             ]),
-        ...(quote.needsApproval ? [{ label: "First", value: `Allow the router to use ${unlimited ? "any amount of" : "this"} ${quote.fromToken.symbol}` }] : []),
+        ...(quote.needsApproval && !checking ? [{ label: "First", value: `Allow the router to use ${unlimited ? "any amount of" : "this"} ${quote.fromToken.symbol}` }] : []),
       ]
     : [];
 
@@ -397,6 +421,11 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
         )}
         <ErrorText text={quoteError} />
         {quote && <Rows rows={rows} />}
+        {quote && checking && (
+          <p className="prHint" role="status">
+            <LoaderCircle size={13} className="prSpin" /> Checking this account&apos;s balance…
+          </p>
+        )}
         {quote?.warnings.map((w) => (
           <p key={w} className="prHint" role="alert">
             <CircleAlert size={13} /> {w}
@@ -406,9 +435,10 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
           <NeedFunds appId={app.id} appName={app.name} wallet={wallet} asset={fromAsset} need={up(needRaw, fromAsset)} have={toAssetUnits(fromBalance ?? 0n, F.decimals, fromAsset)} hidden={hidden} />
         ) : (
           quote &&
+          !checking &&
           !quote.enough && <ErrorText text={!quote.fromToken.address ? "Not enough BNB once the network-fee reserve is kept." : `${mode === "main" ? "Your main account" : wallet.label} doesn't hold that much ${quote.fromToken.symbol}.`} />
         )}
-        {quote?.needsApproval && (
+        {quote?.needsApproval && !checking && (
           <label className="prHint" style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
             <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} disabled={!!action.busy} />
             Allow {quote.fromToken.symbol} once for all future swaps (unlimited; you can revoke it in Approvals)
@@ -418,7 +448,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
           <ProgressSteps progress={action.progress} />
         ) : (
           <button type="button" className="prPrimary" onClick={swap} disabled={!canSwap}>
-            {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : quote?.needsApproval ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
+            {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : quote?.needsApproval && !checking ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
           </button>
         )}
         <Cancelled show={action.cancelled} />

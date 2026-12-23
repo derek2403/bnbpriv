@@ -42,11 +42,14 @@ export interface RouterQuote {
   amountIn: bigint;
   amountOut: bigint;
   path: Address[] | undefined;
-  /** Price impact in basis points, against a quote 1/1000 the size (which pays the same 0.25% fee, so the fee is not in it). */
+  /** Price impact in basis points, against a quote 1/1000 the size (which pays the same pool fee, so the fee is not in it). */
   impactBps: number;
 }
 
-/** Quotes on the router. Use ctx.client (unbatched) when a sub-wallet's swap follows. */
+/**
+ * Quotes on the router. The reads name nobody (pool state only): pass ctx.sharedClient (the public route, direct in
+ * Balanced); ctx.client (the account route) also works, through Nym.
+ */
 export async function quote(client: PublicClient, from: SwapToken, to: SwapToken, amountIn: bigint): Promise<RouterQuote> {
   if (amountIn <= 0n) throw new Error('Enter an amount above zero');
   const path = pathFor(from, to);
@@ -93,7 +96,7 @@ export function swapIntent(from: SwapToken, to: SwapToken, q: RouterQuote, slipp
       { label: 'Pay', value: `${fmt(q.amountIn, fi.decimals)} ${fi.symbol}` },
       { label: 'Receive about', value: `${fmt(q.amountOut, ti.decimals)} ${ti.symbol}` },
       { label: 'At least', value: `${fmt(minOut(q.amountOut, slippageBps), ti.decimals)} ${ti.symbol} (${slippageBps / 100}% slippage)` },
-      ...(q.path ? [{ label: 'Price impact', value: `${(q.impactBps / 100).toFixed(2)}%, plus the 0.25% pool fee per hop` }] : []),
+      ...(q.path ? [{ label: 'Price impact', value: `${(q.impactBps / 100).toFixed(2)}%, plus the 0.2% pool fee per hop` }] : []),
       { label: 'From', value: wallet.label ? `${wallet.label} · ${wallet.address}` : wallet.address },
     ],
     private: ['That this account is yours: the relay funded it with no on-chain link to you'],

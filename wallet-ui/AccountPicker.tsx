@@ -6,7 +6,7 @@
 // Balances come from the one shared store (accountStore.ts): the list for the menu, the active account polled by
 // ProtocolApp. The main account's public balances are read here (readMainWallet), once, and again after an action.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, Eye, Plus, Settings2, ShieldCheck } from "lucide-react";
+import { Check, ChevronDown, Eye, LoaderCircle, Plus, Settings2, ShieldCheck } from "lucide-react";
 import { ASSETS, MAIN_ACCOUNT, formatAmount, type Protocol, type SubWallet } from "@snap/utils/mock";
 
 import { openAccounts } from "./accountsNav";
@@ -15,6 +15,7 @@ import { apps } from "./apps/catalog";
 import { usd } from "./data";
 import { mask } from "./privacy";
 import { getSnap } from "./snap";
+import ViaNym from "./ViaNym";
 
 export interface AccountPickerProps {
   appId: string;
@@ -188,7 +189,7 @@ export function useMainWallet(read: boolean): SubWallet | null {
 // ------------------------------------------------------------------ the picker
 
 export default function AccountPicker({ appId, appName, value, onChange, hidden }: AccountPickerProps) {
-  const { accounts, loading, error, recovering, reload } = useAccountList();
+  const { accounts, error, recovering, stale, reload } = useAccountList({ read: true });
   const { account } = useAccount(value !== null && value >= 0 ? value : null);
   const [open, setOpen] = useState(false);
   const [sitesOpen, setSitesOpen] = useState(false);
@@ -244,7 +245,8 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
       <span className="apOpt">
         <b>{a.label}</b>
         <small>
-          {short(a.address)} · {money(a)}
+          {short(a.address)} · {a.pending ? "Reading…" : money(a)}
+          {a.index === value && <ViaNym compact />}
         </small>
       </span>
       {a.index === value && <Check size={16} className="apCheck" aria-hidden />}
@@ -280,7 +282,8 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
           {isMain ? <Eye size={15} /> : (name[0] ?? "?").toUpperCase()}
         </span>
         <span className="apName">{name}</span>
-        {value !== null && <span className="apTotal">· {money(current)}</span>}
+        {value !== null && <span className="apTotal">· {(current as AccountView | null)?.pending ? "Reading…" : money(current)}</span>}
+        {value !== null && value >= 0 && <ViaNym compact />}
         {!mustPick && <ChevronDown size={16} className="apChevron" aria-hidden />}
       </button>
       {hint && <p className="apHint">{hint}</p>}
@@ -310,7 +313,17 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
               </div>
             )}
           </div>
-          {accounts === null && loading && !recovering && <p className="apNote">Reading your accounts…</p>}
+          {/* Never only "Main account (public)" with no sign: the accounts are being read, or shown as last known. */}
+          {accounts === null && !recovering && !error && (
+            <p className="apNote" role="status">
+              <LoaderCircle size={13} className="prSpin" aria-hidden /> Reading your accounts…
+            </p>
+          )}
+          {accounts !== null && stale && !recovering && (
+            <p className="apNote" role="status">
+              <LoaderCircle size={13} className="prSpin" aria-hidden /> Updating your accounts…
+            </p>
+          )}
           {recovering && (
             <p className="apNote" role="status">
               Still finding your accounts… More can appear here.

@@ -2,9 +2,9 @@
 // The gas account (wallet-ui/gas.ts): a prepaid balance at the SNAP! gas station that pays network fees for the main
 // account when it runs low on BNB, and for an account when it holds no USDC, WBNB or BNB to pay with. Profile shows the whole card (balance, top-up, the automatic switch, history); Home
 // shows one row in the balance card that opens the top-up.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Fuel, Info, LoaderCircle, Plus } from "lucide-react";
-import { ASSETS, formatAmount, parseAmount, type GasAccountView, type GasInfo, type Progress } from "@snap/utils/mock";
+import { ASSETS, formatAmount, parseAmount, type GasAccountView, type GasInfo, type GasTopUpResult, type Progress } from "@snap/utils/mock";
 
 import { isCancel } from "./ConfirmSheet";
 import Dialog from "./Dialog";
@@ -17,8 +17,8 @@ import { quickList } from "./apps/fastOpen";
 import { reloadPlans } from "./accountStore";
 
 const USDC = ASSETS.USDC;
-/** A typical transaction's fee on BNB testnet, for "about N transactions". */
-const TYPICAL_FEE_BNB = 0.0003;
+/** A typical transaction's fee on BNB testnet at the network's ~0.2 gwei, for "about N transactions". */
+const TYPICAL_FEE_BNB = 0.00016;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 const STEP: Partial<Record<Progress["step"], string>> = {
@@ -28,41 +28,170 @@ const STEP: Partial<Record<Progress["step"], string>> = {
   confirming: "Waiting for the network…",
 };
 
-/** The last read, so Home and Profile show the balance at once while it is read again (live: signed, through Nym). */
-let lastAccount: GasAccountView | null = null;
-let lastInfo: GasInfo | null = null;
+// ------------------------------------------------------------------ the one gas store
+//
+// Profile's card and Home's row read the same module store, so they always show the same credit. A read after an
+// action (a top-up) keeps the last value on screen with "Updating…", never a fresh "$0.00"; a top-up the station
+// credited sets the credit from its signed answer at once.
+
+interface GasState {
+  /** The main address these values belong to (another wallet unlocked on this page starts empty). */
+  owner: string;
+  account: GasAccountView | null;
+  info: GasInfo | null;
+  error: string;
+  /** When the account was last read (ms since epoch), 0: never. */
+  readAt: number;
+  /** A read after an action is under way: the last value shows with "Updating…". */
+  updating: boolean;
+  /** A top-up went out that the station hasn't credited yet: "Credit: updating…" until it has (at most 2 min). */
+  awaitingCredit: boolean;
+}
+const EMPTY_GAS: GasState = { owner: "", account: null, info: null, error: "", readAt: 0, updating: false, awaitingCredit: false };
+let gasState: GasState = EMPTY_GAS;
+const gasListeners = new Set<() => void>();
+function setGas(patch: Partial<GasState>) {
+  gasState = { ...gasState, ...patch };
+  for (const l of [...gasListeners]) l();
+}
+const subscribeGas = (l: () => void) => {
+  gasListeners.add(l);
+  return () => void gasListeners.delete(l);
+};
+const getGas = () => gasState;
+const getServerGas = () => EMPTY_GAS;
 
 /**
- * The gas account's balance and info, reloaded on demand. `error` is set when the station can't be reached. Nothing
+ * The credit a credited top-up reported (the station signs it): a read soon after that shows less, with no fee paid
+ * since to explain it, is a read from before the credit and doesn't replace it.
+ */
+let creditFloor: { usd: number; at: number } | null = null;
+const FLOOR_FOR_MS = 60_000;
+/** While waiting for a credit: re-read this often, for at most CREDIT_WAIT_MS. */
+const CREDIT_EVERY_MS = 10_000;
+const CREDIT_WAIT_MS = 120_000;
+let creditTimer: ReturnType<typeof setTimeout> | undefined;
+
+function ownedBy(main: string) {
+  if (main === gasState.owner) return;
+  clearTimeout(creditTimer);
+  creditFloor = null;
+  gasState = { ...EMPTY_GAS, owner: main };
+}
+
+/** A read just answered: kept unless it is older than a credit the station already confirmed. */
+function takeRead(a: GasAccountView): GasAccountView {
+  const f = creditFloor;
+  if (!f || Date.now() - f.at > FLOOR_FOR_MS) return a;
+  const spentSince = a.history.some((h) => h.kind !== "topup" && h.at >= f.at);
+  if (spentSince || a.balanceUsd >= f.usd - 0.005) {
+    creditFloor = null;
+    return a;
+  }
+  return { ...a, balanceUsd: f.usd, balance: BigInt(Math.round(f.usd * 1e6)) };
+}
+
+let gasFlight: Promise<void> | null = null;
+/** Reads the gas account and the station's info (one read at a time, shared by every screen). */
+function loadGas(): Promise<void> {
+  if (gasFlight) return gasFlight;
+  const flight = (async () => {
+    const snap = await getSnap().catch(() => null);
+    if (!snap) return;
+    let main: string;
+    try {
+      main = snap.keys.address().toLowerCase();
+    } catch {
+      return; // locked
+    }
+    ownedBy(main);
+    // Read apart: the station's info (public) still shows when the account read fails.
+    const [a, i] = await Promise.allSettled([snap.gas.account(), snap.gas.info()]);
+    if (gasState.owner !== main) return;
+    const patch: Partial<GasState> = {};
+    if (i.status === "fulfilled") patch.info = i.value;
+    if (a.status === "fulfilled") {
+      patch.account = takeRead(a.value);
+      patch.readAt = Date.now();
+      patch.error = "";
+    } else if (i.status !== "fulfilled" || i.value.enabled) {
+      patch.error = errorText(a.reason, "Couldn't read the gas account");
+    }
+    setGas(patch);
+  })().finally(() => {
+    gasFlight = null;
+  });
+  gasFlight = flight;
+  return flight;
+}
+
+/** A read after an action: the screens show the last value with "Updating…" until it answers. */
+async function reloadAfterAction(): Promise<void> {
+  setGas({ updating: true });
+  try {
+    await loadGas();
+    // A read already running when the action ended may predate it: one more.
+    await loadGas();
+  } finally {
+    setGas({ updating: false });
+  }
+}
+
+/**
+ * After a top-up the station answered. Credited: its signed balance shows at once, then a read confirms it and each
+ * account's fee line is read again. Not credited yet: "Credit: updating…", re-read every 10 s for up to 2 min.
+ */
+function afterTopUp(r: GasTopUpResult) {
+  clearTimeout(creditTimer);
+  if (r.credited && r.balanceUsd !== undefined && gasState.account) {
+    creditFloor = { usd: r.balanceUsd, at: Date.now() };
+    setGas({ account: { ...gasState.account, balanceUsd: r.balanceUsd, balance: BigInt(Math.round(r.balanceUsd * 1e6)) }, awaitingCredit: false });
+  } else if (r.credited && r.balanceUsd !== undefined) {
+    creditFloor = { usd: r.balanceUsd, at: Date.now() };
+  }
+  if (!r.credited) {
+    const before = gasState.account?.balanceUsd ?? 0;
+    const until = Date.now() + CREDIT_WAIT_MS;
+    setGas({ awaitingCredit: true });
+    const check = () => {
+      void loadGas().then(() => {
+        const a = gasState.account;
+        const done = !!a && a.pending === 0 && a.balanceUsd > before;
+        if (done || Date.now() >= until) {
+          setGas({ awaitingCredit: false });
+          reloadPlans();
+          return;
+        }
+        creditTimer = setTimeout(check, CREDIT_EVERY_MS);
+      });
+    };
+    creditTimer = setTimeout(check, CREDIT_EVERY_MS);
+  }
+  void reloadAfterAction().then(() => reloadPlans());
+}
+
+/**
+ * The gas account's balance and info, from the one store. `error` is set when the station can't be reached. Nothing
  * is read until `ready` (Home holds it back until the private balance has answered, apps/pacing.ts).
  */
 function useGasAccount(refresh = 0, ready = true) {
-  const [account, setAccount] = useState<GasAccountView | null>(lastAccount);
-  const [info, setInfo] = useState<GasInfo | null>(lastInfo);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    const { gas } = await getSnap().catch(() => ({ gas: null }));
-    if (!gas) return;
-    // Read apart: the station's info (public) still shows when the account read fails.
-    const [a, i] = await Promise.allSettled([gas.account(), gas.info()]);
-    if (i.status === "fulfilled") {
-      lastInfo = i.value;
-      setInfo(i.value);
-    }
-    if (a.status === "fulfilled") {
-      lastAccount = a.value;
-      setAccount(a.value);
-      setError("");
-    } else if (i.status !== "fulfilled" || i.value.enabled) {
-      setError(errorText(a.reason, "Couldn't read the gas account"));
-    }
-  }, []);
+  const s = useSyncExternalStore(subscribeGas, getGas, getServerGas);
+  const load = useCallback(() => loadGas(), []);
   useEffect(() => {
-    if (ready) void load();
-  }, [load, refresh, ready]);
+    if (ready) void loadGas();
+  }, [refresh, ready]);
   /** The station says it is switched off (or can't read its book): no top-ups or fees until it is back. */
-  const available = info?.enabled !== false;
-  return { account, info, error, available, load };
+  const available = s.info?.enabled !== false;
+  return { account: s.account, info: s.info, error: s.error, updating: s.updating, awaitingCredit: s.awaitingCredit, available, load };
+}
+
+/** "Updating…" with a small spinner, beside a value being read again after an action. */
+function Updating() {
+  return (
+    <span className="gasUpdating" role="status" style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 6, fontSize: "0.85em", opacity: 0.75 }}>
+      <LoaderCircle size={12} className="prSpin" aria-hidden /> Updating…
+    </span>
+  );
 }
 
 const BNB = ASSETS.BNB;
@@ -180,8 +309,10 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       setNotice(
         r.credited
           ? `Added ${formatAmount(value, USDC.decimals, 2)} USDC to your gas account`
-          : `Sent ${formatAmount(value, USDC.decimals, 2)} USDC. The station credits it in a moment; the balance updates when it has.`,
+          : `Sent ${formatAmount(value, USDC.decimals, 2)} USDC. The station credits it in a moment.`,
       );
+      // The one store: the credit the station signed shows at once on Home and Profile, then a read confirms it.
+      afterTopUp(r);
       done();
     } catch (e) {
       if (isCancel(e)) setCancelled(true);
@@ -255,7 +386,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
 /** Profile: the whole gas account. */
 export default function GasCard({ refresh = 0, changed }: { refresh?: number; changed?: () => void }) {
   const { hidden } = useHideBalances();
-  const { account, info, error, available, load } = useGasAccount(refresh);
+  const { account, info, error, available, updating, awaitingCredit } = useGasAccount(refresh);
   const bnb = useMainGas(refresh);
   const [topping, setTopping] = useState(false);
   const [auto, setAuto] = useState(true);
@@ -300,9 +431,12 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
         <span className="gasSummary">
           <strong className="gasBalance">{available ? (account ? mask(hidden, usd(balance)) : "…") : "Not available"}</strong>
           <small>
-            {available
-              ? `Credit${cover ? ` · ${cover}` : ""}`
-              : "The SNAP! gas station is off right now: accounts pay their network fees in USDC or BNB"}
+            {!available
+              ? "The SNAP! gas station is off right now: accounts pay their network fees in USDC or BNB"
+              : awaitingCredit
+                ? "Credit: updating…"
+                : `Credit${cover ? ` · ${cover}` : ""}`}
+            {available && account && (updating || awaitingCredit) && <Updating />}
           </small>
         </span>
         <button type="button" className="asSmallButton dark" onClick={() => setTopping((t) => !t)} disabled={!available} aria-expanded={topping}>
@@ -325,13 +459,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
       )}
       {topping && (
         <div className="gasTopUp">
-          <TopUpForm
-            info={info}
-            done={() => {
-              void load();
-              changed?.();
-            }}
-          />
+          <TopUpForm info={info} done={() => changed?.()} />
         </div>
       )}
       <button
@@ -385,11 +513,12 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
  */
 export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: number; changed?: () => void; ready?: boolean }) {
   const { hidden } = useHideBalances();
-  const { account, info, available, error, load } = useGasAccount(refresh, ready);
+  const { account, info, available, error, updating, awaitingCredit } = useGasAccount(refresh, ready);
   const bnb = useMainGas(refresh, ready);
   const [open, setOpen] = useState(false);
   if (!available && bnb === undefined) return null;
-  // Not read yet (or the station can't be reached right now): no credit shown, just the way to top up.
+  // Not read yet (or the station can't be reached right now): no credit shown, just the way to top up. Never a
+  // made-up "$0.00": while a read after a top-up runs, the last value shows with "Updating…".
   const credit = account ? mask(hidden, usd(account.balanceUsd)) : error ? null : "…";
   return (
     <div className="gasRow">
@@ -408,6 +537,7 @@ export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: numbe
             {" · "}
             {credit}
             <small> gas account</small> credit
+            {(updating || awaitingCredit) && <Updating />}
           </>
         )}
         {/* Neither read yet. */}
@@ -419,15 +549,7 @@ export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: numbe
       {open && (
         <Dialog title="Gas for network fees" close={() => setOpen(false)}>
           <GasSources bnb={bnb} credit={credit ?? "…"} available={available} />
-          {available && (
-            <TopUpForm
-              info={info}
-              done={() => {
-                void load();
-                changed?.();
-              }}
-            />
-          )}
+          {available && <TopUpForm info={info} done={() => changed?.()} />}
         </Dialog>
       )}
     </div>

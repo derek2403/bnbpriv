@@ -3,7 +3,7 @@
  * live code (Zama's SDK and its WebAssembly), so a UI preview stays small.
  *   import { createMockSnap } from '@snap/utils/mock';
  */
-import type { Snap, SnapConfig } from './api.ts';
+import type { Snap, SnapConfig, SubWallet } from './api.ts';
 import type { ProtocolKey } from './protocols/types.ts';
 import { createKeys, memoryStore } from './keys.ts';
 import { createMock } from './mock.ts';
@@ -38,9 +38,11 @@ export { DRIP_STEP, SPONSOR_STEP } from './gas.ts';
 export { feeText, planText } from './sponsor.ts';
 
 export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
+  // e2e (account-picker.spec.ts) slows the demo down with 'snap-demo-speed', so a list read is visibly in flight.
+  config = { ...config, mockSpeed: config.mockSpeed ?? (Number((globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage?.getItem('snap-demo-speed')) || 1) };
   const keys = createKeys(config.storage ?? memoryStore());
   const autoGas = () => (typeof config.autoGas === 'function' ? config.autoGas() : !!config.autoGas);
-  const { gate, ledger, funding, areas, markWebsite, recordUse, labelOf, sponsor } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm, autoGas });
+  const { gate, ledger, funding, areas, markWebsite, recordUse, labelOf, sponsor, records } = createMock({ session: () => keys.session(), speed: config.mockSpeed ?? 1, confirm: config.confirm, autoGas });
   const { session: _session, storedAddress: _stored, ...publicKeys } = keys;
   const dapps = createMockDapps({ session: () => keys.session(), subWallets: areas.subWallets, speed: config.mockSpeed ?? 1, gate, labelOf, markWebsite });
   // The platforms each wallet's main account was used with (main-account mode), so Home lists those positions too.
@@ -68,12 +70,15 @@ export function createMockSnap(config: Omit<SnapConfig, 'mode'> = {}): Snap {
     { subWallets: () => areas.subWallets.list(), mainPlatforms: async () => [...(usedByMain.get(mainOf() ?? '') ?? [])], protocols },
     { ttlMs: 5_000 },
   );
-  return {
+  const snap: Snap & { quick: { all(): Promise<(SubWallet & { balancesAt: number })[]> } } = {
     config: Object.freeze({ ...config, mode: 'mock' as const }),
     keys: publicKeys,
     ...areas,
+    // The records-only list (the live core's snap.quick.all): the account picker lists known accounts at once.
+    quick: { all: async () => records().map((w) => ({ ...w, balancesAt: Date.now() })) },
     portfolio: withProtocolPositions(areas.portfolio, platformPositions),
     dapps,
     protocols,
   };
+  return snap;
 }

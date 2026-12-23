@@ -1,8 +1,8 @@
 "use client";
-// When the wallet's background reads run, so the mixnet carries the private balance first and isn't kept busy.
+// When the wallet's background reads run, so the private balance is read first and the mixnet isn't kept busy.
 //
-// - Start-up order: live, the first read of the private balance (a decryption through the mixnet) goes out alone
-//   with the prices and the sub-wallet list. Everything else on Home (positions, platform positions, the gas
+// - Start-up order: live, the first read of the private balance (direct in Balanced, through the mixnet in Maximum)
+//   goes out alone with the prices and the sub-wallet list. Everything else on Home (positions, platform positions, the gas
 //   account, the public balance, activity) and the background watchers (protection, relay transfers) wait until
 //   that read has answered or failed (useAfterBalance), or until BALANCE_WAIT_CAP_MS has passed, so nothing
 //   competes with it and nothing ever waits on it for good.
@@ -93,6 +93,13 @@ export const onExtension = () => typeof document !== "undefined" && document.doc
 
 /** A poll interval, doubled in the extension. */
 export const pollEvery = (ms: number) => (onExtension() ? ms * 2 : ms);
+
+/**
+ * `ms` plus a random 0 to `spread` ms. Accounts' reads use it (accountStore.ts) so they never run in lockstep with
+ * each other or with the main account's polls: through the same Nym exit, reads that always leave together could be
+ * tied to one wallet by their timing. Pass it as startPoll's `every` function to draw a new wait after each run.
+ */
+export const jitter = (ms: number, spread: number) => ms + Math.floor(Math.random() * Math.max(0, spread));
 
 /** How long one poll's read may hold the next tick back: RUN_CAP_FACTOR intervals, at least RUN_CAP_MIN_MS. */
 const RUN_CAP_FACTOR = 4;

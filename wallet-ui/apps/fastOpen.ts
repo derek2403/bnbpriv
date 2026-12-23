@@ -1,6 +1,6 @@
 "use client";
 // Opening an in-app platform fast: stale-while-revalidate reads (show the last known value from the core's sealed
-// cache at once, refresh through the mixnet behind it) and a prefetch the Apps gallery starts on hover or focus
+// cache at once, refresh behind it: an account's reads through Nym outside Fast) and a prefetch the Apps gallery starts on hover or focus
 // (the app's code chunks and the cache, so the panel paints from memory on click).
 //
 // The cache is the live core's snap.cache (utils/src/live/stateCache.ts). Demo mode and a core without it fall back
@@ -10,7 +10,7 @@ import type { AssetSymbol, Balance, Protocol, SubWallet } from "@snap/utils/mock
 
 import { errorText } from "../errors";
 import { getSnap } from "../snap";
-import { startPoll } from "./pacing";
+import { jitter, startPoll } from "./pacing";
 
 type CacheKind = "state" | "balances" | "panel";
 interface Cached<T> {
@@ -33,11 +33,11 @@ const SHOW_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** A sub-wallet from the local records, with its last known balances (balancesAt undefined: never read here). */
 export type QuickWallet = SubWallet & { balancesAt?: number };
-/** The part of utils' QuickList the UI uses (live core only). */
+/** The part of utils' QuickList the UI uses (the live core; demo mode may offer `all` alone). */
 export interface UiQuick {
-  subWalletsFor(match: { protocol?: Protocol; name?: string }): Promise<QuickWallet[]>;
-  balancesOf(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<{ index: number; balances: Balance[]; gas: bigint; at: number }>;
-  /** Every sub-wallet in the records, no chain read (absent on an older core). */
+  subWalletsFor?(match: { protocol?: Protocol; name?: string }): Promise<QuickWallet[]>;
+  balancesOf?(index: number, prices?: Partial<Record<AssetSymbol, number>>): Promise<{ index: number; balances: Balance[]; gas: bigint; at: number }>;
+  /** Every sub-wallet in the records with its last-known balances, no chain read (absent on an older core). */
   all?(): Promise<QuickWallet[]>;
   /**
    * Resolves once a pending recovery scan has recorded the sub-wallets it finds: true if there was one (absent on an
@@ -166,10 +166,12 @@ export function useStaleWhileRevalidate<T>(kind: CacheKind, key: string | null, 
     void reload();
   }, [kind, key, reload]);
 
-  // One read at a time (a tick while the last read runs is skipped) and none while the page is hidden.
+  // One read at a time (a tick while the last read runs is skipped) and none while the page is hidden. A panel's
+  // reads name its account (through Nym outside Fast): each wait is drawn anew, up to half an interval longer, so they
+  // never line up with the main account's polls or another panel's.
   useEffect(() => {
     if (!everyMs || !key) return;
-    return startPoll(reload, everyMs, { immediate: false });
+    return startPoll(reload, () => jitter(everyMs, everyMs / 2), { immediate: false });
   }, [everyMs, key, reload]);
 
   return { value, stale, savedAt, error, loading, reload };

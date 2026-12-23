@@ -37,6 +37,7 @@ import {
   type EncodedCall,
 } from '../sponsor.ts';
 import type { LiveModuleDeps, SendCalls, SendCallsOptions, TokenSpend } from './deps.ts';
+import { offerGasPrice } from './gasPrice.ts';
 import { readBalancesOnce } from './quickList.ts';
 
 /**
@@ -46,7 +47,8 @@ import { readBalancesOnce } from './quickList.ts';
  * the account's own USDC, then its own WBNB (the backend can't link it to the main account); then the account's own
  * BNB, as one self-sent transaction calling execute(calls) (still unlinked); last the gas account (a GasSponsor
  * signature by the main key, so the server learns whose account it is) when "Cover network fees automatically" is on.
- * Every read naming the account goes alone (soloClient).
+ * Every read naming the account goes alone (soloClient, the account route), and so do POST /sponsor/quote and
+ * /sponsor/execute (accountFetch: through Nym in Balanced and Maximum); GET /sponsor/info names nobody (publicFetch).
  *
  * Errors whose outcome isn't known (an answer lost after the batch may have gone out) carry `unsure: true`
  * (isUnsure): callers keep what they recorded for it (relay tickets) instead of saying nothing was sent.
@@ -88,6 +90,18 @@ export interface AccountBalances {
 }
 
 export interface SponsorDeps extends Pick<LiveModuleDeps, 'publicClient' | 'soloClient' | 'soloTransport' | 'session' | 'backendUrl' | 'fetch' | 'gate'> {
+  /** Route 'public': GET /sponsor/info. */
+  publicFetch: typeof fetch;
+  /**
+   * Route 'account': POST /sponsor/quote and /sponsor/execute (they name the account). Required, with no fallback to
+   * `fetch` (route main, direct in Balanced): a missing account fetch must not send an account's request direct.
+   */
+  accountFetch: typeof fetch;
+  /**
+   * The gas account's credit when gasBalance() doesn't know it yet (live/gas.ts balanceNow: POST /gas/account, capped
+   * at 4 s), for an account card's fee line; undefined when it couldn't be read.
+   */
+  gasBalanceRead?(): Promise<bigint | undefined>;
   /** SnapConfig.autoGas right now. */
   autoGas(): boolean;
   /** The gas account's last known balance in micro-USD (live/gas.ts); undefined when not read yet (counted as maybe enough). */
@@ -117,6 +131,21 @@ export class SponsorHttpError extends Error {
     this.body = body;
   }
 }
+
+/**
+ * SendCallsOptions with `tightFee` (relay.ts, a move back at Max): the confirmed fee's max is all of that token the
+ * batch leaves behind, so a quote above it, or one only another payer could pay, can't be asked again: sendCalls
+ * throws this before anything is signed or sent, and the caller redoes it leaving more.
+ */
+export class FeeRoseError extends Error {
+  constructor(message = 'The network fee rose above what this account keeps for it. Nothing was sent.') {
+    super(message);
+    this.name = 'FeeRoseError';
+  }
+}
+export const isFeeRose = (e: unknown): boolean => e instanceof Error && e.name === 'FeeRoseError';
+/** Whether the options ask a tight fee (see FeeRoseError). */
+const tightFee = (opts: SendCallsOptions): boolean => opts.tightFee === true;
 
 /** An error after which the batch may or may not have gone out (an answer lost): never "Nothing was sent". */
 export const unsure = <E extends Error>(e: E): E & { unsure: true } => Object.assign(e, { unsure: true as const });
@@ -374,6 +403,12 @@ export interface LiveSponsor {
   infoNow(): SponsorInfo | null | undefined;
   sendCalls: SendCalls;
   feeFor(account: HDAccount, calls: BatchCall[], opts?: { spends?: TokenSpend[]; canLeave?: boolean }): Promise<NetworkFee>;
+  /**
+   * A live sponsor quote (estimate: false) for `calls` plus `extraGas` (calls that can't be simulated yet, such as a
+   * relay deposit before its encrypted inputs exist, scaled in by gas). `max` is the backend's suggested cap. A
+   * self-paid fee has no sponsor quote: the estimate comes back. Throws NoFeePayerError when no one can pay.
+   */
+  quoteLive(account: HDAccount, calls: BatchCall[], opts?: { extraGas?: bigint; spends?: TokenSpend[]; canLeave?: boolean }): Promise<NetworkFee>;
   plan(index: number): Promise<FeePlan>;
   /** True when the account's fees need none of its BNB (sponsorship on; before the first answer, assumed on). */
   gasless(): boolean;
@@ -390,8 +425,10 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   const pollMs = d.pollMs ?? POLL_MS;
 
   // ------------------------------------------------------------ the backend
+  /** GET /sponsor/info names nobody (route public); every POST names the account (route account). */
   async function call(path: string, body?: unknown): Promise<Record<string, unknown>> {
-    const res = await d.fetch(`${d.backendUrl}${path}`, {
+    const via = body === undefined ? d.publicFetch : d.accountFetch;
+    const res = await via(`${d.backendUrl}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
       body: body === undefined ? undefined : json(body),
@@ -436,15 +473,13 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   /** Whether each address runs the current code, as the quotes and batches showed (unknown: assume it doesn't). */
   const delegated = new Map<Address, boolean>();
 
-  let gasPriceCache: { at: number; p: Promise<bigint> } | undefined;
-  /** Wei per gas for a self-paid transaction: the sponsor's offered price, else twice the network's. */
+  /**
+   * Wei per gas for a self-paid transaction: the sponsor's offered price, else the network's recent price with a
+   * small margin (gasPrice.ts offerGasPrice, kept 15 s; a public read), at least MIN_TIP. Never twice the quoted price.
+   */
   function gasPrice(i: SponsorInfo | null): Promise<bigint> {
-    if (i?.gasPriceWei) return Promise.resolve(i.gasPriceWei);
-    if (gasPriceCache && now() - gasPriceCache.at < 10_000) return gasPriceCache.p;
-    const p = d.publicClient.getGasPrice().then((x) => (x * 2n > MIN_TIP ? x * 2n : MIN_TIP));
-    gasPriceCache = { at: now(), p };
-    p.catch(() => (gasPriceCache = undefined));
-    return p;
+    if (i?.gasPriceWei) return Promise.resolve(i.gasPriceWei > MIN_TIP ? i.gasPriceWei : MIN_TIP);
+    return offerGasPrice(d.publicClient).then((x) => (x > MIN_TIP ? x : MIN_TIP));
   }
 
   /** One sendCalls per account at a time (the backend allows one batch in flight per address). */
@@ -490,7 +525,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     return { calls: [{ address: WBNB, abi: wbnbAbi, functionName: 'withdraw', args: [short] }, ...calls], extraWbnb: short };
   }
 
-  async function planFor(account: HDAccount, input: BatchCall[], opts: Pick<SendCallsOptions, 'spends' | 'leaveFee' | 'groups' | 'noGasAccount' | 'nativeIn'>, label: string): Promise<Plan> {
+  async function planFor(account: HDAccount, input: BatchCall[], opts: Pick<SendCallsOptions, 'spends' | 'leaveFee' | 'groups' | 'noGasAccount' | 'nativeIn' | 'confirmedFee'>, label: string): Promise<Plan> {
     const address = getAddress(account.address);
     const [i, kept] = await Promise.all([info(), balancesOf(address)]);
     const price = await gasPrice(i);
@@ -512,7 +547,23 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     };
     let b = build(input);
     const gasAccountOk = d.autoGas() && !opts.noGasAccount && d.gasStationNow?.() !== false;
-    const pick = () => choosePayer(termsFromInfo(i, b.gas, price), bal, b.use, { sponsored: !!i, canLeave: !!opts.leaveFee, autoGas: gasAccountOk, gasBalance: d.gasBalance?.() });
+    /**
+     * The payer the sheet confirmed, while what the batch leaves of its token (or of its BNB) still covers the cap the
+     * sheet showed: a move back at Max leaves exactly that (relay.ts), below the 2× the estimate would ask.
+     */
+    const honour = (): Choice | undefined => {
+      const c = opts.confirmedFee;
+      if (!c) return undefined;
+      const t = termsFromInfo(i, b.gas, price);
+      if (c.payer === 'account' && c.token && i) {
+        const x = c.token === 'USDC' ? t.usdc : t.wbnb;
+        const held = c.token === 'USDC' ? bal.usdc - b.use.usdc : bal.wbnb - b.use.wbnb;
+        if (x && held >= c.max) return { payer: 'account', token: c.token, amount: x.fee < c.max ? x.fee : c.max, max: c.max };
+      }
+      if (c.payer === 'account-bnb' && bal.native - b.use.native >= c.max && t.bnb.fee <= c.max) return { payer: 'account-bnb', amount: t.bnb.fee, max: c.max };
+      return undefined;
+    };
+    const pick = () => honour() ?? choosePayer(termsFromInfo(i, b.gas, price), bal, b.use, { sponsored: !!i, canLeave: !!opts.leaveFee, autoGas: gasAccountOk, gasBalance: d.gasBalance?.() });
     let choice = pick();
     if (!choice && now() - bal.at > 2_000) {
       // No payer by a read up to a minute old: funds may have arrived since (a payout), so read once more.
@@ -666,6 +717,8 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       return selfPaidFallback(account, p, opts, label, q.message, undefined, allGroups);
     }
     let fee = rechoose(p, q, label);
+    // A tight fee (a move back at Max leaving only this much): above it, or another payer, nothing is signed or sent.
+    if (tightFee(opts) && (!fee || fee.payer !== confirmed.payer || fee.token !== confirmed.token || fee.amount > confirmed.max)) throw new FeeRoseError();
     // At the quoted fee only the account's own BNB (or no one) can pay: SNAP! can't send it, so it asks again.
     if (!fee || fee.payer === 'account-bnb') return selfPaidFallback(account, p, opts, label, `${label} holds too little ${confirmed.token ?? 'USDC'} for the quoted fee`, undefined, allGroups);
     if (!sameOrCheaper(fee, confirmed)) {
@@ -841,6 +894,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
           // The calls run, but then the account can't pay the fee in that token (it held less than last read): its
           // own BNB if it holds enough (unlinked), else the gas account (asked again).
           cached.delete(address);
+          if (tightFee(opts)) throw new FeeRoseError();
           if (!canSelfPay(p, list) && p.gasAccountOk && d.autoGas() && tries.payer++ < 1) {
             await toGasAccount();
             continue;
@@ -855,6 +909,8 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
           const asked = big(gasAccount ? body.cost : body.fee);
           if (asked !== null && tries.cap++ < 2) {
             const want = (asked * 125n) / 100n;
+            // Refused before sending: a tight fee can't go above what the account keeps for it.
+            if (tightFee(opts) && want > confirmed.max) throw new FeeRoseError();
             if (want > confirmed.max) {
               const up = networkFee({ ...fee, amount: asked, max: want, estimate: false }, label);
               await askAgain(account, list, opts, 'The network fee went up', up);
@@ -1016,7 +1072,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
    * Self-paid: one transaction from the account to itself calling execute(calls), all or nothing. Type 4 with an
    * authorization to the bundled code when the account doesn't run it yet.
    */
-  async function selfExecute(account: HDAccount, calls: BatchCall[], opts: SendCallsOptions, p: Pick<Plan, 'price'>): Promise<BatchResult> {
+  async function selfExecute(account: HDAccount, calls: BatchCall[], opts: SendCallsOptions, p: Pick<Plan, 'price'> & Partial<Pick<Plan, 'bal' | 'nativeIn'>>): Promise<BatchResult> {
     const address = getAddress(account.address);
     // One call to another address goes out as a plain transaction: no account code needed, and execute() can't send
     // BNB to an address without code (OpenZeppelin's Address.functionCallWithValue reverts with AddressEmptyCode).
@@ -1038,6 +1094,14 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
       const runtime = needsAuth ? await delegateCode : undefined;
       const est = await d.soloClient.estimateGas({ account: address, to: address, data, ...(runtime ? { stateOverride: [{ address, code: runtime }] } : {}) });
       gas = (est * 12n) / 10n + (needsAuth ? AUTH_GAS : 0n);
+      // A Max that keeps just its fee (1.2× it, relay.ts): the limit's headroom shrinks to what its BNB can pay, never
+      // below the estimate itself (the node checks the limit × price against the balance).
+      if (p.bal) {
+        const left = p.bal.native - valueOwn(calls, p.nativeIn ?? 0n);
+        const afford = left > 0n ? left / maxFeePerGas : 0n;
+        const least = est + (needsAuth ? AUTH_GAS : 0n);
+        if (afford < gas && afford >= least) gas = afford;
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (/revert/i.test(msg)) throw new Error(`The transaction would fail: ${(error as { shortMessage?: string }).shortMessage ?? msg.split('\n')[0]}`);
@@ -1088,6 +1152,31 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
   }
 
   // ------------------------------------------------------------ for screens
+  async function quoteLive(account: HDAccount, calls: BatchCall[], opts: { extraGas?: bigint; spends?: TokenSpend[]; canLeave?: boolean } = {}): Promise<NetworkFee> {
+    const label = await d.labelOf(account);
+    const p = await planFor(account, calls, { spends: opts.spends, ...(opts.canLeave ? { leaveFee: () => calls } : {}) }, label);
+    if (!p.choice || !p.fee) throw new NoFeePayerError(label);
+    // Self-paid: no sponsor quote (the account sends it itself).
+    if (p.choice.payer === 'account-bnb' || !p.info) return p.fee;
+    const address = getAddress(account.address);
+    const quotes = await Promise.all(p.chunks.map((c) => quote(address, c.map((j) => encodeCall(p.calls[j]!)))));
+    const whole = quotes.length > 1 ? sumQuotes(quotes) : quotes[0]!;
+    const extra = opts.extraGas ?? 0n;
+    // Calls that can't be simulated yet, quoted by gas: every fee scaled with it.
+    const q = extra > 0n && whole.gas > 0n ? scaleQuote(whole, whole.gas + extra, whole.gas) : whole;
+    // A Max that can leave the fee behind (canLeave) pays from the token it moves: the whole balance counts, not what
+    // the estimate's cap left over (the caller decides how much stays once it knows this quote).
+    const key = p.choice.token === 'WBNB' ? 'wbnb' : 'usdc';
+    const fee = rechoose(opts.canLeave && p.choice.payer === 'account' ? { ...p, use: { ...p.use, [key]: 0n } } : p, q, label);
+    if (!fee) throw new NoFeePayerError(label);
+    // The cap is the backend's suggestion for this quote (2x the fee), not clipped to what the estimate left over: a
+    // caller sizes what it keeps from the fee (relay.ts keeps 1.2x it) and may fall back to this cap.
+    const suggested = fee.payer === 'gas-account' ? q.suggestedMaxCost : fee.payer === 'account' ? (q.fees.find((x) => x.symbol === fee.token)?.suggestedMaxFee ?? 0n) : 0n;
+    const max = suggested > fee.amount ? suggested : fee.amount * 2n;
+    const { text: _t, detail: _d, ...rest } = fee;
+    return fee.payer === 'account' || fee.payer === 'gas-account' ? networkFee({ ...rest, max }, label) : fee;
+  }
+
   async function feeForCalls(account: HDAccount, calls: BatchCall[], opts: { spends?: TokenSpend[]; canLeave?: boolean } = {}): Promise<NetworkFee> {
     const label = await d.labelOf(account);
     const p = await planFor(account, calls, { spends: opts.spends, ...(opts.canLeave ? { leaveFee: () => calls } : {}) }, label);
@@ -1100,15 +1189,28 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     infoNow: () => lastInfo,
     sendCalls,
     feeFor: feeForCalls,
+    quoteLive,
     async plan(index) {
       const account = d.session().subWallet(index);
       const label = await d.labelOf(account);
       const [i, bal, station] = await Promise.all([info(), balancesOf(account.address), d.gasStation ? d.gasStation().catch(() => undefined) : Promise.resolve(undefined)]);
       const price = await gasPrice(i).catch(() => MIN_TIP);
-      // The gas account only while the station is on: a card never says it pays while the station is off.
-      const c = choosePayer(termsFromInfo(i, TYPICAL_GAS, price), bal, { usdc: 0n, wbnb: 0n, native: 0n }, { sponsored: !!i, canLeave: false, autoGas: d.autoGas() && station !== false, gasBalance: d.gasBalance?.() });
-      const payer = c?.payer ?? 'none';
-      return { payer, ...(c?.token ? { token: c.token } : {}), text: planText(payer, c?.token, label) };
+      const terms = termsFromInfo(i, TYPICAL_GAS, price);
+      const autoGas = d.autoGas() && station !== false;
+      // Who pays without the gas account first: the account's own USDC, WBNB or BNB.
+      const own = choosePayer(terms, bal, { usdc: 0n, wbnb: 0n, native: 0n }, { sponsored: !!i, canLeave: false, autoGas: false });
+      if (own) return { payer: own.payer, ...(own.token ? { token: own.token } : {}), text: planText(own.payer, own.token, label) };
+      // The gas account only while the station is on, and only with credit known to cover the fee's cap: a card never
+      // says it pays with $0.00 in it. Not known yet: read now (4 s at most); unreadable: said as such.
+      if (autoGas && terms.gasAccount && i) {
+        const credit = d.gasBalance?.() ?? (d.gasBalanceRead ? await d.gasBalanceRead().catch(() => undefined) : undefined);
+        if (credit === undefined) return { payer: 'gas-account', uncertain: true, text: planText('gas-account', undefined, label, { uncertain: true }) };
+        if (credit >= terms.gasAccount.max) {
+          const creditUsd = Number(credit) / 1e6;
+          return { payer: 'gas-account', creditUsd, text: planText('gas-account', undefined, label, { creditUsd }) };
+        }
+      }
+      return { payer: 'none', text: planText('none', undefined, label) };
     },
     gasless: () => lastInfo !== null,
     async feeReserve(account, token) {

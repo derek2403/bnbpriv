@@ -16,12 +16,14 @@ import { CHAIN_ID } from '../chain.ts';
 import { contractName as contractNameOf, createGate, describeRaw, type Gate } from '../confirm.ts';
 import type { Session } from '../keys.ts';
 import type { LiveModuleDeps } from './deps.ts';
+import { offerGasPrice, withUnderpricedRetry } from './gasPrice.ts';
 import { createRecords } from './records.ts';
 
 /**
  * Websites connected through the browser extension (DappsApi), live on BNB testnet. Each origin gets its own
- * sub-wallet, so a site sees only that address and never the main account. Every request goes through `config.fetch`
- * (the Nym mixnet in the apps), the site's reads included, on a client of its own (live/index.ts siteClient) with no
+ * sub-wallet, so a site sees only that address and never the main account. Every request is on the account route
+ * (through Nym in Balanced and Maximum, never the user's own RPC outside Fast), the site's reads included, on a
+ * client of its own (live/index.ts siteClient) with no
  * JSON-RPC batching and no multicall: a site's call never shares an HTTP request with the wallet's own reads.
  * Every signature passes the confirmation gate; the extension's request sheet marks its intent pre-confirmed, so
  * the user sees one sheet per website request.
@@ -95,8 +97,11 @@ export type DappSponsor = Required<Pick<LiveModuleDeps, 'sendCalls' | 'feeFor'>>
 
 export function signerFor(account: HDAccount, publicClient: PublicClient, gate: Gate = NO_GATE, sponsor?: DappSponsor): DappSigner {
   const address = account.address;
-  /** Twice the quoted price, as every transaction the core sends (testnet nodes refuse the floor). */
-  const gasPrice = async () => (await publicClient.getGasPrice()) * 2n;
+  /**
+   * The network's recent price with a small margin (gasPrice.ts), as every transaction the core sends. `publicClient`
+   * is the site's own client (siteClient: the account route), so the read goes with the account's requests.
+   */
+  const gasPrice = () => offerGasPrice(publicClient);
   /** Sent by the account itself when it holds 1.5x the fee plus the value (sites that check receipt.from keep working). */
   const selfPays = (balance: bigint, value: bigint, fee: bigint) => balance >= value + (fee * 3n) / 2n;
   return {
@@ -144,11 +149,13 @@ export function signerFor(account: HDAccount, publicClient: PublicClient, gate: 
         value: t.value,
         fee: gas * price,
       }, opts);
-      const serializedTransaction = await account.signTransaction({
-        type: 'legacy', chainId: CHAIN_ID, nonce, gas, gasPrice: price, to: t.to ?? null, value: t.value, data: t.data,
-      });
       opts?.onProgress?.({ step: 'sending' });
-      const hash = await publicClient.sendRawTransaction({ serializedTransaction });
+      // A node that refuses the price as too low gets it once more at its own price (signed again, same nonce).
+      const hash = await withUnderpricedRetry(publicClient, price, async (p) =>
+        publicClient.sendRawTransaction({
+          serializedTransaction: await account.signTransaction({ type: 'legacy', chainId: CHAIN_ID, nonce, gas, gasPrice: p, to: t.to ?? null, value: t.value, data: t.data }),
+        }),
+      );
       return { hash };
     },
     async signMessage(message, opts) {

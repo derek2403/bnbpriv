@@ -69,12 +69,15 @@ export function gasCoveredFor(account?: { index: number; gas?: bigint }): boolea
 //
 // Two different things pay network fees, and the screens keep them apart:
 // - BNB at your address: public tBNB in the main account (the test-token faucet sends 0.01). The main account pays its
-//   own fees with it, like any wallet.
+//   own fees with it, like any wallet, at the network's gas price (about 0.2 gwei on testnet).
 // - Gas account credit: prepaid USDC at the SNAP! gas station. It tops the main account up with BNB when it runs low,
 //   and pays an account's sponsored transactions when the account holds no USDC, WBNB or BNB to pay with.
 
-/** Below this much BNB the core asks the gas account first (1.5x its estimate for an encrypted call at ~1 gwei). */
-export const LOW_GAS_WEI = 3_000_000_000_000_000n; // 0.003 BNB
+/**
+ * Below this much BNB the main account counts as running low: 1.5× an encrypted call's fee at ~0.2 gwei (what BNB
+ * testnet takes; the core offers the network's own price, utils live/gasPrice.ts offerGasPrice), rounded up.
+ */
+export const LOW_GAS_WEI = 500_000_000_000_000n; // 0.0005 BNB
 
 let mainGas: { wei: bigint; at: number } | undefined;
 /** The main account's public BNB as Home or Profile last read it (GasCard.tsx), for wording who pays a fee. */

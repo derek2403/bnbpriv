@@ -1,4 +1,4 @@
-import { encodeFunctionData, erc20Abi, maxUint256, multicall3Abi, zeroAddress } from 'viem';
+import { encodeFunctionData, erc20Abi, getAddress, maxUint256, multicall3Abi, zeroAddress } from 'viem';
 
 import type { ActionOptions, Address, Hex, PlannedSignature, SignIntent } from '../api.ts';
 import {
@@ -26,6 +26,7 @@ import {
   sqrtFromX96,
   v2FactoryAbi,
   v2PairAbi,
+  v2Out,
   v2Quote,
   v2RouterAbi,
   v3Amounts,
@@ -53,11 +54,13 @@ import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, Prot
  *   here: PancakeSwap deprecated it, and testnet's CakePool reverts every deposit inside its own reward hooks.
  * - Approvals: list and revoke; "swap everything to USDC" before returning funds through the relay.
  *
- * No PancakeSwap server is involved (its routing API refuses chain 97): every read and send is RPC through ctx, on the
- * unbatched client over Nym. Testnet prices mean nothing, so the panel calls them test prices.
+ * No PancakeSwap server is involved (its routing API refuses chain 97): every read and send is RPC through ctx. Reads
+ * that name nobody (pool reserves, the v3 quoter, pair addresses, token metadata) go on ctx.sharedClient (the public
+ * route: direct in Balanced); anything naming the account (its balances, allowances, positions, sends) on ctx.client
+ * (the account route: through Nym in Balanced). Testnet prices mean nothing, so the panel calls them test prices.
  */
 
-export { PANCAKE_TESTNET_TOKENS, PCS, type PcsToken } from './pancakeswap-data.ts';
+export { PANCAKE_TESTNET_TOKENS, PANCAKE_V2_FEE_BPS, PCS, type PcsToken } from './pancakeswap-data.ts';
 
 /** A token id: a listed token's symbol ("USDC", "CAKE") or a pasted token's address. */
 export type TokenId = string;
@@ -81,6 +84,21 @@ export const GAS_RESERVE_WEI = SELF_PAID_BNB_KEEP; // 0.0003 BNB
 export const LOW_GAS_WEI = 200_000_000_000_000n; // 0.0002 BNB
 /** The panel's quote is reused by swap() when it is at most this old (and for the same tokens and amount). */
 export const QUOTE_REUSE_MS = 30_000;
+/** Pool reserves and v3 quoter answers are kept this long: another amount within it needs no v2 request. */
+export const PUBLIC_TTL_MS = 15_000;
+/** ctx.store key of the v2 pair addresses (by token pair). */
+const PAIR_BOOK_KEY = 'pairAddresses';
+/** A v2 pair's address (zeroAddress: none) and token0, once read. */
+interface PairRecord {
+  pair: Address;
+  token0?: Address;
+  /** For a missing pair: when that was read (ms). Someone may create it, so it is asked again after MISSING_PAIR_TTL_MS. */
+  checkedAt?: number;
+}
+/** A pair found missing is asked again after this long. */
+const MISSING_PAIR_TTL_MS = 24 * 3_600_000;
+/** The pair book's key for two tokens (either order). */
+const pairKey = (a: Address, b: Address) => (a.toLowerCase() < b.toLowerCase() ? `${a}|${b}` : `${b}|${a}`);
 
 export interface PancakeSettings {
   slippageBps: number;
@@ -127,6 +145,11 @@ export interface PancakeQuote {
   at: number;
   /** The account it was read for (balance and allowance are that account's). */
   account?: Address;
+  /**
+   * The account part (balance and allowances, read through Nym in Balanced) hadn't answered when the public part did:
+   * `balance`, `enough` and `needsApproval` are placeholders until quote()'s `onAccount` brings the completed quote.
+   */
+  accountPending?: boolean;
 }
 
 export interface PancakeSwapParams extends PancakeQuoteParams {
@@ -302,8 +325,11 @@ export interface PancakeSwapActions {
   forgetToken(id: TokenId): Promise<void>;
   settings(): Promise<PancakeSettings>;
   saveSettings(s: Partial<PancakeSettings>): Promise<PancakeSettings>;
-  /** A quote for the sub-wallet: the best route, output, minimum, price impact, approval and balance. */
-  quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote>;
+  /**
+   * A quote for the sub-wallet: the best route, output, minimum, price impact, approval and balance. Returns once the
+   * public part (routes, amounts) is in; with `accountPending`, `o.onAccount` gets the completed quote.
+   */
+  quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal, o?: { onAccount?(q: PancakeQuote): void }): Promise<PancakeQuote>;
   /** Quotes again, approves if needed and swaps, with one confirmation sheet. */
   swap(subWallet: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }>;
   /** The most of `from` the sub-wallet can swap (less a gas reserve for native BNB). */
@@ -635,9 +661,14 @@ interface Stored {
 }
 
 export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<PancakeSwapActions> {
+  /** The account route: reads and sends naming the account. */
   const c = ctx.client;
+  /** The public route: reads naming nobody (pool state, quoter, pair addresses, token metadata). */
+  const pub = ctx.sharedClient;
   const read = <T>(address: Address, abi: readonly unknown[], functionName: string, args: readonly unknown[] = []) =>
     c.readContract({ address, abi: abi as never, functionName, args } as never) as Promise<T>;
+  const readPub = <T>(address: Address, abi: readonly unknown[], functionName: string, args: readonly unknown[] = []) =>
+    pub.readContract({ address, abi: abi as never, functionName, args } as never) as Promise<T>;
 
   // ---------------- tokens and settings
 
@@ -674,20 +705,21 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const listed = (await tokens()).find((t) => t.address === address);
     let token = listed ?? metaCache.get(address);
     if (!token) {
-      const code = await c.getCode({ address });
+      // Token metadata names nobody: the public route.
+      const code = await pub.getCode({ address });
       if (!code || code === '0x') throw new Error('No contract at that address on BNB testnet');
       const [symbol, name, decimals] = await Promise.all([
-        read<string>(address, erc20MetaAbi, 'symbol').catch(() => ''),
-        read<string>(address, erc20MetaAbi, 'name').catch(() => ''),
-        read<number>(address, erc20MetaAbi, 'decimals').catch(() => -1),
+        readPub<string>(address, erc20MetaAbi, 'symbol').catch(() => ''),
+        readPub<string>(address, erc20MetaAbi, 'name').catch(() => ''),
+        readPub<number>(address, erc20MetaAbi, 'decimals').catch(() => -1),
       ]);
       if (decimals < 0 || decimals > 36 || !symbol) throw new Error('That contract is not an ERC-20 token');
       token = { id: address, symbol: symbol.slice(0, 16), name: name.slice(0, 48) || symbol, address, decimals: Number(decimals), source: 'custom' };
       metaCache.set(address, token);
     }
     const [pw, pu] = await Promise.all([
-      address === WBNB ? zeroAddress : read<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [address, WBNB]),
-      address === USDC ? zeroAddress : read<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [address, USDC]),
+      address === WBNB ? zeroAddress : readPub<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [address, WBNB]),
+      address === USDC ? zeroAddress : readPub<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [address, USDC]),
     ]);
     const hasPool = pw !== zeroAddress || pu !== zeroAddress || !!listed;
     const warnings: string[] = [];
@@ -763,6 +795,14 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
   }
 
   // ---------------- swaps
+  //
+  // A quote has two parts, read at once on two routes (routing.ts):
+  // - the public part names nobody (pool reserves, the v3 quoter, pair addresses): ctx.sharedClient, direct in Balanced.
+  //   v2 amounts are computed on the device from the reserves (one multicall, kept PUBLIC_TTL_MS), so another amount
+  //   within that time costs no request; v3 answers are kept per amount.
+  // - the account part names the account (its balance of `from`, its allowances for the routers): ctx.client, through
+  //   Nym in Balanced. The quote returns as soon as the public part is in (accountPending), and `onAccount` brings the
+  //   completed one. No single request carries both.
 
   /** getAmountsOut's last amount (v2) or quoteExactInputSingle's amountOut (v3) from a multicall result, null where it failed. */
   const outOf = (r: { status: string; result?: unknown } | undefined, v3 = false): bigint | null => {
@@ -776,18 +816,143 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
   const v2Read = (amountIn: bigint, path: Address[]) => ({ address: PCS.v2Router, abi: v2RouterAbi, functionName: 'getAmountsOut', args: [amountIn, path] });
   // QuoterV2's quote isn't a view (it swaps and reverts inside), but inside an eth_call through Multicall3 it answers.
   const v3Read = (from: Address, to: Address, fee: number, amountIn: bigint) => ({ address: PCS.quoterV2, abi: quoterV2Abi, functionName: 'quoteExactInputSingle', args: [{ tokenIn: from, tokenOut: to, amountIn, fee, sqrtPriceLimitX96: 0n }] });
+  const multicallOf = (client: typeof c) => (client.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
+  const pubMulticall = (contracts: unknown[]) => pub.multicall({ allowFailure: true, batchSize: 0, multicallAddress: multicallOf(pub), contracts } as never) as Promise<{ status: string; result?: unknown }[]>;
 
-  /** The best v2 route out of one multicall (no address of the user in it). */
-  async function bestV2(from: PcsToken, to: PcsToken, amountIn: bigint): Promise<{ path: Address[]; out: bigint } | null> {
-    const paths = candidatePaths(poolAddress(from), poolAddress(to));
-    const res = (await c.multicall({ allowFailure: true, batchSize: 0, contracts: paths.map((path) => v2Read(amountIn, path)) } as never)) as { status: string; result?: unknown }[];
-    let best = -1;
-    let bestOut = 0n;
-    res.forEach((r, i) => {
-      const o = outOf(r);
-      if (o !== null && (best < 0 || o > bestOut)) [best, bestOut] = [i, o];
+  /** v2 pair addresses by token pair (and token0 once read): they never change, so kept in memory and ctx.store. */
+  let pairBook: Record<string, PairRecord> | null = null;
+  async function book(): Promise<Record<string, PairRecord>> {
+    pairBook ??= { ...(await ctx.store.load<Record<string, PairRecord>>(PAIR_BOOK_KEY, {}).catch(() => ({}))) };
+    return pairBook;
+  }
+  /** Learns pairs, in memory and in ctx.store (a missing one with the time it was read: it is asked again a day later). */
+  async function learn(entries: Record<string, PairRecord>) {
+    const all = await book();
+    Object.assign(all, entries);
+    await ctx.store.update<Record<string, PairRecord>>(PAIR_BOOK_KEY, {}, (x) => ({ ...x, ...entries })).catch(() => undefined);
+  }
+  /** Reserves per pair, kept PUBLIC_TTL_MS. */
+  const reservesKept = new Map<Address, { at: number; r: readonly [bigint, bigint] }>();
+  /** A reserves read started in the background (after a first quote learned its pairs): the next quote waits for it. */
+  let prefetching: Promise<void> | null = null;
+
+  /** Reads the reserves (and token0, once) of `live` pairs not read in the last PUBLIC_TTL_MS, plus `extra` reads. */
+  async function readReserves(live: PairRecord[], extra: unknown[] = []): Promise<{ status: string; result?: unknown }[]> {
+    const now = Date.now();
+    const pairs = await book();
+    const stale = live.filter((r) => {
+      const k = reservesKept.get(r.pair);
+      return !k || now - k.at >= PUBLIC_TTL_MS;
     });
-    return best < 0 ? null : { path: paths[best]!, out: bestOut };
+    const noToken0 = live.filter((r) => !r.token0);
+    const reads = [
+      ...stale.map((r) => ({ address: r.pair, abi: v2PairAbi, functionName: 'getReserves' })),
+      ...noToken0.map((r) => ({ address: r.pair, abi: v2PairAbi, functionName: 'token0' })),
+      ...extra,
+    ];
+    const res = reads.length ? await pubMulticall(reads) : [];
+    stale.forEach((r, i) => {
+      const x = res[i];
+      if (x?.status === 'success') {
+        const [r0, r1] = x.result as readonly [bigint, bigint, number];
+        reservesKept.set(r.pair, { at: now, r: [r0, r1] });
+      } else reservesKept.delete(r.pair);
+    });
+    const learned: Record<string, PairRecord> = {};
+    noToken0.forEach((r, i) => {
+      const x = res[stale.length + i];
+      if (x?.status !== 'success') return;
+      const k = Object.keys(pairs).find((key) => pairs[key]!.pair === r.pair);
+      if (k) learned[k] = { ...r, token0: getAddress(x.result as Address) };
+    });
+    if (Object.keys(learned).length) await learn(learned);
+    return res.slice(stale.length + noToken0.length);
+  }
+  /** v3 quoter answers per (from, to, fee, amount), kept PUBLIC_TTL_MS (null: no pool there). */
+  const v3Kept = new Map<string, { at: number; out: bigint | null }>();
+
+  /** The existing pairs among `hops` (once each). */
+  const livePairs = (hops: string[], pairs: Record<string, PairRecord>) => [...new Set(hops.map((k) => pairs[k]).filter((r): r is PairRecord => !!r && r.pair !== zeroAddress))];
+
+  /** The output along `path` from kept reserves (the router's math, PANCAKE_V2_FEE_BPS a hop); null where a pool is missing or empty. */
+  function localOut(amountIn: bigint, path: Address[], pairs: Record<string, PairRecord>): bigint | null {
+    let x = amountIn;
+    for (let i = 1; i < path.length; i++) {
+      const rec = pairs[pairKey(path[i - 1]!, path[i]!)];
+      const kept = rec && rec.pair !== zeroAddress ? reservesKept.get(rec.pair) : undefined;
+      if (!rec?.token0 || !kept) return null;
+      const aIs0 = rec.token0.toLowerCase() === path[i - 1]!.toLowerCase();
+      const [rIn, rOut] = aIs0 ? kept.r : [kept.r[1], kept.r[0]];
+      if (rIn === 0n || rOut === 0n) return null;
+      x = v2Out(x, rIn, rOut);
+    }
+    return x;
+  }
+
+  /** The public part of a quote: every v2 path's and v3 fee tier's output at the amount and at 1/1000 of it. */
+  async function publicPart(from: PcsToken, to: PcsToken, amountIn: bigint) {
+    const small = amountIn / 1000n;
+    const amounts = [amountIn, ...(small > 0n ? [small] : [])];
+    const paths = candidatePaths(poolAddress(from), poolAddress(to));
+    const fees = v3Candidate(from, to) ? V3_FEES : [];
+    const now = Date.now();
+    const pairs = await book();
+    const hops = [...new Set(paths.flatMap((path) => path.slice(1).map((b, i) => pairKey(path[i]!, b))))];
+    const unknown = hops.filter((k) => !pairs[k] || (pairs[k]!.pair === zeroAddress && now - (pairs[k]!.checkedAt ?? 0) >= MISSING_PAIR_TTL_MS));
+    const v3Key = (fee: number, x: bigint) => `${from.address}|${to.address}|${fee}|${x}`;
+    const v3Need = fees.flatMap((fee) => amounts.map((x) => ({ fee, x }))).filter(({ fee, x }) => {
+      const k = v3Kept.get(v3Key(fee, x));
+      return !k || now - k.at >= PUBLIC_TTL_MS;
+    });
+    const v3Reads = v3Need.map(({ fee, x }) => v3Read(from.address!, to.address!, fee, x));
+    let v2: { full: bigint | null; ref: bigint | null }[];
+    let res: { status: string; result?: unknown }[];
+    if (unknown.length) {
+      // Tokens not seen before: the router's own amounts for every path (right now) and the pair addresses (the
+      // device computes from reserves after this), in one call.
+      const v2Reads = paths.flatMap((path) => amounts.map((x) => v2Read(x, path)));
+      res = await pubMulticall([...unknown.map((k) => ({ address: PCS.v2Factory, abi: v2FactoryAbi, functionName: 'getPair', args: k.split('|') })), ...v2Reads, ...v3Reads]);
+      await learn(
+        Object.fromEntries(
+          unknown.flatMap((k, i): [string, PairRecord][] => {
+            // A failed read teaches nothing: it is asked again next time.
+            if (res[i]?.status !== 'success') return [];
+            const pair = getAddress(res[i]!.result as Address);
+            return [[k, pair === zeroAddress ? { pair, checkedAt: now } : { pair }]];
+          }),
+        ),
+      );
+      const at = unknown.length;
+      v2 = paths.map((_, i) => ({ full: outOf(res[at + i * amounts.length]), ref: amounts.length > 1 ? outOf(res[at + i * amounts.length + 1]) : null }));
+      res = res.slice(at + v2Reads.length);
+      // The pools' reserves in the background (public, one call): the next amount is computed here with no request.
+      const live = livePairs(hops, pairs);
+      if (live.length) {
+        const p = readReserves(live).then(() => undefined, () => undefined);
+        prefetching = p;
+        void p.finally(() => {
+          if (prefetching === p) prefetching = null;
+        });
+      }
+    } else {
+      // Known pairs: their reserves (kept PUBLIC_TTL_MS) and token0 (once), with the v3 answers, in one call at most.
+      if (prefetching) await prefetching;
+      res = await readReserves(livePairs(hops, pairs), v3Reads);
+      v2 = paths.map((path) => ({ full: localOut(amountIn, path, pairs), ref: amounts.length > 1 ? localOut(small, path, pairs) : null }));
+    }
+    v3Need.forEach(({ fee, x }, i) => v3Kept.set(v3Key(fee, x), { at: now, out: outOf(res[i], true) }));
+    const v3 = fees.map((fee) => ({ full: v3Kept.get(v3Key(fee, amountIn))?.out ?? null, ref: amounts.length > 1 ? (v3Kept.get(v3Key(fee, small))?.out ?? null) : null }));
+    return { paths, v2, fees, v3 };
+  }
+
+  /** The best v2 route (public reads only: no address of the user in them). */
+  async function bestV2(from: PcsToken, to: PcsToken, amountIn: bigint): Promise<{ path: Address[]; out: bigint } | null> {
+    const { paths, v2 } = await publicPart(from, to, amountIn);
+    let best = -1;
+    v2.forEach((o, i) => {
+      if (o.full !== null && (best < 0 || o.full > v2[best]!.full!)) best = i;
+    });
+    return best < 0 ? null : { path: paths[best]!, out: v2[best]!.full! };
   }
 
   /** Symbols along a route from the known lists (the hubs are WBNB and USDC): no reads. */
@@ -796,12 +961,46 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     return Promise.all(path.map(async (a, i) => (i === 0 ? from.symbol : i === path.length - 1 ? to.symbol : (known.find((t) => t.address === a)?.symbol ?? (await byAddress(a)).symbol))));
   }
 
-  /**
-   * A quote in ONE request: every v2 path and every v3 fee tier at the amount and at 1/1000 of it (for the price
-   * impact), the account's balance of `from` and its allowances for both routers, all in one Multicall3 eth_call on the
-   * unbatched client (it names this account and nothing else). Through the mixnet that is one round trip, not eleven.
-   */
-  async function quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote> {
+  /** The routers a swap of `from` may need an allowance for (none for native BNB in, wrap and unwrap). */
+  const spendersFor = (from: PcsToken, to: PcsToken) =>
+    from.address && poolAddress(from) !== poolAddress(to) ? [PCS.v2Router, ...(v3Candidate(from, to) ? [PCS.v3Router] : [])] : [];
+
+  /** The account part: its balance of `from` and allowances for `spenders` (one multicall naming it alone), kept QUOTE_REUSE_MS. */
+  interface AccountPart {
+    balance: bigint;
+    allowed: Map<Address, bigint>;
+    /** BNB kept for network fees when `from` is native BNB (ctx.feeReserve). */
+    reserve: bigint;
+  }
+  const accountKept = new Map<string, { at: number; p: Promise<AccountPart> }>();
+  function accountPart(subWallet: number, from: PcsToken, spenders: Address[], fresh = false): Promise<AccountPart> {
+    const me = ctx.address(subWallet);
+    const key = `${me}|${from.address ?? 'native'}|${spenders.join()}`;
+    const kept = accountKept.get(key);
+    if (!fresh && kept && Date.now() - kept.at <= QUOTE_REUSE_MS) return kept.p;
+    const contracts = [
+      from.address ? { address: from.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] } : { address: multicallOf(c), abi: multicall3Abi, functionName: 'getEthBalance', args: [me] },
+      ...spenders.map((s) => ({ address: from.address!, abi: erc20Abi, functionName: 'allowance', args: [me, s] })),
+    ];
+    const p = Promise.all([
+      c.multicall({ allowFailure: true, batchSize: 0, contracts } as never) as Promise<{ status: string; result?: unknown }[]>,
+      from.address ? Promise.resolve(0n) : feeReserve(ctx, subWallet, 'native'),
+    ]).then(([res, reserve]) => {
+      if (res[0]?.status !== 'success') throw new Error(`Couldn't read this account's ${from.symbol}. Try again.`);
+      return { balance: res[0].result as bigint, allowed: new Map(spenders.map((s, i) => [s, res[1 + i]?.status === 'success' ? (res[1 + i]!.result as bigint) : 0n])), reserve };
+    });
+    const entry = { at: Date.now(), p };
+    accountKept.set(key, entry);
+    p.catch(() => {
+      if (accountKept.get(key) === entry) accountKept.delete(key);
+    });
+    return p;
+  }
+
+  type QuoteCore = Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings' | 'at' | 'account' | 'accountPending'>;
+
+  /** Checks the request and resolves its tokens (no request for listed tokens). */
+  async function prepare(p: PancakeQuoteParams) {
     if (p.from === p.to) throw new Error('Pick two different tokens');
     if (p.amountIn <= 0n) throw new Error('Enter an amount above zero');
     const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
@@ -810,83 +1009,106 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     if (from.address === to.address || poolAddress(from) === poolAddress(to)) {
       if (!((from.id === 'BNB' && to.id === 'WBNB') || (from.id === 'WBNB' && to.id === 'BNB'))) throw new Error('Pick two different tokens');
     }
-    signal?.throwIfAborted();
-    const me = ctx.address(subWallet);
+    return { from, to, slippageBps };
+  }
+
+  /** The route and amounts from the public part alone. */
+  async function quoteCore(p: PancakeQuoteParams, from: PcsToken, to: PcsToken, slippageBps: number): Promise<QuoteCore> {
     const base = { from: p.from, to: p.to, fromToken: from, toToken: to, amountIn: p.amountIn, slippageBps };
-    const wrapping = poolAddress(from) === poolAddress(to);
-    const small = p.amountIn / 1000n;
-    const paths = wrapping ? [] : candidatePaths(poolAddress(from), poolAddress(to));
-    const fees = !wrapping && v3Candidate(from, to) ? V3_FEES : [];
-    const spenders = from.address && !wrapping ? [PCS.v2Router, ...(fees.length ? [PCS.v3Router] : [])] : [];
-    const multicall3 = (c.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
-    const contracts = [
-      ...paths.flatMap((path) => [v2Read(p.amountIn, path), ...(small > 0n ? [v2Read(small, path)] : [])]),
-      ...fees.flatMap((fee) => [v3Read(from.address!, to.address!, fee, p.amountIn), ...(small > 0n ? [v3Read(from.address!, to.address!, fee, small)] : [])]),
-      from.address ? { address: from.address, abi: erc20Abi, functionName: 'balanceOf', args: [me] } : { address: multicall3, abi: multicall3Abi, functionName: 'getEthBalance', args: [me] },
-      ...spenders.map((s) => ({ address: from.address!, abi: erc20Abi, functionName: 'allowance', args: [me, s] })),
-    ];
-    let res: { status: string; result?: unknown }[];
-    let reserve: bigint;
+    if (poolAddress(from) === poolAddress(to)) {
+      return { ...base, amountOut: p.amountIn, kind: from.id === 'BNB' ? 'wrap' : 'unwrap', impactBps: 0, minOut: p.amountIn, price: 1, route: [from.symbol, to.symbol] };
+    }
+    let pub0: Awaited<ReturnType<typeof publicPart>>;
     try {
-      [res, reserve] = await Promise.all([
-        c.multicall({ allowFailure: true, batchSize: 0, contracts } as never) as Promise<{ status: string; result?: unknown }[]>,
-        from.address ? Promise.resolve(0n) : feeReserve(ctx, subWallet, 'native'),
-      ]);
+      pub0 = await publicPart(from, to, p.amountIn);
     } catch (e) {
       throw new Error(swapError(e));
     }
-    signal?.throwIfAborted();
-    const step = small > 0n ? 2 : 1;
-    const v2Outs = paths.map((_, i) => ({ full: outOf(res[i * step]), ref: step === 2 ? outOf(res[i * step + 1]) : null }));
-    const v3At = paths.length * step;
-    const v3Outs = fees.map((_, i) => ({ full: outOf(res[v3At + i * step], true), ref: step === 2 ? outOf(res[v3At + i * step + 1], true) : null }));
-    const balAt = v3At + fees.length * step;
-    const balanceRes = res[balAt];
-    if (balanceRes?.status !== 'success') throw new Error(`Couldn't read this account's ${from.symbol}. Try again.`);
-    const balance = balanceRes.result as bigint;
-    const allowed = new Map(spenders.map((s, i) => [s, res[balAt + 1 + i]?.status === 'success' ? (res[balAt + 1 + i]!.result as bigint) : 0n]));
+    const { paths, v2: v2Outs, fees, v3: v3Outs } = pub0;
+    let b2 = -1;
+    v2Outs.forEach((o, i) => {
+      if (o.full !== null && (b2 < 0 || o.full > v2Outs[b2]!.full!)) b2 = i;
+    });
+    let b3 = -1;
+    v3Outs.forEach((o, i) => {
+      if (o.full !== null && o.full > 0n && (b3 < 0 || o.full > v3Outs[b3]!.full!)) b3 = i;
+    });
+    if (b2 < 0 && b3 < 0) throw new Error(`No PancakeSwap pool route from ${from.symbol} to ${to.symbol} on testnet`);
+    const v2Out = b2 >= 0 ? v2Outs[b2]!.full! : 0n;
+    const v3Out = b3 >= 0 ? v3Outs[b3]!.full! : 0n;
+    if (v2Out === 0n && v3Out === 0n) throw new Error('That amount is too small to swap');
+    const useV3 = b3 >= 0 && (b2 < 0 || v3Out > v2Out);
+    const amountOut = useV3 ? v3Out : v2Out;
+    const ref = (useV3 ? v3Outs[b3]!.ref : v2Outs[b2]!.ref) ?? 0n;
+    const refOut = ref * 1000n;
+    const impactBps = refOut > 0n ? Math.max(0, Number(((refOut - amountOut) * 10_000n) / refOut)) : 0;
+    const path = useV3 ? undefined : paths[b2]!;
+    return {
+      ...base,
+      amountOut,
+      kind: useV3 ? 'v3' : 'v2',
+      path,
+      fee: useV3 ? fees[b3]! : undefined,
+      impactBps,
+      minOut: atLeast(amountOut, slippageBps),
+      price: priceOf(p.amountIn, amountOut, from, to),
+      route: useV3 ? [from.symbol, to.symbol] : await routeSymbols(path!, from, to),
+      spender: from.address ? (useV3 ? PCS.v3Router : PCS.v2Router) : undefined,
+    };
+  }
 
-    let q: Omit<PancakeQuote, 'needsApproval' | 'balance' | 'enough' | 'warnings' | 'at' | 'account'>;
-    if (wrapping) {
-      const kind = from.id === 'BNB' ? 'wrap' : 'unwrap';
-      q = { ...base, amountOut: p.amountIn, kind, impactBps: 0, minOut: p.amountIn, price: 1, route: [from.symbol, to.symbol] };
-    } else {
-      let b2 = -1;
-      v2Outs.forEach((o, i) => {
-        if (o.full !== null && (b2 < 0 || o.full > v2Outs[b2]!.full!)) b2 = i;
-      });
-      let b3 = -1;
-      v3Outs.forEach((o, i) => {
-        if (o.full !== null && o.full > 0n && (b3 < 0 || o.full > v3Outs[b3]!.full!)) b3 = i;
-      });
-      if (b2 < 0 && b3 < 0) throw new Error(`No PancakeSwap pool route from ${from.symbol} to ${to.symbol} on testnet`);
-      const v2Out = b2 >= 0 ? v2Outs[b2]!.full! : 0n;
-      const v3Out = b3 >= 0 ? v3Outs[b3]!.full! : 0n;
-      if (v2Out === 0n && v3Out === 0n) throw new Error('That amount is too small to swap');
-      const useV3 = b3 >= 0 && (b2 < 0 || v3Out > v2Out);
-      const amountOut = useV3 ? v3Out : v2Out;
-      const ref = (useV3 ? v3Outs[b3]!.ref : v2Outs[b2]!.ref) ?? 0n;
-      const refOut = ref * 1000n;
-      const impactBps = refOut > 0n ? Math.max(0, Number(((refOut - amountOut) * 10_000n) / refOut)) : 0;
-      const path = useV3 ? undefined : paths[b2]!;
-      q = {
-        ...base,
-        amountOut,
-        kind: useV3 ? 'v3' : 'v2',
-        path,
-        fee: useV3 ? fees[b3]! : undefined,
-        impactBps,
-        minOut: atLeast(amountOut, slippageBps),
-        price: priceOf(p.amountIn, amountOut, from, to),
-        route: useV3 ? [from.symbol, to.symbol] : await routeSymbols(path!, from, to),
-        spender: from.address ? (useV3 ? PCS.v3Router : PCS.v2Router) : undefined,
-      };
-    }
+  /** The quote with the account part in. */
+  function finalize(q: QuoteCore, a: AccountPart, account: Address, at: number): PancakeQuote {
     const warnings = impactWarnings(q.impactBps);
-    const enough = from.address ? balance >= p.amountIn : balance >= p.amountIn + reserve;
-    if (!from.address && balance >= p.amountIn && !enough) warnings.push(`Keep about ${fmt(reserve, 18)} BNB for network fees.`);
-    if (to.source === 'custom') warnings.push(`${to.symbol} is a pasted token: check its address before buying.`);
-    return { ...q, needsApproval: !!q.spender && (allowed.get(q.spender) ?? 0n) < p.amountIn, balance, enough, warnings, at: Date.now(), account: me };
+    const native = !q.fromToken.address;
+    const enough = native ? a.balance >= q.amountIn + a.reserve : a.balance >= q.amountIn;
+    if (native && a.balance >= q.amountIn && !enough) warnings.push(`Keep about ${fmt(a.reserve, 18)} BNB for network fees.`);
+    if (q.toToken.source === 'custom') warnings.push(`${q.toToken.symbol} is a pasted token: check its address before buying.`);
+    const { accountPending: _p, needsApproval: _n, balance: _b, enough: _e, warnings: _w, at: _a, account: _c, ...core } = q as PancakeQuote;
+    return { ...core, needsApproval: !!q.spender && (a.allowed.get(q.spender) ?? 0n) < q.amountIn, balance: a.balance, enough, warnings, at, account, accountPending: false };
+  }
+
+  /** The quote before the account part: balance, enough and needsApproval are placeholders until onAccount. */
+  function provisional(q: QuoteCore, account: Address, at: number): PancakeQuote {
+    const warnings = impactWarnings(q.impactBps);
+    if (q.toToken.source === 'custom') warnings.push(`${q.toToken.symbol} is a pasted token: check its address before buying.`);
+    return { ...q, needsApproval: false, balance: 0n, enough: true, warnings, at, account, accountPending: true };
+  }
+
+  /**
+   * A quote: the public part (routes and amounts, direct in Balanced) and the account part (balance and allowances,
+   * through Nym) read at once. It returns as soon as the public part is in; when the account part is still on its way
+   * the quote says accountPending and `o.onAccount` gets the completed one (or, if the account can't be read, one
+   * with enough: false and a warning). A swap never goes on a provisional quote (swap() completes it first).
+   */
+  async function quote(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal, o: { onAccount?(q: PancakeQuote): void } = {}): Promise<PancakeQuote> {
+    const { from, to, slippageBps } = await prepare(p);
+    signal?.throwIfAborted();
+    const me = ctx.address(subWallet);
+    const acct = accountPart(subWallet, from, spendersFor(from, to));
+    let got: AccountPart | undefined;
+    let failed: unknown;
+    acct.then((a) => void (got = a), (e: unknown) => void (failed = e ?? new Error('failed')));
+    const core = await quoteCore(p, from, to, slippageBps);
+    signal?.throwIfAborted();
+    const at = Date.now();
+    if (got) return finalize(core, got, me, at);
+    if (failed) throw failed;
+    const early = provisional(core, me, at);
+    acct.then(
+      (a) => o.onAccount?.(finalize(core, a, me, at)),
+      (e: unknown) => o.onAccount?.({ ...early, accountPending: false, enough: false, warnings: [...early.warnings, e instanceof Error ? e.message : `Couldn't read this account's ${from.symbol}. Try again.`] }),
+    );
+    return early;
+  }
+
+  /** A quote with both parts in (swaps and "everything to USDC"). */
+  async function quoteFull(subWallet: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote> {
+    const { from, to, slippageBps } = await prepare(p);
+    signal?.throwIfAborted();
+    const [core, a] = await Promise.all([quoteCore(p, from, to, slippageBps), accountPart(subWallet, from, spendersFor(from, to))]);
+    signal?.throwIfAborted();
+    return finalize(core, a, ctx.address(subWallet), Date.now());
   }
 
   /** The panel's quote when it is the same swap and at most QUOTE_REUSE_MS old (the swap then reads nothing first). */
@@ -900,13 +1122,17 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
 
   async function swap(subWallet: number, p: PancakeSwapParams, opts?: ActionOptions): Promise<ActionResult & { quote: PancakeQuote }> {
     const me = ctx.address(subWallet);
-    const q = reusable(subWallet, p) ?? (await quote(subWallet, p, opts?.signal));
+    let q = reusable(subWallet, p) ?? (await quoteFull(subWallet, p, opts?.signal));
+    // Never on a provisional balance: the account part (kept QUOTE_REUSE_MS, else read now) completes it first.
+    if (q.accountPending) q = finalize(q, await accountPart(subWallet, q.fromToken, spendersFor(q.fromToken, q.toToken)), me, q.at);
     if (!q.enough) throw new Error(!q.fromToken.address ? `Not enough BNB: this account holds ${fmt(q.balance, 18, 6)} BNB${q.balance >= q.amountIn ? ' and keeps a little for network fees' : ''}` : `This account holds only ${fmt(q.balance, q.fromToken.decimals)} ${q.fromToken.symbol}`);
     if (q.impactBps >= (p.maxImpactBps ?? MAX_IMPACT_BPS)) throw new Error(`Price impact ${(q.impactBps / 100).toFixed(1)}% is too high for this pool. Swap less.`);
     const deadlineMin = p.deadlineMin ?? DEFAULT_DEADLINE_MIN;
     const o: ActionOptions = { ...opts, intent: opts?.intent ?? pancakeIntent(q, { label: p.walletLabel, address: me }, p.approveUnlimited, deadlineMin) };
     const calls = [...(q.spender && q.needsApproval ? [approveCall(q.fromToken.address!, q.spender, p.approveUnlimited ? maxUint256 : p.amountIn)] : []), swapCallFor(q, me, deadlineIn(deadlineMin))];
     const hashes = await batch(subWallet, calls, o, { spends: [{ token: q.fromToken.address ?? 'native', amount: p.amountIn }] });
+    // The account's balance and allowance changed: the next quote reads them again.
+    for (const k of [...accountKept.keys()]) if (k.startsWith(`${me}|`)) accountKept.delete(k);
     const verb = q.kind === 'wrap' ? 'Wrapped' : q.kind === 'unwrap' ? 'Unwrapped' : 'Swapped';
     const approx = q.kind === 'v2' || q.kind === 'v3' ? 'about ' : '';
     return { hashes, quote: q, detail: `${verb} ${fmt(p.amountIn, q.fromToken.decimals, 6)} ${q.fromToken.symbol} for ${approx}${fmt(q.amountOut, q.toToken.decimals, 6)} ${q.toToken.symbol}` };
@@ -926,7 +1152,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const quotes: PancakeQuote[] = [];
     // One quote (one multicall) per token held, all at once.
     const held = all.map((t, i) => [t, bals[i]!] as const).filter(([, b]) => b > 0n);
-    const answers = await Promise.all(held.map(([t, b]) => quote(subWallet, { from: t.id, to: 'USDC', amountIn: b, slippageBps: p.slippageBps }, opts?.signal).catch(() => null)));
+    const answers = await Promise.all(held.map(([t, b]) => quoteFull(subWallet, { from: t.id, to: 'USDC', amountIn: b, slippageBps: p.slippageBps }, opts?.signal).catch(() => null)));
     held.forEach(([t], i) => {
       const q = answers[i];
       if (!q) skipped.push(`${t.symbol} (no route to USDC)`);
@@ -960,7 +1186,7 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
   // ---------------- v2 liquidity
 
   async function pairAddress(a: PcsToken, b: PcsToken): Promise<Address | null> {
-    const p = await read<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [poolAddress(a), poolAddress(b)]);
+    const p = await readPub<Address>(PCS.v2Factory, v2FactoryAbi, 'getPair', [poolAddress(a), poolAddress(b)]);
     return p === zeroAddress ? null : p;
   }
 
@@ -1219,9 +1445,10 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
     const [d0, d1] = aIs0 ? [A.decimals, B.decimals] : [B.decimals, A.decimals];
     const found = await Promise.all(
       V3_FEES.map(async (fee) => {
-        const pool = await read<Address>(PCS.v3Factory, v3FactoryAbi, 'getPool', [poolAddress(A), poolAddress(B), fee]);
+        // Pool state names nobody: the public route.
+        const pool = await readPub<Address>(PCS.v3Factory, v3FactoryAbi, 'getPool', [poolAddress(A), poolAddress(B), fee]);
         if (pool === zeroAddress) return null;
-        const [slot0, liq, pid] = await Promise.all([read<readonly [bigint]>(pool, v3PoolAbi, 'slot0'), read<bigint>(pool, v3PoolAbi, 'liquidity'), read<bigint>(PCS.masterChefV3, masterChefV3Abi, 'v3PoolAddressPid', [pool]).catch(() => 0n)]);
+        const [slot0, liq, pid] = await Promise.all([readPub<readonly [bigint]>(pool, v3PoolAbi, 'slot0'), readPub<bigint>(pool, v3PoolAbi, 'liquidity'), readPub<bigint>(PCS.masterChefV3, masterChefV3Abi, 'v3PoolAddressPid', [pool]).catch(() => 0n)]);
         if (liq === 0n || slot0[0] === 0n) return null;
         return { fee, pool, price: displayPrice(sqrtFromX96(slot0[0]), d0, d1, aIs0), farmPid: Number(pid) };
       }),

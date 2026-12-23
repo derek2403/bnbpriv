@@ -69,6 +69,39 @@ export function onRelayArrival(listener: (ticket: RelayTicket) => void) {
 /** Whether a mounted watcher has already reloaded balances for this transfer's arrival. */
 export const arrivalHandled = (ticketId: string) => watchers > 0 && announced.has(ticketId);
 
+// ------------------------------------------------------------------ transfers under way (for auto-lock and switches)
+//
+// Each follower reports what it sees: the wallet-wide watcher below (every unfinished relay transfer), and the
+// Accounts page's own transfers (AccountsPage.tsx, including deposits still being sent). Auto-lock waits while any is
+// under way (Onboarding.tsx useAutoLock), and a network-mode switch waits while a deposit is being sent.
+
+const underWayBy = new Map<string, number>();
+const sendingBy = new Map<string, number>();
+const transferListeners = new Set<() => void>();
+
+/**
+ * `source` sees `underWay` relay transfers not finished yet, `sending` of them still being sent (the deposit hasn't
+ * gone out). A source reports 0 when it stops following.
+ */
+export function noteTransfers(source: string, underWay: number, sending = 0) {
+  if ((underWayBy.get(source) ?? 0) === underWay && (sendingBy.get(source) ?? 0) === sending) return;
+  underWayBy.set(source, underWay);
+  sendingBy.set(source, sending);
+  for (const l of [...transferListeners]) {
+    try {
+      l();
+    } catch {}
+  }
+}
+/** Relay transfers under way now (the most any follower sees: they overlap). */
+export const transfersUnderWay = (): number => Math.max(0, ...underWayBy.values());
+/** Transfers whose deposit is still being sent (a reload now would cut it off before it reaches the relay). */
+export const transfersSending = (): number => Math.max(0, ...sendingBy.values());
+export function subscribeTransfers(listener: () => void): () => void {
+  transferListeners.add(listener);
+  return () => void transferListeners.delete(listener);
+}
+
 /**
  * How often the wallet-wide watcher asks. A transfer waits for its batch to fill (other people's deposits, and the
  * backend's cover deposits), then for a random 5 to 20 s on testnet (snap.ts relayDelayMs), then its payout: while one
@@ -132,12 +165,15 @@ export function useRelayWatcher(onDone?: () => void) {
           (t) => (live || t.subWallet !== undefined) && !finished.has(`${owner}:${t.id}`),
         );
         underWay = open.length;
+        noteTransfers("watcher", underWay);
         // One at a time: each is a few reads through the mixnet, and the rest of the wallet shares it.
         for (const t of open) {
           if (stopped) break;
           const s = await pollRelay(t).catch(() => null);
           if (s) seen.push(s);
         }
+        // Those that finished on this check no longer hold auto-lock back.
+        if (!stopped) noteTransfers("watcher", open.filter((t) => !finished.has(`${owner}:${t.id}`)).length);
       } catch {
         // Locked or offline: the next tick tries again.
       }
@@ -150,6 +186,7 @@ export function useRelayWatcher(onDone?: () => void) {
     return () => {
       stopped = true;
       watchers--;
+      noteTransfers("watcher", 0);
       off();
       stop();
     };

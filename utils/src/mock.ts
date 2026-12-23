@@ -138,9 +138,9 @@ function scenarioFromStorage(): MockScenario {
   }
 }
 
-/** The demo's gas price: quoted 1 gwei, offered twice that (as live). */
-const MOCK_QUOTED_GAS = 1_000_000_000n;
-const MOCK_GAS_PRICE = 2n * MOCK_QUOTED_GAS;
+/** The demo's gas price: quoted 0.2 gwei (what BNB testnet takes), offered 1.1× that (as live, gasPrice.ts). */
+const MOCK_QUOTED_GAS = 200_000_000n;
+const MOCK_GAS_PRICE = (MOCK_QUOTED_GAS * 11n) / 10n;
 
 /** The demo sponsor's fee per batch: 0.02 USDC from the account (or $0.02 from the gas account); the cap signed is twice it. */
 const SPONSOR_FEE = 20_000n;
@@ -215,12 +215,8 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
         { index: 3, address: s.subWallet(3).address, label: 'Predict.fun bets', protocol: 'predictfun', apps: ['predictfun'], createdAt: now - 2 * DAY, balances: [{ asset: 'USDC', amount: unit(60), usd: 60 }], gas: 2_000_000_000_000_000n },
         { index: 4, address: s.subWallet(4).address, label: 'Flap coins', protocol: 'flap', apps: ['flap'], createdAt: now - DAY, balances: [{ asset: 'USDC', amount: unit(40), usd: 40 }], gas: 3_000_000_000_000_000n },
       );
-      // They were funded through the USDC relay before: its first-payout gas is behind them.
-      for (const w of subWallets) gasSent.add(`USDC:${w.index}`);
     };
   })();
-  /** Relays (by asset) that already paid an account its first-payout gas, as `${asset}:${index}` (live: gasSent on-chain). */
-  const gasSent = new Set<string>();
   /** Accounts made for a website (mock-dapp.ts), with its origin, for the sheet's "Account for <host>". */
   const websites = new Map<number, string>();
   const receives: ReceiveAddress[] = [];
@@ -558,16 +554,18 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     const once = () => {
       if (!landed) (landed = true), land();
     };
+    // e2e (autolock.spec.ts) stretches the demo relay's timeline so a transfer is still moving when it checks.
+    scale *= Number((globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage?.getItem('snap-demo-relay-scale')) || 1;
     relayStates.set(ticket.id, { started: Date.now(), scale, credit: once });
     setTimeout(once, 55_000 * speed * scale);
   }
   /**
-   * A payout into account `w`: the amount (BNB as native BNB). Unlike live, no first-payout BNB for gas: demo accounts
-   * hold 0 BNB unless BNB is what they were sent (the demo sponsor pays their network fees).
+   * A payout into account `w`: the amount alone (BNB as native BNB), as live: the relays' first-payout gas gift is off
+   * (gasAllowance 0 on every relay since 2026-12-23). Demo accounts hold BNB only when BNB is what they were sent, or
+   * the BNB they were seeded with (the demo sponsor pays their network fees).
    */
   function payout(w: SubWallet, asset: AssetSymbol, amount: bigint) {
     credit(w, asset, amount);
-    gasSent.add(`${asset}:${w.index}`);
   }
 
   // ---------------------------------------------------------------- the demo sponsor (live: live/sponsor.ts)
@@ -688,8 +686,10 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     return amount;
   }
   /**
-   * Every item's amount and the batch's fee: an item moved at Max whose token pays the fee leaves the fee's cap behind
-   * (as live's leaveFee). Throws NoFeePayerError when no one can pay.
+   * Every item's amount and the batch's fee: an item moved at Max whose token pays the fee leaves the demo fee's cap
+   * behind (the demo sponsor asks the account to keep its cap; live keeps 1.2× the live quote, relay.ts). Throws
+   * NoFeePayerError when no one can pay, and an error with `dust` (the item's index) when what it holds is about what
+   * moving it costs (the same words as live).
    */
   function returnPlan(w: SubWallet, items: readonly ReturnItem[], estimate: boolean) {
     const amounts = items.map((x) => returnAmount(w, x));
@@ -697,9 +697,13 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     let fee = sponsorFee(w.index, spends(), estimate, { canLeave: true });
     const leaveIn = fee.payer === 'account' ? 'USDC' : fee.payer === 'account-bnb' ? 'BNB' : undefined;
     const k = items.findIndex((x) => x.asset === leaveIn && x.amount === undefined);
-    if (leaveIn && k >= 0 && heldOf(w, leaveIn) - spends().filter((x) => x.asset === leaveIn).reduce((t, x) => t + x.amount, 0n) < (leaveIn === 'BNB' ? fee.max / WEI : fee.max)) {
-      const keep = leaveIn === 'BNB' ? (fee.max + WEI - 1n) / WEI : fee.max;
-      if (amounts[k]! <= keep) throw new Error(`This account holds too little ${leaveIn} to move once the network fee is paid`);
+    // The fee's cap, in the token's confidential units (rounded up).
+    const keep = leaveIn === 'BNB' ? (fee.max + WEI - 1n) / WEI : fee.max;
+    if (leaveIn && k >= 0 && heldOf(w, leaveIn) - spends().filter((x) => x.asset === leaveIn).reduce((t, x) => t + x.amount, 0n) < keep) {
+      if (amounts[k]! <= keep) {
+        const cost = leaveIn === 'BNB' ? `${Number(fee.amount) / 1e18} BNB` : `${plainAmount('USDC', fee.amount)} USDC`;
+        throw Object.assign(new Error(`${w.label} holds ${plainAmount(leaveIn, amounts[k]!)} ${leaveIn}, about what moving it costs (network fee about ${cost})`), { dust: k });
+      }
       amounts[k] = amounts[k]! - keep;
       fee = sponsorFee(w.index, spends(), estimate);
     }
@@ -828,7 +832,10 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       try {
         const { amounts, fee } = returnPlan(w, items, true);
         return { items: out.map((x, i) => ({ ...x, amount: amounts[i]! })), networkFee: fee };
-      } catch {
+      } catch (error) {
+        // Dust: that item says so (never "holds nothing to move" when it holds something).
+        const dust = (error as { dust?: number }).dust;
+        if (dust !== undefined) return { items: out.map((x, i) => (i === dust ? { ...x, amount: 0n, problem: (error as Error).message } : x)), networkFee: null };
         // No one can pay (NoFeePayerError) or another problem: the form shows the items, with no fee line.
         return { items: out, networkFee: null };
       }
@@ -1275,7 +1282,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
         maxGas: 6_000_000n,
         maxCalls: 16,
         feeBps: 200,
-        gasPriceWei: 2_000_000_000n,
+        gasPriceWei: MOCK_GAS_PRICE,
         feeTokens: [
           { symbol: 'USDC', address: getAddress(ASSETS.USDC!.underlying), decimals: 6, perMillionGas: SPONSOR_FEE * 1_000_000n / SPONSOR_GAS },
           { symbol: 'WBNB', address: getAddress(ASSETS.BNB!.underlying), decimals: 18, perMillionGas: SPONSOR_BNB_WEI * 1_000_000n / SPONSOR_GAS },
@@ -1288,7 +1295,9 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       await sleep(50);
       try {
         const f = sponsorFee(index, [], true);
-        return { payer: f.payer, ...(f.token ? { token: f.token } : {}), text: planText(f.payer, f.token, w.label) };
+        // The gas account is named only with credit that covers the fee (sponsorFee checks), and says how much.
+        const creditUsd = f.payer === 'gas-account' ? Number(gasBalance) / 1e6 : undefined;
+        return { payer: f.payer, ...(f.token ? { token: f.token } : {}), ...(creditUsd !== undefined ? { creditUsd } : {}), text: planText(f.payer, f.token, w.label, { creditUsd }) };
       } catch {
         return { payer: 'none', text: planText('none', undefined, w.label) };
       }
@@ -1300,6 +1309,11 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     ledger,
     /** An account was made for a website (mock-dapp.ts): its sheets say "Account for <host>". */
     markWebsite: (index: number, origin: string) => void websites.set(index, origin),
+    /** The accounts as recorded, no delay (the demo's stand-in for the live core's records-only list, snap.quick.all). */
+    records: () => {
+      subWalletsReady();
+      return subWallets.map(view);
+    },
     /** An account's name, undefined when there is no such account. */
     labelOf: (index: number) => {
       subWalletsReady();

@@ -18,7 +18,6 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronUp, Copy, Pencil, Plus, X } from "lucide-react";
 import {
   ASSETS,
-  BNB_GAS_KEEP,
   formatAmount,
   type NetworkFee,
   type ReturnQuote,
@@ -34,8 +33,8 @@ import {
 } from "@snap/utils/mock";
 
 import { isNoFeePayer, openGasAccount, type AccountsRequest } from "./accountsNav";
-import { addAccount, loadPlan, refreshAccount, takeRecords, useAccount, useAccountList, useFeePlan, type AccountView } from "./accountStore";
-import { quickList } from "./apps/fastOpen";
+import { addAccount, loadPlan, openedAccount, refreshAccount, takeRecords, useAccount, useAccountList, useFeePlan, type AccountView } from "./accountStore";
+import { agoText, quickList } from "./apps/fastOpen";
 import { usedInText } from "./AccountPicker";
 import { startPoll } from "./apps/pacing";
 import { usd } from "./data";
@@ -43,7 +42,8 @@ import { errorText } from "./errors";
 import { checkIncoming, checkOutgoing, recordSpend, worthOf } from "./limits";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
-import { nextRelayCheck, pollRelay } from "./relayWatcher";
+import { nextRelayCheck, noteTransfers, pollRelay } from "./relayWatcher";
+import ViaNym from "./ViaNym";
 import SmallCrowdStep from "./SmallCrowd";
 import { cachedBalances, coreMode, getSnap } from "./snap";
 import { displayName } from "./stocks";
@@ -109,6 +109,10 @@ const batchListeners = new Set<() => void>();
 function setBatches(next: Batch[]) {
   batches = next;
   batchVersion++;
+  // Auto-lock waits while any of these is under way (relayWatcher.ts transfersUnderWay, Onboarding.tsx useAutoLock),
+  // and a network-mode switch while a deposit is still being sent.
+  const open = next.filter((b) => !b.dismissed && batchOpen(b));
+  noteTransfers("accounts-page", open.length, open.filter((b) => b.sending).length);
   for (const l of [...batchListeners]) l();
 }
 const patchBatch = (key: string, patch: (b: Batch) => Batch) => setBatches(batches.map((b) => (b.key === key ? patch(b) : b)));
@@ -213,6 +217,8 @@ interface Row {
   key: number;
   asset: AssetSymbol;
   text: string;
+  /** Move back: Max was pressed (and the amount not typed over since): "all it holds", resolved by the core. */
+  max?: boolean;
 }
 let rowKey = 0;
 const newRow = (asset: AssetSymbol, text = ""): Row => ({ key: ++rowKey, asset, text });
@@ -266,28 +272,23 @@ function MoveForm({
   const { hidden } = useHideBalances();
   const fund = kind === "fund";
   const name = account.label;
-  const plan = useFeePlan(account.index);
   const held = (asset: AssetSymbol) => account.balances.find((b) => b.asset === asset)?.amount ?? 0n;
   const priv = (asset: AssetSymbol) => (privateBalances ? (privateBalances.find((b) => b.asset === asset)?.amount ?? 0n) : null);
   /**
-   * What Max gives: the whole private balance, or all the account holds. BNB keeps BNB_GAS_KEEP only when the account
-   * pays its own fees in BNB; sponsored, Max moves everything.
+   * What Max starts from: the whole private balance, or all the account holds. Moving back, the core decides what Max
+   * really moves (quoteReturn: everything the network fee doesn't need, from a live quote), shown under the row.
    */
-  const maxOf = (asset: AssetSymbol): bigint | null => {
-    if (fund) return priv(asset);
-    const h = held(asset);
-    if (asset !== "BNB" || plan?.payer !== "account-bnb") return h;
-    return h > BNB_GAS_KEEP ? h - BNB_GAS_KEEP : 0n;
-  };
-  // The tokens a row may pick: fund: every relay token, those in the private balance first. Return: what it holds.
+  const maxOf = (asset: AssetSymbol): bigint | null => (fund ? priv(asset) : held(asset));
+  // The tokens a row may pick: fund: every relay token, those in the private balance first. Return: every relay token
+  // the account holds (dust included: the core says when it is about what moving it costs).
   const choices: AssetSymbol[] = useMemo(() => {
     if (fund) {
       const has = (a: AssetSymbol) => (priv(a) ?? 0n) > 0n;
       return [...RELAY_ASSETS.filter(has), ...RELAY_ASSETS.filter((a) => !has(a))];
     }
-    return RELAY_ASSETS.filter((a) => (maxOf(a) ?? 0n) > 0n);
+    return RELAY_ASSETS.filter((a) => held(a) > 0n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fund, privateBalances, account, plan?.payer]);
+  }, [fund, privateBalances, account]);
   const [rows, setRows] = useState<Row[]>(() => (initial.length ? initial : choices[0] ? [newRow(choices[0])] : []));
   const [quotes, setQuotes] = useState<Record<number, FundQuote | undefined>>({});
   /** Move back: what each row would move (Max resolved) and any problem, and the network fee, read for these rows. */
@@ -309,14 +310,17 @@ function MoveForm({
       .then((p) => void (prices.current = p), () => undefined);
   }, [fund]);
 
-  /** Max of a row: "all it holds" for the core (whole units, the fee left when the fee is paid in that token). */
-  const isMax = (r: Row, value: bigint) => !fund && value === maxOf(r.asset);
+  /**
+   * Max of a row: "all it holds" for the core, which moves everything the network fee doesn't need (whole units; the
+   * fee left behind when it is paid in that token, from a live quote).
+   */
+  const isMax = (r: Row, value: bigint) => !fund && (!!r.max || value === maxOf(r.asset));
   const returnItemsOf = (list: { r: Row; value: bigint }[]) => list.map(({ r, value }) => (isMax(r, value) ? { asset: r.asset } : { asset: r.asset, amount: value }));
 
   // Fees and what arrives (fund) or what moves and its network fee (move back), from the core: debounced, display
   // only (the submit checks again).
   const checkable = rows.map((r) => ({ r, p: parseRow(r) })).filter((x): x is { r: Row; p: { value: bigint } } => "value" in x.p);
-  const quoteKey = checkable.map((x) => `${x.r.key}:${x.r.asset}:${x.p.value}`).join("|");
+  const quoteKey = checkable.map((x) => `${x.r.key}:${x.r.asset}:${x.p.value}${x.r.max ? ":max" : ""}`).join("|");
   useEffect(() => {
     if (!quoteKey) return;
     let live = true;
@@ -357,14 +361,21 @@ function MoveForm({
       if (have !== null && p.value > have) return `More than your private ${r.asset} (${shown(have, r.asset)})`;
     } else {
       const max = maxOf(r.asset) ?? 0n;
-      if (p.value > max) return `More than ${name} holds (${shown(held(r.asset), r.asset)} ${r.asset})`;
+      if (!r.max && p.value > max) return `More than ${name} holds (${shown(held(r.asset), r.asset)} ${r.asset})`;
       const q = back?.key === quoteKey ? back.items[r.key] : undefined;
       if (q?.problem && q.asset === r.asset) return q.problem;
     }
     return "";
   }
   function rowLine(r: Row): string {
-    if (!fund) return "No relay fee · arrives encrypted in your private balance";
+    if (!fund) {
+      // Max: what the core will really move (everything the network fee doesn't need), once it has answered.
+      const p = parseRow(r);
+      const q = back?.key === quoteKey ? back.items[r.key] : undefined;
+      if ("value" in p && isMax(r, p.value) && q && q.asset === r.asset && !q.problem && q.amount > 0n && q.amount < p.value)
+        return `Moves ${shown(q.amount, r.asset)} ${r.asset}: the rest stays for the network fee · arrives encrypted in your private balance`;
+      return "No relay fee · arrives encrypted in your private balance";
+    }
     const p = parseRow(r);
     const q = quotes[r.key];
     if (!("value" in p) || !q || q.asset !== r.asset || q.amount !== p.value) return "";
@@ -483,7 +494,8 @@ function MoveForm({
       }}
     >
       <h3>{title}</h3>
-      {!fund && !choices.length && <p className="acctMuted">{name} holds nothing to move.</p>}
+      {/* Only when it really holds nothing: dust shows as a row, with the core's words when moving it costs about as much. */}
+      {!fund && !choices.length && !account.balances.some((b) => b.amount > 0n) && <p className="acctMuted">{name} holds nothing to move.</p>}
       <ul className="acctRows">
         {rows.map((r, n) => {
           const err = errors[n];
@@ -496,7 +508,7 @@ function MoveForm({
                   aria-label={`Token ${n + 1}`}
                   value={r.asset}
                   disabled={busy}
-                  onChange={(e) => setRow(r.key, { asset: e.target.value as AssetSymbol, text: "" })}
+                  onChange={(e) => setRow(r.key, { asset: e.target.value as AssetSymbol, text: "", max: false })}
                 >
                   {[...new Set([r.asset, ...choices])].map((a) => {
                     const amount = fund ? priv(a) : held(a);
@@ -522,9 +534,9 @@ function MoveForm({
                   aria-invalid={!!err && !!r.text}
                   value={r.text}
                   disabled={busy}
-                  onChange={(e) => setRow(r.key, { text: e.target.value })}
+                  onChange={(e) => setRow(r.key, { text: e.target.value, max: false })}
                 />
-                <button type="button" className="acctMax" disabled={busy || !max} onClick={() => max && setRow(r.key, { text: formatAmount(max, decimalsOf(r.asset)).replace(/,/g, "") })}>
+                <button type="button" className="acctMax" disabled={busy || !max} onClick={() => max && setRow(r.key, { text: formatAmount(max, decimalsOf(r.asset)).replace(/,/g, ""), max: !fund })}>
                   Max
                 </button>
                 {rows.length > 1 && (
@@ -616,6 +628,8 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
               <span className="acctLineState">
                 {done && <Check size={15} aria-hidden />}
                 {lineText(l, now)}
+                {/* "Arrived · via Nym": the account's side of the transfer was read and sent through the mixnet. */}
+                {fund && (done || l.arriving) && <ViaNym before=" · " />}
               </span>
               {failed && !l.error && (
                 <button type="button" className="asSmallButton" onClick={() => reopen(l.asset, l.amount)}>
@@ -726,6 +740,10 @@ function AccountCard({
   const balances = [...account.balances].sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0));
   const reading = !!account.pending && !unknown;
   const plan = useFeePlan(expanded ? account.index : null);
+  // Opened: read it now (through Nym outside Fast), unless it was read a moment ago.
+  useEffect(() => {
+    if (expanded) openedAccount(account.index);
+  }, [expanded, account.index]);
   const openForm = (kind: FormKind, rows: Row[] = []) => {
     clearNotice();
     setForm({ index: account.index, kind, rows });
@@ -841,7 +859,10 @@ function AccountCard({
               <div className="acctHoldHead">
                 <span className="dkLabel">Holdings · public at this address</span>
                 {updating || reading ? (
-                  <small className="acctMuted">Updating…</small>
+                  <small className="acctMuted">
+                    Updating…
+                    <ViaNym before=" · " />
+                  </small>
                 ) : error ? (
                   <small className="acctMuted">
                     Couldn&apos;t refresh ·{" "}
@@ -849,7 +870,14 @@ function AccountCard({
                       Try again
                     </button>
                   </small>
-                ) : null}
+                ) : (
+                  // "$12.83 · via Nym · 20 s ago": how this account was read, and when.
+                  <small className="acctMuted acctReadLine">
+                    {mask(hidden, usd(account.totalUsd))}
+                    <ViaNym before=" · " />
+                    {account.balancesAt ? ` · ${agoText(account.balancesAt)}` : ""}
+                  </small>
+                )}
               </div>
               <table className="acctTable">
                 <thead>
@@ -892,6 +920,13 @@ function AccountCard({
                       or{" "}
                       <button type="button" className="acctLink" onClick={openGasAccount}>
                         top up your gas account
+                      </button>
+                    </>
+                  ) : plan.uncertain ? (
+                    <>
+                      {plan.text} ·{" "}
+                      <button type="button" className="acctLink" onClick={openGasAccount}>
+                        check your gas account
                       </button>
                     </>
                   ) : (
@@ -1097,7 +1132,7 @@ export default function AccountsPage({
   selectForSend?(index: number): void;
   openSend?(): void;
 }) {
-  const { accounts, loading, error, recovering, reload } = useAccountList();
+  const { accounts, loading, error, recovering, reload } = useAccountList({ read: true });
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [form, setForm] = useState<FormSpec | null>(null);
   const [creating, setCreating] = useState<{ name: string } | null>(null);

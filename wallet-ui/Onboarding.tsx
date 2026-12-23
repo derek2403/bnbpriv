@@ -2,11 +2,12 @@
 // Getting into the wallet: create one (passcode, recovery phrase, a check that it was written down), restore one
 // from its phrase, or unlock the one on this device. The wallet itself only renders once the keys are unlocked.
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, Copy, Eye, KeyRound, Plus } from "lucide-react";
+import { ArrowLeft, Check, Copy, Eye, KeyRound, Lock, Plus } from "lucide-react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
 import { autoLockMinutes, coreMode, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
 import { errorText } from "./errors";
+import { subscribeTransfers, transfersUnderWay } from "./relayWatcher";
 
 const plain = (e: unknown) => {
   if (e instanceof WrongPasscodeError) return "That passcode isn't right.";
@@ -327,30 +328,78 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
   );
 }
 
-/** Locks the wallet after the auto-lock time without use, and keeps a remembered session alive while in use. */
-function useAutoLock(active: boolean) {
+/**
+ * How long auto-lock may wait past its time while a relay transfer is under way (the wallet has to stay open to move
+ * it forward: relayWatcher.ts). Security.tsx says so under "Ask for passcode".
+ */
+export const AUTOLOCK_DEFER_CAP_MS = 30 * 60_000;
+/** How often the idle time is checked. */
+const AUTOLOCK_CHECK_MS = 15_000;
+
+/**
+ * Locks the wallet after the auto-lock time without use, and keeps a remembered session alive while in use. While a
+ * relay transfer is under way it waits (at most AUTOLOCK_DEFER_CAP_MS more), keeping the remembered session alive so a
+ * reload doesn't lock either, then locks as soon as the transfers end or the cap is reached. Returns the minutes it
+ * may still wait while it is waiting, else null.
+ */
+function useAutoLock(active: boolean): number | null {
+  const [waiting, setWaiting] = useState<number | null>(null);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setWaiting(null);
+      return;
+    }
     let last = Date.now();
     let extended = 0;
-    const touch = () => {
-      last = Date.now();
-      if (last - extended > 60_000) {
-        extended = last;
+    const extend = () => {
+      const now = Date.now();
+      if (now - extended > 60_000) {
+        extended = now;
         void stillActive();
       }
     };
+    const touch = () => {
+      last = Date.now();
+      setWaiting(null);
+      extend();
+    };
+    const check = () => {
+      const minutes = autoLockMinutes();
+      const idle = Date.now() - last;
+      const limit = minutes * 60_000;
+      if (minutes <= 0 || idle <= limit) return setWaiting(null);
+      if (transfersUnderWay() > 0 && idle < limit + AUTOLOCK_DEFER_CAP_MS) {
+        // Waiting for the transfer: the session stays remembered meanwhile (a reload keeps the wallet open).
+        extend();
+        return setWaiting(Math.max(1, Math.ceil((limit + AUTOLOCK_DEFER_CAP_MS - idle) / 60_000)));
+      }
+      setWaiting(null);
+      void lockWallet();
+    };
     const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
     events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
-    const timer = window.setInterval(() => {
-      const minutes = autoLockMinutes();
-      if (minutes > 0 && Date.now() - last > minutes * 60_000) void lockWallet();
-    }, 15_000);
+    const timer = window.setInterval(check, AUTOLOCK_CHECK_MS);
+    // A transfer that ends while auto-lock waits for it locks at once (not at the next check).
+    const off = subscribeTransfers(check);
     return () => {
       events.forEach((e) => window.removeEventListener(e, touch));
       window.clearInterval(timer);
+      off();
     };
   }, [active]);
+  return waiting;
+}
+
+/** The line shown while auto-lock waits for a transfer (in the banner area, at the bottom). */
+function AutoLockWaiting({ minutes }: { minutes: number }) {
+  return (
+    <div className="netBanner autoLockWait" role="status" style={{ top: "auto", bottom: "calc(84px + env(safe-area-inset-bottom))" }}>
+      <Lock size={16} aria-hidden />
+      <span>
+        Auto-lock is waiting for your transfer to arrive (at most {minutes} more {minutes === 1 ? "minute" : "minutes"}).
+      </span>
+    </div>
+  );
 }
 
 /** Shows the wallet only when it is unlocked; otherwise the way in. Locking from anywhere returns here. */
@@ -360,13 +409,19 @@ export default function WalletGate({ children }: { children: React.ReactNode }) 
     walletState().then(setState, () => setState("new"));
     return onLock(() => walletState().then(setState, () => setState("new")));
   }, []);
-  useAutoLock(state === "ready");
+  const lockWaits = useAutoLock(state === "ready");
   // Once unlocked, start loading Zama's encryption key (live only), so the first private action doesn't wait for it.
   useEffect(() => {
     if (state === "ready") void getSnap().then((s) => s.prewarm?.());
   }, [state]);
   if (state === null) return <div className="ob" aria-busy="true" />;
-  if (state === "ready") return <>{children}</>;
+  if (state === "ready")
+    return (
+      <>
+        {children}
+        {lockWaits !== null && <AutoLockWaiting minutes={lockWaits} />}
+      </>
+    );
   return (
     <Flow
       key={state}

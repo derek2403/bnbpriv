@@ -293,8 +293,7 @@ export function fundingStep(asset: AssetSymbol, fee: bigint): bigint {
 
 /**
  * What to deposit for a top-up of `shortfall`: a small buffer on top (2%, at least half a step), plus the relay
- * fee, rounded up to a whole step (fundingStep), and never less than `least` (what the relay accepts: the fee plus,
- * for an account's first payout from a relay, its minimum).
+ * fee, rounded up to a whole step (fundingStep), and never less than `least` (what the relay accepts).
  */
 export function fundingDeposit(asset: AssetSymbol, shortfall: bigint, fee: bigint, least: bigint): bigint {
   if (shortfall <= 0n) return 0n;

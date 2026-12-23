@@ -12,6 +12,7 @@ import { useProtectionWatcher } from "./protection";
 import { useRelayWatcher } from "./relayWatcher";
 import { pollEvery, startPoll, startupBegin, startupOpen, useAfterBalance } from "./apps/pacing";
 import { quickList, type QuickWallet } from "./apps/fastOpen";
+import { noteMainRefresh } from "./accountStore";
 import Dialog from "./Dialog";
 import NetworkBanner from "./NetworkBanner";
 import ConnectRequests from "./connect/ConnectRequests";
@@ -121,7 +122,7 @@ function WalletApp() {
   // One read at a time: through the mixnet the first one can take a minute, and the 45 s refresh (or a "changed"
   // after a send) must not start a second decryption beside it; a call meanwhile reads once more after it.
   const alive = useRef(true);
-  const flight = useRef<{ p: Promise<void>; again: boolean } | null>(null);
+  const flight = useRef<{ p: Promise<void>; again: boolean; full: boolean } | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const arrivedAgain = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** The sub-wallets as last listed live: the balances last known on this device never replace them. */
@@ -133,13 +134,21 @@ function WalletApp() {
       .then((q) => q?.all?.())
       .then((list) => list && alive.current && setRecords(list))
       .catch(() => undefined);
-  function reload(): Promise<void> {
+  /**
+   * Reads the main account (and, unless `accounts: "skip"`, the accounts' list). The periodic refresh skips the
+   * accounts: they refresh on their own jittered timer (accountStore.ts), never in the same moment as the main
+   * account's read, so the two can't be tied together by timing.
+   */
+  function reload(opts?: { accounts?: "skip" }): Promise<void> {
     if (flight.current) {
+      // A full read asked while a main-only one runs: the one after it reads the accounts too.
+      if (!opts?.accounts) flight.current.full = true;
       flight.current.again = true;
       return flight.current.p;
     }
-    const f = { p: Promise.resolve(), again: false };
+    const f = { p: Promise.resolve(), again: false, full: false };
     flight.current = f;
+    noteMainRefresh();
     // Live, the sub-wallets show as soon as their list answers, beside the main account as it is now (last known, or
     // still empty), rather than after the main account's private balance has decrypted.
     const subsFirst = (subs: Account[]) => {
@@ -147,7 +156,7 @@ function WalletApp() {
       liveSubs.current = subs;
       setAccounts((prev) => [prev[0]!, ...subs]);
     };
-    f.p = loadAccounts(subsFirst)
+    f.p = loadAccounts(subsFirst, opts?.accounts === "skip" ? { accounts: "skip" } : undefined)
       .then(
         (a) => void (alive.current && setAccounts(a)),
         // Live, a first load can fail while the mixnet tunnel is still coming up: try again shortly instead of giving up.
@@ -162,7 +171,7 @@ function WalletApp() {
         // The first read answered (or failed): the reads Home held back may start.
         startupOpen();
         if (alive.current) readRecords();
-        if (f.again && alive.current) void reload();
+        if (f.again && alive.current) void reload(f.full || !opts?.accounts ? undefined : opts);
       });
     return f.p;
   }
@@ -197,7 +206,8 @@ function WalletApp() {
       .catch(() => undefined);
     // Live balances change on their own (incoming payments, settled swaps): refresh while the wallet is in view, never
     // while a read still runs (startPoll skips that tick) or while the page is hidden.
-    const stop = startPoll(() => (flight.current ? undefined : reload()), pollEvery(REFRESH_MS), { immediate: false });
+    // The main account only: the accounts refresh on their own jittered timer (accountStore.ts).
+    const stop = startPoll(() => (flight.current ? undefined : reload({ accounts: "skip" })), pollEvery(REFRESH_MS), { immediate: false });
     return () => {
       alive.current = false;
       stop();

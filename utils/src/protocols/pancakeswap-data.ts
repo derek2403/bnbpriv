@@ -221,10 +221,16 @@ export const cakePoolAbi = parseAbi([
 
 // ------------------------------------------------------------------ pure math (shared with the demo)
 
-const FEE_NUM = 9975n;
+/**
+ * The testnet v2 router's fee in basis points, as it computes amounts: 0.2% (20), not mainnet's 0.25%. Pinned by a test
+ * fixture from one BNB testnet read of getAmountsOut and getReserves (block 150118160, USDC/WBNB); the device computes
+ * quotes from reserves with it (pancakeswap.ts).
+ */
+export const PANCAKE_V2_FEE_BPS = 20;
 const FEE_DEN = 10_000n;
+const FEE_NUM = FEE_DEN - BigInt(PANCAKE_V2_FEE_BPS);
 
-/** amountOut on one v2 hop (0.25% fee), as the router computes it. */
+/** amountOut on one v2 hop, as the testnet router computes it: amountIn·9980·rOut / (rIn·10000 + amountIn·9980). */
 export function v2Out(amountIn: bigint, reserveIn: bigint, reserveOut: bigint): bigint {
   if (amountIn <= 0n || reserveIn <= 0n || reserveOut <= 0n) return 0n;
   const inWithFee = amountIn * FEE_NUM;

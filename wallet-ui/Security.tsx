@@ -7,6 +7,7 @@ import { WrongPasscodeError } from "@snap/utils/mock";
 import Dialog from "./Dialog";
 import { AUTOLOCK_CHOICES, autoLockMinutes, forgetLocalData, getSnap, lockWallet, setAutoLock } from "./snap";
 import { errorText } from "./errors";
+import { AUTOLOCK_DEFER_CAP_MS } from "./Onboarding";
 
 const autoLockLabel = (m: number) =>
   m === 0 ? "Every time" : m < 60 ? `After ${m} minutes` : m === 60 ? "After 1 hour" : m < 1440 ? `After ${m / 60} hours` : "After 1 day";
@@ -92,7 +93,11 @@ export default function SecurityCard() {
       <div className="secAutoLock">
         <span>
           Ask for passcode
-          <small>{minutes === 0 ? "Every time you open the wallet" : "Until then, this tab stays open to anyone using it. A new tab always asks"}</small>
+          <small>
+            {minutes === 0
+              ? "Every time you open the wallet"
+              : `Until then, this tab stays open to anyone using it. A new tab always asks. While a transfer is moving it waits, at most ${AUTOLOCK_DEFER_CAP_MS / 60_000} minutes more.`}
+          </small>
         </span>
         <select
           aria-label="Ask for passcode"

@@ -28,6 +28,7 @@ import {
   type MainGasPlan,
 } from '../gas.ts';
 import type { LiveModuleDeps } from './deps.ts';
+import { readGasPrices } from './gasPrice.ts';
 
 /**
  * The prepaid gas account, live (api.ts GasApi; wire format in ../gas.ts). Top-ups are confidential USDC transfers
@@ -44,8 +45,22 @@ const MAIN_READ_TTL_MS = 15_000;
 const TOPUP_TRIES = 3;
 const TOPUP_RETRY_MS = 5_000;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
+/** balanceNow's read of the gas account gives up after this long (a fee line then says it couldn't check). */
+const BALANCE_NOW_TIMEOUT_MS = 4_000;
+
+/**
+ * Which fetch each backend call goes through (the network modes, routing.ts): `fetch` is route 'main' (the main
+ * account: /gas/account, /gas/topup, /gas/advance, a drip to the main account), `publicFetch` route 'public'
+ * (GET /gas/info names nobody), `accountFetch` route 'account' (a drip to one of the user's accounts: it names that
+ * account, so it goes through Nym in Balanced and Maximum). Both are required: no fallback to `fetch`.
+ */
+type GasRoute = 'public' | 'main' | 'account';
 
 export interface GasDeps extends Pick<LiveModuleDeps, 'publicClient' | 'soloClient' | 'session' | 'records' | 'backendUrl' | 'fetch' | 'gate' | 'zama'> {
+  /** Route 'public' (GET /gas/info). */
+  publicFetch: typeof fetch;
+  /** Route 'account' (a drip to a sub-wallet or a receive address). */
+  accountFetch: typeof fetch;
   /** payments.send: the top-up is a confidential transfer like any other. */
   send: PaymentsApi['send'];
   /** Waits between top-up credit tries (tests pass a fast one). */
@@ -59,8 +74,10 @@ export interface GasDeps extends Pick<LiveModuleDeps, 'publicClient' | 'soloClie
 
 /** What the planner reads first (one batched round trip for the main account). */
 export interface MainRead {
-  /** The quoted gas price; transactions offer twice it. */
+  /** The network's quoted gas price (eth_gasPrice). */
   quoted: bigint;
+  /** The price a main-account transaction offers (gasPrice.ts offerGasPrice): what plans multiply by. */
+  offer: bigint;
   balance: bigint;
 }
 
@@ -123,6 +140,12 @@ export interface LiveGas extends GasApi {
   mainRead(): Promise<MainRead>;
   /** A main-account transaction went out: the next plan reads its BNB again. */
   forgetMainRead(): void;
+  /**
+   * The gas account's spendable credit (balance less any advance owed, micro-USD): the one last read or charged in
+   * this session, else POST /gas/account (route main) capped at 4 s. Undefined when it couldn't be read. For an
+   * account card's fee line, which must never say the gas account pays when it holds nothing (sponsor.ts plan).
+   */
+  balanceNow(): Promise<bigint | undefined>;
 }
 
 export function createGas(d: GasDeps): LiveGas {
@@ -150,8 +173,11 @@ export function createGas(d: GasDeps): LiveGas {
   /** Batched reads for the main account only: anything naming another address goes alone (deps.ts). */
   const clientOf = (ref: AccountRef): PublicClient => (ref.kind === 'main' ? d.publicClient : d.soloClient);
 
-  async function call(path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
-    const res = await d.fetch(`${d.backendUrl}${path}`, {
+  const fetchOf = (route: GasRoute): typeof fetch =>
+    route === 'public' ? d.publicFetch : route === 'account' ? d.accountFetch : d.fetch;
+
+  async function call(path: string, body?: unknown, route: GasRoute = 'main'): Promise<{ status: number; body: Record<string, unknown> }> {
+    const res = await fetchOf(route)(`${d.backendUrl}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
       body: body === undefined ? undefined : gasJson(body),
@@ -167,7 +193,7 @@ export function createGas(d: GasDeps): LiveGas {
   let lastEnabled: boolean | undefined;
   function info(): Promise<GasInfo> {
     if (cached && Date.now() - cached.at < INFO_TTL_MS) return cached.info;
-    const p = call('/gas/info').then((r) => {
+    const p = call('/gas/info', undefined, 'public').then((r) => {
       if (r.status !== 200) throw new Error(failure(r));
       const i = parseGasInfo(r.body);
       lastEnabled = i.enabled;
@@ -236,7 +262,9 @@ export function createGas(d: GasDeps): LiveGas {
     await d.gate.typedData(m, typed, dripOptions(opts, ref, to, want));
     opts?.onProgress?.({ step: 'sending', detail: 'Getting the network fee from your gas account' });
     const signature = await m.signTypedData(typed);
-    const r = await call('/gas/drip', { ...message, deadline: Number(message.deadline), signature });
+    // A drip to one of the user's accounts names both it and the main account (the consented exception the sheet
+    // states): it goes on the account route, so no RPC or server sees it next to this device's IP in Balanced.
+    const r = await call('/gas/drip', { ...message, deadline: Number(message.deadline), signature }, ref.kind === 'main' ? 'main' : 'account');
     // 200 with no hash: the account already held enough, so nothing was sent or charged.
     if (r.status === 200 && r.body.hash === null) return { toppedUp: false, balanceUsd: uint(r.body.balance) === undefined ? undefined : Number(r.body.balance) / 1e6 };
     if (r.status !== 200 || typeof r.body.hash !== 'string') {
@@ -263,11 +291,14 @@ export function createGas(d: GasDeps): LiveGas {
   // ---------------------------------------------------------------- the main account's gas (no EIP-7702)
 
   let mainCache: { main: Address; at: number; read: Promise<MainRead> } | undefined;
-  /** The gas price and the main account's BNB: one JSON-RPC batch on the main account's client, kept briefly. */
+  /**
+   * The gas price (quoted and offered: gasPrice.ts) and the main account's BNB: one JSON-RPC batch on the main
+   * account's client, kept briefly.
+   */
   function mainRead(): Promise<MainRead> {
     const m = main().address;
     if (mainCache && mainCache.main === m && Date.now() - mainCache.at < MAIN_READ_TTL_MS) return mainCache.read;
-    const read = Promise.all([d.publicClient.getGasPrice(), d.publicClient.getBalance({ address: m })]).then(([quoted, balance]) => ({ quoted, balance }));
+    const read = Promise.all([readGasPrices(d.publicClient), d.publicClient.getBalance({ address: m })]).then(([prices, balance]) => ({ ...prices, balance }));
     const kept = { main: m, at: Date.now(), read };
     mainCache = kept;
     read.catch(() => {
@@ -293,7 +324,9 @@ export function createGas(d: GasDeps): LiveGas {
 
   async function planMainGas(wantWei: bigint, o: PlanOptions & { minWei?: bigint; feeWei?: bigint; read?: MainRead } = {}): Promise<MainGasPlan> {
     const read = o.read ?? (await mainRead());
-    const gasPriceWei = read.quoted * 2n;
+    // The network's price with a small margin (gasPrice.ts), not twice the quoted one: drips and advances are sized
+    // from it, so they no longer drain the gas account ten times faster than the chain charges.
+    const gasPriceWei = read.offer;
     const base = { wantWei, minWei: o.minWei ?? wantWei, feeWei: o.feeWei ?? 0n, balance: read.balance, gasPriceWei, autoGas: d.autoGas ? d.autoGas() : true, spendUsdc: o.spendUsdc, forTopUp: o.forTopUp };
     // Enough BNB: nothing more is read (the common case costs the one batched read above).
     if (read.balance >= wantWei) return planMainGasFrom(base);
@@ -310,7 +343,7 @@ export function createGas(d: GasDeps): LiveGas {
   async function planFor(calls: readonly MainGasCall[], o: PlanOptions = {}): Promise<MainGasPlan> {
     const read = await mainRead();
     const units = calls.reduce((t, c) => t + MAIN_GAS_UNITS[c], 0n);
-    const feeWei = units * read.quoted * 2n;
+    const feeWei = units * read.offer;
     const value = o.value ?? 0n;
     return planMainGas(value + (feeWei * MAIN_GAS_MARGIN.num) / MAIN_GAS_MARGIN.den, { ...o, minWei: value + feeWei, feeWei, read });
   }
@@ -368,6 +401,24 @@ export function createGas(d: GasDeps): LiveGas {
     mainRead,
     forgetMainRead,
     lastBalance: () => (known && known.main === mainNow() ? known.balance : undefined),
+    async balanceNow() {
+      const free = (k: { balance: bigint; debt?: bigint }) => (k.debt && k.debt > 0n ? (k.balance > k.debt ? k.balance - k.debt : 0n) : k.balance);
+      if (known && known.main === mainNow()) return free(known);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), BALANCE_NOW_TIMEOUT_MS)));
+      const read = (async () => {
+        const r = await call('/gas/account', await accountAuth());
+        if (r.status !== 200) return undefined;
+        const { balance, debt } = parseGasAccount(r.body, () => undefined);
+        remember(balance, debt);
+        return free({ balance, debt });
+      })().catch(() => undefined);
+      try {
+        return await Promise.race([read, timeout]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
     stationOn: () => lastEnabled,
     noteBalance: remember,
     async account() {

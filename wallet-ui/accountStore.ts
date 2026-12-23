@@ -4,14 +4,21 @@
 // its panels) reads it here, so they all show the same numbers and nothing reads the same account twice at once.
 //
 // - The list: one snap.subWallets.list() in flight at a time, shared. snap.ts loadAccounts seeds it (seedAccounts)
-//   from the read it already does at start-up, so opening a screen doesn't read again.
-// - One account: snap.subWallets.balancesOf(index), one request naming only that address. Screens that poll (the app
-//   in use, for its active account) read it every 20 s (40 s in the extension), never while the page is hidden.
-// - After an app's own confirmed transaction: applyDeltas moves the amounts at once, then one re-read follows ~3 s
-//   later to confirm them. Never "wait for the next poll".
+//   from the read it already does at start-up, so opening a screen doesn't read again. Before any read, the first
+//   screen that lists accounts (an app's picker, the Accounts page) shows the accounts in the local records at once,
+//   with their last-known balances (`stale`), and reads them behind it.
+// - One account: snap.subWallets.balancesOf(index), one request naming only that address (the account route: through
+//   Nym in Balanced and Maximum). Screens that poll (the app in use, for its active account) read it every 20 to 35 s
+//   (doubled in the extension), a new random wait each time, never while the page is hidden.
+// - Every account, in the background: one list() every 45 to 90 s (random) while the wallet is in view, never in the
+//   same moment as the main account's refresh (noteMainRefresh). Main-account polls never trigger account reads.
+// - After an app's own confirmed transaction: applyDeltas moves the amounts at once, then one re-read follows 4 to
+//   12 s later to confirm them. Never "wait for the next poll".
 // - After a restore (live): each account the recovery scan finds joins the list the moment the scan records it
 //   (followRecovery), then is read on its own; `recovering` says the scan's first pass still runs. A list() that
 //   started before an account was added here (created, or found) never drops it.
+// - Start-up: in Balanced the accounts' reads go through Nym and the main balance goes direct, so they don't compete
+//   and the accounts are read at once. In Maximum (everything through Nym) they wait for the first balance read.
 import { useEffect, useSyncExternalStore } from "react";
 import { ASSETS, type AssetSymbol, type Balance, type FeePlan, type SubWallet } from "@snap/utils/mock";
 
@@ -19,8 +26,9 @@ import { quickList } from "./apps/fastOpen";
 import { tokens } from "./data";
 import { errorText } from "./errors";
 import { clearPlans, notePlan, planOf } from "./gas";
-import { getSnap } from "./snap";
-import { pollEvery, startPoll, whenBalanceSettled } from "./apps/pacing";
+import { networkMode } from "./nym/mode";
+import { coreMode, getSnap } from "./snap";
+import { jitter, pollEvery, startPoll, whenBalanceSettled, type Poll } from "./apps/pacing";
 
 export type AccountView = SubWallet & {
   totalUsd: number;
@@ -28,12 +36,35 @@ export type AccountView = SubWallet & {
   pending?: boolean;
 };
 
-/** How often the account in use is read while a screen polls it (doubled in the extension). */
-const POLL_MS = 20_000;
-/** The re-read after an app's own transaction, once the chain has it. */
-const RECHECK_MS = 3_000;
+/** How long a polling screen waits between two reads of the account in use: 20 to 35 s, doubled in the extension. */
+const nextPoll = () => pollEvery(jitter(20_000, 15_000));
+/** The re-read after an app's own transaction, once the chain has it: 4 to 12 s. */
+const nextRecheck = () => jitter(4_000, 8_000);
+/** Every account, read again in the background while the wallet is in view: 45 to 90 s, doubled in the extension. */
+const nextBackground = () => pollEvery(jitter(45_000, 45_000));
+/** An account read never starts this close after the main account's refresh started: it waits 2 to 6 s more. */
+const MAIN_GAP_MS = 2_000;
 /** A read this recent makes a poller's first read wait for the next interval. */
 const FRESH_MS = 10_000;
+
+/**
+ * Whether accounts' reads wait for the first main-balance read: only in Maximum, where both go through the one Nym
+ * tunnel (and in demo mode never: nothing is waited for).
+ */
+const waitsForBalance = () => coreMode() === "live" && networkMode() === "maximum";
+/** Resolves when accounts' reads may start (at once, or after the first balance read in Maximum). */
+const readsMayStart = (): Promise<void> => (waitsForBalance() ? whenBalanceSettled() : Promise.resolve());
+
+let mainRefreshAt = 0;
+/** Wallet.tsx: the main account's refresh starts now. Account reads keep clear of it (2 to 6 s). */
+export function noteMainRefresh() {
+  mainRefreshAt = Date.now();
+}
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Waits until no main-account refresh started in the last moment, so an account read never leaves beside it. */
+async function clearOfMain() {
+  if (Date.now() - mainRefreshAt < MAIN_GAP_MS) await sleep(jitter(2_000, 4_000));
+}
 
 interface Entry {
   account: AccountView | null;
@@ -49,6 +80,13 @@ let owner: string | undefined;
 let list: AccountView[] | null = null;
 let listError = "";
 let listFlight: Promise<void> | null = null;
+/**
+ * When the list was taken from the local records with nothing read yet (0: it came from a read): until every account
+ * listed has been read since, the list is `stale` ("Updating your accounts…").
+ */
+let seededAt = 0;
+/** The accounts listed from the records have been queued for their reads (once per records seed). */
+let seedReadsQueued = false;
 const entries = new Map<number, Entry>();
 /**
  * When each account joined the list here without a list() read (created, or found in the records by mergeAccounts):
@@ -83,6 +121,8 @@ function ownedBy(address: string | undefined) {
   recovering = false;
   list = null;
   listError = "";
+  seededAt = 0;
+  seedReadsQueued = false;
   for (const e of entries.values()) clearTimeout(e.recheck);
   entries.clear();
   addedAt.clear();
@@ -136,6 +176,7 @@ export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0): v
   // Accounts added here after this read started (created, or found by a restore's scan meanwhile) stay listed.
   const later = (list ?? []).filter((a) => startedAt > 0 && (addedAt.get(a.index) ?? 0) >= startedAt && !seed.some((w) => w.index === a.index));
   list = later.length ? [...views, ...later].sort((a, b) => a.index - b.index) : views;
+  seededAt = 0;
   emit();
 }
 
@@ -152,6 +193,11 @@ export function mergeAccounts(records: (SubWallet & { balancesAt?: number })[], 
   const now = Date.now();
   let next = list ? [...list] : [];
   let touched = list === null;
+  // The records become the list before anything is read: it is shown as last known until each account is read.
+  if (list === null) {
+    seededAt = now;
+    seedReadsQueued = false;
+  }
   for (const w of records) {
     const at = next.findIndex((a) => a.index === w.index);
     if (at >= 0) {
@@ -196,11 +242,15 @@ export function seedQuick(records: (SubWallet & { balancesAt?: number })[], main
 /** Accounts waiting for their first read here, one after another (each read names only that account). */
 let readQueue: Promise<void> = Promise.resolve();
 function queueReads(indices: number[]) {
+  if (!indices.length) return;
+  // Maximum: after the first balance read (one tunnel carries both). Balanced: at once (the balance goes direct).
+  readQueue = readQueue.then(readsMayStart);
   for (const i of indices)
     readQueue = readQueue
-      .then(() => {
+      .then(async () => {
         // Read meanwhile (a list() that answered first): not again.
         if (Date.now() - (entries.get(i)?.readAt ?? 0) < FRESH_MS) return;
+        await clearOfMain();
         return refreshAccount(i);
       })
       .catch(() => undefined);
@@ -211,7 +261,11 @@ function queueReads(indices: number[]) {
  * (mergeAccounts), then each newly listed one read on its own, one after another.
  */
 export function takeRecords(records: (SubWallet & { balancesAt?: number })[], main?: string): void {
-  queueReads(mergeAccounts(records, main));
+  const wasEmpty = list === null;
+  const added = mergeAccounts(records, main);
+  // The records became the list: every account is queued here (firstList won't queue them again).
+  if (wasEmpty && list !== null) seedReadsQueued = true;
+  queueReads(added);
 }
 
 // ------------------------------------------------------------------ a restore's recovery scan, followed
@@ -325,6 +379,16 @@ export function refreshAccount(index: number): Promise<void> {
   return flight;
 }
 
+/** An account was opened (its card expanded, picked in an app): read it now unless it was read a moment ago. */
+export function openedAccount(index: number): void {
+  if (index < 0 || Date.now() - (entries.get(index)?.readAt ?? 0) < FRESH_MS) return;
+  void (async () => {
+    await readsMayStart();
+    await clearOfMain();
+    await refreshAccount(index);
+  })().catch(() => undefined);
+}
+
 // ------------------------------------------------------------------ how each account pays its network fees
 
 /** The balance read (Entry.readAt) each account's fee plan was last read for, when, and the read in flight. */
@@ -421,37 +485,99 @@ export function applyDeltas(index: number, deltas: { asset: AssetSymbol; amount:
   e.readAt = Date.now();
   if (list) list = list.map((a) => (a.index === index ? e.account! : a));
   clearTimeout(e.recheck);
-  e.recheck = setTimeout(() => void refreshAccount(index), RECHECK_MS);
+  e.recheck = setTimeout(() => void refreshAccount(index), nextRecheck());
   emit();
 }
 
-/** Every account: one snap.subWallets.list() in flight at a time, shared; seeded by snap.ts loadAccounts. */
-export function useAccountList(): {
+// ------------------------------------------------------------------ every account, in the background
+
+/** Screens listing accounts that are mounted: the background refresh runs while there is at least one. */
+let listUsers = 0;
+let background: Poll | null = null;
+
+/** One background refresh of every account: skipped while nothing is listed yet (the first read does it). */
+async function backgroundTick() {
+  if (list === null || listFlight) return;
+  await clearOfMain();
+  await reloadAccounts();
+}
+
+/** A screen listing accounts mounted: the jittered background refresh runs until the last one unmounts. */
+function holdBackground(): () => void {
+  listUsers++;
+  background ??= startPoll(backgroundTick, nextBackground, { immediate: false, after: readsMayStart() });
+  return () => {
+    if (--listUsers > 0) return;
+    background?.();
+    background = null;
+  };
+}
+
+/**
+ * Any screen that lists accounts: with nothing listed yet, the accounts in the local records at once (no network;
+ * their last-known balances, `stale`). `read` (an app's picker, the Accounts page): the accounts not read yet are then
+ * read now, each on its own, rather than waiting for the start-up list (snap.ts loadAccounts); live in Balanced at
+ * once, in Maximum after the first balance read. With no records (demo mode, an older core): one list().
+ */
+async function firstList(read: boolean): Promise<void> {
+  if (list === null && !listFlight) {
+    const q = await quickList().catch(() => null);
+    const records = await q?.all?.().catch(() => undefined);
+    if (records && list === null && !listFlight) {
+      let main: string | undefined;
+      try {
+        main = (await getSnap()).keys.address();
+      } catch {
+        return; // locked
+      }
+      if (list === null) mergeAccounts(records, main);
+    } else if (!records) {
+      await (read ? readsMayStart() : whenBalanceSettled());
+      if (list === null && !listFlight) void reloadAccounts();
+      return;
+    }
+  }
+  if (read && seededAt > 0 && !seedReadsQueued && list) {
+    seedReadsQueued = true;
+    queueReads(list.filter((a) => !entries.get(a.index)?.readAt).map((a) => a.index));
+  }
+}
+
+/**
+ * Every account: one snap.subWallets.list() in flight at a time, shared; seeded by snap.ts loadAccounts, or before it
+ * from the local records. `read` (an app's picker, the Accounts page): accounts listed from the records only are read
+ * at once rather than with the start-up list.
+ */
+export function useAccountList(opts?: { read?: boolean }): {
   accounts: AccountView[] | null;
   loading: boolean;
   error: string;
   /** A restore's recovery scan is still finding accounts: more can appear (each joins the list as it is found). */
   recovering: boolean;
+  /**
+   * The accounts shown are the last known on this device (from the local records), being read now: "Updating your
+   * accounts…".
+   */
+  stale: boolean;
   reload(): Promise<void>;
 } {
   useSyncExternalStore(subscribeAccounts, getVersion, getServerVersion);
   useEffect(() => void followRecovery(), []);
+  useEffect(() => holdBackground(), []);
+  const read = !!opts?.read;
   useEffect(() => {
-    // Live, the private balance is read first at start-up; the list (normally seeded by then) waits for it.
-    let live = true;
-    void whenBalanceSettled().then(() => {
-      if (live && list === null && !listFlight) void reloadAccounts();
-    });
-    return () => {
-      live = false;
-    };
-  }, []);
-  return { accounts: list, loading: !!listFlight, error: list ? "" : listError, recovering, reload: reloadAccounts };
+    // Nothing listed yet: the local records at once, then (read) the reads.
+    void firstList(read).catch(() => undefined);
+  }, [read]);
+  // From the records, and some account not read yet on this page.
+  const stale = !!list && seededAt > 0 && list.some((a) => !entries.get(a.index)?.readAt);
+  return { accounts: list, loading: !!listFlight, error: list ? "" : listError, recovering, stale, reload: reloadAccounts };
 }
 
 /**
- * One account. With poll: balancesOf(index) every 20 s (40 s in the extension), paused while the page is hidden;
- * only pollers read, everyone shares the value. `updating` always ends, with the new value or `error`.
+ * One account. With poll: balancesOf(index) every 20 to 35 s (doubled in the extension; a new random wait each time),
+ * paused while the page is hidden; only pollers read, everyone shares the value. `updating` always ends, with the new
+ * value or `error`.
  */
 export function useAccount(index: number | null, opts?: { poll?: boolean }): { account: AccountView | null; updating: boolean; error: string; refresh(): Promise<void> } {
   useSyncExternalStore(subscribeAccounts, getVersion, getServerVersion);
@@ -460,14 +586,18 @@ export function useAccount(index: number | null, opts?: { poll?: boolean }): { a
     if (index === null || index < 0) return;
     if (!poll) {
       // Not polling: read once only when nothing is known about it yet.
-      if (!current(index) && list === null && !listFlight)
-        void whenBalanceSettled().then(() => {
-          if (list === null && !listFlight) void reloadAccounts();
-        });
+      if (!current(index) && list === null && !listFlight) void firstList(false).catch(() => undefined);
       return;
     }
     const fresh = Date.now() - (entries.get(index)?.readAt ?? 0) < FRESH_MS;
-    return startPoll(() => refreshAccount(index), pollEvery(POLL_MS), { immediate: !fresh, after: whenBalanceSettled() });
+    return startPoll(
+      async () => {
+        await clearOfMain();
+        return refreshAccount(index);
+      },
+      nextPoll,
+      { immediate: !fresh, after: readsMayStart() },
+    );
   }, [index, poll]);
   const e = index === null ? undefined : entries.get(index);
   return {

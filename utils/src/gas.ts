@@ -86,8 +86,12 @@ export const DRIP_STEP: PlannedSignature = { label: 'Network fee from your gas a
  */
 export const SPONSOR_STEP: PlannedSignature = { label: 'Network fee from your gas account', kind: 'typed-data', functionName: 'GasSponsor', optional: true };
 
-/** How the write path sizes a drip: it tops an account up to the BNB sent plus this many times the estimated fee. */
-export const AUTO_GAS_TARGET = 3n;
+/**
+ * How the write path sizes a drip: it tops an account up to the BNB sent plus this many times the estimated fee (a
+ * real estimateContractGas at the price offered, gasPrice.ts). Was 3 at twice the quoted price, which drained the gas
+ * account: $3.89 of $5 went on two drips in the live run.
+ */
+export const AUTO_GAS_TARGET = 2n;
 
 const bnb = (wei: bigint) => `${Number(formatEther(wei)).toLocaleString('en-US', { maximumFractionDigits: 6 })} BNB`;
 const usdc = (amount: bigint) => `${Number(formatUnits(amount, ASSETS.USDC.decimals)).toLocaleString('en-US', { maximumFractionDigits: 2 })} USDC`;
@@ -191,9 +195,10 @@ export function topUpIntent(amount: bigint, station: Address, o: { advance?: boo
 
 /**
  * Gas a main-account call uses, from BNB testnet receipts (relay deposit 694k, confidentialTransfer 565k to 590k, unwrap
- * 599k, wrap 350k to 383k, setOperator 51k), with about 15% headroom. Plans multiply by the gas price offered (twice the
- * quoted one) and a margin; the transaction itself is estimated for real once its encrypted inputs exist, and the
- * drip or advance before it is sized from that estimate.
+ * 599k, wrap 350k to 383k, setOperator 51k), with about 15% headroom. Plans multiply by the gas price offered
+ * (offerGasPrice: the network's recent price × 1.1, at least 0.2 gwei) and a margin; the transaction itself is
+ * estimated for real once its encrypted inputs exist, and the drip or advance before it is sized from that estimate
+ * (a ~700k-gas call at ~0.22 gwei: a drip of about 0.0003 BNB).
  */
 export const MAIN_GAS_UNITS = {
   relayDeposit: 800_000n,

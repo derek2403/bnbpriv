@@ -232,20 +232,28 @@ export function networkFee(f: Omit<NetworkFee, 'text' | 'detail'>, accountLabel:
 }
 
 /** An account card's fee line (Snap.sponsor.plan). */
-export function planText(payer: FeePlan['payer'], token: FeePlan['token'], name: string): string {
+/**
+ * An account card's fee line. 'gas-account' is only ever answered with credit known to cover the fee (live/sponsor.ts
+ * plan): it names the credit, or says it couldn't be checked (`uncertain`). 'none' says what would fix it.
+ */
+export function planText(payer: FeePlan['payer'], token: FeePlan['token'], name: string, o: { creditUsd?: number; uncertain?: boolean } = {}): string {
   switch (payer) {
     case 'account':
       return token === 'WBNB' ? `Network fees: paid in BNB by ${name}. SNAP! sends its transactions.` : `Network fees: paid in USDC by ${name}. SNAP! sends its transactions.`;
     case 'gas-account':
-      return 'Network fees: paid by your gas account';
+      if (o.uncertain) return "Network fees: your gas account, if it has credit (couldn't check it just now)";
+      return o.creditUsd === undefined ? 'Network fees: paid by your gas account' : `Network fees: paid by your gas account (${dollarText(o.creditUsd)} credit)`;
     case 'account-bnb':
       return `Network fees: paid in BNB by ${name}`;
     case 'main':
       return 'Network fees: paid in BNB by your main account';
     default:
-      return `${name} can't pay network fees yet`;
+      return `${name} can't pay network fees yet: add USDC or BNB to it, or top up your gas account`;
   }
 }
+
+/** "$4.12" from dollars (two decimals; "<$0.01" for dust above zero). */
+const dollarText = (usd: number) => (usd > 0 && usd < 0.01 ? '<$0.01' : `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 
 /**
  * The note a sheet gets while it isn't known yet whether the account runs its code (its first batch in this session:

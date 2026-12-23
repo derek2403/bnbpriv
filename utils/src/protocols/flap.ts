@@ -654,7 +654,7 @@ export function launchCall(p: FlapLaunchParams, salt: Hex, meta: string, quoteAm
 const who = (address: Address) => ({ label: 'From', value: address });
 const taxRow = (t: FlapToken, side: 'buy' | 'sell') => {
   const bps = side === 'buy' ? t.buyTaxBps : t.sellTaxBps;
-  const flapFee = routeOf(t) === 'pancakeswap' ? "PancakeSwap's 0.25% pool fee" : "Flap's 1% fee";
+  const flapFee = routeOf(t) === 'pancakeswap' ? "PancakeSwap's 0.2% pool fee" : "Flap's 1% fee";
   return { label: 'Fees', value: `${flapFee}${bps > 0 ? ` and the token's ${bps / 100}% ${side} tax` : ''}, included in the estimate` };
 };
 const impactRow = (impactBps?: number) => (impactBps !== undefined ? [{ label: 'Price impact', value: `${(impactBps / 100).toFixed(2)}%` }] : []);
@@ -1006,7 +1006,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     summary: 'Trade, launch and track meme coins on Flap from this account',
     notes: [
       'Testnet meme coins: worthless, and only BNB comes back out (sell to USDC to return funds through the relay).',
-      'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.25%). Some tokens add their own tax. The default slippage is 5%, and SNAP! refuses a trade that moves the price 20% or more.',
+      'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.2% on testnet). Some tokens add their own tax. The default slippage is 5%, and SNAP! refuses a trade that moves the price 20% or more.',
       "The token list comes from the last 75 minutes of on-chain activity (page further back as far as the RPC keeps logs) and Flap's own boards; paste any Flap token address to trade it.",
     ],
     contracts: [
@@ -1625,7 +1625,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     },
 
     async quoteUsdcToBnb(usdcIn) {
-      return (await routerQuote(ctx.client, 'USDC', 'BNB', usdcIn)).amountOut;
+      return (await routerQuote(ctx.sharedClient, 'USDC', 'BNB', usdcIn)).amountOut;
     },
 
     async buy(i, p, opts) {
@@ -1648,7 +1648,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       ]);
       if (p.pay === 'USDC') {
         if (paying < p.amount) throw new Error(`This account has ${fmt(paying, 6, 2)} USDC`);
-        swap = await routerQuote(ctx.client, 'USDC', 'BNB', p.amount);
+        swap = await routerQuote(ctx.sharedClient, 'USDC', 'BNB', p.amount);
         swapGuard(swap);
         // Buy with what the swap is sure to give; anything above it stays in the account.
         bnbIn = minOut(swap.amountOut, 100);
@@ -1684,7 +1684,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       if (bal < p.amount) throw new Error(`This account has ${fmt(bal, FLAP_DECIMALS, 2)} ${t.symbol}`);
       const q = await quoteOn(ctx.client, t, 'sell', p.amount, me);
       impactGuard(q.impactBps);
-      const back = p.receive === 'USDC' ? await routerQuote(ctx.client, 'BNB', 'USDC', q.out) : undefined;
+      const back = p.receive === 'USDC' ? await routerQuote(ctx.sharedClient, 'BNB', 'USDC', q.out) : undefined;
       if (back) swapGuard(back);
       const o: ActionOptions = { ...opts, intent: opts?.intent ?? sellIntent(t, p, q.out, slippage, me, back?.amountOut, q.impactBps) };
 
@@ -1727,7 +1727,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       if (buy?.pay === 'USDC') {
         const usdc = await ctx.client.readContract({ address: SWAP_TOKENS.USDC.address!, abi: erc20Abi, functionName: 'balanceOf', args: [me] });
         if (usdc < buy.amount) throw new Error(`This account has ${fmt(usdc, 6, 2)} USDC`);
-        const s = await routerQuote(ctx.client, 'USDC', 'BNB', buy.amount);
+        const s = await routerQuote(ctx.sharedClient, 'USDC', 'BNB', buy.amount);
         swapGuard(s);
         bnbIn = minOut(s.amountOut, 100);
       } else if (buy) bnbIn = buy.amount;
@@ -1807,7 +1807,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       const calls: SubWalletCall[] = [];
       if (p.lockSalt) calls.push({ address: FLAP_PORTAL, abi: flapPortalAbi, functionName: 'lockSalt', args: [salt, p.kind === 'tax' ? 6 : 7], value: plan.lockFee });
       if (buy?.pay === 'USDC') {
-        const [s, allowed] = await Promise.all([routerQuote(ctx.client, 'USDC', 'BNB', buy.amount), approvalIfShort(ctx, i, SWAP_TOKENS.USDC.address!, ROUTER, buy.amount)]);
+        const [s, allowed] = await Promise.all([routerQuote(ctx.sharedClient, 'USDC', 'BNB', buy.amount), approvalIfShort(ctx, i, SWAP_TOKENS.USDC.address!, ROUTER, buy.amount)]);
         swapGuard(s);
         calls.push(...allowed, swapCall('USDC', 'BNB', buy.amount, quoteAmt, me).call);
       }
