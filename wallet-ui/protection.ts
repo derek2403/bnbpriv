@@ -98,6 +98,8 @@ export interface AlertItem {
   message: string;
   at: number;
   positionId?: string;
+  /** What protection sent, for the alert's BscScan link (live only). */
+  hash?: string;
 }
 
 export interface ProtectedPosition {
@@ -266,7 +268,7 @@ async function act(snap: Snap, p: Position, plan: Plan, protectAt: number, sent:
   const onProgress = (pr: { step: string; detail?: string }) => set({ detail: `${label}: ${pr.detail ?? pr.step}` });
   if (plan.kind === "set-stop") {
     set({ detail: `${label}: setting a hidden stop-loss` });
-    await snap.perps.setRules(p.id, { stopLoss: plan.stop }, { onProgress, intent: stopIntent(p, plan.stop, protectAt) });
+    const r = await snap.perps.setRules(p.id, { stopLoss: plan.stop }, { onProgress, intent: stopIntent(p, plan.stop, protectAt) });
     sent[p.id] = { stop: plan.stop, at: Date.now() };
     logEvent({
       id: `protect-${p.id}-${plan.stop}`,
@@ -274,10 +276,11 @@ async function act(snap: Snap, p: Position, plan: Plan, protectAt: number, sent:
       message: `Protection set a hidden stop-loss on ${label} at ${price(plan.stop)}, where its health would be ${protectAt.toFixed(1)}. The keeper closes it there, before liquidation.`,
       positionId: p.id,
       at: Date.now(),
+      hash: r.hash,
     });
   } else if (plan.kind === "close") {
     set({ detail: `${label}: closing` });
-    await snap.perps.close(p.id, { onProgress, intent: closeIntent(p, plan.health, protectAt) });
+    const r = await snap.perps.close(p.id, { onProgress, intent: closeIntent(p, plan.health, protectAt) });
     sent[p.id] = { close: true, at: Date.now() };
     logEvent({
       id: `protect-close-${p.id}`,
@@ -285,6 +288,7 @@ async function act(snap: Snap, p: Position, plan: Plan, protectAt: number, sent:
       message: `Protection is closing ${label}: its health was ${plan.health.toFixed(2)}, at or below your ${protectAt.toFixed(1)}.`,
       positionId: p.id,
       at: Date.now(),
+      hash: r.hash,
     });
   }
 }

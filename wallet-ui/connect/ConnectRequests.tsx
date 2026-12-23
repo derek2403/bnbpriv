@@ -12,6 +12,7 @@ import { subscribeNetworkMode } from "../nym/mode";
 import { accountVia, coreMode, fetchVia, getSnap, RPC_URL } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
 import { CHAIN_NAME } from "./protocol";
+import TxLink from "../TxLink";
 
 const useBridge = () => useSyncExternalStore(subscribe, getState, getServerState);
 
@@ -397,11 +398,13 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
         {failed && (
           <p className="cnError" role="alert">
             {ask.error}
+            <TxLink hash={ask.hash} before=" " />
           </p>
         )}
         {working && (
           <p className="cnProgress" aria-live="polite">
             <LoaderCircle size={18} className="cnSpin" aria-hidden /> {ask.progress ?? WORKING[ask.kind]}…
+            <TxLink hash={ask.hash} label="Sent: view it on BscScan" before=" " />
           </p>
         )}
         <div className="cnButtons">

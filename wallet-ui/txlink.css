@@ -1,0 +1,62 @@
+/* ---- Explorer links (prefix tx, wallet-ui/TxLink.tsx): a small "BscScan" link after a transaction, live only.
+   Inline and quiet, so it sits in an activity row, a result line or a transfer line without taking room. ---- */
+.txLinks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  vertical-align: middle;
+}
+.txLinksLabel {
+  color: var(--muted);
+}
+.txHash {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+a.txLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  white-space: nowrap;
+}
+a.txLink:hover,
+a.txLink:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+a.txLink svg {
+  flex: none;
+}
+/* A block of its own under a result or in a list (the default sits inline in a line of text). */
+.txLinks.txBlock {
+  display: flex;
+  margin-top: 4px;
+}
+/* Rows whose spans stack as columns (the gas account's history) keep the link on its line. */
+.gasHistory li span.txLinks {
+  display: inline-flex;
+  flex-direction: row;
+}
+/* Under a finished action's title and note (Shield, Send, Pay, the apps). */
+.sndDone .txLinks.txBlock {
+  margin-top: 10px;
+}
+/* Test tokens: each item's link at the end of its line. */
+.ttList .txLinks.ttTx {
+  margin-left: auto;
+}
+/* The apps' done lines (protocol panels, perps, markets): at the line's end, wrapping when there are several. */
+.prNotice .txLinks,
+.ppNotice .txLinks,
+.pmNotice .txLinks {
+  justify-content: flex-end;
+  margin-left: auto;
+}

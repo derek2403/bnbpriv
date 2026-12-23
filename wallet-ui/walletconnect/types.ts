@@ -73,6 +73,8 @@ export interface State {
   busy: boolean;
   error: string;
   notice: string;
+  /** The transaction the last approved request sent, for the notice's BscScan link (live only). */
+  noticeHash?: string;
   sessions: Session[];
   pending?: Pending;
 }

@@ -7,6 +7,7 @@ import { useAccountList } from "../accountStore";
 import { readableMessage } from "../connect/ConnectRequests";
 import { subscribeNetworkMode } from "../nym/mode";
 import { coreMode } from "../snap";
+import TxLink from "../TxLink";
 import { projectId } from "./config";
 import * as wc from "./controller";
 import type { Pending } from "./types";
@@ -37,7 +38,7 @@ function Address({ value }: { value: string }) {
 }
 
 export function WalletConnectCard() {
-  const { status, sessions, pending, busy, error, notice } = useWalletConnect();
+  const { status, sessions, pending, busy, error, notice, noticeHash } = useWalletConnect();
   const [id, setId] = useState(projectId);
   const input = useRef<HTMLInputElement>(null);
   const demo = coreMode() === "demo";
@@ -88,7 +89,7 @@ export function WalletConnectCard() {
         ))}
         <p className="cnNote">Keep SNAP! open and unlocked. Stopping ends all sessions. Your accounts and funds stay on the Accounts page.</p>
       </>}
-      {notice && !error && !pending && <div className="wcVerified" role="status"><ShieldCheck size={18} aria-hidden />{notice}</div>}
+      {notice && !error && !pending && <div className="wcVerified" role="status"><ShieldCheck size={18} aria-hidden />{notice}<TxLink hash={noticeHash} before=" " /></div>}
       {error && !pending && <div role="alert" className="cnError">{error} <button className="cnSecondary cnSmall" onClick={wc.clearError}>Dismiss</button></div>}
     </section>
   );

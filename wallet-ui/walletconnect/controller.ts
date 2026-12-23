@@ -20,7 +20,8 @@ export function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 function update(change: Partial<State>) {
-  state = { ...state, ...change };
+  // A new notice drops the last one's transaction unless it brings its own.
+  state = { ...state, ...("notice" in change && !("noticeHash" in change) ? { noticeHash: undefined } : {}), ...change };
   listeners.forEach(fn => fn());
 }
 export const clearError = () => update({ error: "" });
@@ -222,6 +223,7 @@ export async function approve(account: AccountChoice = "new") {
       if (signer.address !== session.address) throw new Error();
       const opts = { signal: item.signal.signal, intent: { title: "WalletConnect request", rows: [{ label: "App", value: session.origin }] } };
       let result: string;
+      let sent: string | undefined;
       if (action.kind === "message") result = await signer.signMessage(action.message, opts);
       else if (action.kind === "typed") result = await signer.signTypedData(action.json, opts);
       else {
@@ -236,12 +238,13 @@ export async function approve(account: AccountChoice = "new") {
         // too little BNB sends it as a sponsored call (sendCalls, one sheet, fee from its USDC or the gas account), and
         // the app gets that transaction's hash.
         result = (await signer.sendTransaction(action.tx, opts)).hash;
+        sent = result;
         recordSpend(session.address, usd);
       }
       executed = true;
       if (!active()) return;
       await sdk.respond(data.topic, data.id, { result });
-      if (active()) update({ notice: coreMode() === "demo" ? "Sample signature verified locally." : "Response sent to the app." });
+      if (active()) update({ notice: coreMode() === "demo" ? "Sample signature verified locally." : "Response sent to the app.", noticeHash: sent });
     }
   } catch (e) {
     if (item === review) {
