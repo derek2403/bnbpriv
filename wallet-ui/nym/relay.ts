@@ -3,6 +3,10 @@
 // no imports but types (unit-tested with Node's MessageChannel: utils/test/nym-host.test.ts).
 import type { HostConfig, HostMemory, HostState, TunnelHost, WireError, WireRequest, WireResponse } from "./hostCore";
 
+/** The keeper's texts (nym/hostCore.ts) for a request cut off when the keeper itself is lost; the test checks they match. */
+export const LOST_READ_TEXT = "Reconnecting to the mixnet…";
+export const LOST_WRITE_TEXT = "The mixnet connection dropped while this was being sent, so it may have gone through. Check before sending it again.";
+
 /** What a page tells the keeper when it connects: what it remembers, what to ask, and the clients' setup options. */
 export type HelloConfig = HostConfig & { setup?: Record<string, unknown>; debug?: boolean };
 
@@ -16,6 +20,10 @@ export type ToHost =
   | { t: "replace"; reason: string; hard: boolean }
   | { t: "configure"; config: Partial<HostConfig> }
   | { t: "echo" }
+  /** The wallet was removed from this device: fresh Nym identities, and nothing of its session carries over. */
+  | { t: "reset" }
+  /** Is the keeper still there? (A SharedWorker that dies says nothing.) */
+  | { t: "ping"; n: number }
   | { t: "bye" };
 
 export interface OwnRequestEntry {
@@ -36,7 +44,8 @@ export type FromHost =
   | { t: "memory"; memory: HostMemory }
   | { t: "res"; id: number; res: WireResponse }
   | { t: "err"; id: number; error: WireError }
-  | { t: "own"; entry: OwnRequestEntry };
+  | { t: "own"; entry: OwnRequestEntry }
+  | { t: "pong"; n: number };
 
 /** The part of MessagePort the relay uses (Node's and the browser's both fit). */
 export interface PortLike {
@@ -55,13 +64,20 @@ export interface Relay {
   own(entry: OwnRequestEntry): void;
   /** How many pages are connected. */
   clients(): number;
+  /** Stops the keeper (its links close, its identity locks are released); the next page's hello makes a new one. */
+  drop(): void;
+}
+
+export interface RelayOptions {
+  /** Called whenever the number of connected pages changes (a hello, a bye). */
+  onClients?(n: number): void;
 }
 
 /**
  * One keeper for every page that connects. `makeHost` runs on the first hello (with that page's memory and config);
  * later pages share it, and their hello only adds what they know (config).
  */
-export function createRelay(makeHost: (first: { memory: HostMemory; config: HelloConfig }) => TunnelHost, shared: boolean): Relay {
+export function createRelay(makeHost: (first: { memory: HostMemory; config: HelloConfig }) => TunnelHost, shared: boolean, opts: RelayOptions = {}): Relay {
   let host: TunnelHost | undefined;
   const ports = new Set<PortLike>();
   const post = (port: PortLike, m: FromHost) => {
@@ -91,6 +107,7 @@ export function createRelay(makeHost: (first: { memory: HostMemory; config: Hell
           post(port, { t: "welcome", state: host.getState(), shared, clients: ports.size });
           // Every page learns there is one more.
           if (lastState) all({ t: "state", state: lastState, clients: ports.size });
+          opts.onClients?.(ports.size);
           break;
         }
         case "start":
@@ -130,6 +147,12 @@ export function createRelay(makeHost: (first: { memory: HostMemory; config: Hell
         case "echo":
           host?.askEcho();
           break;
+        case "reset":
+          host?.reset();
+          break;
+        case "ping":
+          post(port, { t: "pong", n: m.n });
+          break;
         case "bye":
           // Its requests that haven't gone out yet are dropped; the ones on their way run on.
           for (const key of mine.values()) host?.cancel(key);
@@ -137,6 +160,7 @@ export function createRelay(makeHost: (first: { memory: HostMemory; config: Hell
           ports.delete(port);
           tag = `${Math.random().toString(36).slice(2)}:`;
           if (lastState) all({ t: "state", state: lastState, clients: ports.size });
+          opts.onClients?.(ports.size);
           break;
       }
     });
@@ -152,6 +176,12 @@ export function createRelay(makeHost: (first: { memory: HostMemory; config: Hell
     memory: (m) => all({ t: "memory", memory: m }),
     own: (entry) => all({ t: "own", entry }),
     clients: () => ports.size,
+    drop() {
+      const h = host;
+      host = undefined;
+      h?.stop();
+      lastState = undefined;
+    },
   };
 }
 
@@ -171,12 +201,25 @@ export interface PortClientEvents {
   state?(s: HostState, clients: number): void;
   memory?(m: HostMemory): void;
   own?(e: OwnRequestEntry): void;
+  /** The keeper stopped answering pings (the shared worker died): every request on it has been ended. */
+  lost?(): void;
+}
+
+/** A request ended because the keeper itself was lost: `lost` tells the page it may send a read (or an unsent write) again. */
+export type LostError = WireError & { lost: true };
+
+export interface PortClientOptions {
+  /** Ping the keeper this often; it is lost once a ping has gone unanswered for lostMs. Off by default. */
+  heartbeatMs?: number;
+  lostMs?: number;
 }
 
 /** A page's end of the port: sends hello at once, then requests; passes the keeper's events on. */
-export function createPortClient(port: PortLike, hello: { memory: HostMemory; config: HelloConfig }, on: PortClientEvents = {}): PortClient {
+export function createPortClient(port: PortLike, hello: { memory: HostMemory; config: HelloConfig }, on: PortClientEvents = {}, opts: PortClientOptions = {}): PortClient {
   let nextId = 0;
-  const calls = new Map<number, { resolve: (r: WireResponse) => void; reject: (e: unknown) => void }>();
+  const calls = new Map<number, { write: boolean; resolve: (r: WireResponse) => void; reject: (e: unknown) => void }>();
+  let lost = false;
+  const lostError = (wire: LostError) => Object.assign(new Error(wire.message), { name: wire.name, wire });
   let welcomed!: (w: { state: HostState; shared: boolean; clients: number }) => void;
   const welcome = new Promise<{ state: HostState; shared: boolean; clients: number }>((r) => (welcomed = r));
   port.addEventListener("message", (ev) => {
@@ -196,6 +239,10 @@ export function createPortClient(port: PortLike, hello: { memory: HostMemory; co
       case "own":
         on.own?.(m.entry);
         break;
+      case "pong":
+        ponged = true;
+        if (m.n === pingN) pingAt = undefined;
+        break;
       case "res": {
         const c = calls.get(m.id);
         calls.delete(m.id);
@@ -213,12 +260,50 @@ export function createPortClient(port: PortLike, hello: { memory: HostMemory; co
   port.start?.();
   const post = (m: ToHost) => port.postMessage(m);
   post({ t: "hello", memory: hello.memory, config: hello.config });
+
+  // The heartbeat. A tick that comes late (a frozen or throttled page) only pings afresh: the keeper is declared lost
+  // only when a ping went unanswered for lostMs while this page's own timers ran on time.
+  let pingN = 0;
+  let pingAt: number | undefined;
+  /** It has answered a ping before: a keeper that never does (an older hub, without pings) is never declared lost. */
+  let ponged = false;
+  let lastTick = Date.now();
+  let beat: ReturnType<typeof setInterval> | undefined;
+  const loseKeeper = () => {
+    if (lost) return;
+    lost = true;
+    clearInterval(beat);
+    for (const [id, c] of [...calls]) {
+      calls.delete(id);
+      // It had been handed to the keeper: a write may have gone through; a read can be sent again.
+      c.reject(lostError(c.write ? { name: "TunnelResetError", message: LOST_WRITE_TEXT, sent: true, lost: true } : { name: "TunnelResetError", message: LOST_READ_TEXT, sent: true, lost: true }));
+    }
+    on.lost?.();
+  };
+  if (opts.heartbeatMs) {
+    const every = opts.heartbeatMs;
+    const lostMs = opts.lostMs ?? every * 4;
+    beat = setInterval(() => {
+      const now = Date.now();
+      const late = now - lastTick > every * 2.5;
+      lastTick = now;
+      if (pingAt !== undefined && ponged && !late && now - pingAt >= lostMs) return loseKeeper();
+      if (pingAt === undefined || late) {
+        pingAt = now;
+        post({ t: "ping", n: ++pingN });
+      }
+    }, every);
+    (beat as { unref?: () => void }).unref?.();
+  }
+
   return {
     welcome,
     post,
     send(req, write, signal) {
       return new Promise<WireResponse>((resolve, reject) => {
         if (signal?.aborted) return reject(signal.reason);
+        // Never handed to anyone: safe to send again on the next keeper, write or not.
+        if (lost) return reject(lostError({ name: "TunnelError", message: LOST_READ_TEXT, sent: false, lost: true }));
         const id = ++nextId;
         const onAbort = () => {
           // Not sent yet: dropped there. Already on its way: it runs on, its answer is ignored.
@@ -227,6 +312,7 @@ export function createPortClient(port: PortLike, hello: { memory: HostMemory; co
           reject(signal!.reason);
         };
         calls.set(id, {
+          write,
           resolve: (r) => (signal?.removeEventListener("abort", onAbort), resolve(r)),
           reject: (e) => (signal?.removeEventListener("abort", onAbort), reject(e)),
         });
@@ -235,6 +321,7 @@ export function createPortClient(port: PortLike, hello: { memory: HostMemory; co
       });
     },
     bye() {
+      clearInterval(beat);
       post({ t: "bye" });
       const e = Object.assign(new Error("This page left the tunnel."), { name: "TunnelError" });
       for (const c of calls.values()) c.reject(e);

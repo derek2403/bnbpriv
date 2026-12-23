@@ -1,5 +1,5 @@
 // Nym mixnet routing for the wallet UI. See README.md for how the apps wire it in.
-export { ensureTunnel, getTunnelSnapshot, MAX_ATTEMPTS, reconnectTunnel, RECONNECTING_TEXT, reloadToReconnect, subscribeTunnel, TunnelError, TunnelResetError, tunnelReconnecting, UNREACHABLE_TEXT, WARM_TARGETS, warmHosts, warmLater, warmOnConnect, whenConnected, whenTunnelSettled, startTunnel, switchExit } from "./tunnel";
+export { ensureTunnel, getTunnelSnapshot, MAX_ATTEMPTS, reconnectTunnel, RECONNECTING_TEXT, reloadToReconnect, subscribeTunnel, TunnelError, TunnelResetError, tunnelReconnecting, UNREACHABLE_TEXT, WARM_TARGETS, warmHosts, warmLater, warmOnConnect, whenConnected, whenTunnelSettled, startTunnel, switchExit, resetTunnel } from "./tunnel";
 export type { TunnelPhase, TunnelState, WarmResult, WarmTarget } from "./tunnel";
 export { fetchFor, getNymNeeded, installGlobalFetch, installLeakGuard, mirrorHost, mixnetWritesInFlight, nativeFetch, noteMainAction, RouteRefusedError, routedFetch, setMainAddress, subscribeNymNeeded } from "./routedFetch";
 export { canSwitchNow, directAllowed, dismissModeNotice, loadedPolicy, modeNoticePending, networkMode, notePolicy, onModeApplied, setNetworkMode, subscribeNetworkMode, switchReloads } from "./mode";

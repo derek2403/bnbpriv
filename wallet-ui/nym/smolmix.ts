@@ -354,7 +354,11 @@ export async function workerClient(base: BaseSetup, debug = false, loadTimeoutMs
       calls.clear();
     });
   });
-  loaded.catch(() => {});
+  // A client that never loaded is of no use: its worker goes now rather than live on with nobody to close it.
+  loaded.catch(() => {
+    closed = true;
+    worker.terminate();
+  });
   const call = <T>(msg: Record<string, unknown>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       if (closed || failure) return reject(failure ?? new Error("The Nym client is closed."));
@@ -412,14 +416,31 @@ export function claimIdentity(id: string): Promise<(() => void) | null> {
   });
 }
 
-/** A dropped identity's storage (its keys and gateway registration in IndexedDB). */
+/**
+ * A dropped identity's storage (its keys and gateway registration in IndexedDB). Only while no client anywhere on this
+ * site holds it (its Web Lock is free): another tab's own keeper, or a second hub after a deploy, may still use it.
+ */
 export function forgetIdentity(id: string) {
   const idb = globalThis.indexedDB as (IDBFactory & { databases?: () => Promise<{ name?: string }[]> }) | undefined;
   if (!idb?.databases) return;
-  void idb
-    .databases()
-    .then((list) => {
-      for (const d of list) if (d.name && d.name.includes(id)) idb.deleteDatabase(d.name);
-    })
-    .catch(() => undefined);
+  const drop = () =>
+    idb
+      .databases()
+      .then((list) => {
+        for (const d of list) if (d.name && d.name.includes(id)) idb.deleteDatabase(d.name);
+      })
+      .catch(() => undefined);
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+  if (!locks) return void drop();
+  // Its own client's lock is released just before this is called, and a release lands a moment later: ask again a
+  // few times before deciding someone else holds it.
+  const attempt = (left: number) =>
+    void locks
+      .request(`snap-nym-identity:${id}`, { ifAvailable: true }, (lock) => {
+        if (lock) return drop();
+        if (left > 0) setTimeout(() => attempt(left - 1), 1_000);
+        return undefined;
+      })
+      .catch(() => undefined);
+  attempt(3);
 }

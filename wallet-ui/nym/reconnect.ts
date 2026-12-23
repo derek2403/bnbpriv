@@ -42,6 +42,8 @@ export interface BarTunnel {
   reconnecting?: boolean;
   /** The user's Try again after a failure is under way. */
   retrying?: boolean;
+  /** The keeper's own retry after a failure is under way. */
+  autoRetry?: boolean;
   reloading?: boolean;
 }
 
@@ -50,11 +52,14 @@ export interface BarTunnel {
  * mixnet." with Try again ("down"). Only live and outside Fast; in Balanced only once an account's request needed the
  * tunnel and couldn't get through after every attempt (`needed`, which stays set while the user's Try again runs). An
  * automatic reconnect (a dead exit replaced in the background) shows nothing: only the user's Try again, after a
- * failure the bar already showed, says "Reconnecting…".
+ * failure the bar already showed, says "Reconnecting…". While the keeper retries by itself after a failure, the failure
+ * stays on screen (no flicker, and Not now keeps it hidden) until a connection works.
  */
 export function networkBar(t: BarTunnel, o: { live: boolean; mode: "balanced" | "maximum" | "fast"; needed: boolean }): "none" | "reconnecting" | "down" {
   if (!o.live || o.mode === "fast" || (o.mode === "balanced" && !o.needed)) return "none";
   if (t.phase === "failed") return t.reloading ? "none" : "down";
-  if (t.retrying && t.phase !== "ready" && t.phase !== "idle") return "reconnecting";
+  if (t.phase === "ready" || t.phase === "idle") return "none";
+  if (t.retrying) return "reconnecting";
+  if (t.autoRetry) return "down";
   return "none";
 }
