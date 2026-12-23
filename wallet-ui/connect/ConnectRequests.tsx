@@ -3,7 +3,7 @@
 // (connect, sign a message, sign data, send a transaction), and the list of connected sites with Disconnect.
 // Mounted once inside the unlocked wallet (Wallet.tsx); renders nothing outside the extension.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, Globe, Link2, LoaderCircle, X } from "lucide-react";
+import { AlertTriangle, Check, Copy, Globe, Link2, LoaderCircle, X } from "lucide-react";
 import { contractName, type DappConnection, type DappFeeEstimate } from "@snap/utils/mock";
 
 import { useAccountList } from "../accountStore";
@@ -11,6 +11,7 @@ import { autoGasEnabled } from "../gas";
 import { subscribeNetworkMode } from "../nym/mode";
 import { accountVia, coreMode, fetchVia, getSnap, RPC_URL } from "../snap";
 import { approve, disconnect, getServerState, getState, inExtension, reject, startBridge, subscribe, type Ask } from "./bridge";
+import { CHAIN_NAME } from "./protocol";
 
 const useBridge = () => useSyncExternalStore(subscribe, getState, getServerState);
 
@@ -177,12 +178,14 @@ function ConnectBody({ ask, choice, choose }: { ask: Ask; choice: AccountChoice;
   return (
     <>
       <AccountSelect connection={ask.connection} choice={choice} choose={choose} />
+      <Row label="Network">{CHAIN_NAME}</Row>
       <ul className="cnPoints">
         <li>The site sees only this account&apos;s address, never your main account or your private balance.</li>
         <li>It can ask to sign or send from the account. You approve each request here.</li>
         <li>
-          Money reaches the account through the relay, so the chain shows no direct transfer from your main account. What
-          the site does with it is public on the chain, like any address.
+          To send from it, add BNB or USDC to it on the Accounts page. Money reaches the account through the relay, so the
+          chain shows no direct transfer from your main account; sending to it from another address of yours would link the
+          two. What the site does with it is public on the chain, like any address.
         </li>
         <li>
           The site itself loads as usual and sees your IP address.{" "}
@@ -422,6 +425,29 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
   );
 }
 
+/** An account's address, short; a click copies it in full. */
+function CopyAddress({ address, label }: { address: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className="cnCopy cnMono"
+      title={address}
+      aria-label={`Copy address ${address}`}
+      onClick={() => {
+        void navigator.clipboard.writeText(address).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1400);
+          },
+          () => {},
+        );
+      }}
+    >
+      {copied ? "Copied" : label ? `${label} · ${short(address)}` : short(address)} {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+    </button>
+  );
+}
+
 /** Every website connected to an account, with Disconnect. Usable anywhere (e.g. in Profile). */
 export function ConnectedSites({ connections }: { connections: DappConnection[] }) {
   const [busy, setBusy] = useState("");
@@ -433,7 +459,7 @@ export function ConnectedSites({ connections }: { connections: DappConnection[] 
           <span className="cnSiteText">
             <strong>{hostOf(c.origin)}</strong>
             <small>
-              Account <span className="cnMono">{accountText(c)}</span>
+              Account <CopyAddress address={c.address} label={c.label} />
             </small>
           </span>
           <button

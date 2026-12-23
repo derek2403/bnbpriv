@@ -342,6 +342,7 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
   const actions = new WeakMap<SignIntent, ActionState>();
 
   async function check(account: { address: Address }, draft: Draft, opts?: ActionOptions) {
+    opts?.signal?.throwIfAborted();
     if (!confirm) return;
     const intent = opts?.intent;
     let state: ActionState | undefined;
@@ -362,6 +363,8 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
     const who = await accountOf(account);
     const signer = who.kind === 'main' && isInPublic(opts) ? { ...who, public: true } : who;
     const ok = await confirm({ ...draft, intent, account: signer, step, planned: planned || !intent });
+    // A remote session may have expired or been revoked while its sheet was open.
+    opts?.signal?.throwIfAborted();
     if (!ok) throw new UserRejectedError();
     if (planned) {
       state!.confirmed = true;
@@ -371,6 +374,7 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
 
   /** True when a sheet was shown (and confirmed); false when none was needed (no hook, or a plan already confirmed). */
   const batch: Gate['batch'] = async (account, calls, opts, extra) => {
+    opts?.signal?.throwIfAborted();
     if (!confirm || calls.length === 0) return false;
     const listed = calls.map((c) => describeBatchCall(c, account.address));
     const drafts: Draft[] = listed.map((c) => ({ kind: 'transaction', contract: c.contract, functionName: c.functionName }));
@@ -416,6 +420,8 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
       step,
       planned: all || !intent,
     });
+    // A remote session may have expired or been revoked while its sheet was open.
+    opts?.signal?.throwIfAborted();
     if (!ok) throw new UserRejectedError();
     if (state) {
       state.confirmed = true;

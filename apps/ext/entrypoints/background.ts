@@ -7,8 +7,10 @@
 // direct only in Fast. It answers the chain id and eth_accounts itself;
 // everything else goes to the side panel, which is connected only while the wallet is open and unlocked. While it
 // isn't, reads fail at once and requests the user must answer wait for it a little while, with a badge on the icon.
+import { WALLET_NAME } from '../../../wallet-ui/connect/identity';
 import {
   CHAIN_ID_HEX,
+  CONNECTIONS_CHANGED,
   ERR,
   INTERACTIVE,
   NET_VERSION,
@@ -76,6 +78,13 @@ export default defineBackground(() => {
   const reply = (page: Page, id: string, result: unknown) => post(page.port, { id, result });
   const fail = (page: Page, id: string, code: number, message: string) => post(page.port, { id, error: { code, message } });
 
+  /** The toolbar icon's tooltip: which site is waiting, while one is. */
+  function actionTitle() {
+    const sites = [...new Set(waiting.map((w) => new URL(w.page.origin).host))];
+    if (!sites.length) return `Open ${WALLET_NAME}`;
+    return `${sites.length === 1 ? `${sites[0]} is` : `${sites.length} sites are`} waiting for you. Click to open ${WALLET_NAME}.`;
+  }
+
   // A service worker stops after 30 s without events; an extension API call keeps it up while requests are open.
   let keepAlive: ReturnType<typeof setInterval> | undefined;
   function tick() {
@@ -86,6 +95,7 @@ export default defineBackground(() => {
       keepAlive = undefined;
     }
     void browser.action.setBadgeText({ text: waiting.length ? String(waiting.length) : '' });
+    void browser.action.setTitle({ title: actionTitle() });
   }
   void browser.action.setBadgeBackgroundColor({ color: '#8b306f' });
 
@@ -120,15 +130,15 @@ export default defineBackground(() => {
     try {
       size = JSON.stringify(params).length;
     } catch {}
-    if (size > MAX_PARAMS_CHARS) return fail(page, id, ERR.invalidParams, 'This request is too large for Snap Wallet.');
+    if (size > MAX_PARAMS_CHARS) return fail(page, id, ERR.invalidParams, `This request is too large for ${WALLET_NAME}.`);
     const waitingHere = waiting.filter((w) => w.page.origin === page.origin).length;
     let open = waitingHere;
     for (const f of forwarded.values()) if (f.page.origin === page.origin) open++;
-    if (open >= MAX_OPEN_PER_SITE) return fail(page, id, ERR.limit, 'This site has too many requests open in Snap Wallet. Try again in a moment.');
+    if (open >= MAX_OPEN_PER_SITE) return fail(page, id, ERR.limit, `This site has too many requests open in ${WALLET_NAME}. Try again in a moment.`);
     const panel = panels.at(-1);
     if (panel) return forward(page, request, panel);
     if (!INTERACTIVE.has(method)) return fail(page, id, ERR.unauthorized, WALLET_CLOSED);
-    if (waitingHere >= MAX_WAITING_PER_SITE) return fail(page, id, ERR.pending, 'This site already has requests waiting for Snap Wallet. Open it and answer those first.');
+    if (waitingHere >= MAX_WAITING_PER_SITE) return fail(page, id, ERR.pending, `This site already has requests waiting for ${WALLET_NAME}. Open it and answer those first.`);
     const entry = {
       page,
       request,
@@ -136,20 +146,41 @@ export default defineBackground(() => {
         const i = waiting.indexOf(entry);
         if (i >= 0) waiting.splice(i, 1);
         tick();
-        fail(page, id, ERR.unauthorized, WALLET_CLOSED);
+        // Nobody approved it: 4001. On any other code wagmi asks again by itself (eth_requestAccounts after
+        // wallet_requestPermissions), so the site would wait a second time.
+        fail(page, id, ERR.rejected, WALLET_CLOSED);
       }, WAIT_FOR_PANEL_MS),
     };
     waiting.push(entry);
     tick();
-    // Chrome opens the side panel only in answer to a click on the extension, so this usually fails: the badge
-    // on the toolbar icon is what asks the user to open the wallet.
+  }
+
+  /**
+   * Opens the side panel for a request the user must answer. Chrome allows it only as part of a click, and a click on
+   * the website counts only while its message is being handled: call this before any await. Without a click (or if
+   * Chrome refuses) the badge and tooltip on the toolbar icon ask the user to open the wallet.
+   */
+  function openPanel(page: Page, method: string) {
+    if (panels.length || page.tabId === undefined || !INTERACTIVE.has(method)) return;
+    if (method === 'eth_requestAccounts' && connected[page.origin]) return;
     try {
-      if (page.tabId !== undefined) await browser.sidePanel?.open({ tabId: page.tabId }).catch(() => {});
+      void browser.sidePanel?.open({ tabId: page.tabId }).catch(() => {});
     } catch {}
   }
 
+  /** Tabs without a port (it dropped when Chrome stopped this worker) connect again and hear their accounts. */
+  async function wakeTabs() {
+    const here = new Set([...pages].map((p) => p.tabId));
+    for (const { id } of await browser.tabs.query({})) {
+      // Most tabs have no content script listening (chrome:// pages, tabs older than the extension).
+      if (id !== undefined && !here.has(id)) void browser.tabs.sendMessage(id, CONNECTIONS_CHANGED, { frameId: 0 }).catch(() => {});
+    }
+  }
+
   function setConnections(list: { origin: string; address: string }[]) {
+    const before = JSON.stringify(connected);
     connected = Object.fromEntries(list.map((c) => [c.origin, c.address]));
+    if (JSON.stringify(connected) !== before) void wakeTabs().catch(() => {});
     void browser.storage.session.set({ [CONNECTIONS_KEY]: connected }).catch(() => {});
     for (const page of pages) {
       const accounts = accountsOf(page.origin);
@@ -160,7 +191,11 @@ export default defineBackground(() => {
   }
 
   function onPanelMessage(panel: Port, message: PanelOutbound) {
-    if (message?.type === 'connections' && Array.isArray(message.list)) return setConnections(message.list);
+    if (message?.type === 'connections' && Array.isArray(message.list)) {
+      // After the stored list is in, or a worker that just started would put that older one over this.
+      void loaded.then(() => setConnections(message.list));
+      return;
+    }
     if (message?.type !== 'response') return;
     const entry = forwarded.get(message.id);
     if (!entry || entry.panel !== panel) return;
@@ -182,7 +217,7 @@ export default defineBackground(() => {
         for (const [key, entry] of forwarded) {
           if (entry.panel !== port) continue;
           forwarded.delete(key);
-          fail(entry.page, entry.id, ERR.disconnected, 'Snap Wallet was closed or locked before answering. Open it and try again.');
+          fail(entry.page, entry.id, ERR.disconnected, `${WALLET_NAME} was closed or locked before answering. Open it and try again.`);
         }
         tick();
       });
@@ -209,6 +244,7 @@ export default defineBackground(() => {
     port.onMessage.addListener((m) => {
       const r = m as Partial<PageRequest>;
       if (typeof r?.id !== 'string' || typeof r.method !== 'string' || !Array.isArray(r.params)) return;
+      openPanel(page, r.method);
       void handle(page, { id: r.id, method: r.method, params: r.params });
     });
     port.onDisconnect.addListener(() => {

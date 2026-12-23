@@ -19,6 +19,30 @@ import { createMockSnap } from '../src/mock-entry.ts';
 const PHRASE = 'test test test test test test test test test test test junk';
 const VIEWER = getAddress('0x1111111111111111111111111111111111111111');
 
+it('refuses a revoked remote request even if the open confirmation is accepted', async () => {
+  const session = new AbortController();
+  const gate = createGate({
+    accountOf: async ({ address }) => ({ kind: 'other', address }),
+    confirm: async () => {
+      session.abort();
+      return true;
+    },
+  });
+  await assert.rejects(gate.message({ address: VIEWER }, 'Expired request', { signal: session.signal }), { name: 'AbortError' });
+});
+
+it('refuses a sponsored batch whose remote request was revoked while its sheet was open', async () => {
+  const session = new AbortController();
+  const gate = createGate({
+    accountOf: async ({ address }) => ({ kind: 'other', address }),
+    confirm: async () => {
+      session.abort();
+      return true;
+    },
+  });
+  await assert.rejects(gate.batch({ address: VIEWER }, [{ address: VIEWER, data: '0x12345678' }], { signal: session.signal }), { name: 'AbortError' });
+});
+
 type Rpc = { id: number; method: string; params: unknown[] };
 
 /** A fake BNB testnet RPC: answers what a write needs, and records every HTTP request (batched or not). */

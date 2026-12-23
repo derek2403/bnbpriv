@@ -89,6 +89,12 @@ export function parseTypedData(json: string): TypedDataDefinition {
   return data as unknown as TypedDataDefinition;
 }
 
+/**
+ * personal_sign's message as viem signs it. As other wallets do, 0x… (whole bytes) is the bytes it spells; anything else
+ * is signed as text, as the sheet shows it (wallet-ui/connect/ConnectRequests.tsx readableMessage).
+ */
+export const signableMessage = (message: string) => (isHex(message) && message.length % 2 === 0 ? { raw: message } : message);
+
 /** No confirmation hook: everything is signed at once (tests, scripts). */
 const NO_GATE = createGate({ accountOf: async (a) => ({ kind: 'other', address: a.address }) });
 
@@ -161,9 +167,7 @@ export function signerFor(account: HDAccount, publicClient: PublicClient, gate: 
     async signMessage(message, opts) {
       if (typeof message !== 'string') throw new Error('The message to sign must be text or hex');
       await gate.message(account, message, opts);
-      // As other wallets do, 0x… (whole bytes) is the bytes it spells; anything else is signed as text, as the sheet
-      // shows it (wallet-ui/connect/ConnectRequests.tsx readableMessage).
-      return account.signMessage({ message: isHex(message) && message.length % 2 === 0 ? { raw: message } : message });
+      return account.signMessage({ message: signableMessage(message) });
     },
     async signTypedData(json, opts) {
       const data = parseTypedData(json);

@@ -1,12 +1,12 @@
 import type { DappConnection, DappsApi, Hex, SubWalletsApi } from './api.ts';
 import { contractName, createGate, describeRaw, type Gate } from './confirm.ts';
-import { checkOrigin, checkTransaction, parseTypedData } from './live/dapp.ts';
+import { checkOrigin, checkTransaction, parseTypedData, signableMessage } from './live/dapp.ts';
 import type { Session } from './keys.ts';
 
 /**
  * DappsApi in mock (demo) mode: connections are kept in memory, the sub-wallets are real (derived from the phrase,
- * as every mock sub-wallet), and signatures and transaction hashes are random. Nothing goes on the network, so a
- * website's reads are refused.
+ * as every mock sub-wallet) and sign messages and typed data for real, so a site can check them against its address;
+ * transaction hashes are random. Nothing goes on the network, so a website's reads are refused.
  */
 
 const randomHex = (bytes: number) =>
@@ -102,12 +102,13 @@ export function createMockDapps({
         async signMessage(message, opts) {
           await gate.message(account, message, opts);
           await sleep(200);
-          return randomHex(65);
+          return account.signMessage({ message: signableMessage(message) });
         },
         async signTypedData(json, opts) {
-          await gate.typedData(account, parseTypedData(json), opts);
+          const data = parseTypedData(json);
+          await gate.typedData(account, data, opts);
           await sleep(200);
-          return randomHex(65);
+          return account.signTypedData(data);
         },
       };
     },

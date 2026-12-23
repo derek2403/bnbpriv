@@ -6,6 +6,7 @@ import { DAPP_READ_METHODS, type ActionOptions, type DappConnection, type DappTr
 
 import { reloadAccounts } from "../accountStore";
 import { accountVia, getSnap } from "../snap";
+import { WALLET_NAME } from "./identity";
 import { CHAIN_ID_HEX, ERR, PANEL_PORT, WRONG_CHAIN, type PanelInbound, type PanelOutbound, type RpcError } from "./protocol";
 
 interface ChromePort {
@@ -105,6 +106,11 @@ async function refreshConnections() {
 
 /** The first load of the connections after the port opens: requests that waited for the panel come in at once. */
 let loaded: Promise<unknown> = Promise.resolve();
+/**
+ * Requests being looked at that haven't been answered, queued or cancelled yet. A tab can close in between (the core is
+ * still loading, say): its request must not come up in the sheet afterwards.
+ */
+const arriving = new Set<string>();
 
 async function onRequest(id: string, origin: string, method: string, params: unknown[]) {
   await loaded;
@@ -113,16 +119,17 @@ async function onRequest(id: string, origin: string, method: string, params: unk
   if (DAPP_READ_METHODS.includes(method)) return respond(id, await dapps.rpc(method, params));
   const connection = state.connections.find((c) => c.origin === origin);
   const ask = (kind: AskKind, extra: Partial<Ask> = {}) => {
+    if (!arriving.has(id)) return; // its tab closed meanwhile
     const mine = state.asks.filter((a) => a.origin === origin);
     if (kind === "connect" && mine.some((a) => a.kind === "connect")) {
-      return fail(id, { code: ERR.pending, message: "A request to connect this site is already waiting in Snap Wallet." });
+      return fail(id, { code: ERR.pending, message: `A request to connect this site is already waiting in ${WALLET_NAME}.` });
     }
     if (mine.length >= MAX_ASKS_PER_SITE) {
-      return fail(id, { code: ERR.pending, message: "This site already has requests waiting in Snap Wallet. Answer those first." });
+      return fail(id, { code: ERR.pending, message: `This site already has requests waiting in ${WALLET_NAME}. Answer those first.` });
     }
     set({ asks: [...state.asks, { id, origin, method, kind, connection, status: "waiting", ...extra }] });
   };
-  const notConnected = () => fail(id, { code: ERR.unauthorized, message: "Connect this site to Snap Wallet first." });
+  const notConnected = () => fail(id, { code: ERR.unauthorized, message: `Connect this site to ${WALLET_NAME} first.` });
   const wrongAccount = () => fail(id, { code: ERR.unauthorized, message: "That account isn't connected to this site." });
   switch (method) {
     case "eth_chainId":
@@ -168,9 +175,9 @@ async function onRequest(id: string, origin: string, method: string, params: unk
       return ask("send", { tx: checked });
     }
     case "eth_sign":
-      return fail(id, { code: ERR.unsupported, message: "Snap Wallet doesn't sign raw hashes (eth_sign): they can approve anything. Ask the site to use personal_sign." });
+      return fail(id, { code: ERR.unsupported, message: `${WALLET_NAME} doesn't sign raw hashes (eth_sign): they can approve anything. Ask the site to use personal_sign.` });
     default:
-      return fail(id, { code: ERR.unsupported, message: `Snap Wallet doesn't support ${method}.` });
+      return fail(id, { code: ERR.unsupported, message: `${WALLET_NAME} doesn't support ${method}.` });
   }
 }
 
@@ -237,7 +244,7 @@ export async function approve(id: string, account?: number | "new") {
 export function reject(id: string) {
   const a = state.asks.find((x) => x.id === id);
   if (!a) return;
-  if (a.status !== "failed") fail(id, { code: ERR.rejected, message: "You rejected the request in Snap Wallet." });
+  if (a.status !== "failed") fail(id, { code: ERR.rejected, message: `You rejected the request in ${WALLET_NAME}.` });
   dropAsk(id);
 }
 
@@ -267,10 +274,16 @@ export function startBridge(): () => void {
     mine.onMessage.addListener((m) => {
       wait = 1000;
       const message = m as PanelInbound;
-      if (message?.type === "cancel") return dropAsk(message.id);
+      if (message?.type === "cancel") {
+        arriving.delete(message.id);
+        return dropAsk(message.id);
+      }
       if (message?.type !== "request") return;
       const { id, origin, method, params } = message;
-      onRequest(id, origin, method, Array.isArray(params) ? params : []).catch((e) => fail(id, toRpcError(e)));
+      arriving.add(id);
+      onRequest(id, origin, method, Array.isArray(params) ? params : [])
+        .catch((e) => fail(id, toRpcError(e)))
+        .finally(() => arriving.delete(id));
     });
     mine.onDisconnect.addListener(() => {
       // Reading lastError marks it handled: a refused connection ("Receiving end does not exist", the background
@@ -278,6 +291,7 @@ export function startBridge(): () => void {
       void runtime()?.lastError;
       if (port === mine) port = undefined;
       // The background restarted: what it asked is gone with it. Connect again, backing off while it refuses.
+      arriving.clear();
       set({ asks: [] });
       if (!stopped) {
         retry = setTimeout(open, wait);
@@ -294,6 +308,7 @@ export function startBridge(): () => void {
     clearTimeout(retry);
     clearInterval(ping);
     // Anything still on screen goes unanswered: the background tells those sites the wallet closed.
+    arriving.clear();
     set({ asks: [] });
     port?.disconnect();
     port = undefined;

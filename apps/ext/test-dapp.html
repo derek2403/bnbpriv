@@ -1,10 +1,10 @@
 <!doctype html>
 <!--
-  A tiny website for trying Snap Wallet's website connections on BNB testnet. Not part of the extension build.
+  A tiny website for trying SNAP! Wallet's website connections on BNB testnet. Not part of the extension build.
   Serve it from any local web server (content scripts don't run on file:// pages), e.g.
     cd apps/ext && python3 -m http.server 8765
   then open http://localhost:8765/test-dapp.html with the extension loaded and the wallet open in the side panel.
-  Sending needs a little tBNB in the site's sub-wallet: fund it through the relay from the wallet first.
+  Sending needs a little BNB in the site's account: add some to it on the wallet's Accounts page.
 -->
 <html lang="en">
   <head>
@@ -22,7 +22,7 @@
   </head>
   <body>
     <h1>SNAP! test site</h1>
-    <p class="muted">Connects to Snap Wallet, shows the account this site gets (a sub-wallet made for it, never your main account), signs a message and sends 0 BNB to itself on BNB Smart Chain testnet.</p>
+    <p class="muted">Connects to SNAP! Wallet, shows the account this site gets (a new account made for it or one you pick, never your main account), signs a message and sends 0 BNB to itself on BNB Smart Chain testnet.</p>
     <p>
       <button id="connect">Connect</button>
       <button id="sign" disabled>Sign a message</button>
@@ -41,7 +41,7 @@
       let account;
       let started = false;
 
-      // EIP-6963: pick Snap Wallet even when another wallet owns window.ethereum.
+      // EIP-6963: pick SNAP! Wallet even when another wallet owns window.ethereum.
       window.addEventListener("eip6963:announceProvider", (e) => {
         if (e.detail.info.rdns !== "xyz.snapwallet") return;
         provider = e.detail.provider;
@@ -53,9 +53,9 @@
         if (provider) return;
         if (window.ethereum) {
           provider = window.ethereum;
-          $("wallet").textContent = "window.ethereum (not announced as Snap Wallet)";
+          $("wallet").textContent = "window.ethereum (not announced as SNAP! Wallet)";
           start();
-        } else $("wallet").textContent = "none found: load the Snap Wallet extension and reload";
+        } else $("wallet").textContent = "none found: load the SNAP! Wallet extension and reload";
       }, 500);
 
       async function start() {
