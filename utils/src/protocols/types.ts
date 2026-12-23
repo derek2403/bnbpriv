@@ -189,6 +189,11 @@ export type SendCallsOpts = ActionOptions & {
   spends?: CallSpend[];
   /** Sizes of indivisible runs of calls, in order: a batch over the sponsor's limits is split only between them. */
   groups?: number[];
+  /**
+   * BNB that earlier calls deliver to the account before later calls send it as value (a USDC to BNB swap ahead of a
+   * buy paid in BNB): that part of the value needs none of the account's own BNB (no WBNB unwrap is added for it).
+   */
+  nativeIn?: bigint;
 };
 
 /** JSON over the routed fetch. */

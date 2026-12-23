@@ -124,17 +124,32 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
       const asset = assetOfToken(x.token);
       return asset ? [{ asset, amount: x.amount }] : [];
     });
-    for (const c of calls) if (c.value) spends.push({ asset: 'BNB', amount: c.value / 10n ** 12n });
+    // The BNB the calls send, less what earlier calls deliver (nativeIn: a USDC to BNB swap ahead of a buy).
+    const value = calls.reduce((t, c) => t + (c.value ?? 0n), 0n);
+    const own = value > (opts?.nativeIn ?? 0n) ? value - (opts?.nativeIn ?? 0n) : 0n;
+    if (own > 0n) spends.push({ asset: 'BNB', amount: own / 10n ** 12n });
     // Who pays is known before the sheet: with no payer, nothing is asked or sent.
     const estimate = d.sponsor?.fee(i, spends, true);
     const final = estimate ? d.sponsor!.fee(i, spends, false) : undefined;
     const later = final ? sleep(300).then(() => final, () => undefined) : undefined;
-    await d.gate.batch(a, calls, as(i, opts), estimate ? { networkFee: estimate, ...(later ? { networkFeeLater: later } : {}) } : undefined);
-    for (const [step, ms] of STEPS) {
-      opts?.onProgress?.({ step, ...(step === 'sending' && final ? { detail: 'SNAP! is sending it and paying the BNB' } : {}) });
-      await sleep(ms, opts?.signal);
+    const shown = await d.gate.batch(a, calls, as(i, opts), estimate ? { networkFee: estimate, ...(later ? { networkFeeLater: later } : {}) } : undefined);
+    // A plan confirmed earlier showed no fee: the gas account (the server learns whose account this is) asks first.
+    if (!shown && estimate?.payer === 'gas-account') {
+      const title = 'The network fee comes from your gas account';
+      await d.gate.batch(a, calls, { ...as(i, opts), intent: { ...(opts?.intent ?? { title }), title, steps: undefined, preConfirmed: false } }, { networkFee: estimate });
     }
-    if (final) d.sponsor!.charge(i, final);
+    let charged = false;
+    for (const [step, ms] of STEPS) {
+      // The fee is taken as the transaction goes out (as live: the sponsor's batch pays it on-chain), so the balances
+      // already show it while the progress runs; once sent, a cancel no longer stops it.
+      if (step === 'sending' && final && !charged) {
+        d.sponsor!.charge(i, final);
+        charged = true;
+      }
+      opts?.onProgress?.({ step, ...(step === 'sending' && final ? { detail: 'SNAP! is sending it and paying the BNB' } : {}) });
+      await sleep(ms, charged ? undefined : opts?.signal);
+    }
+    if (final && !charged) d.sponsor!.charge(i, final);
     const hash = fakeHash();
     await mark(i, Promise.resolve());
     return { hash, hashes: [hash], ...(final ? { fee: { payer: final.payer, ...(final.token ? { token: final.token } : {}), amount: final.amount } } : {}) };

@@ -536,9 +536,19 @@ export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
     const final = sponsorFee(index, spends, false);
     const later = sleep(300).then(() => final, () => undefined);
     await gate.batch(session().subWallet(index), calls, opts, { networkFee: fee, networkFeeLater: later, ...(extra?.later ? { later: extra.later } : {}) });
-    const r = await tx(opts, steps.map(([step, ms, detail]) => [step, ms, step === 'sending' ? 'SNAP! is sending it and paying the BNB' : detail]));
-    chargeFee(index, final);
-    return { ...r, fee: final };
+    // The fee is taken as the transaction goes out (as live: the sponsor's batch pays it on-chain), not after the
+    // progress ends; once sent, a cancel no longer stops it.
+    let charged = false;
+    for (const [step, ms, detail] of steps) {
+      if (step === 'sending' && !charged) {
+        chargeFee(index, final);
+        charged = true;
+      }
+      opts?.onProgress?.({ step, detail: step === 'sending' ? 'SNAP! is sending it and paying the BNB' : detail });
+      await sleep(ms, charged ? undefined : opts?.signal);
+    }
+    if (!charged) chargeFee(index, final);
+    return { hash: fakeHash(), fee: final };
   }
   async function fundWith(index: number, asset: AssetSymbol, amount: bigint, scale: number, opts?: ActionOptions): Promise<RelayTicket> {
     const w = sub(index);

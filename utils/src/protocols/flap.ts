@@ -1265,9 +1265,9 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
    * An action's calls as ONE transaction (one sheet, one fee) through ctx.sendCalls. Reverts come back in plain words;
    * cancels, a locked wallet and "no fee payer" pass through as they are.
    */
-  async function batch(i: number, calls: SubWalletCall[], o: ActionOptions, spends?: { token: Address | 'native'; amount: bigint }[]): Promise<Hex[]> {
+  async function batch(i: number, calls: SubWalletCall[], o: ActionOptions, spends?: { token: Address | 'native'; amount: bigint }[], nativeIn?: bigint): Promise<Hex[]> {
     try {
-      return await sendAll(ctx, i, calls, { ...o, spends: spends ?? spendsOf(calls) });
+      return await sendAll(ctx, i, calls, { ...o, spends: spends ?? spendsOf(calls), ...(nativeIn ? { nativeIn } : {}) });
     } catch (e) {
       if (passThrough(e)) throw e;
       throw new Error(plainError(e), { cause: e });
@@ -1665,7 +1665,8 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       const calls: SubWalletCall[] = [];
       if (swap) calls.push(...allowed, swapCall('USDC', 'BNB', p.amount, bnbIn, me).call);
       calls.push(tradeCall(t, 'buy', bnbIn, minOut(q.out, slippage), me));
-      const hashes = await batch(i, calls, o, p.pay === 'USDC' ? [{ token: usdcToken, amount: p.amount }] : [{ token: 'native', amount: bnbIn }]);
+      // Paid with USDC: the swap delivers the buy's BNB (nativeIn), so none of the account's own BNB or WBNB is used.
+      const hashes = await batch(i, calls, o, p.pay === 'USDC' ? [{ token: usdcToken, amount: p.amount }] : [{ token: 'native', amount: bnbIn }], swap ? bnbIn : undefined);
       loaded.delete(t.address);
       await remember('held', i, t.address);
       const after = await readAt(me, t.address);
@@ -1811,7 +1812,13 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         calls.push(...allowed, swapCall('USDC', 'BNB', buy.amount, quoteAmt, me).call);
       }
       calls.push(launchCall(p, salt, metaCid, quoteAmt, me));
-      const hashes = await batch(i, calls, o, buy?.pay === 'USDC' ? [{ token: SWAP_TOKENS.USDC.address!, amount: buy.amount }, ...(plan.lockFee ? [{ token: 'native' as const, amount: plan.lockFee }] : [])] : undefined);
+      const hashes = await batch(
+        i,
+        calls,
+        o,
+        buy?.pay === 'USDC' ? [{ token: SWAP_TOKENS.USDC.address!, amount: buy.amount }, ...(plan.lockFee ? [{ token: 'native' as const, amount: plan.lockFee }] : [])] : undefined,
+        buy?.pay === 'USDC' ? quoteAmt : undefined,
+      );
       const hash = hashes.at(-1)!;
       await remember('launched', i, token, { at: Date.now(), hash });
       const got = quoteAmt > 0n ? await ctx.client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [me] }) : 0n;
