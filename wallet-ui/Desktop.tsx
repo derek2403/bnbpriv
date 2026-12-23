@@ -794,12 +794,32 @@ function Home({
 }
 
 /** One account in the Profile tree: pick it to make it active, or open its settings from the gear. */
-function AccountNode({ account, active, select, settings }: { account: Account; active: boolean; select: () => void; settings: () => void }) {
+function AccountNode({
+  account,
+  active,
+  select,
+  settings,
+  stored,
+}: {
+  account: Account;
+  active: boolean;
+  select: () => void;
+  settings: () => void;
+  /** The accounts as accountStore.ts has them (useAccountList): read again on their own after a failed read. */
+  stored: AccountView[] | null;
+}) {
   const { hidden } = useHideBalances();
   const source = sourceOf(account);
   const sub = source?.kind === "sub-wallet";
-  // Set by the core's list when this sub-wallet's balances couldn't be read (and none was read before): unknown, not 0.
-  const unread = !!(account as Account & { unread?: boolean }).unread;
+  // A sub-wallet's balance as Home's accounts card shows it (read again after a failed read, last known kept), not as
+  // the wallet's first list had it: that list isn't read again before a reload, so a first read that failed would
+  // say "Unavailable" here for good. Otherwise (not in the store yet), the core's list: `unread` when this
+  // sub-wallet's balances couldn't be read (and none was read before): unknown, not 0.
+  const view = sub ? stored?.find((w) => w.index === source.subWallet) : undefined;
+  const status = view ? accountStatus(view.index) : undefined;
+  const unread = status ? status === "unavailable" : !!(account as Account & { unread?: boolean }).unread;
+  const reading = status === "reading";
+  const worth = view ? view.totalUsd : account.values.reduce((t, v) => t + v, 0);
   return (
     <div className={`acNode ${active ? "active" : ""}`}>
       <button className="acSelect" aria-current={active} onClick={select}>
@@ -815,7 +835,7 @@ function AccountNode({ account, active, select, settings }: { account: Account; 
           <small>{sub ? `${source?.protocol === "other" ? "Site account" : "Account"} · its own address` : source?.kind === "main" ? "Private balance" : "Demo account"}</small>
         </span>
         <span className="dkAccValue" title={unread ? "This account's balance couldn't be read just now; it is read again on the next refresh" : undefined}>
-          {unread ? "Unavailable" : mask(hidden, usd(account.values.reduce((t, v) => t + v, 0)))}
+          {unread ? "Unavailable" : reading ? "Reading…" : mask(hidden, usd(worth))}
         </span>
         {active && <Check size={18} className="dkCheck" aria-label="Active" />}
       </button>
@@ -888,6 +908,7 @@ function Profile({
   const pending = records.filter((w) => !listed.has(w.address.toLowerCase()));
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const editing = accounts.find((a) => a.address === settingsFor);
+  const { accounts: stored } = useAccountList();
   return (
     <div className="dkPage">
       <h1 className="dkTitle">Profile</h1>
@@ -902,11 +923,11 @@ function Profile({
         <span className="dkLabel">Accounts</span>
         <ul className="acTree">
           <li>
-            {main && <AccountNode account={main} active={main === account} select={() => select(accounts.indexOf(main))} settings={() => setSettingsFor(main.address)} />}
+            {main && <AccountNode account={main} active={main === account} select={() => select(accounts.indexOf(main))} settings={() => setSettingsFor(main.address)} stored={stored} />}
             <ul className="acBranch">
               {subs.map((a) => (
                 <li key={a.address}>
-                  <AccountNode account={a} active={a === account} select={() => select(accounts.indexOf(a))} settings={() => setSettingsFor(a.address)} />
+                  <AccountNode account={a} active={a === account} select={() => select(accounts.indexOf(a))} settings={() => setSettingsFor(a.address)} stored={stored} />
                 </li>
               ))}
               {pending.map((w) => (
