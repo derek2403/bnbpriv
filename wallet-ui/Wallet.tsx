@@ -102,6 +102,8 @@ function Watchers({ arrived }: { arrived: () => void }) {
 
 /** Home's balance refresh while the wallet is in view (actions in the app reload at once through `changed`). */
 const REFRESH_MS = 60_000;
+/** After a transfer arrives: the second balance read, in case the first node to answer was a block behind. */
+const ARRIVED_AGAIN_MS = 4_000;
 
 function WalletApp() {
   // Live, the first balance read goes out before anything else (apps/pacing.ts): set before any screen renders.
@@ -121,6 +123,7 @@ function WalletApp() {
   const alive = useRef(true);
   const flight = useRef<{ p: Promise<void>; again: boolean } | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const arrivedAgain = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** The sub-wallets as last listed live: the balances last known on this device never replace them. */
   const liveSubs = useRef<Account[] | null>(null);
   // Live: the sub-wallets in the local records (no chain read), so Profile lists them before their balances are read.
@@ -199,6 +202,7 @@ function WalletApp() {
       alive.current = false;
       stop();
       clearTimeout(retry.current);
+      clearTimeout(arrivedAgain.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -382,9 +386,16 @@ function WalletApp() {
       )}
     </>
   );
+  // A transfer arrived (a move back to the private balance, a payment, funds at an account): read the balances now,
+  // and once more a few seconds later, since the node that answers first can be a block behind.
+  const arrived = () => {
+    void reload();
+    clearTimeout(arrivedAgain.current);
+    arrivedAgain.current = setTimeout(() => void (alive.current && reload()), ARRIVED_AGAIN_MS);
+  };
   return (
     <>
-      {watching && <Watchers arrived={() => void reload()} />}
+      {watching && <Watchers arrived={arrived} />}
       <Desktop
         layout={wide ? "wide" : "narrow"}
         accounts={accounts}

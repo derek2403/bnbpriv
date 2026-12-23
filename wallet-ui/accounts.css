@@ -564,3 +564,46 @@
     padding: 12px;
   }
 }
+
+/* An error with buttons (an account that can't pay a network fee: Add USDC, Top up gas account). */
+div.acctError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+div.acctError .acctNoticeButtons {
+  margin-left: 0;
+}
+/* Funds left at an account in private form. */
+.dkCard p.acctHeld {
+  color: var(--text);
+}
+.acctFeeLine {
+  margin-top: 4px;
+}
+.acctRecovering {
+  margin: 0 0 12px;
+}
+/* Accounts made for websites, collapsed at the bottom of the list. */
+.acctSites {
+  margin-top: 16px;
+}
+.acctSites > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 2px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.acctSites > summary::-webkit-details-marker {
+  display: none;
+}
+.acctSites[open] > summary svg {
+  transform: rotate(180deg);
+}
+.acctSites > p.acctMuted {
+  margin: 0 0 10px;
+}

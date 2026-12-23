@@ -25,7 +25,7 @@ import type { Position } from "@snap/utils/mock";
 
 import AccountSettingsDialog, { OwnRpcSetting } from "./AccountSettings";
 import AccountsPage from "./AccountsPage";
-import { onOpenAccounts, openAccounts, type AccountsRequest } from "./accountsNav";
+import { onOpenAccounts, onOpenGasAccount, openAccounts, type AccountsRequest } from "./accountsNav";
 import { useAccountList } from "./accountStore";
 import { usedInText } from "./AccountPicker";
 import FirstRunChecklist, { FIRST_RUN_KEY, useFirstRunDismissed } from "./FirstRunChecklist";
@@ -932,6 +932,17 @@ export default function Desktop({
           const was = pageNow.current;
           pushBack(() => setPage(was === "Accounts" ? "Home" : was));
         }
+      }),
+    [],
+  );
+  // "Top up your gas account" (an account that can't pay a network fee): Profile, at its gas card.
+  useEffect(
+    () =>
+      onOpenGasAccount(() => {
+        const was = pageNow.current;
+        setPage("Profile");
+        pushBack(() => setPage(was === "Profile" ? "Home" : was));
+        setTimeout(() => document.getElementById("gas-account")?.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
       }),
     [],
   );

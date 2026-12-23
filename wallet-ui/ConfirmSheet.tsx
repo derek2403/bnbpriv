@@ -5,8 +5,8 @@
 // arguments as decoded from the call itself. Requests wait in a queue and show one at a time. A bottom sheet on
 // phones (and in the extension's side panel), a centered dialog on wide screens. Mounted once, in Wallet.tsx.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, Eye, EyeOff, Info, TriangleAlert } from "lucide-react";
-import type { SignRequest, SigningAccount } from "@snap/utils/mock";
+import { ChevronDown, Eye, EyeOff, Info, LoaderCircle, TriangleAlert } from "lucide-react";
+import type { NetworkFee, SignRequest, SigningAccount } from "@snap/utils/mock";
 import { mainFeePayer } from "./gas";
 
 // ------------------------------------------------------------------ the queue the core's hook feeds
@@ -138,7 +138,15 @@ function privacy(r: SignRequest): { pub: string[]; priv: string[] } {
   return { pub, priv };
 }
 
-function feeText(r: SignRequest): { value: string; payer?: string } {
+/**
+ * An account's fee row (SignRequest.networkFee): the core's words (utils/src/sponsor.ts feeText), e.g. "About 0.03 USDC
+ * from Trading (estimate) · at most 0.06 USDC" until the sponsor's quote replaces it, and who sends it.
+ */
+export const networkFeeText = (fee: NetworkFee): { value: string; payer: string } => ({ value: fee.text, payer: fee.detail });
+
+function feeText(r: SignRequest, fee?: NetworkFee): { value: string; payer?: string } {
+  // An account's transaction: who pays (its USDC or WBNB through SNAP!'s sponsor, the gas account, or its own BNB).
+  if (fee) return networkFeeText(fee);
   // Automatic gas (SnapConfig.autoGas): the gas station tops the signer up first, paid from the gas account.
   const gas = r.gasAccount;
   if (gas) return { value: r.fee !== undefined ? `About ${bnb(r.fee)} BNB` : `Up to ${bnb(gas.wei)} BNB`, payer: "Paid from your gas account: the SNAP! gas station sends the BNB first" };
@@ -146,6 +154,45 @@ function feeText(r: SignRequest): { value: string; payer?: string } {
   if (r.fee !== undefined) return { value: `About ${bnb(r.fee)} BNB`, payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
   if (r.kind === "transaction") return { value: "A small amount of BNB, set when it's sent", payer: payer ?? `Paid by: ${accountName(r.account, r)}` };
   return { value: payer ?? "None from you: signing alone costs nothing" };
+}
+
+/** A call's name in a batch: the intent step that names its function, else plain words for the function. */
+function callLabel(r: SignRequest, c: NonNullable<SignRequest["calls"]>[number]): string {
+  const at = c.contract.address.toLowerCase();
+  const steps = r.intent?.steps?.filter((s) => s.functionName && s.functionName === c.functionName) ?? [];
+  const step = steps.find((s) => s.contract?.toLowerCase() === at) ?? steps.find((s) => !s.contract);
+  if (step) return step.label;
+  switch (c.functionName) {
+    case "approve":
+      return `Allow ${c.contract.name ?? "a token"}`;
+    case "setOperator":
+      return "Allow the relay";
+    case "wrap":
+      return "Make it private";
+    case "deposit":
+      return c.contract.name && /relay/i.test(c.contract.name) ? "Into the relay" : "Wrap BNB";
+    case "withdraw":
+      return "Unwrap";
+    case undefined:
+      return c.contract.name ?? "Call";
+    default:
+      return c.functionName;
+  }
+}
+
+/** The core turns on the account code (EIP-7702) with this batch: its note says so. */
+const turnsOnCode = (r: SignRequest) => !!r.notes?.some((n) => /EIP-7702|account code/i.test(n));
+
+/** "One transaction: Allow USDC, then Swap" for a batch (SignRequest.calls); null otherwise. */
+function batchText(r: SignRequest, fee?: NetworkFee): string | null {
+  if (!r.calls?.length) return null;
+  const names: string[] = [];
+  for (const c of r.calls) {
+    const n = callLabel(r, c);
+    if (names[names.length - 1] !== n) names.push(n);
+  }
+  const count = fee && fee.transactions > 1 ? `${fee.transactions} transactions` : "One transaction";
+  return `${count}: ${names.join(", then ")}${turnsOnCode(r) ? " (and turns on account code the first time)" : ""}`;
 }
 
 // ------------------------------------------------------------------ the sheet
@@ -169,9 +216,29 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
     return () => clearTimeout(t);
   }, []);
 
-  const plan = r.planned ? planText(r) : null;
+  // The fee estimate shows at once; the sponsor's quote replaces it while the sheet is open (never rejects).
+  const [networkFee, setNetworkFee] = useState<NetworkFee | undefined>(r.networkFee);
+  const [quoting, setQuoting] = useState(!!r.networkFee?.estimate && !!r.networkFeeLater);
+  useEffect(() => {
+    if (!r.networkFeeLater) return;
+    let live = true;
+    void r.networkFeeLater.then(
+      (f) => {
+        if (!live) return;
+        if (f) setNetworkFee(f);
+        setQuoting(false);
+      },
+      () => live && setQuoting(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [r.networkFeeLater]);
+
+  const batch = batchText(r, networkFee);
+  const plan = batch ?? (r.planned ? planText(r) : null);
   const { pub, priv } = privacy(r);
-  const fee = feeText(r);
+  const fee = feeText(r, networkFee);
   const unplanned = !!intent && !r.planned;
   const titleId = `cf-title-${pending.id}`;
 
@@ -224,8 +291,11 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
           </div>
           <div>
             <dt>Network fee</dt>
-            <dd>
-              {fee.value}
+            <dd className="cfFee" aria-busy={quoting}>
+              <span>
+                {fee.value}
+                {quoting && <LoaderCircle size={13} className="cfSpin" aria-label="Getting the exact fee" />}
+              </span>
               {fee.payer && <small>{fee.payer}</small>}
             </dd>
           </div>
@@ -288,6 +358,30 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
               <dt>Kind</dt>
               <dd>{r.kind === "typed-data" ? "Typed data (EIP-712)" : r.kind === "authorization" ? "EIP-7702 authorization" : r.kind === "message" ? "Message (personal_sign)" : "Transaction"}</dd>
             </div>
+            {r.calls && r.calls.length > 1 && (
+              <div>
+                <dt>Calls</dt>
+                <dd>
+                  <ol className="cfCalls">
+                    {r.calls.map((c, i) => (
+                      <li key={i}>
+                        <span>
+                          {c.contract.name ?? "Unknown contract"} · <span className="cfMono">{c.functionName ?? "raw call"}</span>
+                        </span>
+                        <small className="cfMono">{c.contract.address}</small>
+                        {c.args?.map((a, j) => (
+                          <small key={`${a.name}-${j}`} className="cfMono">
+                            {a.name}: {a.value}
+                          </small>
+                        ))}
+                        {c.value !== undefined && c.value > 0n && <small>BNB sent: {bnb(c.value)} BNB</small>}
+                        {!c.functionName && c.data && <small className="cfMono">{c.data}</small>}
+                      </li>
+                    ))}
+                  </ol>
+                </dd>
+              </div>
+            )}
             {r.contract && (
               <div>
                 <dt>{r.kind === "typed-data" ? "Verifying contract" : r.kind === "authorization" ? "Code" : "Contract"}</dt>

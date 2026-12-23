@@ -37,6 +37,7 @@ import {
   Freshness,
   type PanelProps,
 } from "./shared";
+import { gasCoveredFor } from "../../gas";
 import { mask } from "../../privacy";
 
 type Flap = ProtocolAdapters["flap"];
@@ -720,7 +721,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                     max={side === "sell" && held > 0n ? fmtUnits(held, DECIMALS, 18).replace(/,/g, "") : undefined}
                     disabled={busy}
                   />
-                  {side === "buy" && pay === "BNB" && <p className="prHint">Keep about 0.0003 BNB for gas. With little BNB, pay with USDC instead.</p>}
+                  {side === "buy" && pay === "BNB" && !gasCoveredFor({ index: subWallet }) && <p className="prHint">Keep about 0.0003 BNB for gas. With little BNB, pay with USDC instead.</p>}
                   <Segmented<string>
                     ariaLabel="Slippage"
                     value={String(slippage)}

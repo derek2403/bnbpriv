@@ -162,7 +162,7 @@ export default function Accounts({
             </div>
             {expanded === a.id && (
               <div className="sub">
-                {sourceOf(a)?.kind === "sub-wallet" ? "Sub-wallet" : sourceOf(a) ? "Main account" : "Demo account"} · {a.values.filter(Boolean).length} tokens
+                {sourceOf(a)?.kind === "sub-wallet" ? "Account" : sourceOf(a) ? "Main account" : "Demo account"} · {a.values.filter(Boolean).length} tokens
               </div>
             )}
           </section>

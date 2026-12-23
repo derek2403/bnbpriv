@@ -3,8 +3,9 @@
 // private balance and the accounts (the Accounts page's "Add funds" and "Move to private balance"). Live, asking the core
 // for a transfer's status is also what moves it forward: relayStatus() sends the withdrawal once the bucket is
 // full, holds enough people and the random wait is over. So something has to keep asking: the Private tab of the
-// Receive page while it is open (every 20 s), and this watcher while the wallet is unlocked (every minute), each
-// also at the end of a random wait that ends sooner.
+// Receive page while it is open (every 5 s while a payment is under way), and this watcher while the wallet is
+// unlocked (every 10 s while a transfer is under way, every minute otherwise), each also at the end of a random wait
+// that ends sooner.
 //
 // Clear signing: these automatic withdrawals never open the confirmation sheet. The user confirmed the whole
 // transfer when it started ("Move to private balance", funding a sub-wallet, returning funds): that sheet lists the
@@ -70,14 +71,16 @@ export const arrivalHandled = (ticketId: string) => watchers > 0 && announced.ha
 
 /**
  * How often the wallet-wide watcher asks. A transfer waits for its batch to fill (other people's deposits, and the
- * backend's cover deposits about once a minute), then for a random 30 s to 2 min: asking faster than once a minute
- * moves nothing sooner. The Receive page asks more often while it is open (PrivateReceive.tsx).
+ * backend's cover deposits), then for a random 5 to 20 s on testnet (snap.ts relayDelayMs), then its payout: while one
+ * is under way the watcher asks every 10 s, so it lands within seconds of being due. With none, once a minute (a
+ * check then reads only the list kept on this device).
  */
 const EVERY_MS = 60_000;
+const OPEN_EVERY_MS = 10_000;
 /** The first check, a little after the balance has answered (the watcher mounts then). */
 const FIRST_MS = 8_000;
 /** The soonest a check goes after another: a random wait that ends sooner than EVERY_MS is checked when it ends. */
-const SOONEST_MS = 5_000;
+const SOONEST_MS = 3_000;
 /** Demo mode: its simulated relay takes about 10 s and costs no network read, so the watcher looks often. */
 const DEMO_EVERY_MS = 3_000;
 
@@ -96,8 +99,9 @@ export function nextRelayCheck(statuses: readonly (RelayStatus | null | undefine
 /**
  * Follows every unfinished relay transfer until it finishes (live: receive sweeps and account transfers; demo mode:
  * account transfers), and when one arrives reads that account again (accountStore.ts) and calls `onDone` (the
- * balances moved). Through apps/pacing.ts startPoll: live once a minute (two in the extension), sooner at the end of
- * a random wait, one check at a time, none while the page is hidden. With no transfer under way, a check reads only
+ * balances moved). Through apps/pacing.ts startPoll: live every 10 s while a transfer is under way and once a minute
+ * otherwise (doubled in the extension), sooner at the end of a random wait, one check at a time, none while the page
+ * is hidden. With no transfer under way, a check reads only
  * the list kept on this device (no network).
  */
 export function useRelayWatcher(onDone?: () => void) {
@@ -111,6 +115,8 @@ export function useRelayWatcher(onDone?: () => void) {
     let stopped = false;
     let first = true;
     let seen: RelayStatus[] = [];
+    /** Transfers under way at the last check: the next one comes sooner while there are any. */
+    let underWay = 0;
     const off = onRelayArrival((t) => {
       if (t.subWallet !== undefined) void refreshAccount(t.subWallet);
       done.current?.();
@@ -125,6 +131,7 @@ export function useRelayWatcher(onDone?: () => void) {
         const open = (await snap.subWallets.transfers()).filter(
           (t) => (live || t.subWallet !== undefined) && !finished.has(`${owner}:${t.id}`),
         );
+        underWay = open.length;
         // One at a time: each is a few reads through the mixnet, and the rest of the wallet shares it.
         for (const t of open) {
           if (stopped) break;
@@ -136,7 +143,7 @@ export function useRelayWatcher(onDone?: () => void) {
       }
     }
     // The first check waits a little: unlocking is busy decrypting balances.
-    const stop = startPoll(tick, () => (!live ? DEMO_EVERY_MS : first ? FIRST_MS : nextRelayCheck(seen, pollEvery(EVERY_MS))), {
+    const stop = startPoll(tick, () => (!live ? DEMO_EVERY_MS : first ? FIRST_MS : nextRelayCheck(seen, pollEvery(underWay > 0 ? OPEN_EVERY_MS : EVERY_MS))), {
       immediate: false,
       after: whenBalanceSettled(),
     });

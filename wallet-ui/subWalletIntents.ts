@@ -4,11 +4,11 @@
 //
 // Facts behind the words (utils/src/live/relay.ts, contracts SnapRelay): funding deposits an encrypted amount from
 // the main account into the relay, locked to the sub-wallet; once the batch is full, holds enough people and a
-// random wait has passed, the sub-wallet's withdrawal pays it out as the public token, less the relay fee, plus a
-// little BNB for gas the first time (only when that first payout reaches the relay's minimum). Returning shields
-// the sub-wallet's public tokens, deposits them into the relay locked to the main account, and the main account
-// later withdraws them, still encrypted. Every token has its own relay (utils chain.ts RELAY_LIST); USDC is the
-// default.
+// random wait has passed, the sub-wallet's withdrawal pays it out as the public token, less the relay fee. Returning
+// shields the sub-wallet's public tokens and deposits them into the relay locked to the main account, all in ONE
+// sponsored transaction (utils/src/live/sponsor.ts), and the main account later withdraws them, still encrypted. The
+// sheet's fee row (SignRequest.networkFee) says who pays that transaction's fee. Every token has its own relay (utils
+// chain.ts RELAY_LIST); USDC is the default.
 //
 // On testnet few people use the relay: the SNAP! server fills a quiet batch with cover deposits (backend
 // jobs/cover.ts) and the app continues with a small crowd, so a transfer takes minutes, not forever. The cover
@@ -17,14 +17,15 @@ import { ASSETS, formatAmount, fundManySteps, returnManySteps, type AssetSymbol,
 
 import { ON_TESTNET } from "./SmallCrowd";
 import { coreMode } from "./snap";
-import { gasCoveredFor, mainFeePayer } from "./gas";
+import { mainFeePayer } from "./gas";
 
 /**
- * How long a relay transfer usually takes, from the deposit to the money arriving: on testnet about 1 to 3 minutes
- * for cover to fill the batch (backend COVER_AFTER_MS, then the fill), a random 30 to 120 s, then the withdrawal and
- * release. The demo's simulated relay takes about 10 seconds.
+ * How long a relay transfer usually takes, from the deposit to the money arriving: on testnet the backend's cover
+ * fills the batch, then a random 5 to 20 s (snap.ts relayDelayMs, counted from the fill), then the withdrawal and
+ * release: 90 to 100 s fund-to-done in the backend's runs, so "1 to 3 minutes". The demo's simulated relay takes
+ * about 10 seconds.
  */
-export const relayEta = () => (coreMode() === "demo" ? "about 10 seconds" : "4 to 8 minutes");
+export const relayEta = () => (coreMode() === "demo" ? "about 10 seconds" : "1 to 3 minutes");
 
 /** "Account name · 0x…": the full address, so it can be checked against the app. */
 const who = (w: { label: string; address: string }) => `${w.label} · ${w.address}`;
@@ -55,7 +56,7 @@ export function itemList(items: { asset: AssetSymbol; amount: string }[]): strin
 /** What one row of a funding sheet says arrives. */
 function fundRow(x: { asset: AssetSymbol; amount: string; quote: FundQuote }): string {
   const fee = x.quote.fee > 0n ? `${relayAmount(x.quote.fee, x.asset)} ${x.asset}` : "none";
-  return `${x.amount} ${x.asset} · relay fee ${fee} · ${relayAmount(x.quote.receive, x.asset)} ${x.asset} arrives${x.quote.bringsGas ? ", plus a little BNB for gas" : ""}`;
+  return `${x.amount} ${x.asset} · relay fee ${fee} · ${relayAmount(x.quote.receive, x.asset)} ${x.asset} arrives`;
 }
 
 /**
@@ -92,15 +93,12 @@ export function fundManyIntent(
 }
 
 /**
- * Moving several tokens from an account back to the private balance, under ONE sheet: pass the same object to
- * snap.subWallets.returnMany. `amount` as shown.
+ * Moving several tokens from an account back to the private balance, under ONE sheet and in one transaction: pass the
+ * same object to snap.subWallets.returnMany. `amount` as shown. The sheet's fee row comes from the core (networkFee);
+ * the main account's later withdrawal fee is in its "Then, on its own" list.
  */
-export function returnManyIntent(
-  account: { label: string; address: string; index?: number; gas?: bigint },
-  items: { asset: AssetSymbol; amount: string }[],
-): SignIntent {
+export function returnManyIntent(account: { label: string; address: string }, items: { asset: AssetSymbol; amount: string }[]): SignIntent {
   const label = account.label;
-  const covered = gasCoveredFor(account.index !== undefined ? { index: account.index, gas: account.gas ?? 0n } : undefined);
   return {
     title: `Move ${itemList(items)} from ${label} to your private balance`,
     rows: [
@@ -120,9 +118,6 @@ export function returnManyIntent(
       "Later, that your main address took something out of the relay, and when",
       ...(ON_TESTNET ? [`${SMALL_CROWD}. Someone watching the chain could link the two`] : []),
     ],
-    feePayer: covered
-      ? `Your gas account pays ${label}'s network fees. Your main account pays a small fee for each withdrawal later.`
-      : `Paid by ${label}, in BNB. Your main account pays a small fee for each withdrawal later.`,
     steps: returnManySteps(items),
   };
 }

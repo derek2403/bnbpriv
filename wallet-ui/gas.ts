@@ -1,11 +1,17 @@
 // The gas account (a prepaid "gas station", like Rabby's), as the screens use it.
 //
 // Gas account (snap.gas, utils/src/api.ts): the user tops it up once with private USDC (a confidential transfer to the
-// SNAP! station), and the station then pays network fees in tBNB for any of the user's accounts: the main account,
-// any of their accounts, any one-time address. The backend keeps the account, keyed by the main address. With "Cover
-// network fees automatically" on (this device's switch, passed to the core as SnapConfig.autoGas in snap.ts), the core
-// asks the station for BNB before a transaction whose account holds too little.
+// SNAP! station). The backend keeps the account, keyed by the main address. With "Cover network fees automatically" on
+// (this device's switch, passed to the core as SnapConfig.autoGas in snap.ts):
+// - the main account: the core asks the station for BNB before a transaction when the main account holds too little;
+// - an account (sub-wallet): every transaction is one sponsored EIP-7702 batch (utils/src/live/sponsor.ts) that SNAP!'s
+//   sponsor sends. The account pays it back in its own USDC or WBNB when it holds some (nothing links it to you), else
+//   it sends the batch itself with its own BNB (still unlinked); only when it holds none of them does the gas account
+//   pay (then the SNAP! server learns the account is yours). snap.sponsor.plan(index) says which, for its card
+//   (accountStore.ts useFeePlan).
 //
+import type { FeePlan } from "@snap/utils/mock";
+
 // Apps never top an account up with tokens: that happens on the Accounts page only (apps/protocols/shared.tsx NeedFunds).
 
 // ------------------------------------------------------------------ automatic gas (a device setting)
@@ -26,13 +32,26 @@ export function setAutoGas(on: boolean) {
   } catch {}
 }
 
+/** How each account pays its network fees, as the core last said (snap.sponsor.plan; accountStore.ts loads it). */
+const plans = new Map<number, FeePlan>();
+/** accountStore.ts: a plan just read for account `index`. */
+export function notePlan(index: number, plan: FeePlan) {
+  plans.set(index, plan);
+}
+/** Another wallet was opened: the plans read for the last one go. */
+export const clearPlans = () => plans.clear();
+/** The plan last read for account `index` (undefined: not read yet). */
+export const planOf = (index: number): FeePlan | undefined => plans.get(index);
+
 /**
- * Whether this account's network fees are covered without its own BNB. Today: the gas station switch (autoGas, on by
- * default). With it on, the screens never warn "Low on BNB" for an account: the station sends what a fee needs.
- * 7702 seam: once sponsored execution (EIP-7702, contracts/ and backend/ /sponsor/*) is wired into the core, this is
- * also true when the core reports the account sponsored. Not built here.
+ * Whether this account's network fees are covered without the screens warning about BNB: the core can pay them some
+ * way (snap.sponsor.plan: its USDC or WBNB through SNAP!'s sponsor, the gas account, or its own BNB), or the gas
+ * station switch is on (the main account, and an account whose plan isn't known yet). With it true, the screens never
+ * warn "Low on BNB" nor keep BNB back for fees.
  */
-export function gasCoveredFor(_account?: { index: number; gas: bigint }): boolean {
+export function gasCoveredFor(account?: { index: number; gas?: bigint }): boolean {
+  const plan = account && account.index >= 0 ? plans.get(account.index) : undefined;
+  if (plan && plan.payer !== "none") return true;
   return autoGasEnabled();
 }
 
@@ -41,8 +60,8 @@ export function gasCoveredFor(_account?: { index: number; gas: bigint }): boolea
 // Two different things pay network fees, and the screens keep them apart:
 // - BNB at your address: public tBNB in the main account (the test-token faucet sends 0.01). The main account pays its
 //   own fees with it, like any wallet.
-// - Gas account credit: prepaid USDC at the SNAP! gas station. When an account (the main one, one of your accounts, a one-time
-//   address) holds too little BNB for a fee, the station sends it what the fee needs and charges the credit.
+// - Gas account credit: prepaid USDC at the SNAP! gas station. It tops the main account up with BNB when it runs low,
+//   and pays an account's sponsored transactions when the account holds no USDC, WBNB or BNB to pay with.
 
 /** Below this much BNB the core asks the gas account first (1.5x its estimate for an encrypted call at ~1 gwei). */
 export const LOW_GAS_WEI = 3_000_000_000_000_000n; // 0.003 BNB

@@ -4,6 +4,7 @@
 // the user must answer (connect, sign, send) for the request sheet (ConnectRequests.tsx). Only in the extension.
 import { DAPP_READ_METHODS, type ActionOptions, type DappConnection, type DappTransaction, type Hex, type Progress } from "@snap/utils/mock";
 
+import { reloadAccounts } from "../accountStore";
 import { getSnap } from "../snap";
 import { CHAIN_ID_HEX, ERR, PANEL_PORT, WRONG_CHAIN, type PanelInbound, type PanelOutbound, type RpcError } from "./protocol";
 
@@ -195,9 +196,10 @@ function siteIntent(a: Ask): ActionOptions {
 
 /**
  * The user approved request `id` in the sheet. `account`: for a connect, the account (SubWallet.index) the user picked
- * for the site; omitted, the one it had before, else a new account labelled with the site.
+ * for the site, or "new" for a new account made for it even when it had one; omitted, the one it had before, else a
+ * new account labelled with the site.
  */
-export async function approve(id: string, account?: number) {
+export async function approve(id: string, account?: number | "new") {
   const a = state.asks.find((x) => x.id === id);
   if (!a || a.status === "working") return;
   patchAsk(id, { status: "working", error: undefined, progress: undefined });
@@ -207,6 +209,8 @@ export async function approve(id: string, account?: number) {
     if (a.kind === "connect") {
       const c = await dapps.connect(a.origin, account);
       await refreshConnections();
+      // A new account may have been made for the site: list it (under "Site accounts").
+      void reloadAccounts();
       result = a.method === "eth_requestAccounts" ? [c.address] : permissions(a.origin);
     } else {
       // The site's account as it is now: it may have been disconnected meanwhile.

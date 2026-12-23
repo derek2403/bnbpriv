@@ -39,6 +39,7 @@ import {
   Freshness,
   type PanelProps,
 } from "./shared";
+import { gasCoveredFor } from "../../gas";
 import { mask } from "../../privacy";
 
 type Pancake = ProtocolAdapters["pancakeswap"];
@@ -71,6 +72,11 @@ const RANGES = [
 const WARN_IMPACT_BPS = 100;
 const MAX_IMPACT_BPS = 300;
 const GAS_RESERVE_WEI = 300_000_000_000_000n;
+/**
+ * Native BNB a form keeps back for network fees: none for an account whose fees are sponsored (paid in its USDC or
+ * WBNB, or by the gas account: gas.ts gasCoveredFor); the main account pays its own in BNB.
+ */
+const reserveFor = (subWallet: number, mode: "private" | "main") => (mode === "main" || !gasCoveredFor({ index: subWallet }) ? GAS_RESERVE_WEI : 0n);
 
 const pct = (bps: number) => `${(bps / 100).toFixed(bps < 100 ? 2 : 1)}%`;
 const price = (n: number) => (!Number.isFinite(n) || n <= 0 ? "–" : n >= 1e9 ? n.toExponential(3) : n.toLocaleString("en-US", { maximumFractionDigits: n >= 100 ? 2 : n >= 1 ? 4 : n >= 0.0001 ? 8 : 12 }));
@@ -134,11 +140,13 @@ export default function PancakeSwapPanel({ subWallet, wallet, changed, hidden, a
       .catch(() => undefined);
   };
 
-  // SNAP!'s ERC-20s (USDC, the stocks) from the account's shared balance read, at once; native BNB, WBNB (one BNB
-  // balance in the read) and PancakeSwap's own tokens from the platform's state.
+  // SNAP!'s ERC-20s (USDC, the stocks) and native BNB (`gas`, in wei) from the account's shared balance read, at once,
+  // so the swap card shows what Holdings shows; WBNB (inside the read's one BNB balance) and PancakeSwap's own tokens
+  // from the platform's state.
   const balanceOf = useCallback(
     (t: Token | undefined) => {
       if (!t) return undefined;
+      if (!t.address && t.source === "snap" && t.symbol === "BNB") return wallet.gas;
       const asset = t.address && t.source === "snap" ? snapAssetOf(t) : null;
       if (asset && asset !== "BNB") return fromAssetUnits(heldOf(wallet, asset), t.decimals, asset);
       return state?.balances.find((b) => b.symbol === t.symbol && (b.token ?? undefined) === t.address)?.amount;
@@ -235,12 +243,13 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
   const F = tokens.find((t) => t.id === from);
   const T = tokens.find((t) => t.id === to);
   const fromBalance = balanceOf(F);
+  const reserve = reserveFor(subWallet, mode);
   const { value: parsed, error: inputError } = useParsed(amount, F?.decimals);
   const maxText =
     fromBalance === undefined || !F
       ? undefined
       : (() => {
-          const m = !F.address ? (fromBalance > GAS_RESERVE_WEI ? fromBalance - GAS_RESERVE_WEI : 0n) : fromBalance;
+          const m = !F.address ? (fromBalance > reserve ? fromBalance - reserve : 0n) : fromBalance;
           return m > 0n ? plainDecimal(m, F.decimals) : undefined;
         })();
 
@@ -282,10 +291,10 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
 
   const wrap = quote ? quote.kind === "wrap" || quote.kind === "unwrap" : (from === "BNB" && to === "WBNB") || (from === "WBNB" && to === "BNB");
   const tooBig = quote ? quote.impactBps >= MAX_IMPACT_BPS : false;
-  // More of a SNAP! token than the account holds (native BNB keeps a little for fees): say so, with "Add funds" (the
-  // Accounts page), before any quote. Apps never top an account up themselves.
+  // More of a SNAP! token than the account holds (native BNB keeps a little for fees unless they are sponsored): say
+  // so, with "Add funds" (the Accounts page), before any quote. Apps never top an account up themselves.
   const fromAsset = assetOf(F);
-  const needRaw = parsed === null || !F ? null : F.address ? parsed : parsed + GAS_RESERVE_WEI;
+  const needRaw = parsed === null || !F ? null : F.address ? parsed : parsed + reserve;
   const short = needRaw !== null && fromBalance !== undefined && needRaw > fromBalance;
   const canSwap = !!quote && quote.enough && !short && !tooBig && !action.busy && !quoting;
   const swap = () => {
@@ -293,7 +302,13 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
     action.clear();
     void action.run(
       "swap",
-      async (opts) => (await adapterOf("pancakeswap")).actions.swap(subWallet, { from, to, amountIn: parsed, slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, approveUnlimited: unlimited, walletLabel: wallet.label }, opts),
+      // The quote shown is passed along: the swap reuses it (same tokens and amount, recent) and opens its sheet at once.
+      async (opts) =>
+        (await adapterOf("pancakeswap")).actions.swap(
+          subWallet,
+          { from, to, amountIn: parsed, slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, approveUnlimited: unlimited, walletLabel: wallet.label, quote: quote ?? undefined },
+          opts,
+        ),
       (r) => {
         setAmount("");
         // What moved shows in the shared balances at once, from the swap's own numbers.
@@ -511,7 +526,7 @@ function ToUsdc({ subWallet, wallet, settings, refresh }: { subWallet: number; w
 
 type LiqMode = "v2" | "v3" | "import";
 
-function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, overview, overviewError }: Common & { overview: Overview | null; overviewError: string }) {
+function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, settings, refresh, mode: lpMode, overview, overviewError }: Common & { overview: Overview | null; overviewError: string }) {
   const action = useAction(refresh);
   const [mode, setMode] = useState<LiqMode>("v2");
   const [a, setA] = useState("CAKE");
@@ -626,7 +641,8 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
       ]
     : [];
   // Checked here too (the adapter refuses anyway), so the button says why before anything is signed.
-  const need = (t: Token | undefined, x: bigint | null) => (t && x !== null ? x + (t.address ? 0n : GAS_RESERVE_WEI) : null);
+  const reserve = reserveFor(subWallet, lpMode);
+  const need = (t: Token | undefined, x: bigint | null) => (t && x !== null ? x + (t.address ? 0n : reserve) : null);
   const shortOf =
     mode !== "v2" || !pair
       ? null
@@ -658,7 +674,7 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
                 setAmountA(v);
               }}
               balance={balA !== undefined && TA ? `Balance ${mask(hidden, fmtUnits(balA, TA.decimals))} ${TA.symbol}` : undefined}
-              max={balA !== undefined && TA && balA > 0n ? plainDecimal(TA.address ? balA : balA > GAS_RESERVE_WEI ? balA - GAS_RESERVE_WEI : 0n, TA.decimals) : undefined}
+              max={balA !== undefined && TA && balA > 0n ? plainDecimal(TA.address ? balA : balA > reserve ? balA - reserve : 0n, TA.decimals) : undefined}
               disabled={!!action.busy}
               ariaLabel={`Amount of ${TA?.symbol ?? a} to deposit`}
               token={<TokenSelect compact ariaLabel="First token" value={a} options={options} onChange={setA} />}
@@ -703,8 +719,8 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
             <CircleAlert size={13} /> {w}
           </p>
         ))}
-        {shortOf && <ErrorText text={`Not enough ${shortOf.symbol} in this account${shortOf.address ? "" : " (it keeps a little BNB for network fees)"}.`} />}
-        {v3q && !v3q.enough && <ErrorText text={`Not enough ${v3q.balanceA < (need(v3q.tokenA, v3q.amountA) ?? 0n) ? v3q.tokenA.symbol : v3q.tokenB.symbol} for this position${!v3q.tokenA.address || !v3q.tokenB.address ? " (BNB keeps a little for network fees)" : ""}.`} />}
+        {shortOf && <ErrorText text={`Not enough ${shortOf.symbol} in this account${shortOf.address || reserve === 0n ? "" : " (it keeps a little BNB for network fees)"}.`} />}
+        {v3q && !v3q.enough && <ErrorText text={`Not enough ${v3q.balanceA < (need(v3q.tokenA, v3q.amountA) ?? 0n) ? v3q.tokenA.symbol : v3q.tokenB.symbol} for this position${(!v3q.tokenA.address || !v3q.tokenB.address) && reserve > 0n ? " (BNB keeps a little for network fees)" : ""}.`} />}
         {newPool && <p className="prHint" role="alert"><CircleAlert size={13} /> This pool does not exist yet: your amounts set its starting price.</p>}
         {action.busy && action.busy !== "import" ? (
           <ProgressSteps progress={action.progress} />

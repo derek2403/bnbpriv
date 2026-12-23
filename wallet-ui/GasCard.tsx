@@ -1,6 +1,6 @@
 "use client";
-// The gas account (wallet-ui/gas.ts): a prepaid balance at the SNAP! gas station that pays network fees in BNB for
-// any of the user's accounts. Profile shows the whole card (balance, top-up, the automatic switch, history); Home
+// The gas account (wallet-ui/gas.ts): a prepaid balance at the SNAP! gas station that pays network fees for the main
+// account when it runs low on BNB, and for an account when it holds no USDC, WBNB or BNB to pay with. Profile shows the whole card (balance, top-up, the automatic switch, history); Home
 // shows one row in the balance card that opens the top-up.
 import { useCallback, useEffect, useState } from "react";
 import { Fuel, Info, LoaderCircle, Plus } from "lucide-react";
@@ -114,8 +114,9 @@ function GasSources({ bnb, credit, available }: { bnb: bigint | undefined; credi
       <p className="gasHint">
         <Info size={13} aria-hidden />
         <span>
-          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. When any of your accounts (main, accounts,
-          one-time addresses) has too little BNB for a fee, the SNAP! gas station sends it the BNB and takes the cost from this credit.
+          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. Pays network fees for your main account
+          when it runs low on BNB, and for your accounts when they hold no USDC, WBNB or BNB to pay with (then the SNAP! server learns the account is
+          yours).
         </span>
       </p>
     </div>
@@ -222,8 +223,8 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
         ))}
       </div>
       <p className="gasHint">
-        <Info size={13} aria-hidden /> Sent privately from your USDC: the amount is encrypted. The station then pays BNB network fees for any of your accounts
-        {info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}.
+        <Info size={13} aria-hidden /> Sent privately from your USDC: the amount is encrypted. The station then pays network fees for your main account and,
+        when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}.
       </p>
       {error && <p className="asError" role="alert">{error}</p>}
       {cancelled && (
@@ -288,7 +289,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
   const history = [...(account?.history ?? [])].sort((a, b) => b.at - a.at);
 
   return (
-    <section className="dkCard dkSettings gasCard" aria-label="Gas account">
+    <section id="gas-account" className="dkCard dkSettings gasCard" aria-label="Gas account">
       <span className="dkLabel">Gas account</span>
       <div className="gasTop">
         <span className="gasIcon" aria-hidden>
@@ -299,7 +300,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
           <small>
             {available
               ? `Credit${cover ? ` · ${cover}` : ""}`
-              : "The SNAP! gas station is off right now: each account pays its own network fees in BNB"}
+              : "The SNAP! gas station is off right now: accounts pay their network fees in USDC or BNB"}
           </small>
         </span>
         <button type="button" className="asSmallButton dark" onClick={() => setTopping((t) => !t)} disabled={!available} aria-expanded={topping}>
@@ -337,7 +338,7 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
       >
         <span className="gasSwitchText">
           Cover network fees automatically
-          <small>{auto ? "When an account has too little BNB, the gas account sends what the transaction needs" : "Off: each account pays its own network fees in BNB"}</small>
+          <small>{auto ? "When an account can't pay a fee itself, the gas account pays it" : "Off: accounts pay their network fees in USDC or BNB"}</small>
         </span>
         <span className={`dkSwitch ${auto ? "on" : ""}`} aria-hidden />
       </button>

@@ -88,12 +88,21 @@ function SubWalletRow({ connection }: { connection?: DappConnection }) {
 export type AccountChoice = "new" | number;
 
 /**
+ * What a connect passes to the core: the account picked, or "new" when the site already had one and the user chose a
+ * new one (without it the core would hand back the site's existing account). A first connect leaves it to the core,
+ * which makes the site its own account.
+ */
+const connectChoice = (ask: Ask, choice: AccountChoice): number | "new" | undefined =>
+  ask.kind !== "connect" ? undefined : choice !== "new" ? choice : ask.connection ? "new" : undefined;
+
+/**
  * Which account the site sees: the one it had before (if any), a new one made for it (the default for a new site),
  * or any of the user's accounts.
  */
 function AccountSelect({ connection, choice, choose }: { connection?: DappConnection; choice: AccountChoice; choose: (c: AccountChoice) => void }) {
   const { accounts } = useAccountList();
-  const others = (accounts ?? []).filter((a) => a.index !== connection?.subWallet);
+  // Its own account, a new one, then the user's own accounts (other sites' accounts stay with their sites).
+  const others = (accounts ?? []).filter((a) => a.index !== connection?.subWallet && a.protocol !== "other");
   return (
     <>
       <div className="cnRow">
@@ -205,7 +214,10 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
   const data = tx.data && tx.data !== "0x" ? tx.data : undefined;
   const bytes = data ? (data.length - 2) / 2 : 0;
   const est = estimate instanceof Error ? undefined : estimate;
-  const short_ = est && !est.error && est.balance < value + est.fee;
+  // Too little BNB to send it itself: SNAP! sends it as a sponsored transaction (est.networkFee says who pays), so
+  // no BNB shortfall check (an amount above its BNB can still come from its WBNB; the core refuses before sending).
+  const sponsored = est?.networkFee;
+  const short_ = est && !est.error && !sponsored && est.balance < value + est.fee;
   return (
     <>
       <SubWalletRow connection={ask.connection} />
@@ -228,10 +240,13 @@ function SendBody({ ask, estimate }: { ask: Ask; estimate: DappFeeEstimate | nul
           <span className="cnMuted">Couldn&apos;t estimate</span>
         ) : est?.error ? (
           <span className="cnMuted">Unknown</span>
+        ) : sponsored ? (
+          sponsored.text
         ) : (
           `about ${formatBnb(est!.fee)} BNB`
         )}
       </Row>
+      {sponsored && <p className="cnNote">{sponsored.detail}</p>}
       {est && <Row label="Account has">{formatBnb(est.balance)} BNB</Row>}
       {est?.error && (
         <p className="cnNote cnWarn">
@@ -328,7 +343,7 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
               <button className="cnSecondary" onClick={() => reject(ask.id)} disabled={working}>
                 Reject
               </button>
-              <button className="cnPrimary" onClick={() => void approve(ask.id, ask.kind === "connect" && choice !== "new" ? choice : undefined)} disabled={working || !armed}>
+              <button className="cnPrimary" onClick={() => void approve(ask.id, connectChoice(ask, choice))} disabled={working || !armed}>
                 {APPROVE[ask.kind]}
               </button>
             </>

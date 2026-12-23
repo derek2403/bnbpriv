@@ -15,7 +15,7 @@ import { MAIN_ACCOUNT, type ProtocolKey, type ProtocolMeta, type SubWallet } fro
 
 import AccountPicker, { readMainWallet, useAppAccount, useMainWallet } from "../AccountPicker";
 import { openAccounts } from "../accountsNav";
-import { refreshAccount, useAccount, useAccountList } from "../accountStore";
+import { loadPlan, refreshAccount, useAccount, useAccountList, useFeePlan } from "../accountStore";
 import LoadingNote from "../LoadingNote";
 import { reloadToReconnect } from "../nym/tunnel";
 import { useHideBalances } from "../privacy";
@@ -23,7 +23,7 @@ import { coreMode, getSnap } from "../snap";
 import { errorText } from "../errors";
 import type { AppViewProps } from "./catalog";
 import { prefetchApp } from "./fastOpen";
-import { Loading, recentlyApplied, type PanelProps } from "./protocols/shared";
+import { Loading, PanelAccount, recentlyApplied, type PanelProps } from "./protocols/shared";
 
 /** Each integrated protocol's panel, loaded only when it opens. */
 const PANELS: Record<ProtocolKey, LazyExoticComponent<ComponentType<PanelProps>>> = {
@@ -80,6 +80,8 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
   // Only the active account polls (about every 20 s, paused while hidden); everyone shares its value.
   const { account, updating, error: readError, refresh } = useAccount(index !== null && index >= 0 ? index : null, { poll: true });
   const mainWallet = useMainWallet(isMain);
+  // How the account pays its network fees (gas.ts gasCoveredFor): the panels keep no BNB back when it is sponsored.
+  useFeePlan(index !== null && index >= 0 ? index : null);
   const [mainError, setMainError] = useState("");
   const loadMain = useCallback(async () => {
     try {
@@ -105,6 +107,8 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
     const i = indexRef.current;
     if (i === MAIN_ACCOUNT) void loadMain();
     else if (i !== null && !recentlyApplied(i)) void refreshAccount(i).catch(() => undefined);
+    // The fee came out of the account's USDC or WBNB: how it pays the next one may have changed.
+    if (i !== null && i >= 0) setTimeout(() => void loadPlan(i), 3_500);
     platformsChanged();
     changedRef.current();
   }, [loadMain]);
@@ -179,7 +183,9 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
           <section className="ppHost" aria-label={`${app.name} in SNAP!`}>
             <PanelBoundary key={`${app.id}:${index}`} name={app.name}>
               <Suspense fallback={<Loading text={`Loading ${app.name}…`} />}>
-                <Panel subWallet={index} wallet={wallet} mode={isMain ? "main" : "private"} app={app} hidden={hidden} changed={afterAction} />
+                <PanelAccount.Provider value={{ index, appId: app.id, appName: app.name }}>
+                  <Panel subWallet={index} wallet={wallet} mode={isMain ? "main" : "private"} app={app} hidden={hidden} changed={afterAction} />
+                </PanelAccount.Provider>
               </Suspense>
             </PanelBoundary>
           </section>

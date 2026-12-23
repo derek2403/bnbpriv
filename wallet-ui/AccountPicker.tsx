@@ -41,6 +41,8 @@ export const usedInText = (w: Pick<SubWallet, "apps" | "protocol">) => {
 };
 /** "A", "A and B", "A, B and C". */
 export const listText = (items: string[]) => (items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
+/** An account made for a website (connect sheet): listed under "Site accounts", never picked by default. */
+export const isSiteAccount = (w: Pick<SubWallet, "protocol">) => w.protocol === "other";
 const totalOf = (w: Pick<SubWallet, "balances" | "totalUsd">) => w.totalUsd ?? w.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
 
 // ------------------------------------------------------------------ the remembered choice
@@ -108,11 +110,13 @@ export function useAppAccount(appId: string, accounts: AccountView[] | null): { 
     if (stored !== null && (!accounts || accounts.some((a) => a.index === stored))) return stored;
     if (legacyMain(main, appId)) return MAIN_ACCOUNT;
     if (!accounts) return null;
-    const oldest = [...accounts].sort((a, b) => a.createdAt - b.createdAt || a.index - b.index).find((a) => appsOf(a).includes(appId as Protocol));
+    // A site's own account is never the default: only the user's own accounts are.
+    const own = accounts.filter((a) => !isSiteAccount(a));
+    const oldest = [...own].sort((a, b) => a.createdAt - b.createdAt || a.index - b.index).find((a) => appsOf(a).includes(appId as Protocol));
     if (oldest) return oldest.index;
     const last = readChoice(lastKey(main));
-    if (last !== null && last !== MAIN_ACCOUNT && accounts.some((a) => a.index === last)) return last;
-    return accounts[0]?.index ?? null;
+    if (last !== null && last !== MAIN_ACCOUNT && own.some((a) => a.index === last)) return last;
+    return own[0]?.index ?? null;
   }, [main, stored, accounts, appId]);
 
   const set = useCallback(
@@ -187,6 +191,7 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
   const { accounts, loading, error, reload } = useAccountList();
   const { account } = useAccount(value !== null && value >= 0 ? value : null);
   const [open, setOpen] = useState(false);
+  const [sitesOpen, setSitesOpen] = useState(false);
   const mustPick = value === null && accounts !== null;
   const shown = open || mustPick;
   const mainWallet = useMainWallet(shown || value === MAIN_ACCOUNT);
@@ -226,6 +231,25 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
     onChange(i);
     setOpen(false);
   };
+
+  // The user's own accounts first; accounts made for websites in their own group at the bottom, collapsed.
+  const own = (accounts ?? []).filter((a) => !isSiteAccount(a));
+  const sites = (accounts ?? []).filter(isSiteAccount);
+  const siteChosen = sites.some((a) => a.index === value);
+  const option = (a: AccountView) => (
+    <button key={a.index} type="button" role="option" aria-selected={a.index === value} onClick={() => pick(a.index)}>
+      <span className="apAvatar" aria-hidden>
+        {(a.label[0] ?? "?").toUpperCase()}
+      </span>
+      <span className="apOpt">
+        <b>{a.label}</b>
+        <small>
+          {short(a.address)} · {money(a)}
+        </small>
+      </span>
+      {a.index === value && <Check size={16} className="apCheck" aria-hidden />}
+    </button>
+  );
 
   // Who sees what, in plain words, under the bar.
   const others = current && !isMain ? appsOf(current).filter((p) => p !== appId).map(appNameOf) : [];
@@ -276,20 +300,15 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
               </span>
               {isMain && <Check size={16} className="apCheck" aria-hidden />}
             </button>
-            {(accounts ?? []).map((a) => (
-              <button key={a.index} type="button" role="option" aria-selected={a.index === value} onClick={() => pick(a.index)}>
-                <span className="apAvatar" aria-hidden>
-                  {(a.label[0] ?? "?").toUpperCase()}
-                </span>
-                <span className="apOpt">
-                  <b>{a.label}</b>
-                  <small>
-                    {short(a.address)} · {money(a)}
-                  </small>
-                </span>
-                {a.index === value && <Check size={16} className="apCheck" aria-hidden />}
-              </button>
-            ))}
+            {own.map(option)}
+            {sites.length > 0 && (
+              <div role="group" aria-label="Site accounts" className="apSites">
+                <button type="button" className="apSitesToggle" aria-expanded={sitesOpen || siteChosen} onClick={() => setSitesOpen((o) => !o)}>
+                  Site accounts ({sites.length}) <ChevronDown size={14} aria-hidden />
+                </button>
+                {(sitesOpen || siteChosen) && sites.map(option)}
+              </div>
+            )}
           </div>
           {accounts === null && loading && <p className="apNote">Reading your accounts…</p>}
           {error && (

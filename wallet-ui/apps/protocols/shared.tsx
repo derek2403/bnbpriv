@@ -6,9 +6,9 @@
 // SNAP!'s own tokens (USDC, BNB, the stocks) come from the account's ONE shared balance read (accountStore.ts, passed
 // in as `wallet`); a platform's own tokens (CAKE, VAI, meme coins) come from its state. Panels never top an account
 // up: a missing token shows NeedFunds, whose "Add funds" opens the Accounts page.
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { TokenIcon } from "../../Icons";
-import { Check, CircleAlert, Info, LoaderCircle, RefreshCw, WalletCards } from "lucide-react";
+import { Check, CircleAlert, Fuel, Info, LoaderCircle, RefreshCw, WalletCards } from "lucide-react";
 import {
   ASSETS,
   MAIN_ACCOUNT,
@@ -26,7 +26,7 @@ import {
 } from "@snap/utils/mock";
 import { formatUnits, parseUnits } from "viem";
 
-import { openAccounts } from "../../accountsNav";
+import { openAccounts, openGasAccount } from "../../accountsNav";
 import { applyDeltas } from "../../accountStore";
 import { isCancel } from "../../ConfirmSheet";
 import Dropdown, { type DropdownOption } from "../../Dropdown";
@@ -63,6 +63,12 @@ export interface PanelProps {
   /** Hide amounts (Profile, "Hide balances"): wrap displayed amounts in mask(hidden, text). */
   hidden: boolean;
 }
+
+/**
+ * The account a panel acts for, and its app (ProtocolApp provides it): lets an error say what to do with buttons, e.g.
+ * an account that can't pay a network fee gets "Add USDC" and "Top up gas account".
+ */
+export const PanelAccount = createContext<{ index: number; appId: string; appName: string } | null>(null);
 
 /** Said calmly when the user cancels the confirmation sheet. */
 export const CANCELLED = "Cancelled. Nothing was sent.";
@@ -146,6 +152,8 @@ export function useAction(after?: () => unknown) {
     setCancelled(false);
     try {
       const result = await fn({ onProgress: setProgress });
+      // Done: every step chip checked (none spinning) while the balances are read again below.
+      setProgress(DONE);
       const text = done?.(result);
       if (text) setNotice(text);
       await afterRef.current?.();
@@ -172,11 +180,31 @@ export const withIntent = (opts: ActionOptions, intent: SignIntent): ActionOptio
 
 // ------------------------------------------------------------------ messages
 
+/** The core's NoFeePayerError, as errorText words it: no one can pay the account's network fee. */
+const NO_FEE_PAYER = /can't pay the network fee/;
+
 export function ErrorText({ text }: { text?: string }) {
+  const panel = useContext(PanelAccount);
   if (!text) return null;
+  // An account that can't pay a network fee: the two ways out, as buttons (nothing was sent).
+  const noPayer = !!panel && panel.index >= 0 && NO_FEE_PAYER.test(text);
   return (
     <div className="prError" role="alert">
       <CircleAlert size={15} /> {text}
+      {noPayer && (
+        <span className="ppErrorButtons">
+          <button
+            type="button"
+            className="prGhost"
+            onClick={() => openAccounts({ account: panel.index, fund: [{ asset: "USDC", amount: "" }], from: { appId: panel.appId, appName: panel.appName } })}
+          >
+            <WalletCards size={14} aria-hidden /> Add USDC
+          </button>
+          <button type="button" className="prGhost" onClick={openGasAccount}>
+            <Fuel size={14} aria-hidden /> Top up gas account
+          </button>
+        </span>
+      )}
     </div>
   );
 }
@@ -228,6 +256,9 @@ export function Loading({ text = "Loading…" }: { text?: string }) {
 
 // ------------------------------------------------------------------ progress
 
+/** useAction's progress once the action has succeeded: every chip checked, none spinning. */
+export const DONE: Progress = { step: "confirming" };
+
 const STEPS: { step: Progress["step"]; label: string }[] = [
   { step: "signing", label: "Sign" },
   { step: "sending", label: "Send" },
@@ -236,7 +267,7 @@ const STEPS: { step: Progress["step"]; label: string }[] = [
 
 /** An account's transaction's progress: sign, send, confirm (no encryption: accounts act in public). */
 export function ProgressSteps({ progress }: { progress?: Progress }) {
-  const at = progress ? STEPS.findIndex((s) => s.step === progress.step) : 0;
+  const at = progress === DONE ? STEPS.length : progress ? STEPS.findIndex((s) => s.step === progress.step) : 0;
   const current = at < 0 ? 0 : at;
   return (
     <div className="prSteps" role="status" aria-live="polite">

@@ -10,14 +10,19 @@
 // - After an app's own confirmed transaction: applyDeltas moves the amounts at once, then one re-read follows ~3 s
 //   later to confirm them. Never "wait for the next poll".
 import { useEffect, useSyncExternalStore } from "react";
-import { ASSETS, type AssetSymbol, type Balance, type SubWallet } from "@snap/utils/mock";
+import { ASSETS, type AssetSymbol, type Balance, type FeePlan, type SubWallet } from "@snap/utils/mock";
 
 import { tokens } from "./data";
 import { errorText } from "./errors";
+import { clearPlans, notePlan, planOf } from "./gas";
 import { getSnap } from "./snap";
 import { pollEvery, startPoll, whenBalanceSettled } from "./apps/pacing";
 
-export type AccountView = SubWallet & { totalUsd: number };
+export type AccountView = SubWallet & {
+  totalUsd: number;
+  /** Listed from the local records only (seedQuick): its balances haven't been read on this device yet ("Reading…"). */
+  pending?: boolean;
+};
 
 /** How often the account in use is read while a screen polls it (doubled in the extension). */
 const POLL_MS = 20_000;
@@ -68,6 +73,9 @@ function ownedBy(address: string | undefined) {
   listError = "";
   for (const e of entries.values()) clearTimeout(e.recheck);
   entries.clear();
+  planFor.clear();
+  planAt.clear();
+  clearPlans();
 }
 
 const sumUsd = (balances: readonly Balance[]) => balances.reduce((t, b) => t + (b.usd ?? 0), 0);
@@ -114,6 +122,28 @@ export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0): v
   });
   list = views;
   emit();
+}
+
+/**
+ * The Accounts page before any list has been read (after a reload or a restore): the accounts in the local records,
+ * with the balances last cached on this device, at once and without the network (snap.quick.all()). Only while nothing
+ * is listed; returns whether it seeded. The caller then reads each account (refreshAccount).
+ */
+export function seedQuick(records: (SubWallet & { balancesAt?: number })[], main?: string): boolean {
+  ownedBy(main);
+  if (list !== null) return false;
+  list = records
+    .map((w) => {
+      const e = entry(w.index);
+      if (!e.account) {
+        e.account = { ...toView(w), pending: w.balancesAt === undefined };
+        e.readAt = 0;
+      }
+      return e.account;
+    })
+    .sort((a, b) => a.index - b.index);
+  emit();
+  return true;
 }
 
 /** An account just created or renamed here: listed at once (no read), and returned as the store holds it. */
@@ -171,6 +201,54 @@ export function refreshAccount(index: number): Promise<void> {
   e.flight = flight;
   emit();
   return flight;
+}
+
+// ------------------------------------------------------------------ how each account pays its network fees
+
+/** The balance read (Entry.readAt) each account's fee plan was last read for, when, and the read in flight. */
+const planFor = new Map<number, number>();
+const planAt = new Map<number, number>();
+/** A screen showing an account reads its plan again after its balances changed, at most this often. */
+const PLAN_EVERY_MS = 60_000;
+const planFlights = new Map<number, Promise<void>>();
+
+/**
+ * Reads how account `index` pays its network fees now (snap.sponsor.plan: from the balances the core cached, no sheet)
+ * into gas.ts, so gasCoveredFor answers at once. One read per account at a time.
+ */
+export function loadPlan(index: number): Promise<void> {
+  if (index < 0) return Promise.resolve();
+  const running = planFlights.get(index);
+  if (running) return running;
+  const readAt = entries.get(index)?.readAt ?? 0;
+  const flight = (async () => {
+    try {
+      const snap = await getSnap();
+      const plan = await snap.sponsor.plan(index);
+      notePlan(index, plan);
+      planFor.set(index, readAt);
+      planAt.set(index, Date.now());
+    } catch {
+      // Unknown: gasCoveredFor falls back to the gas station switch.
+    } finally {
+      planFlights.delete(index);
+      emit();
+    }
+  })();
+  planFlights.set(index, flight);
+  return flight;
+}
+
+/** Account `index`'s fee plan (its card's "Network fees: …" line), read again whenever its balances were. */
+export function useFeePlan(index: number | null): FeePlan | undefined {
+  useSyncExternalStore(subscribeAccounts, getVersion, getServerVersion);
+  const readAt = index === null ? 0 : (entries.get(index)?.readAt ?? 0);
+  useEffect(() => {
+    if (index === null || index < 0) return;
+    if (planOf(index) && (planFor.get(index) === readAt || Date.now() - (planAt.get(index) ?? 0) < PLAN_EVERY_MS)) return;
+    void loadPlan(index);
+  }, [index, readAt]);
+  return index === null || index < 0 ? undefined : planOf(index);
 }
 
 /** The price of one unit of `asset`: from what the account's balance was valued at, else the prices last loaded. */

@@ -535,3 +535,31 @@
   flex-shrink: 0;
   margin-top: 2px;
 }
+/* An error with its ways out (an account that can't pay a network fee). */
+.prError:has(.ppErrorButtons) {
+  flex-wrap: wrap;
+}
+.ppErrorButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-basis: 100%;
+  padding-left: 23px;
+}
+/* Accounts made for websites: a collapsed group at the bottom of the account menu. */
+.apSites {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.pr .apMenu button.apSitesToggle {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  gap: 4px;
+}
+.apSitesToggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}

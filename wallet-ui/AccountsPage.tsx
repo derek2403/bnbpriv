@@ -7,15 +7,21 @@
 //
 // Balances come from accountStore.ts (the one balance source). Transfers under way are kept in this module, so
 // leaving the page and coming back shows them still moving; after a reload they are rebuilt from transfers(),
-// grouped by RelayTicket.batch. While the page is open it asks the relay about them (pollRelay: every 15 s live,
-// sooner at the end of a random wait, every 2 s in demo mode, never while hidden), and the wallet-wide watcher
-// (relayWatcher.ts) keeps them moving elsewhere.
+// grouped by RelayTicket.batch. While the page is open it asks the relay about them (pollRelay: every 5 s live, all
+// lines at once, sooner at the end of a random wait, every 2 s in demo mode, never while hidden), and the wallet-wide
+// watcher (relayWatcher.ts) keeps them moving elsewhere.
+//
+// Network fees: an account never needs BNB. Each of its transactions is one sponsored batch (utils/src/live/sponsor.ts)
+// paid back in its own USDC or WBNB, else by the gas account, else from its own BNB; each card says which
+// (snap.sponsor.plan, accountStore.ts useFeePlan), and the sheet's fee row says how much.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronUp, Copy, Pencil, Plus, X } from "lucide-react";
 import {
   ASSETS,
   BNB_GAS_KEEP,
   formatAmount,
+  type NetworkFee,
+  type ReturnQuote,
   parseAmount,
   RELAY_ASSETS,
   type AssetSymbol,
@@ -27,13 +33,13 @@ import {
   type RelayTicket,
 } from "@snap/utils/mock";
 
-import type { AccountsRequest } from "./accountsNav";
-import { addAccount, refreshAccount, useAccount, useAccountList, type AccountView } from "./accountStore";
+import { isNoFeePayer, openGasAccount, type AccountsRequest } from "./accountsNav";
+import { addAccount, loadPlan, refreshAccount, reloadAccounts, seedQuick, useAccount, useAccountList, useFeePlan, type AccountView } from "./accountStore";
+import { quickList } from "./apps/fastOpen";
 import { usedInText } from "./AccountPicker";
 import { startPoll } from "./apps/pacing";
 import { usd } from "./data";
 import { errorText } from "./errors";
-import { gasCoveredFor, LOW_GAS_WEI } from "./gas";
 import { checkIncoming, checkOutgoing, recordSpend, worthOf } from "./limits";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
@@ -44,8 +50,13 @@ import { displayName } from "./stocks";
 import { fundManyIntent, itemList, relayAmount, relayEta, returnManyIntent } from "./subWalletIntents";
 
 const NAME_MAX = 32;
-/** Testnet relay transfers usually take 4 to 8 minutes: past this, the page says it is slower than usual. */
-const SLOW_MS = 12 * 60_000;
+/**
+ * Testnet relay transfers usually take 1 to 3 minutes (the backend's runs: 90 to 100 s from funding to done): past
+ * this, the page says it is slower than usual.
+ */
+const SLOW_MS = 6 * 60_000;
+/** Quotes the add-funds form read this recently are reused by its submit (fundMany's own limit is 60 s). */
+const QUOTE_FRESH_MS = 50_000;
 /** Transfers older than this are not rebuilt after a reload (they finished long ago, or failed). */
 const REBUILD_WITHIN_MS = 24 * 60 * 60_000;
 
@@ -53,11 +64,15 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const decimalsOf = (asset: AssetSymbol) => ASSETS[asset]?.decimals ?? 6;
 const shown = (amount: bigint, asset: AssetSymbol) => relayAmount(amount, asset);
 const live = () => coreMode() === "live";
-/** "usually 4 to 8 minutes on testnet" (demo: "usually about 10 seconds"). */
+/** "usually 1 to 3 minutes on testnet" (demo: "usually about 10 seconds"). */
 const usually = () => `usually ${relayEta()}${live() ? " on testnet" : ""}`;
 /** Unknown, never $0: the read failed and nothing was read before. */
 const unread = (a: AccountView) => !!a.balancesError && a.balancesAt === undefined && a.balances.length === 0;
 const rejected = (e: unknown) => e instanceof Error && e.name === "UserRejectedError";
+/** A site's own account (made when a website connected): listed apart, under "Site accounts". */
+const isSiteAccount = (a: Pick<AccountView, "protocol">) => a.protocol === "other";
+/** "Network fee: about 0.05 USDC from Trading", from the core's fee words. */
+const feeLine = (f: NetworkFee) => `Network fee: ${f.text.charAt(0).toLowerCase()}${f.text.slice(1)}`;
 
 // ------------------------------------------------------------------ transfers under way (module state)
 
@@ -70,6 +85,8 @@ interface Line {
   progress?: string;
   /** Not sent (a later item of the call failed). */
   error?: string;
+  /** Done at the relay, and the account's holdings are being read again: "Arriving…" until they have been. */
+  arriving?: boolean;
 }
 interface Batch {
   key: string;
@@ -79,7 +96,8 @@ interface Batch {
   startedAt: number;
   /** The deposits are still being sent (fundMany/returnMany hasn't resolved). */
   sending: boolean;
-  /** changed() was called for its arrival. */
+  /** Its arrival is being taken in (the balances read again), then done: changed() was called. */
+  settling?: boolean;
   settled?: boolean;
   dismissed?: boolean;
 }
@@ -99,7 +117,7 @@ const subscribeBatches = (l: () => void) => {
 let batchOwner = "";
 
 const finalState = (s?: RelayStatus) => s?.state === "done" || s?.state === "failed";
-const lineFinal = (l: Line) => !!l.error || finalState(l.status);
+const lineFinal = (l: Line) => !!l.error || (finalState(l.status) && !l.arriving);
 const batchOpen = (b: Batch) => b.sending || b.lines.some((l) => !lineFinal(l));
 
 function progressText(p: Progress): string {
@@ -110,6 +128,7 @@ function progressText(p: Progress): string {
 function lineText(l: Line, now: number): string {
   if (l.error) return `Not sent: ${l.error}`;
   if (!l.ticket) return l.progress ?? "Waiting…";
+  if (l.arriving) return "Arriving…";
   const s = l.status;
   switch (s?.state) {
     case undefined:
@@ -225,6 +244,8 @@ function MoveForm({
   close,
   started,
   changed,
+  openFund,
+  movedBack,
 }: {
   account: AccountView;
   kind: FormKind;
@@ -235,17 +256,25 @@ function MoveForm({
   /** The deposits went out (the batch key). */
   started: () => void;
   changed: () => void;
+  /** "Add USDC" when the account can't pay a network fee: this account's add-funds form with these rows. */
+  openFund: (rows: Row[]) => void;
+  /** A move back ended (sent or failed): the card checks for funds left in private form. */
+  movedBack?: (ok: boolean) => void;
 }) {
   const { hidden } = useHideBalances();
   const fund = kind === "fund";
   const name = account.label;
+  const plan = useFeePlan(account.index);
   const held = (asset: AssetSymbol) => account.balances.find((b) => b.asset === asset)?.amount ?? 0n;
   const priv = (asset: AssetSymbol) => (privateBalances ? (privateBalances.find((b) => b.asset === asset)?.amount ?? 0n) : null);
-  /** What Max gives: the whole private balance, or all the account holds (BNB: less what pays its fees). */
+  /**
+   * What Max gives: the whole private balance, or all the account holds. BNB keeps BNB_GAS_KEEP only when the account
+   * pays its own fees in BNB; sponsored, Max moves everything.
+   */
   const maxOf = (asset: AssetSymbol): bigint | null => {
     if (fund) return priv(asset);
     const h = held(asset);
-    if (asset !== "BNB") return h;
+    if (asset !== "BNB" || plan?.payer !== "account-bnb") return h;
     return h > BNB_GAS_KEEP ? h - BNB_GAS_KEEP : 0n;
   };
   // The tokens a row may pick: fund: every relay token, those in the private balance first. Return: what it holds.
@@ -256,34 +285,58 @@ function MoveForm({
     }
     return RELAY_ASSETS.filter((a) => (maxOf(a) ?? 0n) > 0n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fund, privateBalances, account]);
+  }, [fund, privateBalances, account, plan?.payer]);
   const [rows, setRows] = useState<Row[]>(() => (initial.length ? initial : choices[0] ? [newRow(choices[0])] : []));
   const [quotes, setQuotes] = useState<Record<number, FundQuote | undefined>>({});
+  /** Move back: what each row would move (Max resolved) and any problem, and the network fee, read for these rows. */
+  const [back, setBack] = useState<{ key: string; items: Record<number, ReturnQuote | undefined>; fee: NetworkFee | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
+  /** The failure was "no one can pay the network fee": offer Add USDC and the gas account. */
+  const [noPayer, setNoPayer] = useState(false);
   // Once the sheet is confirmed and the deposits go out, the progress block below takes over; the form comes back
   // with its rows if nothing could be sent.
   const [sending, setSending] = useState(false);
-
-  // Fees and what arrives, from the core (debounced; display only: the submit checks again).
-  const checkable = rows.map((r) => ({ r, p: parseRow(r) })).filter((x): x is { r: Row; p: { value: bigint } } => "value" in x.p);
-  const quoteKey = fund ? checkable.map((x) => `${x.r.key}:${x.r.asset}:${x.p.value}`).join("|") : "";
+  // Prices for the spending limits, read once the form opens (the core caches them), so the submit doesn't wait.
+  const prices = useRef<Partial<Record<AssetSymbol, number>> | null>(null);
   useEffect(() => {
-    if (!fund || !quoteKey) return;
+    if (!fund) return;
+    void getSnap()
+      .then((s) => s.balances.prices())
+      .then((p) => void (prices.current = p), () => undefined);
+  }, [fund]);
+
+  /** Max of a row: "all it holds" for the core (whole units, the fee left when the fee is paid in that token). */
+  const isMax = (r: Row, value: bigint) => !fund && value === maxOf(r.asset);
+  const returnItemsOf = (list: { r: Row; value: bigint }[]) => list.map(({ r, value }) => (isMax(r, value) ? { asset: r.asset } : { asset: r.asset, amount: value }));
+
+  // Fees and what arrives (fund) or what moves and its network fee (move back), from the core: debounced, display
+  // only (the submit checks again).
+  const checkable = rows.map((r) => ({ r, p: parseRow(r) })).filter((x): x is { r: Row; p: { value: bigint } } => "value" in x.p);
+  const quoteKey = checkable.map((x) => `${x.r.key}:${x.r.asset}:${x.p.value}`).join("|");
+  useEffect(() => {
+    if (!quoteKey) return;
     let live = true;
+    const list = checkable.map((x) => ({ r: x.r, value: x.p.value }));
     const t = setTimeout(() => {
       void getSnap()
-        .then((s) => s.subWallets.quoteFund(account.index, checkable.map((x) => ({ asset: x.r.asset, amount: x.p.value }))))
-        .then(
-          (qs) => {
+        .then(async (s) => {
+          if (fund) {
+            const qs = await s.subWallets.quoteFund(account.index, list.map((x) => ({ asset: x.r.asset, amount: x.value })));
             if (!live) return;
             const next: Record<number, FundQuote | undefined> = {};
-            checkable.forEach((x, i) => (next[x.r.key] = qs[i]));
+            list.forEach((x, i) => (next[x.r.key] = qs[i]));
             setQuotes(next);
-          },
-          () => undefined,
-        );
+          } else {
+            const q = await s.subWallets.quoteReturn(account.index, returnItemsOf(list));
+            if (!live) return;
+            const items: Record<number, ReturnQuote | undefined> = {};
+            list.forEach((x, i) => (items[x.r.key] = q.items[i]));
+            setBack({ key: quoteKey, items, fee: q.networkFee });
+          }
+        })
+        .catch(() => undefined);
     }, 300);
     return () => {
       live = false;
@@ -302,10 +355,9 @@ function MoveForm({
       if (have !== null && p.value > have) return `More than your private ${r.asset} (${shown(have, r.asset)})`;
     } else {
       const max = maxOf(r.asset) ?? 0n;
-      if (p.value > max)
-        return r.asset === "BNB" && held("BNB") > 0n
-          ? `At most ${shown(max, "BNB")} BNB: ${name} keeps 0.002 BNB for network fees`
-          : `More than ${name} holds (${shown(held(r.asset), r.asset)} ${r.asset})`;
+      if (p.value > max) return `More than ${name} holds (${shown(held(r.asset), r.asset)} ${r.asset})`;
+      const q = back?.key === quoteKey ? back.items[r.key] : undefined;
+      if (q?.problem && q.asset === r.asset) return q.problem;
     }
     return "";
   }
@@ -314,7 +366,7 @@ function MoveForm({
     const p = parseRow(r);
     const q = quotes[r.key];
     if (!("value" in p) || !q || q.asset !== r.asset || q.amount !== p.value) return "";
-    const arrives = `${shown(q.receive, r.asset)} ${r.asset} arrives${q.bringsGas ? ", plus a little BNB for gas" : ""}`;
+    const arrives = `${shown(q.receive, r.asset)} ${r.asset} arrives`;
     return q.fee > 0n ? `Relay fee ${shown(q.fee, r.asset)} ${r.asset} · ${arrives}` : `No relay fee · ${arrives}`;
   }
   const errors = rows.map(rowError);
@@ -322,12 +374,15 @@ function MoveForm({
   const canAdd = choices.some((a) => !used.has(a));
   const ready = rows.length > 0 && errors.every((e) => !e) && !busy;
   const setRow = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const backFee = !fund && back?.key === quoteKey ? back.fee : null;
 
   async function submit() {
     setBusy(true);
     setMessage("");
     setFailure("");
-    const items = rows.map((r) => ({ asset: r.asset, amount: (parseRow(r) as { value: bigint }).value }));
+    setNoPayer(false);
+    const parsed = rows.map((r) => ({ r, value: (parseRow(r) as { value: bigint }).value }));
+    const items = parsed.map((x) => ({ asset: x.r.asset, amount: x.value }));
     const words = items.map((x) => ({ asset: x.asset, amount: shown(x.amount, x.asset) }));
     const key = `pending-${Date.now()}`;
     let opened = false;
@@ -349,9 +404,12 @@ function MoveForm({
       const snap = await getSnap();
       let result: MultiResult;
       if (fund) {
-        const qs = await snap.subWallets.quoteFund(account.index, items);
-        const problems = qs.map((q) => q.problem);
-        if (problems.some(Boolean)) {
+        // The form's own quotes when they are for exactly these rows and recent: no second read before the sheet.
+        const now = Date.now();
+        const reused = parsed.map((x) => quotes[x.r.key]);
+        const fresh = reused.every((q, i) => q && q.asset === items[i]!.asset && q.amount === items[i]!.amount && now - q.at < QUOTE_FRESH_MS);
+        const qs = fresh ? (reused as FundQuote[]) : await snap.subWallets.quoteFund(account.index, items);
+        if (qs.some((q) => q.problem)) {
           const next: Record<number, FundQuote | undefined> = {};
           rows.forEach((r, i) => (next[r.key] = qs[i]));
           setQuotes(next);
@@ -360,21 +418,21 @@ function MoveForm({
         }
         // Spending limits from Profile, in dollars at today's prices: the main account's, then this account's. The
         // whole move counts as one (one sheet). No price: NaN, so a set limit refuses rather than counting it as $0.
-        const prices = await snap.balances.prices();
-        const dollars = items.reduce((t, x) => t + worthOf(x.amount, prices[x.asset]), 0);
+        const p = prices.current ?? (await snap.balances.prices());
+        const dollars = items.reduce((t, x) => t + worthOf(x.amount, p[x.asset]), 0);
         const main = snap.keys.address();
         checkOutgoing(main, dollars);
         checkIncoming(account.address, dollars, account.totalUsd);
         const intent = fundManyIntent(account, words.map((w, i) => ({ ...w, quote: qs[i]! })));
-        result = await snap.subWallets.fundMany(account.index, items, { intent, onItemProgress });
-        const sent = result.tickets.reduce((t, x) => t + worthOf(x.amount, prices[x.asset]), 0);
+        result = await snap.subWallets.fundMany(account.index, items, { intent, onItemProgress, quotes: qs });
+        const sent = result.tickets.reduce((t, x) => t + worthOf(x.amount, p[x.asset]), 0);
         recordSpend(main, sent);
         recordSpend(account.address, sent);
       } else {
-        // Max of a token: "all it holds" (BNB: less what pays its fees), so dust read since doesn't stay behind.
-        const returnItems = items.map((x) => (x.amount === maxOf(x.asset) && x.asset !== "BNB" ? { asset: x.asset } : x));
+        // Max of a token: "all it holds", so dust read since doesn't stay behind (and the core leaves the fee when
+        // it is paid in that token). One sheet and one transaction for every token.
         const intent = returnManyIntent(account, words);
-        result = await snap.subWallets.returnMany(account.index, returnItems, { intent, onItemProgress });
+        result = await snap.subWallets.returnMany(account.index, returnItemsOf(parsed), { intent, onItemProgress });
       }
       open();
       let k = 0;
@@ -383,17 +441,29 @@ function MoveForm({
         ...b,
         key: result.batch,
         sending: false,
-        lines: b.lines.map((l, i) => (failedAt.has(i) ? { ...l, error: failedAt.get(i) } : { ...l, ticket: result.tickets[k++], progress: undefined })),
+        // The ticket's amount is what really went (a Max that left the network fee behind moves a little less).
+        lines: b.lines.map((l, i) => {
+          if (failedAt.has(i)) return { ...l, error: failedAt.get(i) };
+          const ticket = result.tickets[k++];
+          return { ...l, ticket, amount: ticket?.amount ?? l.amount, progress: undefined };
+        }),
       }));
       changed();
-      if (!fund) void refreshAccount(account.index);
+      if (!fund) {
+        void refreshAccount(account.index);
+        movedBack?.(result.failed.length === 0);
+      }
       close();
     } catch (e) {
       // Nothing was sent: the batch block goes, the form stays with its rows.
       setBatches(batches.filter((b) => b.key !== key));
       setSending(false);
       if (rejected(e)) setMessage("Cancelled. Nothing was sent.");
-      else setFailure(errorText(e, "Couldn't send it. Nothing was sent. Try again."));
+      else {
+        setNoPayer(isNoFeePayer(e));
+        setFailure(errorText(e, "Couldn't send it. Nothing was sent. Try again."));
+        if (!fund) movedBack?.(false);
+      }
     } finally {
       setBusy(false);
     }
@@ -466,7 +536,6 @@ function MoveForm({
               ) : err && !r.text ? null : line ? (
                 <p className="acctRowLine">{line}</p>
               ) : null}
-              {!fund && r.asset === "BNB" && <p className="acctRowLine">Max keeps 0.002 BNB for network fees</p>}
             </li>
           );
         })}
@@ -483,15 +552,26 @@ function MoveForm({
         <Plus size={16} aria-hidden /> Add another token
       </button>
       <p className="acctFoot">{fund ? `From your private balance · ${usually()}` : `Back to your private balance, encrypted · ${usually()}`}</p>
+      {backFee && <p className="acctMuted acctFeeLine">{feeLine(backFee)}</p>}
       {message && (
         <p className="acctMuted" role="status">
           {message}
         </p>
       )}
       {failure && (
-        <p className="acctError" role="alert">
-          {failure}
-        </p>
+        <div className="acctError" role="alert">
+          <span>{failure}</span>
+          {noPayer && (
+            <span className="acctNoticeButtons">
+              <button type="button" className="asSmallButton" onClick={() => openFund([newRow("USDC")])}>
+                Add USDC
+              </button>
+              <button type="button" className="asSmallButton" onClick={openGasAccount}>
+                Top up gas account
+              </button>
+            </span>
+          )}
+        </div>
       )}
       <div className="acctFormButtons">
         <button type="button" className="asSmallButton" onClick={close} disabled={busy}>
@@ -509,7 +589,8 @@ function MoveForm({
 
 function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: string; now: number; back?: { appName: string; go: () => void }; reopen: (asset: AssetSymbol, amount: bigint) => void }) {
   const fund = batch.direction === "to-sub-wallet";
-  const open = batchOpen(batch);
+  // Still open while its arrival is taken in (the balances read again): "Arrived" only once they show it.
+  const open = batchOpen(batch) || (!!batch.settling && !batch.settled);
   const allDone = !open && batch.lines.every((l) => l.status?.state === "done");
   const notSent = batch.lines.filter((l) => l.error);
   const elapsed = Math.max(0, now - batch.startedAt);
@@ -641,12 +722,70 @@ function AccountCard({
   const adding = mine.some((b) => batchOpen(b) && b.direction === "to-sub-wallet");
   const moving = mine.some((b) => batchOpen(b) && b.direction === "to-main");
   const balances = [...account.balances].sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0));
-  const covered = gasCoveredFor(account);
-  const bnbWei = account.gas;
+  const reading = !!account.pending && !unknown;
+  const plan = useFeePlan(expanded ? account.index : null);
   const openForm = (kind: FormKind, rows: Row[] = []) => {
     clearNotice();
     setForm({ index: account.index, kind, rows });
   };
+  // Funds left at the account in private form (a move back that made them private but didn't reach the relay): read
+  // with the account's own key when the card is opened, and again after a move back that failed.
+  const [privateHeld, setPrivateHeld] = useState<Balance[]>([]);
+  const [heldCheck, setHeldCheck] = useState(0);
+  useEffect(() => {
+    if (!expanded) return;
+    let live = true;
+    void getSnap()
+      .then((s) => s.subWallets.privateHeld(account.index))
+      .then((list) => live && setPrivateHeld(list.filter((b) => b.amount > 0n)), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [expanded, account.index, heldCheck]);
+  const [heldBusy, setHeldBusy] = useState("");
+  const [heldError, setHeldError] = useState("");
+  const [heldNoPayer, setHeldNoPayer] = useState(false);
+  /** Sends what the account holds of `asset` in private form to the private balance: the same sheet as a move back. */
+  async function sendHeld(b: Balance) {
+    setHeldBusy(b.asset);
+    setHeldError("");
+    setHeldNoPayer(false);
+    const key = `pending-held-${Date.now()}`;
+    const words = [{ asset: b.asset, amount: shown(b.amount, b.asset) }];
+    let opened = false;
+    const open = () => {
+      if (opened) return;
+      opened = true;
+      setBatches([...batches, { key, index: account.index, direction: "to-main", lines: [{ asset: b.asset, amount: b.amount }], startedAt: Date.now(), sending: true }]);
+    };
+    try {
+      const snap = await getSnap();
+      const result = await snap.subWallets.returnMany(account.index, [{ asset: b.asset, private: true }], {
+        intent: returnManyIntent(account, words),
+        onItemProgress: (_i, p) => {
+          open();
+          patchBatch(key, (x) => ({ ...x, lines: x.lines.map((l) => (l.ticket ? l : { ...l, progress: progressText(p) })) }));
+        },
+      });
+      open();
+      patchBatch(key, (x) => ({
+        ...x,
+        key: result.batch,
+        sending: false,
+        lines: x.lines.map((l, i) => (result.failed[0] ? { ...l, error: result.failed[0].error } : { ...l, ticket: result.tickets[i], progress: undefined })),
+      }));
+      setPrivateHeld((list) => list.filter((x) => x.asset !== b.asset));
+      changed();
+    } catch (e) {
+      setBatches(batches.filter((x) => x.key !== key));
+      if (!rejected(e)) {
+        setHeldNoPayer(isNoFeePayer(e));
+        setHeldError(errorText(e, "Couldn't send it. Nothing was sent. Try again."));
+      }
+    } finally {
+      setHeldBusy("");
+    }
+  }
   return (
     <li id={`account-${account.index}`} className={`dkCard acctCard ${expanded ? "open" : ""}`}>
       <div className="acctHead" onClick={toggle}>
@@ -667,7 +806,7 @@ function AccountCard({
           </div>
         </div>
         <strong className="acctTotal" title={unknown ? "Its balance couldn't be read just now" : undefined}>
-          {unknown ? "Unavailable" : mask(hidden, usd(account.totalUsd))}
+          {unknown ? "Unavailable" : reading ? "Reading…" : mask(hidden, usd(account.totalUsd))}
         </strong>
         {expanded ? <ChevronUp size={18} className="acctChevron" aria-hidden /> : <ChevronDown size={18} className="acctChevron" aria-hidden />}
       </div>
@@ -699,7 +838,7 @@ function AccountCard({
             <>
               <div className="acctHoldHead">
                 <span className="dkLabel">Holdings · public at this address</span>
-                {updating ? (
+                {updating || reading ? (
                   <small className="acctMuted">Updating…</small>
                 ) : error ? (
                   <small className="acctMuted">
@@ -740,20 +879,47 @@ function AccountCard({
                   ))}
                 </tbody>
               </table>
-              <p className="acctGas">
-                {covered ? (
-                  "Network fees: paid by your gas account"
-                ) : bnbWei < LOW_GAS_WEI ? (
-                  <>
-                    Low on BNB for network fees ·{" "}
-                    <button type="button" className="acctLink" onClick={() => openForm("fund", [newRow("BNB")])}>
-                      Add BNB
-                    </button>
-                  </>
-                ) : (
-                  `${mask(hidden, formatAmount(bnbWei, 18, 4))} BNB for network fees`
-                )}
-              </p>
+              {plan && (
+                <p className="acctGas">
+                  {plan.payer === "none" ? (
+                    <>
+                      {plan.text} ·{" "}
+                      <button type="button" className="acctLink" onClick={() => openForm("fund", [newRow("USDC")])}>
+                        Add USDC
+                      </button>{" "}
+                      or{" "}
+                      <button type="button" className="acctLink" onClick={openGasAccount}>
+                        top up your gas account
+                      </button>
+                    </>
+                  ) : (
+                    plan.text
+                  )}
+                </p>
+              )}
+              {privateHeld.map((b) => (
+                <p key={b.asset} className="acctGas acctHeld">
+                  {mask(hidden, shown(b.amount, b.asset))} {b.asset} is at {name0} in private form ·{" "}
+                  <button type="button" className="acctLink" disabled={!!heldBusy} onClick={() => void sendHeld(b)}>
+                    {heldBusy === b.asset ? "Sending…" : "Send it to your private balance"}
+                  </button>
+                </p>
+              ))}
+              {heldError && (
+                <div className="acctError" role="alert">
+                  <span>{heldError}</span>
+                  {heldNoPayer && (
+                    <span className="acctNoticeButtons">
+                      <button type="button" className="asSmallButton" onClick={() => openForm("fund", [newRow("USDC")])}>
+                        Add USDC
+                      </button>
+                      <button type="button" className="asSmallButton" onClick={openGasAccount}>
+                        Top up gas account
+                      </button>
+                    </span>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -821,6 +987,11 @@ function AccountCard({
               close={() => setForm(null)}
               started={clearNotice}
               changed={changed}
+              openFund={(rows) => openForm("fund", rows)}
+              movedBack={(ok) => {
+                void loadPlan(account.index);
+                if (!ok) setHeldCheck((n) => n + 1);
+              }}
             />
           )}
         </div>
@@ -918,6 +1089,7 @@ export default function AccountsPage({
   const [creating, setCreating] = useState<{ name: string } | null>(null);
   const [notice, setNotice] = useState<{ index: number; text: string } | null>(null);
   const [privateBalances, setPrivate] = useState<Balance[] | null>(() => cachedBalances({ kind: "main", address: "0x" }) ?? null);
+  const [sitesOpen, setSitesOpen] = useState(false);
   useSyncExternalStore(subscribeBatches, () => batchVersion, () => 0);
   const [now, setNow] = useState(() => Date.now());
   const [openedAt] = useState(() => Date.now());
@@ -925,11 +1097,53 @@ export default function AccountsPage({
   const backTo = from && back ? { appName: from.appName, go: back } : undefined;
 
   // The private balance, for the add-funds form (Max and the checks): the last one read at once, then read again.
-  const readPrivate = () =>
-    void getSnap()
+  const readPrivate = (): Promise<void> =>
+    getSnap()
       .then((s) => s.balances.private())
       .then(setPrivate, () => undefined);
-  useEffect(readPrivate, [refresh]);
+  useEffect(() => void readPrivate(), [refresh]);
+
+  // After a reload or a restore, before any list has been read: the accounts in the local records at once (their
+  // last cached balances, or "Reading…"), then each read on its own, one after another (live only).
+  useEffect(() => {
+    if (accounts) return;
+    let live = true;
+    void (async () => {
+      const q = await quickList().catch(() => null);
+      const records = await q?.all?.().catch(() => undefined);
+      if (!live || !records?.length) return;
+      const main = (await getSnap()).keys.address();
+      if (!seedQuick(records, main)) return;
+      for (const r of records) {
+        if (!live) break;
+        await refreshAccount(r.index);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // A restore's recovery scan still finding accounts: say so (only if it takes a moment), and list them once found.
+  const [recovering, setRecovering] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let pending = true;
+    const t = setTimeout(() => live && pending && setRecovering(true), 400);
+    void quickList()
+      .then((q) => q?.untilRecovered?.())
+      .then((found) => {
+        pending = false;
+        if (!live) return;
+        setRecovering(false);
+        if (found) void reloadAccounts();
+      })
+      .catch(() => live && setRecovering(false));
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, []);
 
   // What the page was opened for (an app's "Add funds", Home's account row, "Create account").
   const handled = useRef<AccountsRequest | null>(null);
@@ -947,7 +1161,9 @@ export default function AccountsPage({
     if (!accounts) return; // once the list is in
     handled.current = request;
     const index = request.account;
-    if (!accounts.some((a) => a.index === index)) return;
+    const target = accounts.find((a) => a.index === index);
+    if (!target) return;
+    if (isSiteAccount(target)) setSitesOpen(true);
     setExpanded((s) => new Set([...s, index]));
     if (request.fund?.length) setForm({ index, kind: "fund", rows: request.fund.map((f) => newRow(f.asset, f.amount ?? "")) });
     requestAnimationFrame(() => document.getElementById(`account-${index}`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
@@ -964,30 +1180,48 @@ export default function AccountsPage({
   useEffect(() => {
     if (!following) return;
     let statuses: (RelayStatus | undefined)[] = [];
+    const patchLine = (key: string, id: string, patch: Partial<Line>) =>
+      patchBatch(key, (x) => ({ ...x, lines: x.lines.map((y) => (y.ticket?.id === id ? { ...y, ...patch } : y)) }));
     const tick = async () => {
-      statuses = [];
+      // Every open line at once: their public reads then share one batched request (an account's reads stay on
+      // their own, unbatched requests in the core).
+      const found: RelayStatus[] = [];
+      const work: Promise<void>[] = [];
       for (const b of batches) {
         if (b.sending) continue;
         for (const l of b.lines) {
-          if (!l.ticket || lineFinal(l)) continue;
-          const s = await pollRelay(l.ticket).catch(() => undefined);
-          if (!s) continue;
-          statuses.push(s);
-          patchBatch(b.key, (x) => ({ ...x, lines: x.lines.map((y) => (y.ticket?.id === l.ticket!.id ? { ...y, status: s } : y)) }));
-          if (s.state === "done" && b.direction === "to-sub-wallet") void refreshAccount(b.index);
+          if (!l.ticket || l.error || finalState(l.status)) continue;
+          const id = l.ticket.id;
+          work.push(
+            pollRelay(l.ticket).then(
+              async (s) => {
+                found.push(s);
+                // At the account: "Arriving…" until its holdings have been read again, then "Arrived".
+                const arriving = s.state === "done" && b.direction === "to-sub-wallet";
+                patchLine(b.key, id, { status: s, arriving: arriving || undefined });
+                if (!arriving) return;
+                await refreshAccount(b.index).catch(() => undefined);
+                patchLine(b.key, id, { arriving: undefined });
+              },
+              () => undefined,
+            ),
+          );
         }
       }
-      // A batch that has just finished: the balances moved.
+      await Promise.all(work);
+      statuses = found;
+      // A batch that has just finished: the balances moved. It shows as arrived once they have been read again.
       for (const b of batches) {
-        if (!b.sending && !b.settled && !batchOpen(b)) {
+        if (b.sending || b.settling || b.settled || batchOpen(b)) continue;
+        patchBatch(b.key, (x) => ({ ...x, settling: true }));
+        void Promise.all([refreshAccount(b.index).catch(() => undefined), b.direction === "to-main" ? readPrivate() : undefined]).then(() => {
           patchBatch(b.key, (x) => ({ ...x, settled: true }));
-          void refreshAccount(b.index);
-          readPrivate();
+          void loadPlan(b.index);
           changed();
-        }
+        });
       }
     };
-    const stop = startPoll(tick, () => (live() ? nextRelayCheck(statuses, 15_000) : 2_000), { immediate: true });
+    const stop = startPoll(tick, () => (live() ? nextRelayCheck(statuses, 5_000) : 2_000), { immediate: true });
     return stop;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [following]);
@@ -1010,11 +1244,33 @@ export default function AccountsPage({
   const duplicate = (name: string, index: number) => !!accounts?.some((a) => a.index !== index && a.label.trim().toLowerCase() === name.toLowerCase());
 
   const list = accounts ?? [];
+  // Accounts made for websites go under "Site accounts", at the bottom.
+  const mine = list.filter((a) => !isSiteAccount(a));
+  const sites = list.filter(isSiteAccount);
+  const card = (a: AccountView) => (
+    <AccountCard
+      key={a.index}
+      account={a}
+      expanded={expanded.has(a.index)}
+      toggle={() => toggle(a.index)}
+      form={form?.index === a.index ? form : null}
+      setForm={setForm}
+      privateBalances={privateBalances}
+      batches={batches.filter((b) => b.index === a.index)}
+      now={now}
+      back={backTo}
+      changed={changed}
+      notice={notice?.index === a.index ? notice.text : ""}
+      clearNotice={() => setNotice(null)}
+      duplicate={duplicate}
+      openedAt={openedAt}
+    />
+  );
   return (
     <div className="dkPage acctPage">
       <div className="acctPageHead">
         <h1 className="dkTitle">Accounts</h1>
-        {!creating && list.length > 0 && (
+        {!creating && (
           <button type="button" className="primary acctCreateButton" onClick={() => setCreating({ name: "" })}>
             <Plus size={18} aria-hidden /> Create account
           </button>
@@ -1041,6 +1297,12 @@ export default function AccountsPage({
         />
       )}
 
+      {recovering && (
+        <p className="acctMuted acctRecovering" role="status">
+          Still finding your accounts from your recovery phrase. Ones found so far are below; more can appear.
+        </p>
+      )}
+
       {error && !accounts ? (
         <div className="dkCard acctListError" role="alert">
           <span>Couldn&apos;t read your accounts.</span>
@@ -1063,27 +1325,24 @@ export default function AccountsPage({
           </section>
         )
       ) : (
-        <ul className="acctList" aria-label="Your accounts">
-          {list.map((a) => (
-            <AccountCard
-              key={a.index}
-              account={a}
-              expanded={expanded.has(a.index)}
-              toggle={() => toggle(a.index)}
-              form={form?.index === a.index ? form : null}
-              setForm={setForm}
-              privateBalances={privateBalances}
-              batches={batches.filter((b) => b.index === a.index)}
-              now={now}
-              back={backTo}
-              changed={changed}
-              notice={notice?.index === a.index ? notice.text : ""}
-              clearNotice={() => setNotice(null)}
-              duplicate={duplicate}
-              openedAt={openedAt}
-            />
-          ))}
-        </ul>
+        <>
+          {mine.length > 0 && (
+            <ul className="acctList" aria-label="Your accounts">
+              {mine.map(card)}
+            </ul>
+          )}
+          {sites.length > 0 && (
+            <details className="acctSites" open={sitesOpen} onToggle={(e) => setSitesOpen(e.currentTarget.open)}>
+              <summary>
+                Site accounts ({sites.length}) <ChevronDown size={16} aria-hidden />
+              </summary>
+              <p className="acctMuted">Made when a website connected: each site sees only its own account.</p>
+              <ul className="acctList" aria-label="Site accounts">
+                {sites.map(card)}
+              </ul>
+            </details>
+          )}
+        </>
       )}
     </div>
   );

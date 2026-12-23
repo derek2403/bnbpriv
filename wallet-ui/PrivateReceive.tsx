@@ -47,11 +47,12 @@ function feeOf(asset: AssetSymbol): bigint | null {
 /** The fee in words, e.g. "0.3 USDC" or "0.00069 BNB". */
 const feeText = (asset: AssetSymbol) => `${formatAmount(feeOf(asset) ?? 0n, ASSETS[asset]?.decimals ?? 6, 6)} ${asset}`;
 /**
- * How often the open tab asks about a moving payment (two in the extension). The batch fills with deposits about once
- * a minute at most and the random wait is 30 s to 2 min, so asking faster moves nothing sooner; a random wait that
- * ends before the next check is checked when it ends (nextRelayCheck).
+ * How often the open tab asks about a moving payment (doubled in the extension): every 5 s while one is under way, so
+ * it lands soon after its random wait (5 to 20 s on testnet, snap.ts relayDelayMs) ends; a wait that ends before the
+ * next check is checked when it ends (nextRelayCheck). POLL_MS when none is.
  */
 const POLL_MS = 20_000;
+const OPEN_POLL_MS = 5_000;
 /** Demo: the sample payment moves on its own, and the read is a local one. */
 const DEMO_POLL_MS = 5_000;
 
@@ -378,7 +379,8 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
     }
     // One check at a time, none while the page is hidden (apps/pacing.ts), and at the end of a random wait that
     // ends before the next check.
-    const stop = startPoll(tick, () => nextRelayCheck(Object.values(statusesRef.current), pollEvery(POLL_MS)));
+    const anyOpen = () => ticketsRef.current.some((x) => !final(statusesRef.current[x.id]));
+    const stop = startPoll(tick, () => nextRelayCheck(Object.values(statusesRef.current), pollEvery(anyOpen() ? OPEN_POLL_MS : POLL_MS)));
     return () => {
       stopped = true;
       stop();

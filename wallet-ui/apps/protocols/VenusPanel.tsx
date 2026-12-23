@@ -4,7 +4,7 @@
 // repay, withdraw, supply or repay for another address. Health factor, liquidation prices and the 1.1 floor stay in
 // view. E-mode, rewards, VAI, vaults, Prime, governance and interest history live in VenusMore.tsx.
 // Reads and sends go through snap.protocols.get("venus"): Nym and the confirmation sheet in live mode, the demo otherwise.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Droplets, LoaderCircle, ShieldAlert } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
 import { formatUnits, isAddress } from "viem";
@@ -32,6 +32,7 @@ import {
   plain,
   useAction,
   type PanelProps,
+  PanelAccount,
 } from "./shared";
 import { BoostCard, Chips, EModeCard, HistoryCard, HubCard, RewardsCard, TextField, VaiCard, VaultsCard, healthText } from "./VenusMore";
 import { usd } from "../../data";
@@ -101,13 +102,15 @@ function positionsOf(a: Account): ProtocolPosition[] {
   return out;
 }
 
-function alertsOf(a: Account): string[] {
+/** `index`: the account the panel acts for (MAIN_ACCOUNT, -1, for the main account). */
+function alertsOf(a: Account, index: number): string[] {
   const out: string[] = [];
   if (a.shortfallUsd > 0) out.push(`Venus can liquidate this position now (short by ${usd(a.shortfallUsd)}): repay or add collateral`);
   else if (a.borrowedUsd > 0 && a.health < WARN_HEALTH) out.push(`Health ${healthText(a.health)}: repay or add collateral soon`);
-  // With the gas station on, it pays the fees: no warning (gas.ts gasCoveredFor).
-  // Worded for both an account (BNB added on the Accounts page) and the main account (BNB at its address).
-  if (a.gas < GAS_RESERVE && !gasCoveredFor()) out.push("Low on BNB for network fees: add BNB to this address, or turn on Cover network fees automatically in Profile");
+  // An account's fees are sponsored (paid in its USDC or WBNB, or by the gas account): no BNB warning unless none of
+  // them can pay (gas.ts gasCoveredFor). The main account pays its own fees in BNB.
+  if (a.gas < GAS_RESERVE && !gasCoveredFor({ index }))
+    out.push(index >= 0 ? "This account can't pay network fees: add USDC to it, or top up your gas account" : "Low on BNB for network fees: add BNB to your main address, or turn on Cover network fees automatically in Profile");
   return out;
 }
 
@@ -185,6 +188,7 @@ export default function VenusPanel({ subWallet, wallet, changed, hidden }: Panel
 
 /** Supplied, borrowed, borrow limit, health factor, liquidation point and prices, with the positions. */
 function Health({ account: a, hidden, loading, reload, stale, savedAt }: { account: Account; hidden: boolean; loading: boolean; reload: () => void; stale: boolean; savedAt: number | null }) {
+  const panel = useContext(PanelAccount);
   const [adapter, setAdapter] = useState<Venus | null>(null);
   useEffect(() => {
     void adapterOf("venus").then(setAdapter);
@@ -204,7 +208,7 @@ function Health({ account: a, hidden, loading, reload, stale, savedAt }: { accou
         </>
       }
     >
-      <Alerts alerts={alertsOf(a)} />
+      <Alerts alerts={alertsOf(a, panel?.index ?? -1)} />
       <Rows
         rows={[
           { label: "Pool", value: a.pool === "core" ? `Core pool${group ? ` · ${group.label} E-mode` : ""}` : `${POOL_LABEL[a.pool]} (isolated: its own collateral and health)` },

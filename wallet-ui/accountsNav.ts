@@ -24,3 +24,19 @@ export function onOpenAccounts(handler: (req: AccountsRequest) => void): () => v
   window.addEventListener(EVENT, l);
   return () => window.removeEventListener(EVENT, l);
 }
+
+/**
+ * Opening the gas account (Profile's gas card) from anywhere, e.g. "Top up your gas account" when an account can't pay
+ * a network fee. Desktop.tsx listens.
+ */
+const GAS_EVENT = "snap-open-gas-account";
+export function openGasAccount() {
+  window.dispatchEvent(new Event(GAS_EVENT));
+}
+export function onOpenGasAccount(handler: () => void): () => void {
+  window.addEventListener(GAS_EVENT, handler);
+  return () => window.removeEventListener(GAS_EVENT, handler);
+}
+
+/** A NoFeePayerError from the core (by name: the mock and live cores each have the class). */
+export const isNoFeePayer = (e: unknown): e is Error & { label?: string } => e instanceof Error && e.name === "NoFeePayerError";

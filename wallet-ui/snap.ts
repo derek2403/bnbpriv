@@ -273,6 +273,9 @@ export function getSnap(): Promise<Snap> {
             // pools each transfer with the backend's cover deposits and waits its random delay, but no longer waits
             // for strangers. The screens say the crowd is small (SmallCrowd.tsx). Mainnet must keep the default, 3.
             relayMinCrowd: 1,
+            // Testnet: the relay's random wait before a payout is 5 to 20 s, counted from when the batch filled, so a
+            // transfer usually lands in 1 to 3 minutes. Mainnet keeps the core's default, 30 to 120 s.
+            relayDelayMs: { min: 5_000, max: 20_000 },
           });
           // Fast mode sends only the main account's encryption proofs direct, never a sub-wallet's (nym/routedFetch.ts).
           if (fetch) (await import("./nym")).setFastModeAccount(() => (core.keys.isUnlocked() ? core.keys.address() : undefined));

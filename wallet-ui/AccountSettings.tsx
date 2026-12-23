@@ -112,7 +112,6 @@ function revokeApprovalIntent(w: { label: string; address: string } | null, a: A
     ],
     public: ["That the account ended this approval, and when (approvals are public on-chain)"],
     private: [],
-    feePayer: "Paid by the account, in BNB",
     steps: [privateToken ? { label: "Revoke", functionName: "setOperator" } : { label: "Revoke", functionName: "approve" }],
   };
 }
@@ -128,7 +127,6 @@ function cancelRuleIntent(w: { label: string; address: string } | null, r: SubWa
     ],
     public: [`That the account cancelled rule ${r.ruleId}, and when`],
     private: ["The rule's price and direction stay encrypted"],
-    feePayer: "Paid by the account, in BNB",
     steps: [{ label: "Cancel the rule", functionName: "cancel" }],
   };
 }
@@ -725,7 +723,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
           <div className="asItem">
             <span className="asItemText">
               <strong>Gas</strong>
-              <small>BNB for network fees</small>
+              <small>BNB</small>
             </span>
             <span className="asValue">{mask(hidden, `${formatAmount(wallet.gas, 18, 4)} BNB`)}</span>
           </div>
