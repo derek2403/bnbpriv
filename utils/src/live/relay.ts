@@ -50,6 +50,7 @@ import {
 } from '../funding.ts';
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
 import type { BatchCall, LiveModuleDeps, SendCallsOptions, TokenSpend } from './deps.ts';
+import type { LaterGas } from '../gas.ts';
 import type { MainGas } from './gas.ts';
 import { accountBalances, MULTICALL3, readBalancesOnce } from './quickList.ts';
 import { isFeeRose, isUnsure, type AccountBalances } from './sponsor.ts';
@@ -120,6 +121,24 @@ export const MAX_LEAVE = { num: 6n, den: 5n } as const;
 /** quoteReturn waits this long for the live quote before using the estimate. */
 const QUOTE_LIVE_WAIT_MS = 4_000;
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+/** A withdrawal held for its network fee is tried again on its own this often (retryWithdrawals goes at once). */
+const GAS_RETRY_MS = 2 * 60_000;
+/** Other failures in a row before the status says why and offers Retry (it keeps trying on its own meanwhile). */
+const BLOCKED_AFTER = 3;
+/**
+ * Max re-quotes the real batch once its amounts are encrypted and leaves only that fee plus this margin behind (the
+ * sponsor charges what it measures then: the margin covers the price moving in the seconds between).
+ */
+export const REQUOTE_MARGIN = { num: 102n, den: 100n } as const;
+
+/** The network fee couldn't be paid (the gas station, the gas account, or more than was confirmed). */
+const isGasFailure = (e: unknown) => e instanceof Error && ['LaterGasError', 'MainGasError', 'NoMainGasError', 'GasAccountEmptyError'].includes(e.name);
+/** An error's first line in plain words, without "Nothing was sent." (the status says the funds are safe). */
+function plainFailure(e: unknown): string {
+  const text = (e instanceof Error ? e.message : String(e)).split('\n')[0]!;
+  const out = text.replace(/\s*Nothing was (sent|withdrawn)[^.]*\.?/g, '').trim();
+  return out.endsWith('.') ? out.slice(0, -1) : out;
+}
 
 /**
  * A relay transfer as stored (encrypted) on the device. Sub-wallet transfers and private-receive sweeps
@@ -171,6 +190,16 @@ export interface StoredTicket {
   nativeHash?: Hex | 'failed' | 'skipped';
   done?: boolean;
   error?: string;
+  /** A move back: what its sheet confirmed for the main account's withdrawals (gas.ts LaterGas; same on each ticket of the batch). */
+  laterGas?: LaterGas;
+  /** When the batch's confirmed gas top-up was claimed (once per batch: a second one needs the user). */
+  gasTopUpAt?: number;
+  /** The withdrawal's failures in a row, the last one's words, and when: RelayStatus.blocked after a few (or at once for gas). */
+  withdrawFails?: number;
+  withdrawError?: string;
+  withdrawFailedAt?: number;
+  /** The last failure was the network fee (LaterGasError, MainGasError, GasAccountEmptyError): 'top-up'; else 'retry'. */
+  blocked?: 'top-up' | 'retry';
 }
 
 export interface StoredSubWallet {
@@ -298,6 +327,7 @@ export function createRelay(d: RelayDeps): Pick<
   'list' | 'balancesOf' | 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers' | 'quoteFund' | 'fundMany' | 'returnMany' | 'quoteReturn' | 'privateHeld'
 > & {
   acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']>;
+  retryWithdrawals: NonNullable<SubWalletsApi['retryWithdrawals']>;
   planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
   /** An in-app platform acted as account `index` (protocols/context.ts): adds it to the account's apps, once. */
   recordUse(index: number, app: Protocol): Promise<void>;
@@ -329,9 +359,11 @@ export function createRelay(d: RelayDeps): Pick<
    * A deposit of `base.amount` from `from`, locked to `base.recipient` under a fresh voucher: the ticket (not recorded
    * yet) and the relay call with the encrypted amount and lock.
    */
-  async function prepareDeposit(from: HDAccount, base: DepositBase, opts?: ActionOptions): Promise<{ t: StoredTicket; call: BatchCall & { abi: typeof snapRelayAbi } }> {
+  async function prepareDeposit(from: HDAccount, base: DepositBase, opts?: ActionOptions, reuse?: number): Promise<{ t: StoredTicket; call: BatchCall & { abi: typeof snapRelayAbi } }> {
     const relay = relayInfo(base.asset);
-    const voucher = await tickets.nextVoucher();
+    // `reuse`: the voucher of a preparation of this same deposit that was dropped before anything was recorded or sent
+    // (Max's re-quote encrypts the amounts again): its number isn't burnt, so a restore's voucher counter stays ahead.
+    const voucher = reuse ?? (await tickets.nextVoucher());
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
     opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
     const { handles, inputProof } = await d.zama.encrypt(relay.address, from.address, [BigInt(base.amount), lock]);
@@ -447,6 +479,17 @@ export function createRelay(d: RelayDeps): Pick<
     const hasGas = gasPaid.has(key) || (await d.soloClient.readContract({ address: r, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }));
     if (hasGas) gasPaid.add(key);
     return { fee, minGas, gift, hasGas, least: fee + (hasGas ? 1n : minGas) };
+  }
+
+  /**
+   * The main account's withdrawals one at a time (the page checks every line at once): its transactions share one nonce,
+   * and a batch's confirmed top-up is then seen by its next withdrawal instead of both planning a top-up.
+   */
+  let mainQueue: Promise<unknown> = Promise.resolve();
+  function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
+    const run = mainQueue.then(job, job);
+    mainQueue = run.catch(() => undefined);
+    return run;
   }
 
   /** One status check per ticket at a time: fundAndWait and the app's relay watcher may ask together, and each step must run once. */
@@ -658,15 +701,65 @@ export function createRelay(d: RelayDeps): Pick<
     return undefined;
   }
 
-  async function withdrawToMain(t: StoredTicket) {
+  const withdrawStep = (t: Pick<StoredTicket, 'relay'>, repeat = 1): PlannedSignature => ({ label: 'Withdraw', functionName: 'withdraw', contract: t.relay, ...(repeat > 1 ? { repeat } : {}) });
+  const finishTitle = (t: StoredTicket) => `Finish moving ${fmt(t.asset, BigInt(t.amount))} ${t.asset} into your private balance`;
+
+  /** The tickets of `t`'s batch still to be withdrawn to the main account (t included): one later withdrawal each. */
+  async function openToMain(t: StoredTicket): Promise<StoredTicket[]> {
+    const all = await tickets.all();
+    const mine = all.filter((x) => (t.batch ? x.batch === t.batch : x.id === t.id) && x.direction === 'to-main' && !x.withdrawHash && !x.done && !x.error);
+    return mine.length ? mine : [t];
+  }
+
+  /**
+   * Claims the top-up a move back's sheet confirmed for its withdrawals, once for the whole batch (checked and set under
+   * the record's lock, before anything is sent): false when another withdrawal of the batch already used it.
+   */
+  function topUpClaim(t: StoredTicket) {
+    const ofBatch = (x: StoredTicket) => (t.batch ? x.batch === t.batch : x.id === t.id);
+    return {
+      async claim() {
+        let ok = false;
+        await d.records.update<StoredTicket[]>('relay', [], (l) => {
+          if (l.some((x) => ofBatch(x) && x.gasTopUpAt !== undefined)) return l;
+          ok = true;
+          const at = Date.now();
+          return l.map((x) => (ofBatch(x) ? { ...x, gasTopUpAt: at } : x));
+        });
+        return ok;
+      },
+      async release() {
+        await d.records.update<StoredTicket[]>('relay', [], (l) => l.map((x) => (ofBatch(x) ? { ...x, gasTopUpAt: undefined } : x)));
+      },
+    };
+  }
+
+  /**
+   * The main account takes a move back out of the relay. In the background (`opts` undefined): no sheet, only what the
+   * move back's sheet confirmed (relayLater, and its LaterGas: the withdrawal, and the top-up or drip that pays it, via
+   * MainGas.runLater). With `opts` (retryWithdrawals, after its own sheet): those options.
+   */
+  async function withdrawToMain(t: StoredTicket, opts?: ActionOptions) {
     const m = main();
+    let o = opts;
+    if (!o) {
+      const open = await openToMain(t);
+      o = d.mainGas
+        ? await d.mainGas.runLater(t.laterGas, open.map(() => 'relayWithdraw' as const), {
+            title: finishTitle(t),
+            step: withdrawStep(t),
+            ...topUpClaim(t),
+            nothing: 'Nothing was withdrawn: the funds are safe in the relay.',
+          })
+        : // Confirmed when the transfer started (relayLater): only this one withdrawal goes ahead without a sheet.
+          followUp(finishTitle(t), withdrawStep(t));
+    }
     const { handles, inputProof } = await d.zama.encrypt(t.relay, m.address, [d.session().voucherSecret(t.voucher)]);
     const bucket = BigInt(t.depositIndex!) / ticketRelay(t).bucketSize;
     const { hash } = await d.write(
       m,
       { address: t.relay, abi: snapRelayAbi, functionName: 'withdraw', args: [bucket, handles[0], inputProof, false] },
-      // Confirmed when the transfer started (relayLater): only this one withdrawal goes ahead without a sheet.
-      followUp(`Finish moving ${fmt(t.asset, BigInt(t.amount))} ${t.asset} into your private balance`, { label: 'Withdraw', functionName: 'withdraw', contract: t.relay }),
+      o,
       (h) => tickets.patch(t.id, { withdrawSent: h, withdrawSentAt: Date.now() }),
     );
     const done = confirmed(await d.publicClient.getTransactionReceipt({ hash }), t);
@@ -971,6 +1064,36 @@ export function createRelay(d: RelayDeps): Pick<
     return { amounts: returnAmounts(items, st, privates, { nativeToo: o.nativeToo, leave }), leave, max: raw < f.max ? raw : f.max };
   }
 
+  /**
+   * Max's fee left behind, from a quote of the real batch (encrypted deposits included, so the sponsor simulates all of
+   * it): that fee + 2% (REQUOTE_MARGIN), in whole wrap units, with the amounts it leaves. Undefined when the quote
+   * can't be had in time, names another payer, or wouldn't leave less than `leave` already does.
+   */
+  async function requoteLeave(
+    sub: HDAccount,
+    items: readonly ReturnItem[],
+    st: ReturnState,
+    privates: (bigint | undefined)[],
+    prepared: { call: BatchCall }[],
+    amounts: ReturnType<typeof returnAmounts>,
+    f: NetworkFee,
+    leave: { asset: AssetSymbol; raw: bigint },
+    nativeToo = true,
+  ) {
+    const quoteLive = d.sponsor?.quoteLive;
+    if (!quoteLive || f.payer !== 'account') return undefined;
+    const calls = items.flatMap((x, i) => returnCalls(sub, x, amounts[i]!.amount, amounts[i]!.wrapFromNative, st.items[i]!, prepared[i]!.call));
+    const q = await withTimeout(quoteLive(sub, calls, { spends: returnSpends(items, amounts), canLeave: true }), QUOTE_LIVE_WAIT_MS, 'slow quote');
+    if (q.payer !== f.payer || q.token !== f.token) return undefined;
+    const rate = wrapRate(leave.asset);
+    let raw = ceilDiv(q.amount * REQUOTE_MARGIN.num, REQUOTE_MARGIN.den);
+    if (raw <= q.amount) raw = q.amount + 1n;
+    raw = ceilDiv(raw, rate) * rate;
+    if (raw >= leave.raw) return undefined;
+    const next = { asset: leave.asset, raw };
+    return { leave: next, amounts: returnAmounts(items, st, privates, { nativeToo, leave: next }) };
+  }
+
   /** A fee in short words: "0.24 USDC", "0.0003 BNB", "$0.02". */
   function feeShort(f: NetworkFee): string {
     const n = (x: bigint, decimals: number) => Number(formatUnits(x, decimals)).toLocaleString('en-US', { maximumSignificantDigits: 2 });
@@ -1010,9 +1133,14 @@ export function createRelay(d: RelayDeps): Pick<
    * sheet, one transaction, all or nothing). `nativeToo` false (the legacy returnFunds) moves only WBNB for BNB.
    *
    * Max moves everything the fee doesn't need: the sheet opens on the estimate and switches to the sponsor's live
-   * quote (networkFeeLater); a fee paid in a token moved at Max then leaves 1.2× that quote behind (it was the fee's
-   * 2× cap: 0.38 USDC left for a 0.24 fee), and the batch signs a maxFee equal to what stays. If the fee rose past
-   * that before sending, nothing was sent: the tickets go and it is redone once leaving the cap.
+   * quote (networkFeeLater); a fee paid in a token moved at Max then leaves only the real batch's quote + 2% behind
+   * (quoted again once encrypted, requoteLeave; 1.2× the live quote without it; it was the fee's 2× cap: 0.37 USDC
+   * left for a 0.23 fee), and the batch signs a maxFee equal to what stays. If the fee rose past that before sending,
+   * nothing was sent: the tickets go and it is redone once leaving the cap.
+   *
+   * The same sheet lists the main account's later withdrawals (MainGas.later): their fee, who pays it, and a gas
+   * top-up first when the gas account is short. What it confirmed is stored with each ticket (laterGas) for the
+   * background withdrawal (withdrawToMain).
    */
   async function returnBatch(index: number, items: readonly ReturnItem[], opts: MultiOptions | undefined, extra: { nativeToo: boolean }): Promise<MultiResult> {
     const r = await recordOf(index);
@@ -1031,6 +1159,9 @@ export function createRelay(d: RelayDeps): Pick<
         items.forEach((_, i) => onItemProgress?.(i, p));
       },
     };
+    // The main account's later withdrawals (one per token), planned meanwhile for the same sheet: their fee, who pays
+    // it, and a top-up of the gas account first when it is short. What the sheet confirms is stored with the tickets.
+    const laterGas = d.mainGas ? d.mainGas.later(items.map(() => 'relayWithdraw' as const)).catch(() => undefined) : Promise.resolve(undefined);
     // 1. The sheet first: from this account's balances read in the last minute when there is one (no read before the
     //    sheet), else one read naming the account alone (it also feeds the sponsor's choice of payer).
     const cached = cachedReturnState(index, items);
@@ -1059,7 +1190,8 @@ export function createRelay(d: RelayDeps): Pick<
     // The live quote, started before the sheet: the sheet switches from the estimate to it, and Max holds back only
     // 1.2× of it. A self-paid fee has no sponsor quote.
     const live = fee.payer === 'account-bnb' ? undefined : quoteLiveOf(sub, items, planned, returnSpends(items, first));
-    await d.gate.batch(sub, planned, o, { networkFee: fee, ...(live ? { networkFeeLater: live.catch(() => undefined) } : {}), later: relayLater('to-main') });
+    const lg = await laterGas;
+    await d.gate.batch(sub, planned, o, { networkFee: fee, ...(live ? { networkFeeLater: live.catch(() => undefined) } : {}), later: [...relayLater('to-main'), ...(lg?.lines ?? [])] });
     if (cached) {
       // Now the exact state: allowances and operators already given are dropped from the batch.
       st = await readReturnState(sub, items);
@@ -1073,16 +1205,32 @@ export function createRelay(d: RelayDeps): Pick<
     /** Steps 4 and 5 with the amounts for the payer: `tight` leaves 1.2× a token fee, else its cap. */
     const attempt = async (tight: boolean): Promise<MultiResult> => {
       const s = settle(items, st, privates, first, f, { nativeToo: extra.nativeToo, tight });
-      const amounts = withDust(r.label, items, st, privates, f, s.amounts);
+      let amounts = withDust(r.label, items, st, privates, f, s.amounts);
       const late = amounts.find((x) => x.problem)?.problem;
       if (late) throw new Error(late);
-      const confirmedFee: NetworkFee = s.max !== undefined ? { ...f, max: s.max } : f;
+      let leave = 'leave' in s ? s.leave : undefined;
+      let max = s.max;
       // 4. One voucher per token, every amount encrypted at once, every ticket recorded before sending.
-      const prepared = await Promise.all(
-        items.map((x, i) => prepareDeposit(sub, { direction: 'to-main', subWallet: index, asset: x.asset, amount: amounts[i]!.amount.toString(), recipient: main().address, batch }, o)),
-      );
+      const encryptAll = (list: typeof amounts, vouchers?: number[]) =>
+        Promise.all(items.map((x, i) => prepareDeposit(sub, { direction: 'to-main', subWallet: index, asset: x.asset, amount: list[i]!.amount.toString(), recipient: main().address, batch }, o, vouchers?.[i])));
+      let prepared = await encryptAll(amounts);
+      // Max with the fee in a token it moves: the real batch (its deposits can be simulated now) is quoted once more and
+      // only that fee (+2%) stays behind, re-encrypted for the new amounts under the same vouchers. The live run left
+      // 0.37 USDC (0.60 held for a 0.23 fee); 1.2x the earlier quote still left ~0.05.
+      if (tight && leave) {
+        const tighter = await requoteLeave(sub, items, st, privates, prepared, amounts, f, leave, extra.nativeToo).catch(() => undefined);
+        const next = tighter && withDust(r.label, items, st, privates, f, tighter.amounts);
+        if (tighter && next && !next.some((x) => x.problem)) {
+          leave = tighter.leave;
+          max = tighter.leave.raw;
+          amounts = next;
+          // The same vouchers: the first encryption was never recorded or sent.
+          prepared = await encryptAll(amounts, prepared.map((x) => x.t.voucher));
+        }
+      }
+      const confirmedFee: NetworkFee = max !== undefined ? { ...f, max } : f;
       const fromBlock = (await d.publicClient.getBlockNumber()).toString();
-      const recorded = prepared.map((x) => ({ ...x.t, fromBlock }));
+      const recorded = prepared.map((x) => ({ ...x.t, fromBlock, ...(lg?.confirmed ? { laterGas: lg.confirmed } : {}) }));
       for (const t of recorded) await tickets.add(t);
       const groups = items.map((x, i) => returnCalls(sub, x, amounts[i]!.amount, amounts[i]!.wrapFromNative, st.items[i]!, prepared[i]!.call));
       const calls = groups.flat();
@@ -1101,7 +1249,7 @@ export function createRelay(d: RelayDeps): Pick<
       const sendOpts: SendCallsOptions = {
         ...o,
         confirmedFee,
-        ...(s.leave ? { tightFee: true } : {}),
+        ...(leave ? { tightFee: true } : {}),
         groups: groups.map((g) => g.length),
         spends: returnSpends(items, amounts),
         onChunk: (list) => {
@@ -1396,6 +1544,34 @@ export function createRelay(d: RelayDeps): Pick<
       statusInFlight.set(ticket.id, p);
       return p;
     },
+    async retryWithdrawals(list, opts) {
+      const all = await tickets.all();
+      const held = list.map((x) => all.find((t) => t.id === x.id)).filter((t): t is StoredTicket => !!t);
+      // Only withdrawals to the main account can need a fee planned here; the rest are just checked again now.
+      const toMain = held.filter((t) => t.direction === 'to-main' && !t.done && !t.error && !t.withdrawHash && t.depositIndex !== undefined);
+      let o: ActionOptions | undefined;
+      if (toMain.length && d.mainGas) {
+        const first = toMain[0]!;
+        const title = toMain.length === 1 ? finishTitle(first) : `Finish moving ${toMain.length} transfers into your private balance`;
+        // The user asked: planned like any main-account action, in its own sheet (a top-up first when the gas account is
+        // short). Nothing can pay: refused here, before any sheet; nothing is sent and the funds stay in the relay.
+        const own = toMain.map((t) => withdrawStep(t));
+        const intent = opts?.intent ?? { title, steps: own, rows: [{ label: 'To', value: 'Your private balance' }], private: ['The amounts: your main account takes them out of the relay encrypted'] };
+        const g = await d.mainGas.plan(toMain.map(() => 'relayWithdraw' as const), { ...opts, intent }, { title, own, nothing: 'Nothing was withdrawn: the funds are safe in the relay.' });
+        const placeholder = { address: first.relay, abi: snapRelayAbi, functionName: 'withdraw', args: [0n, PLACEHOLDER_HANDLE, '0x', false] };
+        o = (await d.mainGas.ahead(main(), placeholder, g.opts, g.extra)) ?? g.opts;
+        await g.prepare(o);
+      }
+      const out: RelayStatus[] = [];
+      for (const x of list) {
+        while (statusInFlight.has(x.id)) await statusInFlight.get(x.id)!.catch(() => undefined);
+        const t = toMain.find((y) => y.id === x.id);
+        const p = relayStatus(x, true, t ? o : undefined).finally(() => statusInFlight.delete(x.id));
+        statusInFlight.set(x.id, p);
+        out.push(await p);
+      }
+      return out;
+    },
     /**
      * What topping sub-wallet `index` up to `need` (the asset's units) through the relay would take: the shortfall
      * against its public balance, plus a buffer and the relay fee, rounded up, and at least what the relay accepts.
@@ -1442,7 +1618,17 @@ export function createRelay(d: RelayDeps): Pick<
     return undefined;
   }
 
-  async function relayStatus(ticket: RelayTicket): Promise<RelayStatus> {
+  /** A held withdrawal's status: why, in plain words, that the funds are safe, and what the user can do. */
+  function blockedStatus(t: StoredTicket): RelayStatus {
+    const reason = t.withdrawError ?? "The withdrawal couldn't be sent";
+    return { state: 'withdrawing', detail: `Not withdrawn yet: ${reason}`, blocked: { reason, action: t.blocked ?? 'retry' } };
+  }
+
+  /**
+   * `force`: retryWithdrawals asked (the held-for-gas wait is skipped). `withOpts`: send the withdrawal with these options
+   * (its own sheet was confirmed) instead of what the move back's sheet confirmed.
+   */
+  async function relayStatus(ticket: RelayTicket, force = false, withOpts?: ActionOptions): Promise<RelayStatus> {
     let t = (await tickets.all()).find((x) => x.id === ticket.id);
     if (!t) throw new Error('Unknown transfer');
     if (t.done) return { state: 'done' };
@@ -1456,6 +1642,10 @@ export function createRelay(d: RelayDeps): Pick<
     const size = ticketRelay(t).bucketSize;
     const bucket = BigInt(t.depositIndex!) / size;
 
+    // Held for the network fee (its bucket was full and its wait over when it was tried): asked again on its own only
+    // every GAS_RETRY_MS, with no read meanwhile (a top-up made elsewhere then lets it go on), or at once by
+    // retryWithdrawals.
+    if (!t.withdrawHash && t.blocked === 'top-up' && !force && Date.now() - (t.withdrawFailedAt ?? 0) < GAS_RETRY_MS) return blockedStatus(t);
     if (!t.withdrawHash) {
       // Polled for one of the user's tickets: the account route (the count alone names nobody, but its timing does).
       const count = await d.soloClient.readContract({ ...relay, functionName: 'depositCount' });
@@ -1490,11 +1680,23 @@ export function createRelay(d: RelayDeps): Pick<
         // A withdrawal already sent is followed up first: a second one would only move zero.
         const earlier = t.withdrawSent ? await earlierWithdrawal(t) : undefined;
         if (earlier === 'pending') return { state: 'withdrawing', detail: 'The withdrawal is waiting to be confirmed' };
-        const res = earlier ?? (t.direction === 'to-sub-wallet' ? await withdrawToSubWallet(t) : await withdrawToMain(t));
-        t = await tickets.patch(t.id, res);
+        const due = t;
+        const res = earlier ?? (t.direction === 'to-sub-wallet' ? await withdrawToSubWallet(t) : await oneAtATime(() => withdrawToMain(due, withOpts)));
+        t = await tickets.patch(t.id, { ...res, withdrawFails: undefined, withdrawError: undefined, withdrawFailedAt: undefined, blocked: undefined });
       } catch (error) {
-        // Not fatal: the next status call tries again.
-        return { state: 'withdrawing', detail: `Not withdrawn yet, trying again on the next check: ${error instanceof Error ? error.message : String(error)}` };
+        // Not fatal: the next status call tries again. The network fee, or a few failures in a row, say why in plain
+        // words with what the user can do (RelayStatus.blocked), never just "slower than usual".
+        if (withOpts && error instanceof Error && error.name === 'UserRejectedError') throw error;
+        const text = plainFailure(error);
+        const gasFailure = isGasFailure(error);
+        t = await tickets.patch(t.id, {
+          withdrawFails: (t.withdrawFails ?? 0) + 1,
+          withdrawError: text,
+          withdrawFailedAt: Date.now(),
+          blocked: gasFailure ? 'top-up' : (t.withdrawFails ?? 0) + 1 >= BLOCKED_AFTER ? 'retry' : undefined,
+        });
+        if (t.blocked) return blockedStatus(t);
+        return { state: 'withdrawing', detail: `Not withdrawn yet, trying again on the next check: ${text}` };
       }
       if (t.direction === 'to-main') {
         await tickets.patch(t.id, { done: true });

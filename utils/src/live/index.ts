@@ -34,15 +34,24 @@ import { createGate, followUp, PLACEHOLDER_HANDLE, type ContractCall, type Draft
 import { fundAndWaitWith, priced, withTotal } from '../funding.ts';
 import { UserRejectedError } from '../api.ts';
 import {
-  AUTO_GAS_TARGET,
+  ADVANCE_STEP,
+  advanceWant,
+  LaterGasError,
   DEFAULT_MAX_ADVANCE_WEI,
   DRIP_STEP,
+  dripTarget,
   gasNote,
   gasPlanned,
+  gasTopUpStep,
+  laterGasLines,
+  laterGasOf,
+  laterStep,
   MainGasError,
   markPlanned,
   NoMainGasError,
   refOfAccount,
+  shortOf,
+  TOPUP_USED,
   viaAdvance,
   withAdvance,
   withMainGas,
@@ -102,6 +111,8 @@ export interface LiveDeps {
 const AHEAD_GAS_UNITS = 1_000_000n;
 /** How long that sheet waits for the balance read before showing without the gas-account note. */
 const AHEAD_GAS_READ_MS = 4_000;
+/** A move back's sheet waits at most this long for the plan of the main account's later withdrawals (MainGas.later). */
+const LATER_PLAN_MS = 4_000;
 
 /** Per RPC provider, once the network is ready: through the mixnet a first request to a new host takes 7 to 23 s. */
 const RPC_TIMEOUT_MS = { mixnet: 25_000, direct: 10_000 };
@@ -234,8 +245,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     if (!got) return undefined;
     const [offer, balance] = got;
     const fee = AHEAD_GAS_UNITS * offer;
-    if (balance >= (fee * 3n) / 2n) return undefined;
-    return gasNote(ref, fee * AUTO_GAS_TARGET - balance);
+    if (!shortOf(balance, fee)) return undefined;
+    return gasNote(ref, dripTarget(fee) - balance);
   }
   /** Calls whose sheet is being asked with a gas plan (gasExtra leaves those alone). */
   const plannedAhead = new Set<string>();
@@ -298,11 +309,12 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     ]);
     const fee = gasUnits === undefined ? undefined : gasUnits * gasPrice;
     const value = call.value ?? 0n;
-    const short = ref !== undefined && fee !== undefined && balance! < value + (fee * 3n) / 2n;
+    const short = ref !== undefined && fee !== undefined && shortOf(balance!, fee, value);
     if (short && balance! < value) {
       throw new Error(`This sends ${formatEther(value)} BNB and the account holds ${formatEther(balance!)}: the gas account only pays network fees. Add BNB to this account.`);
     }
-    const target = fee === undefined ? 0n : value + fee * AUTO_GAS_TARGET;
+    // A drip brings the account to 1.25x this transaction's fee, never more (gas.ts DRIP_TARGET).
+    const target = fee === undefined ? 0n : dripTarget(fee, value);
     // Without the BNB for the fee yet, the node would refuse a simulation at a gas price: simulated without one.
     const { request } = await client.simulateContract({ ...call, account, ...(short ? {} : { gasPrice }) } as never);
     if (ask) await gate.transaction(account, call, opts, fee, short ? gasNote(ref!, target - balance!) : undefined);
@@ -317,8 +329,11 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
         if (advanceIt) {
           const max = (await gas.info()).maxAdvanceWei ?? DEFAULT_MAX_ADVANCE_WEI;
           if (value + fee! > max) throw new Error('network fees are too high right now for the gas station to advance them: add BNB to your main account');
+          // The plan's advance covers the action after the top-up too (gas.ts advanceWei), so no drip follows it.
+          const planned = advanceWant(opts);
+          const want = planned !== undefined && planned > target ? (planned > max ? max : planned) : target;
           try {
-            await gas.advance(target, { intent: opts?.intent, onProgress });
+            await gas.advance(want, { intent: opts?.intent, onProgress });
           } catch (error) {
             const reason = (error as { reason?: unknown }).reason;
             // The station says the gas account can pay a drip after all (it was credited meanwhile): a drip, then.
@@ -375,6 +390,41 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
         plannedAhead.delete(key);
       }
     },
+    async later(calls) {
+      // Bounded: the sheet it joins never waits long for it. The gas account as last read (no main-account request
+      // the moment an account acts, when it was read in this session).
+      const timeout = (ms: number) => new Promise<undefined>((resolve) => setTimeout(resolve, ms, undefined));
+      const plan = await Promise.race([gas.planFor(calls, { knownAccount: true }).catch(() => undefined), timeout(LATER_PLAN_MS)]);
+      if (!plan) return undefined;
+      const info = await Promise.race([gas.info().catch(() => undefined), timeout(1_000)]);
+      return { lines: laterGasLines(plan, calls.length, info?.bnbUsd), confirmed: laterGasOf(plan, calls.length), plan };
+    },
+    async runLater(confirmed, calls, o) {
+      const opts = (gasSteps: PlannedSignature[]): ActionOptions => ({ intent: { title: o.title, preConfirmed: true, steps: [...gasSteps, o.step] } });
+      const drips: PlannedSignature = { ...DRIP_STEP, optional: true, repeat: calls.length + 1 };
+      // Automatic gas off: the main account pays with its own BNB, as any of its transactions.
+      if (!autoGas()) return opts([]);
+      // Planned again now (the gas account and the BNB may have moved since the sheet). A plan that can't be read
+      // doesn't stop it: the write path still drips if it must (the automatic-gas consent).
+      const plan = await gas.planFor(calls).catch(() => undefined);
+      if (!plan) return opts([drips]);
+      // Within what the sheet confirmed, or LaterGasError (gas.ts laterStep): nothing is sent past it without the user.
+      const step = laterStep(plan, confirmed);
+      if (step.kind === 'own') return opts([]);
+      if (step.kind === 'drip' || plan.kind !== 'topup-first') return opts([drips]);
+      // The confirmed top-up first, once per batch (claimed before anything is sent).
+      if (!(await o.claim())) throw new LaterGasError(TOPUP_USED);
+      const run = opts([...(plan.advance ? [ADVANCE_STEP] : []), gasTopUpStep(plan.usdc), drips]);
+      try {
+        await topUpFirst(plan, markPlanned(run), o.nothing);
+      } catch (error) {
+        // Refused before its transfer went out (the private balance read, an advance turned down): the confirmed
+        // top-up is still unused, so a later try may run it.
+        if ((error as { sent?: boolean }).sent === false) await o.release?.();
+        throw error;
+      }
+      return run;
+    },
   };
 
   /** A 'topup-first' plan's top-up (and advance), after the sheet: a failure says what was and wasn't sent. */
@@ -392,14 +442,19 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     };
     let r: Awaited<ReturnType<LiveGas['topUp']>>;
     try {
-      r = await gas.topUp(plan.usdc, plan.advance ? withAdvance(o) : o);
+      r = await gas.topUp(plan.usdc, plan.advance ? withAdvance(o, plan.advanceWei) : o);
     } catch (error) {
-      if (error instanceof UserRejectedError || error instanceof MainGasError) throw error;
+      // `sent`: whether the top-up's transfer may have gone out (a later withdrawal's claim on it stays used then).
+      if (error instanceof UserRejectedError) throw error;
+      if (error instanceof MainGasError) throw Object.assign(error, { sent });
       const why = error instanceof Error ? error.message.split('\n')[0]! : String(error);
-      throw new MainGasError(
-        sent
-          ? `The ${amount} top-up of your gas account went out, but its answer couldn't be read (${why}). ${nothing} Check your gas account and try again.`
-          : `Couldn't top up your gas account for the network fee: ${why}. ${nothing}`,
+      throw Object.assign(
+        new MainGasError(
+          sent
+            ? `The ${amount} top-up of your gas account went out, but its answer couldn't be read (${why}). ${nothing} Check your gas account and try again.`
+            : `Couldn't top up your gas account for the network fee: ${why}. ${nothing}`,
+        ),
+        { sent },
       );
     }
     if (!r.credited) {

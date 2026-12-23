@@ -153,14 +153,16 @@ void describe('accounts (demo)', () => {
     assert.equal((await sheet.networkFeeLater)!.estimate, false);
     assert.deepEqual(sheet.calls!.map((c) => c.functionName), ['approve', 'wrap', 'setOperator', 'deposit', 'deposit', 'approve', 'wrap', 'setOperator', 'deposit']);
     assert.ok(sheet.later?.length, 'the sheet says what the relay does afterwards');
-    // Max moves everything: USDC leaves the fee's 0.04 cap behind (0.02 is taken), BNB goes whole.
-    assert.deepEqual(r.tickets.map((t) => [t.asset, t.amount, t.direction]), [['USDC', unit(309.96), 'to-main'], ['BNB', unit(0.004), 'to-main']]);
+    // Max moves everything: USDC leaves only the 0.02 fee it is charged (no dust; it was the 0.04 cap), BNB goes whole.
+    assert.deepEqual(r.tickets.map((t) => [t.asset, t.amount, t.direction]), [['USDC', unit(309.98), 'to-main'], ['BNB', unit(0.004), 'to-main']]);
     assert.equal(new Set(r.tickets.map((t) => t.hash)).size, 1, 'one transaction for both');
     const now = await snap.subWallets.balancesOf(0);
-    assert.equal(now.balances.find((b) => b.asset === 'USDC')!.amount, unit(0.02));
+    assert.equal(now.balances.find((b) => b.asset === 'USDC')!.amount, 0n, 'no USDC dust left');
+    // The sheet says what the main account's later withdrawals cost and who pays them.
+    assert.ok(sheet.later!.some((l) => /Your main account's 2 withdrawals, one per token: network fee about [\d.]+ BNB/.test(l)), sheet.later!.join(' | '));
     assert.equal(now.balances.find((b) => b.asset === 'BNB'), undefined, 'no BNB kept back');
     await untilDone(snap, r.tickets);
-    assert.equal(await privateOf(snap, 'USDC'), before + unit(309.96));
+    assert.equal(await privateOf(snap, 'USDC'), before + unit(309.98));
     assert.equal(await privateOf(snap, 'BNB'), bnbBefore + unit(0.004));
     // A part of it, and nothing left to move.
     await snap.subWallets.fundMany(1, [{ asset: 'USDC', amount: unit(20) }]).then((x) => untilDone(snap, x.tickets));

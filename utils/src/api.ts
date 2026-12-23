@@ -620,7 +620,8 @@ export interface ReturnItem {
   asset: AssetSymbol;
   /**
    * Omitted: all it holds (BNB: native BNB too), less what the network fee needs: a fee paid in a token moved at Max
-   * leaves 1.2× the live quote of it behind, and an account paying its own fee in BNB keeps 1.2× that fee.
+   * leaves only the real batch's quote of it + 2% behind (live: quoted again once encrypted; 1.2× the live quote when
+   * that can't be had), and an account paying its own fee in BNB keeps 1.2× that fee.
    */
   amount?: bigint;
   /**
@@ -722,6 +723,13 @@ export interface RelayStatus {
   readyAt?: number;
   /** Plain-language detail for the UI, e.g. why a transfer is waiting or failed. */
   detail?: string;
+  /**
+   * The withdrawal can't go ahead on its own (state 'withdrawing'): `reason` in plain words (never just "slower than
+   * usual"), and what the user can do: 'top-up' (the network fee couldn't be paid: top up the gas account, with its own
+   * sheet, then retry) or 'retry'. The funds stay in the relay, locked to this wallet: nothing is lost.
+   * Retry with subWallets.retryWithdrawals.
+   */
+  blocked?: { reason: string; action: 'top-up' | 'retry' };
 }
 
 /** subWallets.fundAndWait: fund through the relay, then follow the transfer until the funds have arrived. */
@@ -826,6 +834,13 @@ export interface SubWalletsApi {
   /** @deprecated Use returnMany. Moves the sub-wallet's public `asset` (BNB: its WBNB only) back into the private balance through the relay. */
   returnFunds(index: number, asset: AssetSymbol, opts?: ActionOptions): Promise<RelayTicket>;
   relayStatus(ticket: RelayTicket): Promise<RelayStatus>;
+  /**
+   * Withdraws held transfers now, after RelayStatus.blocked: the user asked (a button), so a network fee the gas account
+   * can't pay gets its own sheet (a top-up from the private balance first, as any main-account action plans it). One
+   * sheet for all of `tickets`. Resolves with each one's status after the try; rejects (nothing sent) when nothing can
+   * pay or the sheet is cancelled. Tickets not due yet are only checked.
+   */
+  retryWithdrawals?(tickets: RelayTicket[], opts?: ActionOptions): Promise<RelayStatus[]>;
   /**
    * @deprecated Apps no longer top accounts up per action (fund them on the Accounts page with fundMany).
    * On-demand funding: `fund`, then follows `relayStatus` until the funds are at the sub-wallet, reporting each status
@@ -1074,15 +1089,27 @@ export interface GasInfo {
   bnbUsd: number | null;
   /** The most one advance sends a main account with no BNB, in wei (POST /gas/advance); absent: 0.003 tBNB. */
   maxAdvanceWei?: bigint;
+  /**
+   * The gas price a main-account transaction offers now (wei), read by the app (not the station): for "about N
+   * transactions". Absent when it couldn't be read.
+   */
+  gasPriceWei?: bigint;
 }
 
+/**
+ * A gas account entry. 'topup': private USDC credited (`repaid`: the part that paid back an advance first). 'drip':
+ * BNB the station sent one of your accounts for its fee. 'sponsor': an account's sponsored transaction the gas account
+ * paid. 'advance': BNB the station advanced to the main account for a top-up's own fee (it had none), repaid from it.
+ */
 export interface GasHistoryItem {
   /** ms since epoch. */
   at: number;
-  kind: 'topup' | 'drip';
-  /** Credited (top-up) or debited (drip), in USDC units (micro-USD). */
+  kind: 'topup' | 'drip' | 'sponsor' | 'advance';
+  /** Credited (top-up) or debited (the rest), in USDC units (micro-USD). */
   amount: bigint;
   usd: number;
+  /** A top-up: the part of it that repaid an advance (micro-USD). */
+  repaid?: bigint;
   /** A drip's recipient, and the BNB it got (wei). */
   to?: Address;
   sentWei?: bigint;

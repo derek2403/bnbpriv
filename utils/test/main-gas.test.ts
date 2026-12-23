@@ -12,15 +12,23 @@ import { ZAMA_ACL } from '../src/chain.ts';
 import { createGate } from '../src/confirm.ts';
 import {
   ADVANCE_STEP,
+  advanceWant,
   DEFAULT_MAX_ADVANCE_WEI,
+  dripCostMicro,
+  dripTarget,
   DRIP_STEP,
   gasAdvanceTyped,
+  LaterGasError,
+  laterGasLines,
+  laterGasOf,
+  laterStep,
   MAIN_GAS_UNITS,
   MainGasError,
   NOTHING_PAYS,
   NoMainGasError,
   parseGasAccount,
   planMainGasFrom,
+  shortOf,
   topUpIntent,
   viaAdvance,
   withAdvance,
@@ -131,6 +139,84 @@ void describe('planMainGasFrom', () => {
   });
 });
 
+void describe('drip and advance sizing: never more than the transactions need', () => {
+  const at = 220_000_000n; // the network's 0.2 gwei x 1.1
+  const fee = (MAIN_GAS_UNITS.relayDeposit + MAIN_GAS_UNITS.setOperator) * at;
+  const inputs = (over: Partial<MainGasInputs> = {}) => base({ wantWei: (fee * 3n) / 2n, minWei: fee, feeWei: fee, gasPriceWei: at, ...over });
+
+  void it('a drip brings 1.25x the fee and is short only below 1.1x', () => {
+    assert.equal(dripTarget(1_000n), 1_250n);
+    assert.equal(dripTarget(1_000n, 500n), 1_750n, 'plus the BNB the transaction sends');
+    assert.equal(shortOf(1_099n, 1_000n), true);
+    assert.equal(shortOf(1_100n, 1_000n), false);
+    // The plan's drip cost is for 1.25x the fee, priced with the station's transfer and fee.
+    const p = planMainGasFrom(inputs({ gasAccount: { balance: USDC(5), debt: 0n } }));
+    assert.ok(p.kind === 'drip');
+    const exact = dripCostMicro(dripTarget(fee), at, { bnbUsd: 600, feeBps: 200 });
+    assert.equal(p.kind === 'drip' && p.costUsd, Number(exact) / 1e6);
+  });
+
+  void it('an advance covers the top-up and the action after it, so no drip follows it (the live run: +0.0024 BNB more)', () => {
+    const p = planMainGasFrom(inputs());
+    assert.ok(p.kind === 'topup-first' && p.advance);
+    if (p.kind !== 'topup-first') return;
+    const topUpFee = MAIN_GAS_UNITS.confidentialTransfer * at;
+    assert.equal(p.advanceWei, dripTarget(topUpFee) + dripTarget(fee), "the top-up's 1.25x and the action's 1.25x");
+    // What the main account holds after the top-up covers the action at 1.25x: the write path finds no shortfall.
+    const after = p.advanceWei! - topUpFee;
+    assert.equal(shortOf(after, fee), false);
+    // Within the station's limit: a big action gets the limit (and a drip for the rest).
+    const big = planMainGasFrom(inputs({ minWei: parseEther('0.01'), wantWei: parseEther('0.015'), feeWei: parseEther('0.01') }));
+    assert.ok(big.kind === 'topup-first' && big.advanceWei === DEFAULT_MAX_ADVANCE_WEI);
+    // The plan's advance rides on the options to the write path.
+    assert.equal(advanceWant(withAdvance(undefined, 123n)), 123n);
+    assert.equal(advanceWant(withAdvance(undefined)), undefined);
+    assert.equal(viaAdvance(withAdvance(undefined)), true);
+  });
+});
+
+void describe("a move back's later withdrawals: planned at its sheet, run within what it confirmed", () => {
+  const at = 220_000_000n;
+  const two = 2n * MAIN_GAS_UNITS.relayWithdraw * at;
+  const later = (over: Partial<MainGasInputs> = {}) => planMainGasFrom(base({ wantWei: (two * 3n) / 2n, minWei: two, feeWei: two, gasPriceWei: at, ...over }));
+
+  void it('the sheet says each withdrawal\'s fee and who pays it; a short gas account adds the top-up first', () => {
+    const own = later({ balance: parseEther('1') });
+    assert.deepEqual(laterGasLines(own, 2, 600), [`Your main account's 2 withdrawals, one per token: network fee about 0.00077 BNB (about $0.46) in all, paid with its BNB.`]);
+    assert.deepEqual(laterGasOf(own, 2), { count: 2, feeWei: two.toString(), capWei: ((two * 3n) / 2n).toString() });
+    const drip = later({ gasAccount: { balance: USDC(5), debt: 0n } });
+    assert.match(laterGasLines(drip, 2)[0]!, /paid from your gas account/);
+    // The live case: no BNB, $0 left in the gas account, private USDC: a top-up first, with an advance.
+    const short = later();
+    assert.ok(short.kind === 'topup-first' && short.advance);
+    const lines = laterGasLines(short, 2);
+    assert.match(lines[1]!, /^Top up your gas account with \d+ USDC from your private balance first/);
+    assert.match(lines[1]!, /advances the BNB for that top-up/);
+    assert.match(lines[1]!, /Confirmed with this sheet: it goes ahead without asking again/);
+    const c = laterGasOf(short, 2)!;
+    assert.deepEqual([c.topUpUsdc, c.advance], [short.kind === 'topup-first' ? short.usdc.toString() : '', true]);
+    // Nothing can pay: the sheet says so, and nothing is confirmed.
+    const none = later({ privateUsdc: 0n });
+    assert.match(laterGasLines(none, 1)[0]!, /can't pay the network fee of the one withdrawal yet: add private USDC or BNB\. Until then the funds wait safely in the relay/);
+    assert.equal(laterGasOf(none, 1), undefined);
+  });
+
+  void it('laterStep: the confirmed top-up at most, a drip, or plain words for anything more', () => {
+    const short = later();
+    const confirmed = laterGasOf(short, 2)!;
+    assert.deepEqual(laterStep(short, confirmed), { kind: 'topup', usdc: (short as { usdc: bigint }).usdc, advance: true });
+    assert.deepEqual(laterStep(later({ gasAccount: { balance: USDC(5), debt: 0n } }), confirmed), { kind: 'drip' });
+    assert.deepEqual(laterStep(later({ balance: parseEther('1') }), confirmed), { kind: 'own' });
+    const words = (f: () => unknown, re: RegExp) => assert.throws(f, (e: unknown) => e instanceof LaterGasError && re.test(e.message));
+    // A bigger top-up than confirmed, none confirmed, no advance confirmed, fees above the cap, nothing can pay.
+    words(() => laterStep(short, { ...confirmed, topUpUsdc: '1' }), /needs a top-up of \d+ USDC for the withdrawal's network fee, more than the 0 USDC you confirmed|more than the/);
+    words(() => laterStep(short, undefined), /it needs a top-up of \d+ USDC from your private balance/);
+    words(() => laterStep(short, { ...confirmed, advance: undefined }), /no advance from the gas station was confirmed/);
+    words(() => laterStep(later({ gasPriceWei: at * 3n, feeWei: two * 3n, gasAccount: { balance: USDC(50), debt: 0n } }), confirmed), /The network fee rose to about .* more than the .* you confirmed/);
+    words(() => laterStep(later({ privateUsdc: 0n }), confirmed), /^Nothing can pay the withdrawal's network fee: add private USDC or BNB$/);
+  });
+});
+
 void describe('withMainGas: the gas in the one sheet', () => {
   const own = [{ label: 'Deposit USDC into the relay', functionName: 'deposit' }];
   const intent = { title: 'Add 10 USDC to Trader 2', rows: [{ label: 'To', value: 'Trader 2' }], steps: own };
@@ -167,10 +253,24 @@ void describe('withMainGas: the gas in the one sheet', () => {
     assert.match(t.feePayer!, /advances/);
   });
 
-  void it('reads the debt and counts advances as debits', () => {
-    const v = parseGasAccount({ balance: '0', debt: '412000', history: [{ at: 1, kind: 'advance', amount: '412000', to: VIEWER, sentWei: '1000', hash: ADVANCE_HASH }] }, () => undefined);
-    assert.equal(v.debt, 412_000n);
-    assert.equal(v.history[0]!.kind, 'drip');
+  void it('reads the debt and keeps each entry\'s kind: an advance, a sponsored batch, a top-up that repaid the advance', () => {
+    const v = parseGasAccount(
+      {
+        balance: '3620000',
+        debt: '0',
+        history: [
+          { at: 3, kind: 'sponsor', amount: '20000', to: VIEWER, sentWei: '0', hash: ADVANCE_HASH },
+          { at: 2, kind: 'topup', amount: '5000000', repaid: '1380000', hash: ADVANCE_HASH },
+          { at: 1, kind: 'advance', amount: '1380000', to: VIEWER, sentWei: '1000', hash: ADVANCE_HASH },
+          { at: 0, kind: 'something-new', amount: '1', hash: ADVANCE_HASH },
+        ],
+      },
+      () => undefined,
+    );
+    assert.equal(v.debt, 0n);
+    assert.deepEqual(v.history.map((h) => h.kind), ['sponsor', 'topup', 'advance', 'drip']);
+    assert.equal(v.history[1]!.repaid, 1_380_000n);
+    assert.equal(v.history[2]!.repaid, undefined, 'only a top-up repays');
   });
 });
 
@@ -277,8 +377,8 @@ void describe('the advance (live)', () => {
     const a = net.advances[0]!;
     assert.equal(a.main, keys.address());
     assert.equal(typeof a.deadline, 'number');
-    // 2x the real estimate's fee at the price offered: recent blocks' 0.2 gwei x 1.1, not twice eth_gasPrice (1 gwei).
-    assert.equal(a.wantWei, (150_000n * OFFER * 2n).toString(), 'sized from the real estimate: 2x its fee at 0.22 gwei');
+    // 1.25x the real estimate's fee at the price offered: recent blocks' 0.2 gwei x 1.1, not twice eth_gasPrice (1 gwei).
+    assert.equal(a.wantWei, ((150_000n * OFFER * 5n) / 4n).toString(), 'sized from the real estimate: 1.25x its fee at 0.22 gwei');
     const signer = await recoverTypedDataAddress({
       ...gasAdvanceTyped({ main: a.main as Hex, wantWei: BigInt(a.wantWei as string), nonce: BigInt(a.nonce as string), deadline: BigInt(a.deadline as number) }),
       signature: a.signature as Hex,
@@ -439,14 +539,14 @@ void describe('createGas: the price offered, drips sized from it, the credit for
     assert.deepEqual([read.quoted, read.offer], [GWEI, OFFER]);
   });
 
-  void it('a drip brings the main account to 2x the fee (was 3x at twice the price): about a tenth of before', () => {
+  void it('a drip brings the main account to 1.25x the fee (was 2x, and 3x at twice the price): far less than before', () => {
     const fee = (MAIN_GAS_UNITS.relayDeposit + MAIN_GAS_UNITS.setOperator) * OFFER;
     const inputs = base({ wantWei: (fee * 3n) / 2n, minWei: fee, feeWei: fee, gasPriceWei: OFFER, gasAccount: { balance: USDC(5), debt: 0n } });
     const now = planMainGasFrom(inputs);
     const before = planMainGasFrom(base({ gasAccount: { balance: USDC(5), debt: 0n } }));
     assert.equal(now.kind, 'drip');
     assert.ok(now.kind === 'drip' && before.kind === 'drip' && now.costUsd < before.costUsd / 8, `${now.kind === 'drip' && now.costUsd} vs ${before.kind === 'drip' && before.costUsd}`);
-    // 2x the fee at 0.22 gwei for a deposit and its operator: about 0.0004 BNB, well under $0.50 at $600.
+    // 1.25x the fee at 0.22 gwei for a deposit and its operator: about 0.0003 BNB, well under $0.50 at $600.
     assert.ok(now.kind === 'drip' && now.costUsd < 0.5);
   });
 
@@ -537,5 +637,51 @@ void describe('demo mode: the main account with no BNB', () => {
     assert.equal(asked.length, 1);
     assert.ok(!asked[0]!.intent!.steps!.some((s) => s.functionName === 'GasAdvance' || /Top up/.test(s.label)));
     assert.equal(asked[0]!.gasAccount, undefined);
+  });
+});
+
+void describe("demo mode: a move back's withdrawals from a wallet with no BNB", () => {
+  const settle = async (areas: Awaited<ReturnType<typeof demo>>['areas'], tickets: { id: string }[], until: (s: { state: string; blocked?: unknown }[]) => boolean) => {
+    for (let i = 0; i < 200; i++) {
+      const s = await Promise.all(tickets.map((t) => areas.subWallets.relayStatus(t as never)));
+      if (until(s)) return s;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error('never settled');
+  };
+
+  void it('the sheet adds the top-up for the withdrawals; they then go in the background with no second sheet', async () => {
+    const { areas, asked } = await demo('no-gas');
+    const before = (await areas.balances.private()).find((b) => b.asset === 'USDC')!.amount;
+    const r = await areas.subWallets.returnMany(0, [{ asset: 'USDC' }]);
+    assert.equal(asked.length, 1, 'one sheet');
+    const later = asked[0]!.later!.join(' | ');
+    assert.match(later, /Your main account's one withdrawal: network fee about [\d.]+ BNB/);
+    assert.match(later, /Top up your gas account with \d+ USDC from your private balance first/);
+    assert.match(later, /advances the BNB for that top-up/);
+    const s = await settle(areas, r.tickets, (x) => x.every((y) => y.state === 'done'));
+    assert.deepEqual(s.map((x) => x.state), ['done']);
+    assert.equal(asked.length, 1, 'the confirmed top-up and its advance asked nothing more');
+    // The gas account: the advance, then the top-up that repaid it, each said as what it is.
+    const v = await areas.gas.account();
+    const kinds = v.history.map((h) => h.kind);
+    assert.ok(kinds.includes('advance') && kinds.includes('topup'), kinds.join());
+    assert.ok(!kinds.includes('drip'), 'the advance brought the BNB for the withdrawal too: no drip after it');
+    const topup = v.history.find((h) => h.kind === 'topup')!;
+    const advance = v.history.find((h) => h.kind === 'advance')!;
+    assert.equal(topup.repaid, advance.amount, 'the top-up says how much of it repaid the advance');
+    assert.ok(!v.debt);
+    const after = (await areas.balances.private()).find((b) => b.asset === 'USDC')!.amount;
+    assert.ok(after > before - topup.amount, 'the moved USDC arrived (less the top-up)');
+  });
+
+  void it('nothing can pay the withdrawal: the sheet says so, the transfer is held with the reason, retry says it plainly', async () => {
+    const { areas, asked } = await demo('nothing-pays');
+    const r = await areas.subWallets.returnMany(0, [{ asset: 'USDC' }]);
+    assert.match(asked[0]!.later!.join(' '), /can't pay the network fee of the one withdrawal yet.*the funds wait safely in the relay/);
+    const [s] = await settle(areas, r.tickets, (x) => x.every((y) => !!y.blocked));
+    assert.deepEqual((s as { blocked: unknown }).blocked, { reason: "Nothing can pay the withdrawal's network fee: add private USDC or BNB", action: 'top-up' });
+    await assert.rejects(areas.subWallets.retryWithdrawals!(r.tickets), (e: unknown) => e instanceof NoMainGasError);
+    assert.equal(asked.length, 1, 'no sheet for a retry nothing can pay');
   });
 });

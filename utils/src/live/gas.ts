@@ -24,11 +24,12 @@ import {
   parseGasInfo,
   planMainGasFrom,
   topUpIntent,
+  type LaterGas,
   type MainGasCall,
   type MainGasPlan,
 } from '../gas.ts';
 import type { LiveModuleDeps } from './deps.ts';
-import { readGasPrices } from './gasPrice.ts';
+import { offerGasPrice, readGasPrices } from './gasPrice.ts';
 
 /**
  * The prepaid gas account, live (api.ts GasApi; wire format in ../gas.ts). Top-ups are confidential USDC transfers
@@ -47,6 +48,8 @@ const TOPUP_RETRY_MS = 5_000;
 const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 /** balanceNow's read of the gas account gives up after this long (a fee line then says it couldn't check). */
 const BALANCE_NOW_TIMEOUT_MS = 4_000;
+/** GET /gas/info waits at most this long for the network's gas price it carries (GasInfo.gasPriceWei). */
+const PRICE_WAIT_MS = 2_000;
 
 /**
  * Which fetch each backend call goes through (the network modes, routing.ts): `fetch` is route 'main' (the main
@@ -88,6 +91,11 @@ export interface PlanOptions {
   spendUsdc?: bigint;
   /** Planning the gas top-up itself. */
   forTopUp?: boolean;
+  /**
+   * Use the gas account's balance as last read in this session when there is one (no POST /gas/account): a move back's
+   * plan for the main account's later withdrawals, so no main-account request goes out the moment an account acts.
+   */
+  knownAccount?: boolean;
 }
 
 interface GasRecord {
@@ -109,6 +117,25 @@ export interface MainGas {
   ): Promise<{ opts: ActionOptions | undefined; extra?: Partial<Draft>; plan?: MainGasPlan; prepare: (opts?: ActionOptions) => Promise<void> }>;
   /** Gate.ahead with the plan's fee lines instead of the generic estimate. */
   ahead(account: { address: Address }, call: ContractCall, opts: ActionOptions | undefined, extra?: Partial<Draft>): Promise<ActionOptions | undefined>;
+  /**
+   * The main account's later transactions an action sets going (a move back's withdrawals, one per token), planned
+   * before that action's sheet (gas.ts laterGasLines / laterGasOf): the sheet's words and what it confirms, to store
+   * with the tickets. Uses the gas account as last read when there is one. Undefined when it couldn't be planned in
+   * time: the sheet says nothing more and nothing is pre-confirmed (a background withdrawal then drips or asks).
+   */
+  later(calls: readonly MainGasCall[]): Promise<{ lines: string[]; confirmed?: LaterGas; plan: MainGasPlan } | undefined>;
+  /**
+   * Before one of those later transactions, with no sheet: plans its fee again (fresh reads) and runs what the sheet
+   * confirmed, a top-up first (at most `confirmed.topUpUsdc`, once per batch: `claim` records it before anything is
+   * sent and answers false when it was used already) or a drip. Returns the options to send it with, pre-confirmed for
+   * exactly those steps and `o.step`. Throws LaterGasError (plain words, nothing sent) when nothing can pay or it would
+   * need more than was confirmed.
+   */
+  runLater(
+    confirmed: LaterGas | undefined,
+    calls: readonly MainGasCall[],
+    o: { title: string; step: PlannedSignature; claim: () => Promise<boolean>; /** Undoes `claim` when the top-up never went out. */ release?: () => Promise<void>; nothing: string },
+  ): Promise<ActionOptions>;
 }
 
 export interface LiveGas extends GasApi {
@@ -193,12 +220,17 @@ export function createGas(d: GasDeps): LiveGas {
   let lastEnabled: boolean | undefined;
   function info(): Promise<GasInfo> {
     if (cached && Date.now() - cached.at < INFO_TTL_MS) return cached.info;
-    const p = call('/gas/info', undefined, 'public').then((r) => {
+    // The network's gas price rides along (public: it names nobody), for "about N transactions"; never waited on long.
+    const price = Promise.race([
+      offerGasPrice(d.publicClient).catch(() => undefined),
+      new Promise<undefined>((resolve) => setTimeout(resolve, PRICE_WAIT_MS, undefined)),
+    ]);
+    const p = Promise.all([call('/gas/info', undefined, 'public'), price]).then(([r, gasPriceWei]) => {
       if (r.status !== 200) throw new Error(failure(r));
       const i = parseGasInfo(r.body);
       lastEnabled = i.enabled;
       registerContracts([{ address: i.station, name: 'SNAP! gas station' }]);
-      return i;
+      return typeof gasPriceWei === 'bigint' ? { ...i, gasPriceWei } : i;
     });
     cached = { at: Date.now(), info: p };
     p.catch(() => (cached = undefined));
@@ -332,9 +364,10 @@ export function createGas(d: GasDeps): LiveGas {
     if (read.balance >= wantWei) return planMainGasFrom(base);
     if (!base.autoGas) return planMainGasFrom(base);
     // Short: the station's terms, the gas account and the private USDC, at once. A read that fails counts as unknown.
+    const kept = o.knownAccount && known && known.main === mainNow() ? { balance: known.balance, debt: known.debt ?? 0n } : undefined;
     const [i, ga, usdc] = await Promise.all([
       info().catch(() => undefined),
-      balanceAndDebt().catch(() => undefined),
+      kept ? Promise.resolve(kept) : balanceAndDebt().catch(() => undefined),
       o.forTopUp || !d.privateUsdc ? Promise.resolve(undefined) : d.privateUsdc().catch(() => undefined),
     ]);
     return planMainGasFrom({ ...base, info: i, gasAccount: ga, privateUsdc: usdc });
@@ -446,7 +479,7 @@ export function createGas(d: GasDeps): LiveGas {
         if (plan.kind === 'none') throw new NoMainGasError(plan.reason);
         const advanceIt = plan.kind === 'topup-first';
         o = { ...o, intent: opts?.intent ?? topUpIntent(amount, i.station, { advance: advanceIt, drip: plan.kind === 'drip' }) };
-        if (advanceIt) o = withAdvance(o);
+        if (advanceIt) o = withAdvance(o, plan.advanceWei);
       }
       o = markPlanned(o);
       // Checked first: a confidential transfer above the balance moves zero, and the station would credit nothing.

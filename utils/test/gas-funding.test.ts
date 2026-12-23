@@ -117,7 +117,7 @@ async function liveWith(net: ReturnType<typeof fakeNetwork>, autoGas: boolean | 
 const FEE = 150_000n * 220_000_000n;
 
 void describe('automatic gas from the gas account', () => {
-  void it('drips BNB to an account short of 1.5x the fee, after the sheet and before sending, with one sheet', async () => {
+  void it('drips BNB to an account short of 1.1x the fee (up to 1.25x, no more), after the sheet and before sending, with one sheet', async () => {
     const net = fakeNetwork({ balance: FEE });
     const asked: SignRequest[] = [];
     const { live, keys } = await liveWith(net, true, async (r) => (asked.push(r), true));
@@ -126,15 +126,15 @@ void describe('automatic gas from the gas account', () => {
     // One sheet: the transaction's, saying the fee comes from the gas account. The drip itself asks nothing more.
     assert.equal(asked.length, 1);
     assert.equal(asked[0]!.kind, 'transaction');
-    assert.deepEqual(asked[0]!.gasAccount, { wei: FEE * 2n - FEE });
+    assert.deepEqual(asked[0]!.gasAccount, { wei: (FEE * 5n) / 4n - FEE });
     assert.match(asked[0]!.notes!.join(' '), /comes from your gas account/);
 
-    // The drip: signed by the main account for itself, topping it up to 2x the fee (AUTO_GAS_TARGET).
+    // The drip: signed by the main account for itself, topping it up to 1.25x the fee (DRIP_TARGET; was 2x).
     assert.equal(net.drips.length, 1);
     const d = net.drips[0]!;
     assert.equal(d.main, keys.address());
     assert.equal(d.to, keys.address());
-    assert.equal(d.wantWei, (FEE * 2n).toString());
+    assert.equal(d.wantWei, ((FEE * 5n) / 4n).toString());
     assert.equal(typeof d.deadline, 'number');
     const signer = await recoverTypedDataAddress({
       ...gasDripTyped({ main: d.main as Hex, to: d.to as Hex, wantWei: BigInt(d.wantWei as string), nonce: BigInt(d.nonce as string), deadline: BigInt(d.deadline as number) }),
@@ -179,7 +179,7 @@ void describe('automatic gas from the gas account', () => {
   });
 
   void it('goes ahead when the station cannot help but the account holds the fee itself', async () => {
-    const net = fakeNetwork({ balance: (FEE * 6n) / 5n, gasAccount: 'empty' });
+    const net = fakeNetwork({ balance: (FEE * 21n) / 20n, gasAccount: 'empty' });
     const { live } = await liveWith(net, true, async () => true);
     await live.access.grant(VIEWER, 7);
     assert.equal(net.drips.length, 1, 'the drip was asked for');

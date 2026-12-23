@@ -585,22 +585,23 @@ void describe('a move back whose answer is lost or refused', () => {
     assert.ok(tx.gas! >= 500_000n, 'never below the estimate');
   });
 
-  void it('Max of USDC leaves 1.2x the live quote and signs that as maxFee; a quote that rose past it retries leaving the cap', async () => {
+  void it('Max of USDC leaves the real batch\'s quote + 2% and signs that as maxFee; a quote that rose past it retries leaving the cap', async () => {
     const holdings = new Map<string, bigint>([[USDC, 20_000_000n]]);
     const m = await moveBack({ usdc: 20_000_000n }, holdings, [{ asset: 'USDC' }], 0n, true);
     const r = await m.run();
-    // The live quote: 0.06 USDC for 400k gas, with the deposit's 720k on top: 0.168; 1.2x that stays (0.2016, where the
-    // estimate's cap would have kept 0.336).
-    assert.equal(r.tickets[0]!.amount, 20_000_000n - 201_600n);
+    // The live quote before the sheet: 0.06 USDC for 400k gas, with the deposit's 720k on top: 0.168 (1.2x: 0.2016).
+    // Once encrypted, the real batch is quoted (this fake server answers 0.06 for it): 0.0612 stays, not 0.2016 (or the
+    // estimate's cap, 0.336).
+    assert.equal(r.tickets[0]!.amount, 20_000_000n - 61_200n);
     const batch = m.w.executes()[0]!.body.batch as { maxFee: string; feeToken: string };
-    // The cap signed never exceeds what stays (here the sending quote's own suggested cap, 0.12, is lower still).
-    assert.equal(BigInt(batch.maxFee), 120_000n);
+    // The cap signed never exceeds what stays.
+    assert.equal(BigInt(batch.maxFee), 61_200n);
     assert.equal(getAddress(batch.feeToken), USDC);
     assert.equal(m.w.shown.length, 0, 'no second sheet');
-    // The quote at sending time says 0.25: above the 0.2016 that stays, so nothing is signed; it goes again leaving the
-    // live quote's cap (0.12 x 2.8 = 0.336).
+    // The real batch's quote says 0.25, above the 0.2016 that stays: nothing tighter. The quote at sending time says
+    // 0.25 too, so nothing is signed; it goes again leaving the live quote's cap (0.12 x 2.8 = 0.336).
     const up = { status: 200, body: { ...QUOTE(), fees: [{ symbol: 'USDC', token: USDC, decimals: 6, fee: '250000', suggestedMaxFee: '500000' }] } };
-    const rose = await moveBack({ usdc: 20_000_000n, quote: [{ status: 200, body: QUOTE() }, up, up] }, holdings, [{ asset: 'USDC' }], 0n, true);
+    const rose = await moveBack({ usdc: 20_000_000n, quote: [{ status: 200, body: QUOTE() }, up, up, up] }, holdings, [{ asset: 'USDC' }], 0n, true);
     const again = await rose.run();
     assert.equal(rose.w.executes().length, 1, 'one batch sent, after the retry');
     assert.equal(again.tickets[0]!.amount, 20_000_000n - 336_000n);

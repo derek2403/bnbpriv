@@ -3,7 +3,7 @@ import { getAddress, keccak256, toHex, type Hex } from 'viem';
 import type { AccountRef, ActionOptions, Address, AssetSymbol, BatchResult, GasApi, NetworkFee, Step } from '../api.ts';
 import { ASSETS } from '../chain.ts';
 import { followUp, inPublic, type Gate } from '../confirm.ts';
-import { AUTO_GAS_TARGET, DRIP_STEP, gasNote } from '../gas.ts';
+import { DRIP_STEP, dripTarget, gasNote, shortOf } from '../gas.ts';
 import type { Session } from '../keys.ts';
 import { createFunding } from './funding.ts';
 import { MAIN_ACCOUNT, type FundingDeps, type MockProtocolContext, type ProtocolKey, type SendCallsOpts } from './types.ts';
@@ -86,11 +86,11 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
   /** Main-account mode: the sheet marks the main account public (SigningAccount.public). */
   const as = (i: number, opts?: ActionOptions) => (i === MAIN_ACCOUNT ? inPublic(opts) : opts);
   const refOf = (i: number): AccountRef => (i === MAIN_ACCOUNT ? { kind: 'main' } : { kind: 'subWallet', index: i });
-  /** As live write(): with automatic gas, an account short of 1.5x the fee gets BNB from the gas account first. */
+  /** As live write(): with automatic gas, an account short of 1.1x the fee gets BNB from the gas account first (up to 1.25x). */
   async function askAndFuel(i: number, call: Parameters<Gate['transaction']>[1], opts?: ActionOptions) {
     const have = d.ledger.gas(i);
-    const short = !!d.gas && !!d.autoGas?.() && have < (MOCK_FEE * 3n) / 2n;
-    const target = MOCK_FEE * AUTO_GAS_TARGET;
+    const short = !!d.gas && !!d.autoGas?.() && shortOf(have, MOCK_FEE);
+    const target = dripTarget(MOCK_FEE);
     await d.gate.transaction(account(i), call, as(i, opts), MOCK_FEE, short ? gasNote(refOf(i), target - have) : undefined);
     if (short) {
       try {

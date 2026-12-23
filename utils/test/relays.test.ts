@@ -519,9 +519,9 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     assert.equal((failing.store.get('relay') as StoredTicket[] | undefined)?.length ?? 0, 0, 'no ticket left behind');
   });
 
-  void it('Max holds back 1.2x the live quote, not the estimate\'s cap: the sheet switches to it (USDC 0.24 fee: ~0.05 left, was 0.38)', async () => {
+  void it('Max holds back the real batch\'s quote + 2%, not the estimate\'s cap: the sheet switches to the live quote (USDC 0.24 fee: ~0.005 left, was 0.38)', async () => {
     // The run: 0.24 USDC charged, the estimate's cap 0.62. The live quote says 0.24 (its own cap 0.48).
-    const { relay, sheets, batches, quotes } = await liveRelay({ usdc: 20_000_000n, fee: { payer: 'account', token: 'USDC', amount: 310_000n, max: 620_000n }, live: { amount: 240_000n, max: 480_000n } });
+    const { relay, sheets, batches, quotes, store } = await liveRelay({ usdc: 20_000_000n, fee: { payer: 'account', token: 'USDC', amount: 310_000n, max: 620_000n }, live: { amount: 240_000n, max: 480_000n } });
     const r = await relay.returnMany(0, [{ asset: 'USDC' }]);
     const extra = sheets[0]!.extra as { networkFee: NetworkFee; networkFeeLater?: Promise<NetworkFee | undefined> };
     assert.equal(extra.networkFee.amount, 310_000n, 'the sheet opens on the estimate');
@@ -529,9 +529,14 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     // Quoted without the relay deposit (it can't be simulated yet), which comes in as gas on top.
     assert.deepEqual(quotes[0]!.calls, ['approve', 'wrap', 'setOperator']);
     assert.equal((quotes[0]!.o as { extraGas: bigint }).extraGas, 720_000n);
-    // 20 - 0.288 (1.2 x 0.24): 0.288 stays, and the batch may take at most that.
-    assert.equal(r.tickets[0]!.amount, 20_000_000n - 288_000n);
-    assert.equal((batches[0]!.opts.confirmedFee as NetworkFee).max, 288_000n);
+    // Once encrypted, the real batch (deposit included) is quoted again: 0.24 + 2% = 0.2448 stays (was 1.2x: 0.288),
+    // and the batch may take at most that. The amounts were encrypted again for it.
+    assert.deepEqual(quotes[1]!.calls, ['approve', 'wrap', 'setOperator', 'deposit']);
+    assert.equal((quotes[1]!.o as { extraGas?: bigint }).extraGas, undefined);
+    assert.equal(r.tickets[0]!.amount, 20_000_000n - 244_800n);
+    assert.equal((batches[0]!.opts.confirmedFee as NetworkFee).max, 244_800n);
+    // Encrypted again under the same voucher: none is burnt (a restore's counter must stay ahead of every deposit).
+    assert.equal(store.get('voucher'), 1);
     assert.equal((batches[0]!.opts.confirmedFee as NetworkFee).estimate, false);
     // No live quote (it failed): 1.2x the estimate.
     const est = await liveRelay({ usdc: 20_000_000n, fee: { payer: 'account', token: 'USDC', amount: 310_000n, max: 620_000n }, live: 'fails' });

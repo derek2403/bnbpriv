@@ -61,15 +61,24 @@ import {
   type FundingPlan,
 } from './funding.ts';
 import {
+  ADVANCE_STEP,
   advanceOptions,
-  AUTO_GAS_TARGET,
+  advanceWant,
   DEFAULT_MAX_ADVANCE_WEI,
   DRIP_STEP,
   dripOptions,
+  dripTarget,
+  laterGasLines,
+  laterGasOf,
+  laterStep,
+  LaterGasError,
+  shortOf,
+  TOPUP_USED,
   gasAdvanceTyped,
   gasDripTyped,
   dripNonce,
   gasPlanned,
+  gasTopUpStep,
   MAIN_GAS_MARGIN,
   MAIN_GAS_UNITS,
   MainGasError,
@@ -81,6 +90,7 @@ import {
   weiToMicroUsd,
   withAdvance,
   withMainGas,
+  type LaterGas,
   type MainGasCall,
   type MainGasPlan,
 } from './gas.ts';
@@ -548,8 +558,11 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     const { apps: _apps, ...rest } = w;
     return withTotal({ ...rest, apps: appsOf(w), balances: out });
   }
-  /** Starts the demo relay timeline of a ticket: `land` runs once at done, polled or not. */
-  function track(ticket: RelayTicket, scale: number, land: () => void) {
+  /**
+   * Starts the demo relay timeline of a ticket: `land` runs once at done, polled or not. With `o.withdraw` (a move
+   * back): it runs at 'withdrawing' and the funds land only once it paid (else the transfer is held there).
+   */
+  function track(ticket: RelayTicket, scale: number, land: () => void, o: { withdraw?: () => Promise<boolean> } = {}) {
     let landed = false;
     const once = () => {
       if (!landed) (landed = true), land();
@@ -557,7 +570,12 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     // e2e (autolock.spec.ts) stretches the demo relay's timeline so a transfer is still moving when it checks.
     scale *= Number((globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage?.getItem('snap-demo-relay-scale')) || 1;
     relayStates.set(ticket.id, { started: Date.now(), scale, credit: once });
-    setTimeout(once, 55_000 * speed * scale);
+    if (!o.withdraw) {
+      setTimeout(once, 55_000 * speed * scale);
+      return;
+    }
+    const withdraw = o.withdraw;
+    setTimeout(() => void withdraw().then((paid) => paid && setTimeout(once, 20_000 * speed * scale)), 35_000 * speed * scale);
   }
   /**
    * A payout into account `w`: the amount alone (BNB as native BNB), as live: the relays' first-payout gas gift is off
@@ -601,7 +619,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     } else if (fee.payer === 'gas-account') {
       if (gasBalance < fee.amount) throw new GasAccountEmptyError();
       gasBalance -= fee.amount;
-      gasHistory.unshift({ at: Date.now(), kind: 'drip', amount: fee.amount, usd: Number(fee.amount) / 1e6, to: w.address, hash: fakeHash() });
+      gasHistory.unshift({ at: Date.now(), kind: 'sponsor', amount: fee.amount, usd: Number(fee.amount) / 1e6, to: w.address, hash: fakeHash() });
     }
   }
   const sponsor: MockSponsor = { fee: sponsorFee, charge: chargeFee };
@@ -609,9 +627,9 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
    * One batch from account `index`, as live's sendCalls: the payer known first (NoFeePayerError, nothing asked), ONE
    * sheet with the demo fee (estimate, then the "quote" 300 ms later), the progress once, the fee taken.
    */
-  async function accountBatch(index: number, calls: ContractCall[], spends: { asset: AssetSymbol; amount: bigint }[], opts: ActionOptions | undefined, extra?: { later?: string[] }, steps = PLAIN_STEPS) {
-    const fee = sponsorFee(index, spends, true);
-    const final = sponsorFee(index, spends, false);
+  async function accountBatch(index: number, calls: ContractCall[], spends: { asset: AssetSymbol; amount: bigint }[], opts: ActionOptions | undefined, extra?: { later?: string[]; canLeave?: boolean }, steps = PLAIN_STEPS) {
+    const fee = sponsorFee(index, spends, true, { canLeave: extra?.canLeave });
+    const final = sponsorFee(index, spends, false, { canLeave: extra?.canLeave });
     const later = sleep(300).then(() => final, () => undefined);
     await gate.batch(session().subWallet(index), calls, opts, { networkFee: fee, networkFeeLater: later, ...(extra?.later ? { later: extra.later } : {}) });
     // The fee is taken as the transaction goes out (as live: the sponsor's batch pays it on-chain), not after the
@@ -686,8 +704,8 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     return amount;
   }
   /**
-   * Every item's amount and the batch's fee: an item moved at Max whose token pays the fee leaves the demo fee's cap
-   * behind (the demo sponsor asks the account to keep its cap; live keeps 1.2× the live quote, relay.ts). Throws
+   * Every item's amount and the batch's fee: an item moved at Max whose token pays the fee leaves exactly that fee
+   * behind (what the demo sponsor charges; live re-quotes the real batch and leaves that + 2%, relay.ts). Throws
    * NoFeePayerError when no one can pay, and an error with `dust` (the item's index) when what it holds is about what
    * moving it costs (the same words as live).
    */
@@ -697,15 +715,16 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     let fee = sponsorFee(w.index, spends(), estimate, { canLeave: true });
     const leaveIn = fee.payer === 'account' ? 'USDC' : fee.payer === 'account-bnb' ? 'BNB' : undefined;
     const k = items.findIndex((x) => x.asset === leaveIn && x.amount === undefined);
-    // The fee's cap, in the token's confidential units (rounded up).
-    const keep = leaveIn === 'BNB' ? (fee.max + WEI - 1n) / WEI : fee.max;
+    // Only the fee it will be charged, in the token's confidential units (rounded up): nothing is left over (live
+    // re-quotes the real batch and leaves that fee + 2%, relay.ts).
+    const keep = leaveIn === 'BNB' ? (fee.amount + WEI - 1n) / WEI : fee.amount;
     if (leaveIn && k >= 0 && heldOf(w, leaveIn) - spends().filter((x) => x.asset === leaveIn).reduce((t, x) => t + x.amount, 0n) < keep) {
       if (amounts[k]! <= keep) {
         const cost = leaveIn === 'BNB' ? `${Number(fee.amount) / 1e18} BNB` : `${plainAmount('USDC', fee.amount)} USDC`;
         throw Object.assign(new Error(`${w.label} holds ${plainAmount(leaveIn, amounts[k]!)} ${leaveIn}, about what moving it costs (network fee about ${cost})`), { dust: k });
       }
       amounts[k] = amounts[k]! - keep;
-      fee = sponsorFee(w.index, spends(), estimate);
+      fee = sponsorFee(w.index, spends(), estimate, { canLeave: true });
     }
     return { amounts, fee };
   }
@@ -722,14 +741,58 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] },
     ];
   }
-  /** Starts the timeline of one return deposit already sent (the private balance gets it at done). */
+  /**
+   * Starts the timeline of one return deposit already sent. At 'withdrawing' the main account pays its withdrawal's fee
+   * (as live: what the move back's sheet confirmed, laterOf); the private balance gets it at done. A fee nothing can pay
+   * holds it (RelayStatus.blocked) until retryWithdrawals.
+   */
   function returnTicket(w: SubWallet, asset: AssetSymbol, amount: bigint, scale: number, hash: Hex, batch: string) {
     credit(w, asset, -amount);
     const ticket: RelayTicket = { id: `${hash}-${asset}`, hash, batch, direction: 'to-main', subWallet: w.index, asset, amount, createdAt: Date.now() };
     transfers.unshift(ticket);
-    track(ticket, scale, () => (privateBal[asset] = (privateBal[asset] ?? 0n) + amount));
+    track(ticket, scale, () => (privateBal[asset] = (privateBal[asset] ?? 0n) + amount), { withdraw: () => withdrawFee(ticket) });
     log({ kind: 'relay', asset, amount, description: `Moving ${fmt(amount)} ${asset} from "${w.label}" to the private balance` }, hash);
     return ticket;
+  }
+
+  /** Move backs: what each batch's sheet confirmed for the main account's withdrawals, and whether its top-up ran. */
+  const laterOf = new Map<string, { confirmed?: LaterGas; claimed: boolean }>();
+  /** Withdrawals held for their network fee (by ticket id), and those whose fee was paid. */
+  const blockedOf = new Map<string, { reason: string; action: 'top-up' | 'retry' }>();
+  const withdrawn = new Set<string>();
+  const plainWords = (e: unknown) => {
+    const t = (e instanceof Error ? e.message : String(e)).replace(/\s*Nothing was (sent|withdrawn)[^.]*\.?/g, '').trim();
+    return t.endsWith('.') ? t.slice(0, -1) : t;
+  };
+
+  /**
+   * The main account's fee for withdrawing ticket `t` (as live MainGas.runLater): its BNB, a drip, or the top-up the move
+   * back's sheet confirmed (once per batch, at most its amount); without `opts` no sheet. False (held) when it can't.
+   */
+  async function withdrawFee(t: RelayTicket, opts?: ActionOptions): Promise<boolean> {
+    try {
+      const title = `Finish moving ${fmt(t.amount)} ${t.asset} into your private balance`;
+      const step: PlannedSignature = { label: 'Withdraw', functionName: 'withdraw', contract: relayFor(t.asset) };
+      let o: ActionOptions = opts ?? { intent: { title, preConfirmed: true, steps: [{ ...DRIP_STEP, optional: true, repeat: 2 }, step] } };
+      const plan = planMain(['relayWithdraw']);
+      const later = t.batch ? laterOf.get(t.batch) : undefined;
+      // As live (gas.ts laterStep): only what the move back's sheet confirmed, else held for the user.
+      if (!opts && laterStep(plan, later?.confirmed).kind === 'topup' && plan.kind === 'topup-first') {
+        if (later!.claimed) throw new LaterGasError(TOPUP_USED);
+        later!.claimed = true;
+        o = { intent: { title, preConfirmed: true, steps: [...(plan.advance ? [ADVANCE_STEP] : []), gasTopUpStep(plan.usdc), { ...DRIP_STEP, optional: true, repeat: 2 }, step] } };
+        const r = await gas.topUp(plan.usdc, plan.advance ? withAdvance(markPlanned(o), plan.advanceWei) : markPlanned(o));
+        if (!r.credited) throw new Error("The gas account top-up hasn't been credited yet");
+      }
+      await payMainFee('relayWithdraw', plan.kind === 'none' ? undefined : plan, o);
+      withdrawn.add(t.id);
+      blockedOf.delete(t.id);
+      return true;
+    } catch (error) {
+      if (opts && error instanceof Error && error.name === 'UserRejectedError') throw error;
+      blockedOf.set(t.id, { reason: plainWords(error), action: 'top-up' });
+      return false;
+    }
   }
   const subWalletsApi: SubWalletsApi = {
     async list() {
@@ -812,8 +875,12 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       // ONE sheet and ONE transaction for every token (as live: atomic, one hash for all the tickets).
       const calls = items.flatMap((x, i) => returnCalls(account.address, x.asset, amounts[i]!));
       const spends = items.map((x, i) => ({ asset: x.asset, amount: amounts[i]! }));
-      const r = await accountBatch(index, calls, spends, o, { later: relayLater('to-main') }, DEPOSIT_STEPS);
+      // The main account's later withdrawals (one per token), planned for the same sheet as live (MainGas.later).
+      const laterPlan = planMain(items.map(() => 'relayWithdraw' as const));
+      const later = [...relayLater('to-main'), ...laterGasLines(laterPlan, items.length, BNB_USD)];
+      const r = await accountBatch(index, calls, spends, o, { later, canLeave: true }, DEPOSIT_STEPS);
       const batch = newBatch();
+      laterOf.set(batch, { confirmed: laterGasOf(laterPlan, items.length), claimed: false });
       const tickets = items.map((x, i) => returnTicket(w, x.asset, amounts[i]!, QUICK, r.hash, batch));
       for (const [i] of items.entries()) opts?.onItemProgress?.(i, { step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
       return { batch, tickets, failed: [] };
@@ -849,6 +916,23 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     fundAndWait: (index, asset, amount, opts) =>
       fundAndWaitWith({ ...subWalletsApi, fund: (i, a, x, o) => fundWith(i, a, x, QUICK, o) }, sleep, 1_000, index, asset, amount, opts),
     async acceptSmallCrowd() {},
+    async retryWithdrawals(list, opts) {
+      const held = list.filter((t) => blockedOf.has(t.id));
+      if (held.length) {
+        // As live: the user asked, so the fee is planned in its own sheet (a top-up first when the gas account is short).
+        const steps = held.map((t): PlannedSignature => ({ label: 'Withdraw', functionName: 'withdraw', contract: relayFor(t.asset) }));
+        const title = held.length === 1 ? `Finish moving ${fmt(held[0]!.amount)} ${held[0]!.asset} into your private balance` : `Finish moving ${held.length} transfers into your private balance`;
+        const g = await mainGasFor(held.map(() => 'relayWithdraw' as const), { ...opts, intent: opts?.intent ?? { title, steps, rows: [{ label: 'To', value: 'Your private balance' }] } }, { title, own: steps, nothing: 'Nothing was withdrawn: the funds are safe in the relay.' });
+        await ask(main(), held.map((t) => ({ address: relayFor(t.asset), abi: snapRelayAbi, functionName: 'withdraw', args: [0n, PH, '0x', false] })), g.opts, undefined, g.extra);
+        await g.prepare();
+        for (const t of held) {
+          const s = relayStates.get(t.id);
+          if (!s) continue;
+          if (await withdrawFee(t, markPlanned(g.opts))) setTimeout(s.credit, 3_000 * speed);
+        }
+      }
+      return Promise.all(list.map((t) => subWalletsApi.relayStatus(t)));
+    },
     async returnFunds(index, asset, opts) {
       const w = sub(index);
       if (heldOf(w, asset) <= 0n) throw new Error(`"${w.label}" holds no ${asset}`);
@@ -861,6 +945,10 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       const elapsed = (Date.now() - s.started) / Math.max(speed * s.scale, 1e-6);
       let state: RelayStatus['state'] = 'depositing';
       for (const [at, st] of RELAY_TIMELINE) if (elapsed >= at) state = st;
+      const held = blockedOf.get(ticket.id);
+      if (held) return { state: 'withdrawing', detail: `Not withdrawn yet: ${held.reason}`, blocked: held };
+      // A move back is done only once the main account's withdrawal went out.
+      if (ticket.direction === 'to-main' && ticket.subWallet !== undefined && !withdrawn.has(ticket.id) && elapsed >= 35_000) state = 'withdrawing';
       const status: RelayStatus = { state };
       if (state === 'waiting-bucket') status.bucketFill = { have: Math.min(32, 24 + Math.floor((elapsed - 5_000) / 2_000)), need: 32 };
       if (state === 'waiting-delay') status.readyAt = s.started + 35_000 * speed * s.scale;
@@ -1092,7 +1180,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
   // ---------------------------------------------------------------- the gas station
   const STATION = fakeAddress('snap-gas-station');
   const BNB_USD = PRICES.BNB ?? 620.4;
-  const GAS_INFO = { enabled: true, station: STATION, feeBps: 500, minTopUp: unit(1), maxDripWei: 5_000_000_000_000_000n, bnbUsd: BNB_USD, maxAdvanceWei: DEFAULT_MAX_ADVANCE_WEI };
+  const GAS_INFO = { enabled: true, station: STATION, feeBps: 500, minTopUp: unit(1), maxDripWei: 5_000_000_000_000_000n, bnbUsd: BNB_USD, maxAdvanceWei: DEFAULT_MAX_ADVANCE_WEI, gasPriceWei: MOCK_GAS_PRICE };
   /** The station's own transfer: 21,000 gas at 2 gwei. */
   const DRIP_GAS_WEI = 21_000n * 2_000_000_000n;
   let gasBalance = scenario === 'default' ? unit(2.4) : 0n;
@@ -1148,7 +1236,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
         const run = after ?? planned;
         const step = (p: { step: Step; detail?: string }) => run.onProgress?.(p.step === 'sending' ? { step: 'signing', detail: p.detail ?? 'Topping up your gas account' } : { ...p, detail: p.detail ?? 'Topping up your gas account' });
         try {
-          const r = await gas.topUp(plan.usdc, plan.advance ? withAdvance({ ...run, onProgress: step }) : { ...run, onProgress: step });
+          const r = await gas.topUp(plan.usdc, plan.advance ? withAdvance({ ...run, onProgress: step }, plan.advanceWei) : { ...run, onProgress: step });
           if (!r.credited) throw new MainGasError(`Your gas account top-up of ${amount} went out, but the gas station hasn't credited it yet. ${o.nothing ?? 'Nothing was sent.'} Try again in a minute.`);
         } catch (error) {
           if (error instanceof MainGasError || (error instanceof Error && error.name === 'UserRejectedError')) throw error;
@@ -1168,11 +1256,13 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     if (!advanceIt && (!plan || plan.kind === 'own')) return;
     const fee = MAIN_GAS_UNITS[call] * MOCK_GAS_PRICE;
     const have = ledger.gas(MAIN_ACCOUNT);
-    if (have < (fee * MAIN_GAS_MARGIN.num) / MAIN_GAS_MARGIN.den) {
+    if (shortOf(have, fee)) {
       const onProgress = (p: { step: Step; detail?: string }) => opts?.onProgress?.(p.step === 'sending' ? { ...p, step: 'signing' } : p);
       try {
-        if (advanceIt) await advance(fee * AUTO_GAS_TARGET, { intent: opts?.intent, onProgress, signal: opts?.signal });
-        else await gas.ensureGas({ kind: 'main' }, fee * AUTO_GAS_TARGET, { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress, signal: opts?.signal });
+        // As live: the plan's advance covers what follows the top-up too; a drip brings 1.25x this fee, no more.
+        const planned = advanceWant(opts);
+        if (advanceIt) await advance(planned !== undefined && planned > dripTarget(fee) ? planned : dripTarget(fee), { intent: opts?.intent, onProgress, signal: opts?.signal });
+        else await gas.ensureGas({ kind: 'main' }, dripTarget(fee), { ...followUp('Network fee from your gas account', DRIP_STEP), onProgress, signal: opts?.signal });
       } catch (error) {
         if (have >= fee) return;
         if (error instanceof Error && error.name === 'UserRejectedError') throw error;
@@ -1198,7 +1288,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     gasBalance -= fromBalance;
     gasDebt += cost - fromBalance;
     const hash = fakeHash();
-    gasHistory.unshift({ at: Date.now(), kind: 'drip', amount: cost, usd: Number(cost) / 1e6, to: m.address, sentWei: want, hash });
+    gasHistory.unshift({ at: Date.now(), kind: 'advance', amount: cost, usd: Number(cost) / 1e6, to: m.address, sentWei: want, hash });
     return { hash, amount: want, debt: gasDebt };
   }
   const gasRefAddress = (ref: AccountRef): Address => {
@@ -1233,7 +1323,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
         plan = planMain(['confidentialTransfer'], { forTopUp: true });
         if (plan.kind === 'none') throw new NoMainGasError(plan.reason);
         o = { ...o, intent: opts?.intent ?? topUpIntent(amount, STATION, { advance: plan.kind === 'topup-first', drip: plan.kind === 'drip' }) };
-        if (plan.kind === 'topup-first') o = withAdvance(o);
+        if (plan.kind === 'topup-first') o = withAdvance(o, plan.advanceWei);
       }
       o = markPlanned(o);
       await ask(main(), [{ address: assetOf('USDC').confidential, abi: transferAbi, functionName: 'confidentialTransfer', args: [STATION, PH, '0x'] }], o);
@@ -1244,7 +1334,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       const repaid = gasDebt < amount ? gasDebt : amount;
       gasDebt -= repaid;
       gasBalance += amount - repaid;
-      gasHistory.unshift({ at: Date.now(), kind: 'topup', amount, usd: Number(amount) / 1e6, hash: r.hash });
+      gasHistory.unshift({ at: Date.now(), kind: 'topup', amount, usd: Number(amount) / 1e6, ...(repaid > 0n ? { repaid } : {}), hash: r.hash });
       log({ kind: 'send', counterparty: STATION, asset: 'USDC', amount, description: `Topped up the gas account with ${fmt(amount)} USDC` }, r.hash);
       return { ...r, credited: true, amount, balanceUsd: Number(gasBalance) / 1e6 };
     },
