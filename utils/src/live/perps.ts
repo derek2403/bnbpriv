@@ -358,7 +358,7 @@ export function createPerps(d: LiveModuleDeps): PerpsApi {
       const lastCheckId = async () => (await d.publicClient.readContract({ ...perps, functionName: 'getPosition', args: [id] })).lastCheckId;
       if (p.status === Status.Open) {
         const r = await d.write(main(), { ...perps, functionName: 'requestClose', args: [id] }, opts);
-        opts?.onProgress?.({ step: 'confirming', detail: 'Closes at the next price; the keeper settles it' });
+        opts?.onProgress?.({ step: 'confirming', detail: 'Closes at the next price; the keeper settles it', hash: r.hash });
         return r;
       }
       if (p.status === Status.Resting) {

@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 
 import { encodeAbiParameters, encodeEventTopics, getAddress, type Hex, type PublicClient } from 'viem';
 
-import type { ActionOptions, NetworkFee, RelayTicket } from '../src/api.ts';
+import type { ActionOptions, NetworkFee, RelayStatus, RelayTicket } from '../src/api.ts';
 import { relayAt } from '../src/chain.ts';
 import { LaterGasError, MainGasError, type LaterGas } from '../src/gas.ts';
 import relaysFile from '../src/generated/relays-97.json' with { type: 'json' };
@@ -16,6 +16,9 @@ import { snapRelayAbi } from '../src/generated/abis.ts';
 import { createKeys, memoryStore } from '../src/keys.ts';
 import type { MainGas } from '../src/live/gas.ts';
 import { createRelay, type StoredTicket } from '../src/live/relay.ts';
+
+/** A status without the transactions it names (the explorer links): what these tests compare. */
+const bare = ({ hash: _hash, withdrawHash: _withdrawHash, nativeHash: _nativeHash, ...s }: RelayStatus): RelayStatus => s;
 
 const PHRASE = 'test test test test test test test test test test test junk';
 const HASH = `0x${'ab'.repeat(32)}` as Hex;
@@ -149,7 +152,9 @@ void describe("a move back's withdrawals: their fee in the move back's sheet, ru
   void it('the background withdrawal runs what the sheet confirmed, no sheet, its top-up claimed once for the batch', async () => {
     const h = await harness({ runLater: async (_c, _calls, x) => (await x.claim() ? { intent: { title: x.title, preConfirmed: true, steps: [x.step] } } : Promise.reject(new LaterGasError('used'))) });
     const [usdc, bnb] = h.due();
-    assert.deepEqual(await h.relay.relayStatus(usdc!), { state: 'done' });
+    const done = await h.relay.relayStatus(usdc!);
+    assert.deepEqual(bare(done), { state: 'done' });
+    assert.match(done.withdrawHash ?? '', /^0x[0-9a-f]{64}$/, 'the withdrawal it sent, for the explorer link');
     // Two withdrawals were open: planned for both; the top-up claim was taken by the first one.
     assert.deepEqual(h.laterCalls.map((c) => [c.count, c.claimed, c.confirmed?.topUpUsdc]), [[2, true, '2000000']]);
     assert.deepEqual(h.writes, [{ address: USDC_RELAY, functionName: 'withdraw', title: 'Finish moving 6.96 USDC into your private balance', preConfirmed: true }]);
@@ -176,7 +181,7 @@ void describe("a move back's withdrawals: their fee in the move back's sheet, ru
     });
     const list = h.due();
     const out = await Promise.all(list.map((t) => h.relay.relayStatus(t)));
-    assert.deepEqual(out, [{ state: 'done' }, { state: 'done' }]);
+    assert.deepEqual(out.map(bare), [{ state: 'done' }, { state: 'done' }]);
     assert.deepEqual(h.laterCalls.map((c) => [c.count, c.claimed]), [[2, true], [1, undefined]]);
   });
 
@@ -184,7 +189,7 @@ void describe("a move back's withdrawals: their fee in the move back's sheet, ru
     const h = await harness({ runLater: async () => Promise.reject(new MainGasError("The network fee couldn't be paid from your gas account: Top up your gas account or add BNB. Nothing was sent.")) });
     const [usdc] = h.due();
     const s = await h.relay.relayStatus(usdc!);
-    assert.deepEqual(s, {
+    assert.deepEqual(bare(s), {
       state: 'withdrawing',
       detail: "Not withdrawn yet: The network fee couldn't be paid from your gas account: Top up your gas account or add BNB",
       blocked: { reason: "The network fee couldn't be paid from your gas account: Top up your gas account or add BNB", action: 'top-up' },
@@ -207,7 +212,7 @@ void describe("a move back's withdrawals: their fee in the move back's sheet, ru
     const third = await h.relay.relayStatus(usdc!);
     assert.deepEqual(third.blocked, { reason: 'The RPC answered 502', action: 'retry' });
     // It keeps trying on its own: the fourth check goes through.
-    assert.deepEqual(await h.relay.relayStatus(usdc!), { state: 'done' });
+    assert.deepEqual(bare(await h.relay.relayStatus(usdc!)), { state: 'done' });
     const t = h.saved().find((x) => x.id === 'relay-1')!;
     assert.deepEqual([t.blocked, t.withdrawFails, t.withdrawError], [undefined, undefined, undefined]);
   });
@@ -217,7 +222,7 @@ void describe("a move back's withdrawals: their fee in the move back's sheet, ru
     const list = h.due();
     for (const t of list) assert.equal((await h.relay.relayStatus(t)).blocked?.action, 'top-up');
     const out = await h.relay.retryWithdrawals(list);
-    assert.deepEqual(out, [{ state: 'done' }, { state: 'done' }]);
+    assert.deepEqual(out.map(bare), [{ state: 'done' }, { state: 'done' }]);
     // Planned once for both (the plan's own sheet; a top-up first when the gas account is short), not by runLater.
     assert.deepEqual(h.planned, [{ calls: 2, title: 'Finish moving 2 transfers into your private balance' }]);
     assert.equal(h.laterCalls.length, 2, 'only the two background tries before');
@@ -228,7 +233,7 @@ void describe("a move back's withdrawals: their fee in the move back's sheet, ru
   void it('a ticket from before this (no confirmed plan) still withdraws; runLater decides without one', async () => {
     const h = await harness();
     const [usdc] = h.due(null);
-    assert.deepEqual(await h.relay.relayStatus(usdc!), { state: 'done' });
+    assert.deepEqual(bare(await h.relay.relayStatus(usdc!)), { state: 'done' });
     assert.equal(h.laterCalls[0]!.confirmed, undefined);
   });
 });

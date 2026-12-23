@@ -8,6 +8,34 @@ import stocksFile from './generated/stocks-97.json' with { type: 'json' };
 export { bscTestnet };
 export const CHAIN_ID = 97 as const;
 
+// ------------------------------------------------------------------ block explorer
+
+/** BscScan for each BNB Smart Chain network SNAP! knows (testnet 97, mainnet 56). */
+const EXPLORERS: Readonly<Record<number, string>> = { 56: 'https://bscscan.com', 97: 'https://testnet.bscscan.com' };
+
+/** The block explorer of `chainId` (CHAIN_ID by default), or undefined for a chain without one listed. */
+export function explorerBase(chainId: number = CHAIN_ID): string | undefined {
+  return Object.hasOwn(EXPLORERS, chainId) ? EXPLORERS[chainId] : undefined;
+}
+
+/** The explorer SNAP! links to (CHAIN_ID's). */
+export const EXPLORER_URL: string = explorerBase()!;
+
+/** Whether `hash` is a transaction hash (32 bytes of hex). */
+export const isTxHash = (hash: unknown): hash is `0x${string}` => typeof hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(hash);
+
+/** BscScan's page of transaction `hash`; undefined when it isn't a transaction hash or the chain has no explorer. */
+export function explorerTxUrl(hash: string | null | undefined, chainId: number = CHAIN_ID): string | undefined {
+  const base = explorerBase(chainId);
+  return base && isTxHash(hash) ? `${base}/tx/${hash}` : undefined;
+}
+
+/** BscScan's page of address `address`; undefined when it isn't an address or the chain has no explorer. */
+export function explorerAddressUrl(address: string | null | undefined, chainId: number = CHAIN_ID): string | undefined {
+  const base = explorerBase(chainId);
+  return base && typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? `${base}/address/${address}` : undefined;
+}
+
 /** One tokenized stock of contracts/deployments/stocks-97.json (copied to utils/src/generated/stocks-97.json). */
 export interface StockDeployment {
   symbol: string;

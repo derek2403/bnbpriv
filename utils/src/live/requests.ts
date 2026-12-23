@@ -45,6 +45,8 @@ interface StoredRequest {
   createdAt: number;
   /** Private receive: the most this request was seen paid, so it stays paid once the funds are swept. */
   paidSeen?: string;
+  /** A normal request: the transaction that created it. */
+  hash?: Hex;
 }
 interface StoredReceive {
   index: number;
@@ -106,6 +108,7 @@ export function createRequests(d: RequestsDeps) {
     `snap:pay?r=${b64.encode(JSON.stringify({ v: 1, id: r.id, asset: r.asset, amount: r.amount, memo: r.memo, payee: r.payee, p: r.privateReceive } satisfies LinkBody))}`;
   const toRequest = (r: StoredRequest): PaymentRequest => ({
     id: r.id, asset: r.asset, amount: BigInt(r.amount), memo: r.memo, payee: r.payee, privateReceive: r.privateReceive, link: linkOf(r), createdAt: r.createdAt,
+    ...(r.hash ? { hash: r.hash } : {}),
   });
 
   /** What a one-time address has received so far: its confidential balance (it decrypts its own) plus public tokens. */
@@ -158,7 +161,7 @@ export function createRequests(d: RequestsDeps) {
         const receipt = await d.publicClient.getTransactionReceipt({ hash });
         const [ev] = parseEventLogs({ abi: paymentRequestsAbi, eventName: 'RequestCreated', logs: receipt.logs });
         if (!ev) throw new Error('The request was not recorded');
-        stored = { id: (ev.args as { id: Hex }).id, asset, amount: amount.toString(), memo, payee: m.address, privateReceive: false, createdAt: Date.now() };
+        stored = { id: (ev.args as { id: Hex }).id, asset, amount: amount.toString(), memo, payee: m.address, privateReceive: false, createdAt: Date.now(), hash };
       }
       await d.records.update<StoredRequest[]>('requests', [], (list) => [stored, ...list]);
       return toRequest(stored);

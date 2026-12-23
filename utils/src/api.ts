@@ -370,6 +370,8 @@ export interface Progress {
   step: Step;
   /** Short plain-language detail, e.g. "Bucket 3: 27 of 32 deposits". */
   detail?: string;
+  /** Live, while confirming: the transaction just sent (for the UI's explorer link before it is confirmed). */
+  hash?: Hex;
 }
 
 export interface ActionOptions {
@@ -484,6 +486,8 @@ export interface PaymentRequest {
   /** A link or QR payload for the payer. */
   link: string;
   createdAt: number;
+  /** Live, a normal request: the transaction that created it (none for a private one: it is off-chain). */
+  hash?: Hex;
 }
 
 export interface RequestStatus {
@@ -562,6 +566,8 @@ export interface SwapStatus {
   amountOut?: bigint;
   /** The public batch total, noise included. */
   batchTotal?: bigint;
+  /** Live, once paid out: the transaction that delivered the tokens (the claim, or the refund after a cancel). */
+  claimHash?: Hex;
 }
 
 export interface SwapsApi {
@@ -749,6 +755,12 @@ export interface RelayStatus {
    * (subWallets.retryWithdrawals or relayStatus) looks again now.
    */
   unsure?: 'checking' | 'unknown';
+  /** Live: the deposit (or sweep) transaction, once known (it may be found after the ticket was made). */
+  hash?: Hex;
+  /** Live: the relay withdrawal (payout) transaction, once sent. */
+  withdrawHash?: Hex;
+  /** Live, BNB moved to an account: the transaction that turned the WBNB payout into BNB there, once sent. */
+  nativeHash?: Hex;
 }
 
 /** subWallets.fundAndWait: fund through the relay, then follow the transfer until the funds have arrived. */
@@ -1073,6 +1085,8 @@ export interface AccessGrant {
   viewer: Address;
   label?: string;
   until: number;
+  /** Live: the transaction that gave the access (when this device sent it). */
+  hash?: Hex;
 }
 
 export interface AccessApi {

@@ -378,6 +378,7 @@ test('history rows in plain words, newest first', () => {
   assert.equal(t.label, 'Withdrawal of 1 USDT');
   assert.equal(t.amount, -1);
   assert.equal(t.hash, '0xd1');
+  assert.equal(t.chainId, 97, 'a BNB testnet transfer: its hash gets a BscScan link');
 });
 
 test('live: setup also turns on account privacy, on the same sheet', async () => {

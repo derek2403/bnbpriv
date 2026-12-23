@@ -358,7 +358,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     gas.forgetMainRead();
     const hash = await withUnderpricedRetry(client, gasPrice, (price) => wallet(account).writeContract({ ...(request as object), gasPrice: price } as never));
     await onSent?.(hash);
-    opts?.onProgress?.({ step: 'confirming' });
+    opts?.onProgress?.({ step: 'confirming', hash });
     const receipt = await client.waitForTransactionReceipt({ hash });
     if (receipt.status !== 'success') throw new Error(`The transaction failed: ${hash}`);
     return { hash };
@@ -739,6 +739,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const [ev] = await firstEvents(BigInt(t.block), (fromBlock, toBlock) =>
         publicClient.getContractEvents({ address: t.batcher, abi: pancakeSwapBatcherAbi, eventName, args: { batchId: BigInt(t.batchId), account: s.main.address }, fromBlock, toBlock }),
       );
+      const claimHash = (ev as { transactionHash?: Hex | null } | undefined)?.transactionHash;
+      if (claimHash) out.claimHash = claimHash;
       if (ev && state === 'settled') {
         const amount = (ev as unknown as { args: { amount: Hex } }).args.amount;
         out.state = 'claimed';

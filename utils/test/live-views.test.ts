@@ -152,7 +152,7 @@ void describe('accountant read access', () => {
     const t = await setup();
     const access = createAccess({ ...t.deps, prices: async () => ({ USDC: 1, BNB: 600, NVDA: 100, TSLA: 200 }) });
     const main = t.session().main.address;
-    await access.grant(VIEWER.toLowerCase() as Address, 30, 'Accountant');
+    const granted = await access.grant(VIEWER.toLowerCase() as Address, 30, 'Accountant');
     assert.equal(t.sent.length, 1);
     const tx = t.sent[0]!;
     assert.equal(tx.from, main);
@@ -167,10 +167,11 @@ void describe('accountant read access', () => {
     // Nothing on-chain yet: the list shows nothing, whatever the local record says.
     assert.deepEqual(await access.list(), []);
     for (const token of tokenContracts()) t.chain.expiry.set(t.key(main, VIEWER, token), until);
-    assert.deepEqual(await access.list(), [{ viewer: VIEWER, label: 'Accountant', until: Number(until) * 1000 }]);
+    // Listed with the grant's transaction, for its BscScan link.
+    assert.deepEqual(await access.list(), [{ viewer: VIEWER, label: 'Accountant', until: Number(until) * 1000, hash: granted.hash }]);
     // Access still there for some tokens stays listed, so it can be ended.
     t.chain.expiry.set(t.key(main, VIEWER, tokenContracts()[0]!), 0n);
-    assert.deepEqual(await access.list(), [{ viewer: VIEWER, label: 'Accountant', until: Number(until) * 1000 }]);
+    assert.deepEqual(await access.list(), [{ viewer: VIEWER, label: 'Accountant', until: Number(until) * 1000, hash: granted.hash }]);
     t.chain.expiry.set(t.key(main, VIEWER, tokenContracts()[0]!), until);
 
     await access.revoke(VIEWER);

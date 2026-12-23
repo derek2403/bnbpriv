@@ -1828,6 +1828,17 @@ export function createRelay(d: RelayDeps): Pick<
    * (its own sheet was confirmed) instead of what the move back's sheet confirmed.
    */
   async function relayStatus(ticket: RelayTicket, force = false, withOpts?: ActionOptions): Promise<RelayStatus> {
+    const status = await relayStatusOf(ticket, force, withOpts);
+    // The transactions known so far, for the UI's explorer links (the deposit's may be found after the ticket was made).
+    const t = (await tickets.all()).find((x) => x.id === ticket.id);
+    const hash = t?.hash ?? ticket.hash;
+    const withdrawHash = t?.withdrawHash ?? t?.withdrawSent;
+    // A BNB payout's unwrap in the account ('failed' and 'skipped' are not transactions).
+    const nativeHash = t?.nativeHash && t.nativeHash !== 'failed' && t.nativeHash !== 'skipped' ? t.nativeHash : undefined;
+    return { ...status, ...(hash ? { hash } : {}), ...(withdrawHash ? { withdrawHash } : {}), ...(nativeHash ? { nativeHash } : {}) };
+  }
+
+  async function relayStatusOf(ticket: RelayTicket, force: boolean, withOpts?: ActionOptions): Promise<RelayStatus> {
     let t = (await tickets.all()).find((x) => x.id === ticket.id);
     if (!t) throw new Error('Unknown transfer');
     if (t.done) return { state: 'done' };

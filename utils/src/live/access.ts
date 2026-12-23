@@ -134,7 +134,7 @@ export function createAccess(d: AccessDeps): AccessApi {
           state: grantState((await expiries(m.address, g.viewer)).map((e) => e.expiry).filter((e) => e > BigInt(t)), t),
         })),
       );
-      return checked.filter((c) => c.state).map((c): AccessGrant => ({ viewer: c.g.viewer, label: c.g.label, until: c.state!.until }));
+      return checked.filter((c) => c.state).map((c): AccessGrant => ({ viewer: c.g.viewer, label: c.g.label, until: c.state!.until, ...(c.g.hash ? { hash: c.g.hash } : {}) }));
     },
 
     async readAs(owner, opts?: ActionOptions): Promise<SharedAccount> {
