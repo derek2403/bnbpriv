@@ -8,7 +8,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "1000000",
       "minDeposit": "5000000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "BNB": {
       "address": "0x98EA1f0111bAfa06914860B765063bf7007b83DB",
@@ -17,7 +17,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "2300",
       "minDeposit": "11000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "NVDA": {
       "address": "0xd4d103918109Fb6c1d718952cE83F327B0713a76",
@@ -26,7 +26,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "7400",
       "minDeposit": "37000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "TSLA": {
       "address": "0x26AfB241B17866BAed9c6DD9886DFE6F9E319d5f",
@@ -35,7 +35,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "2600",
       "minDeposit": "13000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "AAPL": {
       "address": "0xFA92e598b27bc699aF6AB912713CD4e84E426663",
@@ -44,7 +44,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "2900",
       "minDeposit": "15000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "MSFT": {
       "address": "0xb830705A71D65B41D8eD3AF6058e826aE5070d8e",
@@ -53,7 +53,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "2200",
       "minDeposit": "11000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "GOOGL": {
       "address": "0x1Ea9725605375EE151DEf3e083A2a9d624905A05",
@@ -62,7 +62,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "3500",
       "minDeposit": "17000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "AMZN": {
       "address": "0x7d1Dc91D2b6edEDd74B869BfFcBd5099f757B2FF",
@@ -71,7 +71,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "3700",
       "minDeposit": "18000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "META": {
       "address": "0x74CB74ecce5a4B8fb806c3c1589591c7DB67A4Fc",
@@ -80,7 +80,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "1400",
       "minDeposit": "6800",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "NFLX": {
       "address": "0xd6bDA74D77D8aa0598d081fc57C133A5fdA4F7F9",
@@ -89,7 +89,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "16000",
       "minDeposit": "79000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "AMD": {
       "address": "0x09E1b5489D8D37D3Eed1E3a225679E0b07082CD7",
@@ -98,7 +98,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "2100",
       "minDeposit": "11000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "PLTR": {
       "address": "0xfa6B58A7F9A881aD4658272d866948602b43c25F",
@@ -107,7 +107,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "4900",
       "minDeposit": "25000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "COIN": {
       "address": "0x6df3B1e796E8C4Ee6f6218B3693C172b41e6cf46",
@@ -116,7 +116,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "11000",
       "minDeposit": "54000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     },
     "MSTR": {
       "address": "0xC8837d482644a427EDB3f2231D3d7FE4C81F7e92",
@@ -125,7 +125,7 @@
       "submitter": "0x92c7aa46DBF0CC9C6D77782C579f8c2f77E41028",
       "fee": "17000",
       "minDeposit": "87000",
-      "gasPayout": "1000000000000000"
+      "gasPayout": "0"
     }
   }
 }

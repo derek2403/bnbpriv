@@ -26,8 +26,9 @@ import { formatEther, formatUnits, getAddress, parseEther, toFunctionSelector, z
 dotenv.config({ path: new URL('../.env', import.meta.url).pathname, quiet: true });
 
 const BUCKET_SIZE = 8n;
-const GAS_PAYOUT = parseEther('0.001');
-const FLOAT = parseEther('0.02');
+// No gas allowance: accounts' gas is sponsored over EIP-7702 (fee in their USDC or WBNB, or the gas account), so relays send no BNB.
+const GAS_PAYOUT = 0n;
+const FLOAT = GAS_PAYOUT > 0n ? parseEther('0.02') : 0n;
 const FEE_USD = 1;
 const MIN_DEPOSIT_USD = 5;
 const TOKEN_DECIMALS = 6; // every confidential wrapper (ERC-7984) has 6 decimals
