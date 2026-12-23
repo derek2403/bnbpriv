@@ -1,17 +1,18 @@
 import { concat, keccak256, toBytes } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
-import type { ActionOptions } from '../api.ts';
+import type { ActionOptions, BatchResult, Hex } from '../api.ts';
 import { inPublic } from '../confirm.ts';
 import type { LiveModuleDeps } from '../live/deps.ts';
 import { createFunding } from './funding.ts';
-import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, type ProtocolContext, type ProtocolKey } from './types.ts';
+import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, type ProtocolContext, type ProtocolKey, type SendCallsOpts, type SubWalletCall } from './types.ts';
 
 /**
- * The live context each protocol adapter gets: the sub-wallet's key never leaves the core, every send goes through
- * the core's write() (simulate, confirmation hook, 2x gas price, unbatched transport for sub-wallets), every read
- * naming a sub-wallet through the unbatched client, every HTTP request through the routed fetch (Nym in the apps).
- * MAIN_ACCOUNT (-1) acts as the main account (main-account mode, types.ts): same sends and sheets, from the main key.
+ * The live context each protocol adapter gets: the account's key never leaves the core; an account's calls go out as
+ * one sponsored batch through the core's sendCalls (live/sponsor.ts: one sheet, SNAP! pays the BNB and is paid back in
+ * the account's USDC/WBNB or by the gas account); every read naming an account through the unbatched client; every
+ * HTTP request through the routed fetch (Nym in the apps). MAIN_ACCOUNT (-1) acts as the main account (main-account
+ * mode, types.ts): its calls are sent one by one from the main key through write(), with the same sheets.
  */
 /**
  * `used(i)`: called once an action signed anything as account `i` (a transaction, a signature, an API action the user
@@ -20,9 +21,21 @@ import { MAIN_ACCOUNT, ProtocolHttpError, type FundingDeps, type JsonRequest, ty
 export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, funding: FundingDeps, used?: (i: number) => void): ProtocolContext {
   const account = (i: number) => {
     if (i === MAIN_ACCOUNT) return d.session().main;
-    if (!Number.isInteger(i) || i < 0) throw new Error('No such sub-wallet');
+    if (!Number.isInteger(i) || i < 0) throw new Error('No such account');
     return d.session().subWallet(i);
   };
+  /** All of an action's calls: one sponsored batch for an account; one by one from the main key for MAIN_ACCOUNT. */
+  async function sendCalls(i: number, calls: SubWalletCall[], opts?: SendCallsOpts): Promise<BatchResult> {
+    if (calls.length === 0) throw new Error('Nothing to send');
+    const a = account(i);
+    if (i === MAIN_ACCOUNT || !d.sendCalls) {
+      const hashes: Hex[] = [];
+      for (const c of calls) hashes.push((await d.write(a, c as never, as(i, opts))).hash);
+      return mark(i, Promise.resolve({ hash: hashes.at(-1)!, hashes }));
+    }
+    const { spends, groups, ...rest } = opts ?? {};
+    return mark(i, d.sendCalls(a, calls as never, { ...rest, ...(spends ? { spends } : {}), ...(groups ? { groups } : {}) }));
+  }
   const { ensureFunds, planFunding } = createFunding(funding);
   const mark = async <T>(i: number, p: Promise<T>): Promise<T> => {
     const v = await p;
@@ -80,10 +93,16 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
   return {
     autoGas: () => d.autoGas?.() ?? false,
     key,
+    sendCalls,
+    gasless: (i) => (i === MAIN_ACCOUNT ? (d.autoGas?.() ?? false) : (d.sponsor?.gasless() ?? false)),
+    async feeReserve(i, token) {
+      if (i === MAIN_ACCOUNT || !d.sponsor) return 0n;
+      return d.sponsor.feeReserve(account(i), token);
+    },
     client: d.soloClient,
     sharedClient: d.publicClient,
     address: (i) => account(i).address,
-    send: (i, call, opts) => mark(i, d.write(account(i), call, as(i, opts))),
+    send: (i, call, opts) => sendCalls(i, [call], opts).then((r) => ({ hash: r.hash })),
     async signTypedData(i, def, opts, extra) {
       const a = account(i);
       await d.gate.typedData(a, def, as(i, opts), extra);
@@ -97,8 +116,8 @@ export function createProtocolContext(d: LiveModuleDeps, key: ProtocolKey, fundi
     agent,
     async signTypedDataAsAgent(i, def, opts, extra) {
       const a = agent(i);
-      // Shown as the sub-wallet's (or the main account's): the agent only ever acts for it.
-      const whose = i === MAIN_ACCOUNT ? 'your main account' : 'this sub-wallet';
+      // Shown as the account's (or the main account's): the agent only ever acts for it.
+      const whose = i === MAIN_ACCOUNT ? 'your main account' : 'this account';
       await d.gate.typedData(account(i), def, as(i, opts), { ...extra, notes: [`Signed by ${whose}'s ${key} trading key ${a.address}, which holds no funds.`, ...(extra?.notes ?? [])] });
       return mark(i, a.signTypedData(def));
     },

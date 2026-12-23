@@ -1,11 +1,12 @@
-import { keccak256, toHex, type Hex } from 'viem';
+import { getAddress, keccak256, toHex, type Hex } from 'viem';
 
-import type { AccountRef, ActionOptions, AssetSymbol, GasApi, Step } from '../api.ts';
+import type { AccountRef, ActionOptions, Address, AssetSymbol, BatchResult, GasApi, NetworkFee, Step } from '../api.ts';
+import { ASSETS } from '../chain.ts';
 import { followUp, inPublic, type Gate } from '../confirm.ts';
 import { AUTO_GAS_TARGET, DRIP_STEP, gasNote } from '../gas.ts';
 import type { Session } from '../keys.ts';
 import { createFunding } from './funding.ts';
-import { MAIN_ACCOUNT, type FundingDeps, type MockProtocolContext, type ProtocolKey } from './types.ts';
+import { MAIN_ACCOUNT, type FundingDeps, type MockProtocolContext, type ProtocolKey, type SendCallsOpts } from './types.ts';
 
 /**
  * The demo sub-wallets' balances, kept by mock.ts (the same ones subWallets.list() shows). Amounts in 6-decimal units.
@@ -17,6 +18,18 @@ export interface MockLedger {
   gas(subWallet: number): bigint;
   spendGas(subWallet: number, wei: bigint): void;
   addGas(subWallet: number, wei: bigint): void;
+}
+
+/**
+ * The demo sponsor (mock.ts): who pays an account's batch and how much, as live's sendCalls decides it. Fees: 0.02 USDC
+ * from the account when it keeps at least 0.04 USDC after the action; else $0.02 from the gas account (autoGas on and
+ * enough in it); else 0.0001 BNB from the account; else NoFeePayerError.
+ */
+export interface MockSponsor {
+  /** The fee for account `i`'s next batch, after what it spends; throws NoFeePayerError (nothing sent) when no one can pay. */
+  fee(i: number, spends: readonly { asset: AssetSymbol; amount: bigint }[], estimate: boolean, opts?: { canLeave?: boolean }): NetworkFee;
+  /** Takes the fee from whoever pays it. */
+  charge(i: number, fee: NetworkFee): void;
 }
 
 export interface MockContextDeps {
@@ -31,6 +44,15 @@ export interface MockContextDeps {
   autoGas?: () => boolean;
   /** An app signed something as account `i` (as live's context `used`): the core records it in SubWallet.apps. */
   onUse?: (key: ProtocolKey, i: number) => void;
+  /** The demo sponsor (mock.ts). Without it, accounts' batches are free (tests). */
+  sponsor?: MockSponsor;
+}
+
+/** The asset a token address (an underlying ERC-20, or 'native' BNB) is, for the demo ledger. */
+export function assetOfToken(token: Address | 'native'): AssetSymbol | undefined {
+  if (token === 'native') return 'BNB';
+  const t = getAddress(token);
+  return Object.values(ASSETS).find((a) => getAddress(a.underlying) === t)?.symbol;
 }
 
 /** The demo's stand-in network fee, as mock.ts: 100,000 gas at 2 gwei. */
@@ -52,7 +74,7 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
     });
   const account = (i: number) => {
     if (i === MAIN_ACCOUNT) return d.session().main;
-    if (!Number.isInteger(i) || i < 0) throw new Error('No such sub-wallet');
+    if (!Number.isInteger(i) || i < 0) throw new Error('No such account');
     return d.session().subWallet(i);
   };
   const memories = new Map<number, unknown>();
@@ -80,13 +102,12 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
     }
   }
 
-  return {
-    key,
-    address: (i) => account(i).address,
-    sleep,
-    async send(i, calls, opts) {
-      account(i);
-      const out = [];
+  /** One batch from an account: one sheet with the demo fee, the progress once, one hash. */
+  async function sendCalls(i: number, calls: Parameters<Gate['transaction']>[1][], opts?: SendCallsOpts): Promise<BatchResult> {
+    const a = account(i);
+    if (calls.length === 0) throw new Error('Nothing to send');
+    if (i === MAIN_ACCOUNT) {
+      const hashes: Hex[] = [];
       for (const call of calls) {
         await askAndFuel(i, call, opts);
         for (const [step, ms] of STEPS) {
@@ -94,10 +115,54 @@ export function createMockProtocolContext(d: MockContextDeps, key: ProtocolKey):
           await sleep(ms, opts?.signal);
         }
         d.ledger.spendGas(i, MOCK_FEE / 4n);
-        out.push({ hash: fakeHash() });
+        hashes.push(fakeHash());
       }
-      if (calls.length) await mark(i, Promise.resolve());
-      return out;
+      await mark(i, Promise.resolve());
+      return { hash: hashes.at(-1)!, hashes };
+    }
+    const spends = (opts?.spends ?? []).flatMap((x) => {
+      const asset = assetOfToken(x.token);
+      return asset ? [{ asset, amount: x.amount }] : [];
+    });
+    for (const c of calls) if (c.value) spends.push({ asset: 'BNB', amount: c.value / 10n ** 12n });
+    // Who pays is known before the sheet: with no payer, nothing is asked or sent.
+    const estimate = d.sponsor?.fee(i, spends, true);
+    const final = estimate ? d.sponsor!.fee(i, spends, false) : undefined;
+    const later = final ? sleep(300).then(() => final, () => undefined) : undefined;
+    await d.gate.batch(a, calls, as(i, opts), estimate ? { networkFee: estimate, ...(later ? { networkFeeLater: later } : {}) } : undefined);
+    for (const [step, ms] of STEPS) {
+      opts?.onProgress?.({ step, ...(step === 'sending' && final ? { detail: 'SNAP! is sending it and paying the BNB' } : {}) });
+      await sleep(ms, opts?.signal);
+    }
+    if (final) d.sponsor!.charge(i, final);
+    const hash = fakeHash();
+    await mark(i, Promise.resolve());
+    return { hash, hashes: [hash], ...(final ? { fee: { payer: final.payer, ...(final.token ? { token: final.token } : {}), amount: final.amount } } : {}) };
+  }
+
+  return {
+    key,
+    address: (i) => account(i).address,
+    sleep,
+    sendCalls,
+    gasless: (i) => (i === MAIN_ACCOUNT ? !!d.autoGas?.() : true),
+    async feeReserve(i, token) {
+      if (i === MAIN_ACCOUNT || !d.sponsor) return 0n;
+      const asset = assetOfToken(token);
+      if (asset !== 'USDC') return 0n;
+      // USDC is kept back only when it is the only way to pay: the demo's cap is 0.04 USDC.
+      try {
+        d.sponsor.fee(i, [{ asset: 'USDC', amount: d.ledger.balance(i, 'USDC') }], true);
+        return 0n;
+      } catch {
+        return 40_000n;
+      }
+    },
+    async send(i, calls, opts) {
+      account(i);
+      if (calls.length === 0) return [];
+      const r = await sendCalls(i, calls, opts);
+      return i === MAIN_ACCOUNT ? r.hashes.map((hash) => ({ hash })) : calls.map(() => ({ hash: r.hash }));
     },
     async signTypedData(i, def, opts, extra) {
       const a = account(i);

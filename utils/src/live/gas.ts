@@ -40,9 +40,26 @@ export interface LiveGas extends GasApi {
    * Skips the balance read ensureGas makes.
    */
   drip(ref: AccountRef, wantWei: bigint, balance: bigint, opts?: ActionOptions): Promise<EnsureGasResult>;
+  /** The gas account's balance as last read or charged in this session (micro-USD), or undefined. No network. */
+  lastBalance(): bigint | undefined;
+  /** A balance the station answered elsewhere (a sponsored batch it charged). */
+  noteBalance(balance: bigint): void;
 }
 
 export function createGas(d: GasDeps): LiveGas {
+  /** The last balance seen, per main account. */
+  let known: { main: Address; balance: bigint } | undefined;
+  const mainNow = () => {
+    try {
+      return d.session().main.address;
+    } catch {
+      return undefined;
+    }
+  };
+  const remember = (balance: bigint | undefined) => {
+    const m = mainNow();
+    if (m && balance !== undefined) known = { main: m, balance };
+  };
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const main = () => d.session().main;
   const addressOf = (ref: AccountRef): Address => {
@@ -164,6 +181,8 @@ export function createGas(d: GasDeps): LiveGas {
   return {
     info,
     drip,
+    lastBalance: () => (known && known.main === mainNow() ? known.balance : undefined),
+    noteBalance: remember,
     async account() {
       // Top-ups whose credit was missed (closed tab, network) are asked for again first.
       for (const hash of await pendingList()) {
@@ -171,8 +190,9 @@ export function createGas(d: GasDeps): LiveGas {
       }
       const r = await call('/gas/account', await accountAuth());
       if (r.status !== 200) throw new Error(failure(r));
-      const known = await accountsByAddress();
-      const { balance, history } = parseGasAccount(r.body, (to) => known.get(getAddress(to)));
+      const accounts = await accountsByAddress();
+      const { balance, history } = parseGasAccount(r.body, (to) => accounts.get(getAddress(to)));
+      remember(balance);
       return { balance, balanceUsd: Number(balance) / 1e6, history, pending: (await pendingList()).length };
     },
     async topUp(amount, opts) {
@@ -191,6 +211,7 @@ export function createGas(d: GasDeps): LiveGas {
       for (let n = 0; n < TOPUP_TRIES; n++) {
         const c = await credit(hash).catch(() => ({ ok: false as const, balance: undefined }));
         if (c.ok) {
+          remember(c.balance);
           await setPending((l) => l.filter((h) => h !== hash));
           return { hash, credited: true, amount: c.amount, balanceUsd: c.balance === undefined ? undefined : Number(c.balance) / 1e6 };
         }

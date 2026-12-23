@@ -1,7 +1,8 @@
 import type { HDAccount, PublicClient, Transport } from 'viem';
 
-import type { ActionOptions, Address, Hex, TxResult } from '../api.ts';
-import type { Gate } from '../confirm.ts';
+import type { ActionOptions, Address, BatchResult, Hex, NetworkFee, SponsorApi, TxResult } from '../api.ts';
+import type { Draft, Gate } from '../confirm.ts';
+import type { BatchCall } from '../sponsor.ts';
 import type { Session } from '../keys.ts';
 import type { Records } from './records.ts';
 import type { Zama } from './zama.ts';
@@ -18,10 +19,55 @@ export type Write = (
   onSent?: (hash: Hex) => Promise<unknown> | void,
 ) => Promise<TxResult>;
 
+export type { BatchCall };
+
+/** What one token of an action spends (the ERC-20, or 'native' BNB), so the fee is paid from what is left. */
+export interface TokenSpend {
+  token: Address | 'native';
+  amount: bigint;
+}
+
+export interface SendCallsOptions extends ActionOptions {
+  spends?: TokenSpend[];
+  /** Sizes of indivisible runs of calls, in order: a batch over the sponsor's limits is split only between them. */
+  groups?: number[];
+  /** The sheet was asked ahead with this fee: no sheet unless the quote is above its max or the payer changes privacy. */
+  confirmedFee?: NetworkFee;
+  /** The sheet was asked ahead without a fee (Gate.ahead): no sheet unless the payer changes privacy. */
+  asked?: boolean;
+  /**
+   * Never the gas account: for follow-ups confirmed earlier with no sheet now (a payout's unwrap), where nothing would
+   * tell the user that the SNAP! server learns whose account this is.
+   */
+  noGasAccount?: boolean;
+  /** "All of it" actions: the calls rebuilt to leave `fee.max` of the fee's token behind. */
+  leaveFee?: (fee: NetworkFee) => BatchCall[];
+  /** As soon as a transaction's hash is known, before its receipt. */
+  onSent?: (hash: Hex) => Promise<unknown> | void;
+  /** Each transaction's receipt (one per chunk), e.g. to read events from it. */
+  onReceipt?: (receipt: import('viem').TransactionReceipt) => Promise<unknown> | void;
+  /** What the sheet adds (later, notes). */
+  sheet?: Partial<Draft>;
+}
+
+/**
+ * Sends an account's calls as one sponsored transaction (live/sponsor.ts): one sheet, all or nothing. Throws
+ * NoFeePayerError (nothing sent) when no one can pay, UserRejectedError on cancel.
+ */
+export type SendCalls = (account: HDAccount, calls: BatchCall[], opts?: SendCallsOptions) => Promise<BatchResult>;
+
 /** What every live module gets from createLive (see live/index.ts). */
 export interface LiveModuleDeps {
-  /** SnapConfig.autoGas right now: when true, the write path tops an account up from the gas account, so modules must not refuse an action just because the account holds no BNB for the fee. */
+  /** SnapConfig.autoGas right now ("Cover network fees automatically"). */
   autoGas?: () => boolean;
+  /**
+   * Every transaction an account (not the main account) sends: one sponsored batch, one sheet (live/sponsor.ts).
+   * Optional only so hand-made deps in tests still type-check; createLive always sets it.
+   */
+  sendCalls?: SendCalls;
+  /** An account's network fee for these calls, estimated (no network when cached). */
+  feeFor?: (account: HDAccount, calls: BatchCall[], opts?: { spends?: TokenSpend[]; canLeave?: boolean }) => Promise<NetworkFee>;
+  sponsor?: SponsorApi & { gasless(): boolean; feeReserve(account: HDAccount, token: Address | 'native'): Promise<bigint> };
   /**
    * Batched (JSON-RPC batches and Multicall3): for the main account and for reads that name none of this wallet's
    * addresses. Reads made together share one HTTP request, so anything naming a sub-wallet or a one-time receive

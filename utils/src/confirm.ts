@@ -189,6 +189,21 @@ export interface ContractCall {
   value?: bigint;
 }
 
+/** A call with raw calldata (a website's transaction), in a batch. */
+export interface RawCall {
+  address: Address;
+  data: Hex;
+  value?: bigint;
+}
+
+/** One call of a batch as the sheet lists it (SignRequest.calls). */
+export function describeBatchCall(call: ContractCall | RawCall, self?: Address): NonNullable<SignRequest['calls']>[number] {
+  const address = getAddress(call.address);
+  const name = self && address === getAddress(self) ? 'this account itself (SnapSubAccount code)' : contractName(address);
+  const d = 'abi' in call ? describeCall(call, self) : describeRaw(address, call.data, self);
+  return { contract: { address, name }, ...d, ...(call.value ? { value: call.value } : {}) };
+}
+
 /** A call as the sheet shows it: encoded the way it will be sent, then decoded with the same ABI. */
 export function describeCall(call: ContractCall, self?: Address): Pick<SignRequest, 'functionName' | 'args' | 'data'> {
   const abi = call.abi as Abi;
@@ -288,6 +303,13 @@ export interface Gate {
   ahead(account: { address: Address }, call: ContractCall, opts?: ActionOptions, extra?: Partial<Draft>): Promise<ActionOptions | undefined>;
   /** Whether `opts` came from ahead() for this account and call (write() then skips asking). */
   isAhead(opts: ActionOptions | undefined, account: { address: Address }, call: ContractCall): boolean;
+  /**
+   * ONE sheet for several calls sent as one transaction (an account's sponsored batch). Each call takes an unused
+   * planned step of the intent that fits it; when every call found one and the plan is already confirmed, there is no
+   * sheet. Otherwise one sheet (SignRequest.calls lists every call; contract/functionName/args are the main call's,
+   * the last that isn't an approval) whose yes confirms the plan and uses up every matched step.
+   */
+  batch(account: { address: Address }, calls: readonly (ContractCall | RawCall)[], opts?: ActionOptions, extra?: Partial<Draft>): Promise<void>;
 }
 
 const AHEAD = Symbol('snap-confirmed-ahead');
@@ -309,10 +331,10 @@ export interface GateDeps {
   /** Who an account is (main, sub-wallet n and its label, receive address n, a website's sub-wallet). */
   accountOf: (account: { address: Address }) => Promise<SigningAccount>;
   /**
-   * For a sheet asked ahead (Gate.ahead), before the fee can be estimated: what to add when the network fee will come
-   * from the gas account (SnapConfig.autoGas and an account low on BNB), or undefined.
+   * For a sheet asked ahead (Gate.ahead), before the fee can be estimated: the main account's gas-account note
+   * (SnapConfig.autoGas and low on BNB), or an account's sponsored network fee (SignRequest.networkFee), or undefined.
    */
-  gasExtra?: (account: { address: Address }) => Promise<Partial<Draft> | undefined>;
+  gasExtra?: (account: { address: Address }, call?: ContractCall) => Promise<Partial<Draft> | undefined>;
 }
 
 export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
@@ -347,6 +369,59 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
     }
   }
 
+  const batch: Gate['batch'] = async (account, calls, opts, extra) => {
+    if (!confirm || calls.length === 0) return;
+    const listed = calls.map((c) => describeBatchCall(c, account.address));
+    const drafts: Draft[] = listed.map((c) => ({ kind: 'transaction', contract: c.contract, functionName: c.functionName }));
+    const intent = opts?.intent;
+    let state: ActionState | undefined;
+    if (intent) {
+      state = actions.get(intent);
+      if (!state) actions.set(intent, (state = { step: 0, confirmed: !!intent.preConfirmed, used: (intent.steps ?? []).map(() => 0) }));
+    }
+    // Each call takes one unused planned step that fits it (counted on a copy until the sheet is settled). Without
+    // steps, an intent covers its first signature only: the whole batch is one.
+    const used = state ? [...state.used] : [];
+    let all = !!intent;
+    if (intent?.steps) {
+      for (const d of drafts) {
+        const slot = intent.steps.findIndex((p, i) => used[i]! < (p.repeat ?? 1) && fits(p, d));
+        if (slot < 0) all = false;
+        else used[slot]!++;
+      }
+    } else if (state) {
+      all = state.step === 0;
+    }
+    const step = state ? ++state.step : 1;
+    if (state && all && state.confirmed) {
+      state.used = used;
+      return;
+    }
+    const main = listed.filter((c) => c.functionName !== 'approve').at(-1) ?? listed.at(-1)!;
+    const value = calls.reduce((t, c) => t + (c.value ?? 0n), 0n);
+    const who = await accountOf(account);
+    const signer = who.kind === 'main' && isInPublic(opts) ? { ...who, public: true } : who;
+    const ok = await confirm({
+      kind: 'transaction',
+      contract: main.contract,
+      functionName: main.functionName,
+      args: main.args,
+      ...(main.data ? { data: main.data } : {}),
+      value: value > 0n ? value : undefined,
+      calls: listed,
+      ...extra,
+      intent,
+      account: signer,
+      step,
+      planned: all || !intent,
+    });
+    if (!ok) throw new UserRejectedError();
+    if (state) {
+      state.confirmed = true;
+      state.used = used;
+    }
+  };
+
   const transaction: Gate['transaction'] = async (account, call, opts, fee, extra) => {
     if (!confirm) return;
     const address = getAddress(call.address);
@@ -360,6 +435,7 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
     },
     check,
     transaction,
+    batch,
     async typedData(account, def, opts, extra) {
       if (!confirm) return;
       await check(account, { kind: 'typed-data', ...describeTypedData(def, account.address), ...extra }, opts);
@@ -381,7 +457,7 @@ export function createGate({ confirm, accountOf, gasExtra }: GateDeps): Gate {
     },
     async ahead(account, call, opts, extra) {
       if (!confirm) return opts;
-      const gas = await gasExtra?.(account).catch(() => undefined);
+      const gas = await gasExtra?.(account, call).catch(() => undefined);
       const merged = gas ? { ...gas, ...extra, notes: [...(gas.notes ?? []), ...(extra?.notes ?? [])] } : extra;
       await transaction(account, call, opts, undefined, merged);
       return { ...opts, [AHEAD]: aheadKey(account, call) } as ActionOptions;

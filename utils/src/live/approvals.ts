@@ -1,4 +1,4 @@
-import { erc20Abi, formatEther, getAddress, isAddress } from 'viem';
+import { erc20Abi, getAddress, isAddress } from 'viem';
 
 import type { ActionOptions, Address, Approval, SubWalletsApi, TxResult } from '../api.ts';
 import { ASSETS, BATCHERS, CONTRACTS } from '../chain.ts';
@@ -14,14 +14,12 @@ import type { LiveModuleDeps } from './deps.ts';
  *   (PancakeSwap's router, the shielding contracts, the relay, the swap batchers, the SNAP! modules) aren't found.
  * - Private tokens (ERC-7984): operators, `isOperator(subWallet, spender)`, which may move any amount until a date
  *   (the relay is one while a sub-wallet returns funds).
- * Revoking sends `approve(spender, 0)` or `setOperator(spender, 0)` from the sub-wallet itself, so it needs a little
- * BNB for the fee (it gets some with its first payout from the relay).
+ * Revoking sends `approve(spender, 0)` or `setOperator(spender, 0)` from the account as a sponsored batch
+ * (live/sponsor.ts): SNAP! pays the BNB and is paid back in the account's USDC (or by the gas account).
  */
 
 /** Allowances at or above this count as unlimited (wallets approve 2^256 - 1, some 2^255 or 2^128). */
 const UNLIMITED = 1n << 128n;
-/** Gas for an approve or setOperator, with room to spare, for the fee check before sending. */
-const REVOKE_GAS = 80_000n;
 
 /** Contracts a SNAP! sub-wallet may have approved, with a plain name. */
 export function knownSpenders(): { address: Address; name: string }[] {
@@ -74,7 +72,7 @@ const isConfidential = (token: Address) => Object.values(ASSETS).some((a) => get
 
 export function createApprovals(d: LiveModuleDeps & { known: () => Promise<number[]> }): Pick<SubWalletsApi, 'approvals' | 'revokeApproval'> {
   async function subWallet(index: number) {
-    if (!(await d.known()).includes(index)) throw new Error(`No sub-wallet ${index}`);
+    if (!(await d.known()).includes(index)) throw new Error(`No account ${index}`);
     return d.session().subWallet(index);
   }
 
@@ -101,18 +99,11 @@ export function createApprovals(d: LiveModuleDeps & { known: () => Promise<numbe
       const sub = await subWallet(index);
       const t = getAddress(token);
       const s = getAddress(spender);
-      opts?.onProgress?.({ step: 'signing', detail: 'Checking the sub-wallet has BNB for the fee' });
-      const [balance, gasPrice] = await Promise.all([d.soloClient.getBalance({ address: sub.address }), d.soloClient.getGasPrice()]);
-      // With automatic gas the write path tops the sub-wallet up from the gas account first.
-      if (!d.autoGas?.()) {
-        if (balance === 0n) {
-          throw new Error('This sub-wallet has no BNB to pay the network fee. It gets a little with its first payout from the relay.');
-        }
-        const fee = REVOKE_GAS * gasPrice * 2n;
-        if (balance < fee) {
-          throw new Error(`This sub-wallet has ${formatEther(balance)} BNB, not enough for the network fee (about ${formatEther(fee)} BNB).`);
-        }
-      }
+      // One sponsored batch from the account (live/sponsor.ts): no BNB needed.
+      const call = isConfidential(t)
+        ? { address: t, abi: confidentialAssetAbi, functionName: 'setOperator', args: [s, 0] }
+        : { address: t, abi: erc20Abi, functionName: 'approve', args: [s, 0n] };
+      if (d.sendCalls) return { hash: (await d.sendCalls(sub, [call], opts)).hash };
       return isConfidential(t)
         ? d.write(sub, { address: t, abi: confidentialAssetAbi, functionName: 'setOperator', args: [s, 0] }, opts)
         : d.write(sub, { address: t, abi: erc20Abi, functionName: 'approve', args: [s, 0n] }, opts);

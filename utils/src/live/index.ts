@@ -49,6 +49,7 @@ import { createReceive, createSubWalletRules } from './receive.ts';
 import { createRecords } from './records.ts';
 import { createRecovery } from './recover.ts';
 import { createRelay } from './relay.ts';
+import { createSponsor, type LiveSponsor } from './sponsor.ts';
 import { createRequests, PAYMENT_REQUESTS } from './requests.ts';
 import { rpcTransport } from './transport.ts';
 import { createZama, type Zama } from './zama.ts';
@@ -149,18 +150,33 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     }
     return { kind: 'other', address };
   }
+  /** An account's name for sheets and errors ("Trading"). */
+  async function labelOf(account: { address: Address }): Promise<string> {
+    const who = await accountOf(account);
+    if (who.kind === 'sub-wallet') return who.label ?? (who.website ? new URL(who.website).host : `Account ${who.index + 1}`);
+    if (who.kind === 'receive') return who.label ?? 'This receive address';
+    if (who.kind === 'main') return 'Your main account';
+    return 'This account';
+  }
   /**
-   * A sheet asked ahead of the encryption (Gate.ahead) can't estimate the fee yet: with automatic gas, an account
-   * holding less than 1.5x a typical encrypted call's fee gets the gas-account note on that sheet already. Bounded so
-   * a slow read never holds the sheet back (no note then; the write still drips if it must).
+   * A sheet asked ahead of the encryption (Gate.ahead) can't quote the fee yet. An account's: its sponsored network
+   * fee, estimated from cached terms and balances. The main account's: with automatic gas, holding less than 1.5x a
+   * typical encrypted call's fee gets the gas-account note already. Bounded so a slow read never holds the sheet back.
    */
-  async function gasExtra(account: { address: Address }) {
+  async function gasExtra(account: { address: Address }, call?: Parameters<Gate['ahead']>[1]) {
+    const timeout = new Promise<undefined>((resolve) => setTimeout(resolve, AHEAD_GAS_READ_MS, undefined));
+    if (!isMain(account.address)) {
+      const role = roleOf(account);
+      if (role?.branch !== 'subWallet' || !call) return undefined;
+      const fee = sponsor.feeFor(session().subWallet(role.index), [call]).catch(() => undefined);
+      const got = await Promise.race([fee, timeout]);
+      return got ? { networkFee: got } : undefined;
+    }
     if (!autoGas()) return undefined;
     const ref = refOfAccount(session().main.address, account);
     if (!ref) return undefined;
     const client = clientFor(account.address);
     const read = Promise.all([client.getGasPrice(), client.getBalance({ address: account.address })]);
-    const timeout = new Promise<undefined>((resolve) => setTimeout(resolve, AHEAD_GAS_READ_MS, undefined));
     const got = await Promise.race([read, timeout]);
     if (!got) return undefined;
     const [quoted, balance] = got;
@@ -174,19 +190,41 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
   const autoGas = () => (typeof config.autoGas === 'function' ? config.autoGas() : !!config.autoGas);
   /** Set below, once the payments it tops up with exist (write is needed first). */
   let gas: LiveGas;
+  /** Sponsored sending for accounts (live/sponsor.ts): every transaction an account sends. */
+  const sponsor: LiveSponsor = createSponsor({
+    publicClient,
+    soloClient,
+    soloTransport,
+    session,
+    backendUrl: config.backendUrl ?? 'http://localhost:8787',
+    fetch: config.fetch ?? globalThis.fetch.bind(globalThis),
+    gate,
+    autoGas: () => autoGas(),
+    gasBalance: () => gas?.lastBalance(),
+    onGasBalance: (b) => gas?.noteBalance(b),
+    labelOf,
+  });
 
   /**
-   * Sends one transaction from `account`, reporting progress. Offers twice the quoted gas price (testnet nodes
+   * Sends one transaction from the main account, reporting progress. Offers twice the quoted gas price (testnet nodes
    * refuse the floor). With a confirmation hook, asks it after the simulation passes and before signing (unless the
    * call was confirmed ahead, see Gate.ahead). `onSent` gets the hash before the wait for confirmation.
    *
-   * With SnapConfig.autoGas, an account holding less BNB than 1.5x the estimated fee (plus the BNB it sends) first
+   * With SnapConfig.autoGas, a main account holding less BNB than 1.5x the estimated fee (plus the BNB it sends) first
    * gets BNB from the gas account (one drip, after the sheet, which says so), then the transaction goes ahead.
+   *
+   * Any other account's call goes to sendCalls instead (one sponsored batch): an account never sends self-paid by
+   * accident and never needs BNB.
    */
   const write: Write = async (account, call, opts, onSent) => {
+    if (!isMain(account.address)) {
+      const asked = gate.isAhead(opts, account, call);
+      const r = await sponsor.sendCalls(account, [call], { ...opts, ...(asked ? { asked: true } : {}), ...(onSent ? { onSent } : {}) });
+      return { hash: r.hash };
+    }
     opts?.onProgress?.({ step: 'signing' });
     const ask = gate.active && !gate.isAhead(opts, account, call);
-    const ref = autoGas() ? refOfAccount(session().main.address, account) : undefined;
+    const ref = autoGas() ? ({ kind: 'main' } as const) : undefined;
     const client = clientFor(account.address);
     // The fee estimate (and the balance, for automatic gas) ride in the same JSON-RPC batch as the gas price, so
     // asking costs no extra round trip for the main account.
@@ -246,7 +284,27 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     return p;
   }
 
-  const prices = () => once('prices', readPrices);
+  /** The oracle prices, kept 60 s (they move slowly; every account card and quote values with them). */
+  let pricesKept: { at: number; p: Promise<Record<AssetSymbol, number>> } | undefined;
+  const prices = () => {
+    if (pricesKept && Date.now() - pricesKept.at < 60_000) return pricesKept.p;
+    const p = once('prices', readPrices);
+    const kept = { at: Date.now(), p };
+    pricesKept = kept;
+    p.catch(() => {
+      if (pricesKept === kept) pricesKept = undefined;
+    });
+    return p;
+  };
+  /**
+   * Bumped when a move back to the private balance lands (relay.ts onPrivateChanged): a private read started before
+   * that is never handed to a caller asking after it.
+   */
+  let privateGen = 0;
+  /** The last private read, to reuse for 30 s where a slightly old one is fine (quoteFund's checks). */
+  let lastPrivate: { owner: Address; gen: number; at: number; value: Balance[] } | undefined;
+  /** Sponsor terms are fetched once the first private read settles (it doesn't hold Home back). */
+  let sponsorWarm = false;
   async function readPrices(): Promise<Record<AssetSymbol, number>> {
     const out = Object.fromEntries(Object.values(ASSETS).map((a) => [a.symbol, a.symbol === 'USDC' ? 1 : 0])) as Record<AssetSymbol, number>;
     // One eth_call (multicall) for every market. A market with no price posted yet (a stock just added) reverts:
@@ -265,7 +323,20 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
 
   const balances: Pick<BalancesApi, 'private' | 'public' | 'prices'> = {
     private() {
-      return once(`private:${session().main.address}`, readPrivate);
+      const owner = session().main.address;
+      const gen = privateGen;
+      return once(`private:${owner}:${gen}`, async () => {
+        try {
+          const value = await readPrivate();
+          lastPrivate = { owner, gen, at: Date.now(), value };
+          return value;
+        } finally {
+          if (!sponsorWarm) {
+            sponsorWarm = true;
+            void sponsor.info();
+          }
+        }
+      });
     },
     public(address) {
       const who = address ?? session().main.address;
@@ -456,12 +527,29 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     write,
     gate,
     autoGas,
+    sendCalls: sponsor.sendCalls,
+    feeFor: sponsor.feeFor,
+    sponsor: { info: sponsor.info, plan: sponsor.plan, gasless: sponsor.gasless, feeReserve: sponsor.feeReserve },
   };
   const recovery = createRecovery(base, { startAfter: config.recoveryStartAfter });
   const deps: LiveModuleDeps = { ...base, ready: recovery.ensure };
+  /** The main account's private balances, a read up to 30 s old reused (quoteFund checks amounts against it). */
+  const recentPrivate = (): Promise<Balance[]> => {
+    const l = lastPrivate;
+    if (l && l.gen === privateGen && Date.now() - l.at <= 30_000 && l.owner === session().main.address) return Promise.resolve(l.value);
+    return balances.private();
+  };
 
   gas = createGas({ ...deps, send: payments.send });
-  const relay = createRelay({ ...deps, delayMs: config.relayDelayMs, minCrowd: config.relayMinCrowd, privateBalances: () => balances.private() });
+  const relay = createRelay({
+    ...deps,
+    delayMs: config.relayDelayMs,
+    minCrowd: config.relayMinCrowd,
+    privateBalances: recentPrivate,
+    onPrivateChanged: () => void privateGen++,
+    noteBalances: sponsor.noteBalances,
+    sponsorBalances: sponsor.balancesOf,
+  });
   const waitFor = (ms: number, signal?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
@@ -482,7 +570,8 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
       const [w, p] = await Promise.all([relay.balancesOf(index), prices().catch(() => null)]);
       return valued(w, p);
     },
-    fundAndWait: (index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => fundAndWaitWith(relay, waitFor, 15_000, index, asset, amount, opts),
+    // Every 3 s while a transfer is open: each check is one or two reads, and the testnet relay's wait is 5 to 20 s.
+    fundAndWait: (index: number, asset: AssetSymbol, amount: bigint, opts?: FundAndWaitOptions) => fundAndWaitWith(relay, waitFor, 3_000, index, asset, amount, opts),
   };
   const requests = createRequests({ ...deps, send: payments.send });
   const perps = createPerps(deps);
@@ -536,5 +625,9 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     portfolio,
     /** Public protocols used inside the app from sub-wallets (protocols/index.ts). */
     protocols,
+    /** Sponsored network fees for accounts (live/sponsor.ts). */
+    sponsor: { info: sponsor.info, plan: sponsor.plan },
+    /** For the website signer: sponsored sending when an account has too little BNB. */
+    dappSponsor: { sendCalls: sponsor.sendCalls, feeFor: sponsor.feeFor },
   };
 }

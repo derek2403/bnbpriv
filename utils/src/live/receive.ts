@@ -1,5 +1,4 @@
-import { concat, createWalletClient, getAddress, parseEventLogs, parseGwei, type HDAccount } from 'viem';
-import { bscTestnet } from 'viem/chains';
+import { concat, getAddress, parseEventLogs, type HDAccount, type TransactionReceipt } from 'viem';
 
 import type { ActionOptions, Address, AssetSymbol, Hex, ReceiveAddress, SubWalletRule, TxResult } from '../api.ts';
 import { ASSETS, CHAIN_ID, CONTRACTS, assetOf, relayOf } from '../chain.ts';
@@ -20,8 +19,8 @@ import type { Zama } from './zama.ts';
  * The funds go into the relay as a new voucher locked to the main account, and the relay ticket recorded here is
  * brought home by the existing relayStatus(), like any sub-wallet return.
  *
- * Rules: a sub-wallet delegates to SnapSubAccount itself (it has the 0.001 BNB the relay sends with a payout),
- * then creates an encrypted stop in SnapRules and registers the one call the keeper may make when it fires.
+ * Rules: an account creates an encrypted stop in SnapRules and registers the one call the keeper may make when it
+ * fires, in one sponsored batch (live/sponsor.ts) that also turns on SnapSubAccount (EIP-7702) the first time.
  */
 
 const SUB_ACCOUNT = getAddress(deployment.subAccount);
@@ -52,10 +51,6 @@ export function sweepFeeOf(asset: AssetSymbol, relayFee: bigint): bigint {
 const listedSweepFee = (asset: AssetSymbol) => sweepFeeOf(asset, relayOf(asset)?.fee ?? 0n);
 /** How long a signed sweep order stays valid. */
 const ORDER_SECONDS = 3_600;
-/** BNB testnet nodes refuse a tip below 0.1 gwei (contracts/scripts/check-7702.ts). */
-const MIN_TIP = parseGwei('0.2');
-/** A self-sent type-4 transaction to itself: 21,000 + 25,000 per authorization + the delegate's empty receive(). */
-const DELEGATE_GAS = 100_000n;
 const PRICE_DECIMALS = 1e8; // PriceFeed prices have 8 decimals
 
 const sweepTypes = {
@@ -283,29 +278,15 @@ export function createReceive(d: LiveModuleDeps) {
  */
 export function createSubWalletRules(d: LiveModuleDeps) {
 
-  /** Delegates sub-wallet `sub` to SnapSubAccount with its own type-4 transaction (it pays: a few cents of BNB). */
-  async function ensureDelegated(sub: HDAccount, opts?: ActionOptions) {
-    if (await isDelegated(d, sub.address)) return;
-    const gasPrice = (await d.publicClient.getGasPrice()) * 2n;
-    const fees = { maxFeePerGas: gasPrice > MIN_TIP ? gasPrice : MIN_TIP, maxPriorityFeePerGas: MIN_TIP };
-    const balance = await d.soloClient.getBalance({ address: sub.address });
-    if (balance < DELEGATE_GAS * fees.maxFeePerGas) {
-      throw new Error('The sub-wallet needs a little BNB for gas first: fund it through the relay (the payout brings 0.001 BNB)');
+  /** One call from account `sub`: a sponsored batch (it carries the authorization when needed), else write(). */
+  async function sendOne(sub: HDAccount, call: { address: Address; abi: readonly unknown[]; functionName: string; args?: readonly unknown[] }, opts?: ActionOptions) {
+    if (d.sendCalls) {
+      let receipt: TransactionReceipt | undefined;
+      const r = await d.sendCalls(sub, [call], { ...opts, onReceipt: (x) => void (receipt = x) });
+      return { hash: r.hash, receipt };
     }
-    opts?.onProgress?.({ step: 'signing', detail: 'Turning on rules for this sub-wallet' });
-    await d.gate.authorization(sub, SUB_ACCOUNT, opts, {
-      fee: DELEGATE_GAS * fees.maxFeePerGas,
-      notes: ['The sub-wallet sends this itself, to itself, and pays the network fee in BNB.'],
-    });
-    // The sub-wallet sends the transaction itself, so its nonce goes up before the authorization is checked.
-    const nonce = await d.soloClient.getTransactionCount({ address: sub.address, blockTag: 'pending' });
-    const authorization = await authorize(sub, nonce + 1);
-    const wallet = createWalletClient({ chain: bscTestnet, transport: d.soloTransport, account: sub });
-    opts?.onProgress?.({ step: 'sending' });
-    const hash = await wallet.sendTransaction({ authorizationList: [authorization], to: sub.address, gas: DELEGATE_GAS, nonce, ...fees });
-    opts?.onProgress?.({ step: 'confirming' });
-    const receipt = await d.soloClient.waitForTransactionReceipt({ hash });
-    if (receipt.status !== 'success' || !(await isDelegated(d, sub.address))) throw new Error(`Turning on rules failed: ${hash}`);
+    const { hash } = await d.write(sub, call, opts);
+    return { hash, receipt: undefined };
   }
 
   return {
@@ -334,7 +315,8 @@ export function createSubWalletRules(d: LiveModuleDeps) {
       if (!known) throw new Error(`No price feed for market ${marketId}`);
 
       const sub = d.session().subWallet(subWalletIndex);
-      await ensureDelegated(sub, opts);
+      // Code other than SnapSubAccount is never replaced (checked before the slow encryption).
+      await isDelegated(d, sub.address);
       opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the stop price and direction' });
       // [threshold euint64, below ebool], one proof for (SnapRules, the sub-wallet). Typed encryption if this build
       // has it, else Zama.encrypt with a boolean (encrypted as ebool, as perps needs). If neither handles booleans
@@ -345,14 +327,15 @@ export function createSubWalletRules(d: LiveModuleDeps) {
             { type: 'ebool', value: below },
           ])
         : await (d.zama.encrypt.bind(d.zama) as MixedEncrypt)(RULES, sub.address, [threshold, below]);
-      // A call to itself from its own key: SnapSubAccount creates the rule and registers the action under its id.
-      const { hash } = await d.write(sub, {
+      // A call to itself (inside its own batch): SnapSubAccount creates the rule and registers the action under its id.
+      const sent = await sendOne(sub, {
         address: sub.address,
         abi: snapSubAccountAbi,
         functionName: 'createRule',
         args: [BigInt(marketId), handles[0], handles[1], inputProof, getAddress(action.target), action.data],
       }, opts);
-      const receipt = await d.soloClient.getTransactionReceipt({ hash });
+      const hash = sent.hash;
+      const receipt = sent.receipt ?? (await d.soloClient.getTransactionReceipt({ hash }));
       const ev = parseEventLogs({ abi: snapRulesAbi, eventName: 'RuleCreated', logs: receipt.logs }).find(
         (l) => getAddress(l.address) === RULES && getAddress(l.args.subAccount) === sub.address,
       );
@@ -387,10 +370,11 @@ export function createSubWalletRules(d: LiveModuleDeps) {
       );
     },
 
-    /** Ends a rule before it fires. The sub-wallet pays the gas. */
+    /** Ends a rule before it fires (a sponsored batch from the account). */
     async cancelRule(subWalletIndex: number, ruleId: bigint, opts?: ActionOptions): Promise<TxResult> {
       const sub = d.session().subWallet(subWalletIndex);
-      return d.write(sub, { address: RULES, abi: snapRulesAbi, functionName: 'cancel', args: [ruleId] }, opts);
+      const { hash } = await sendOne(sub, { address: RULES, abi: snapRulesAbi, functionName: 'cancel', args: [ruleId] }, opts);
+      return { hash };
     },
   };
 }

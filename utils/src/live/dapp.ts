@@ -15,6 +15,7 @@ import {
 import { CHAIN_ID } from '../chain.ts';
 import { contractName as contractNameOf, createGate, describeRaw, type Gate } from '../confirm.ts';
 import type { Session } from '../keys.ts';
+import type { LiveModuleDeps } from './deps.ts';
 import { createRecords } from './records.ts';
 
 /**
@@ -89,10 +90,15 @@ export function parseTypedData(json: string): TypedDataDefinition {
 /** No confirmation hook: everything is signed at once (tests, scripts). */
 const NO_GATE = createGate({ accountOf: async (a) => ({ kind: 'other', address: a.address }) });
 
-export function signerFor(account: HDAccount, publicClient: PublicClient, gate: Gate = NO_GATE): DappSigner {
+/** Sponsored sending (live/sponsor.ts), for an account with too little BNB to send a site's transaction itself. */
+export type DappSponsor = Required<Pick<LiveModuleDeps, 'sendCalls' | 'feeFor'>>;
+
+export function signerFor(account: HDAccount, publicClient: PublicClient, gate: Gate = NO_GATE, sponsor?: DappSponsor): DappSigner {
   const address = account.address;
   /** Twice the quoted price, as every transaction the core sends (testnet nodes refuse the floor). */
   const gasPrice = async () => (await publicClient.getGasPrice()) * 2n;
+  /** Sent by the account itself when it holds 1.5x the fee plus the value (sites that check receipt.from keep working). */
+  const selfPays = (balance: bigint, value: bigint, fee: bigint) => balance >= value + (fee * 3n) / 2n;
   return {
     address,
     async estimate(tx) {
@@ -107,16 +113,30 @@ export function signerFor(account: HDAccount, publicClient: PublicClient, gate: 
         const reason = (gas as { shortMessage?: string }).shortMessage ?? gas.message;
         return { gas: 0n, gasPrice: price, fee: 0n, balance, error: reason } satisfies DappFeeEstimate;
       }
-      return { gas, gasPrice: price, fee: gas * price, balance };
+      const out: DappFeeEstimate = { gas, gasPrice: price, fee: gas * price, balance };
+      if (sponsor && t.to && !selfPays(balance, t.value, gas * price)) {
+        const networkFee = await sponsor.feeFor(account, [{ address: t.to, data: t.data ?? '0x', value: t.value }]).catch(() => undefined);
+        if (networkFee) out.networkFee = networkFee;
+      }
+      return out;
     },
     async sendTransaction(tx, opts) {
       const t = checkTransaction(tx);
       opts?.onProgress?.({ step: 'signing' });
-      const [nonce, price, gas] = await Promise.all([
+      const [nonce, price, gas, balance] = await Promise.all([
         publicClient.getTransactionCount({ address, blockTag: 'pending' }),
         gasPrice(),
-        t.gas ?? publicClient.estimateGas({ account: address, to: t.to, value: t.value, data: t.data }),
+        t.gas ?? publicClient.estimateGas({ account: address, to: t.to, value: t.value, data: t.data }).catch((e: unknown) => e as Error),
+        sponsor && t.to ? publicClient.getBalance({ address }) : 0n,
       ]);
+      // Too little BNB to send it itself: SNAP! sends it as a sponsored call of the account (one sheet, fee from its
+      // USDC or the gas account), and the site gets the sponsor transaction's hash.
+      const fee = gas instanceof Error ? undefined : gas * price;
+      if (sponsor && t.to && (fee === undefined || !selfPays(balance, t.value, fee))) {
+        const r = await sponsor.sendCalls(account, [{ address: t.to, data: t.data ?? '0x', value: t.value }], opts);
+        return { hash: r.hash };
+      }
+      if (gas instanceof Error) throw gas;
       await gate.check(account, {
         kind: 'transaction',
         contract: t.to ? { address: t.to, name: contractNameOf(t.to) } : undefined,
@@ -154,9 +174,11 @@ export interface DappDeps {
   subWallets: Pick<SubWalletsApi, 'create'>;
   /** The confirmation gate (live/index.ts); none means sign at once. */
   gate?: Gate;
+  /** Sponsored sending, for an account with too little BNB for a site's transaction (live/sponsor.ts). */
+  sponsor?: DappSponsor;
 }
 
-export function createDapps({ publicClient, session, store, subWallets, gate }: DappDeps): DappsApi {
+export function createDapps({ publicClient, session, store, subWallets, gate, sponsor }: DappDeps): DappsApi {
   const records = createRecords(store, session);
   const load = () => records.load<StoredDapp[]>('dapps', []);
   /** Addresses derived so far, per wallet and index: deriving one takes a moment. */
@@ -191,7 +213,10 @@ export function createDapps({ publicClient, session, store, subWallets, gate }: 
         const known = (await load()).find((d) => d.origin === origin);
         // The account made for this site earlier, if any (kept while one of the user's own accounts is connected).
         const siteOwn = known && !known.existing ? known.subWallet : known?.own;
-        if (account !== undefined) {
+        if (account === 'new') {
+          // "A new account for this site": always a new one, kept as the site's own from now on.
+          entry = { origin, subWallet: (await subWallets.create(hostOf(origin), 'other')).index, connectedAt: Date.now(), connected: true };
+        } else if (account !== undefined) {
           // One of the user's own accounts, picked for this site: remembered for the origin.
           if (!Number.isInteger(account) || account < 0 || !(await accounts()).some((r) => r.index === account)) throw new Error(`No account ${account}`);
           entry =
@@ -217,8 +242,8 @@ export function createDapps({ publicClient, session, store, subWallets, gate }: 
       return d && toConnection(d, await accounts());
     },
     signer(index) {
-      if (!Number.isInteger(index) || index < 0) throw new Error('No such sub-wallet');
-      return signerFor(session().subWallet(index), publicClient, gate);
+      if (!Number.isInteger(index) || index < 0) throw new Error('No such account');
+      return signerFor(session().subWallet(index), publicClient, gate, sponsor);
     },
     async rpc(method, params) {
       if (!DAPP_READ_METHODS.includes(method)) throw new Error(`${method} is not a read the wallet makes for websites`);

@@ -1,6 +1,6 @@
 import type { Abi, LocalAccount, PublicClient, TypedDataDefinition } from 'viem';
 
-import type { ActionOptions, Address, AssetSymbol, FundAndWaitOptions, Hex, RelayTicket, SignIntent, TxResult } from '../api.ts';
+import type { ActionOptions, Address, AssetSymbol, BatchResult, FundAndWaitOptions, Hex, RelayTicket, SignIntent, TxResult } from '../api.ts';
 import type { Draft } from '../confirm.ts';
 import type { FundingPlan } from '../funding.ts';
 import type { AsterActions } from './aster.ts';
@@ -176,6 +176,21 @@ export interface SubWalletCall {
   value?: bigint;
 }
 
+/** What one token of an action spends, so the fee payer isn't counted on money the action itself uses. */
+export interface CallSpend {
+  /** The ERC-20 spent, or 'native' for BNB. */
+  token: Address | 'native';
+  amount: bigint;
+}
+
+/** Options for ctx.sendCalls. */
+export type SendCallsOpts = ActionOptions & {
+  /** What the calls spend of each token (the fee is then paid from what is left). */
+  spends?: CallSpend[];
+  /** Sizes of indivisible runs of calls, in order: a batch over the sponsor's limits is split only between them. */
+  groups?: number[];
+};
+
 /** JSON over the routed fetch. */
 export interface JsonRequest {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -212,9 +227,23 @@ export class NotBuiltYetError extends Error {
  * clients route through config.fetch (Nym), `client` never batches, signatures pass the confirmation gate.
  */
 export interface ProtocolContext {
-  /** Whether network fees come from the gas account (SnapConfig.autoGas): then an action need not check the account holds BNB for gas, only for any BNB it sends. */
+  /** SnapConfig.autoGas ("Cover network fees automatically"). Prefer gasless(i): accounts' fees are sponsored either way. */
   autoGas?(): boolean;
   key: ProtocolKey;
+  /**
+   * All of an action's calls as ONE transaction under ONE sheet: for an account, a sponsored EIP-7702 batch (SNAP!
+   * sends it and is paid in the account's USDC/WBNB, or by the gas account), atomic (all or nothing). MAIN_ACCOUNT: the
+   * calls go one by one from the main key, as send(). Throws NoFeePayerError (nothing sent) when no one can pay the
+   * fee, UserRejectedError on cancel. Include an exact approve in `calls` when the allowance is short.
+   */
+  sendCalls(subWallet: number, calls: SubWalletCall[], opts?: SendCallsOpts): Promise<BatchResult>;
+  /**
+   * True when this account's network fees need none of its BNB (sponsorship on, or the gas account covers it). Sync,
+   * from cached sponsor info. MAIN_ACCOUNT: autoGas.
+   */
+  gasless(subWallet: number): boolean;
+  /** How much of `token` a Max should leave for the network fee: 0n unless that token is the only way this account can pay. */
+  feeReserve(subWallet: number, token: Address | 'native'): Promise<bigint>;
   /**
    * Unbatched, no multicall: one HTTP request per read. Use it for everything naming a sub-wallet (balances,
    * allowances, positions, nonces) and, by default, for everything else an action reads too (quotes right before
@@ -229,9 +258,8 @@ export interface ProtocolContext {
   /** The sub-wallet's address (throws LockedError while locked). MAIN_ACCOUNT gives the main address. */
   address(subWallet: number): Address;
   /**
-   * Sends one contract call from the sub-wallet: simulates it, asks the confirmation hook (unless an earlier step of
-   * the same intent covers it), signs a legacy transaction at twice the gas price, sends it on the unbatched transport
-   * and waits for the receipt. Throws UserRejectedError (nothing sent) on cancel, and on a revert or failed receipt.
+   * One contract call: sendCalls(subWallet, [call], opts) (for an account, a sponsored batch of one call). Prefer
+   * sendCalls for an action of several calls: one transaction and one sheet instead of several.
    */
   send(subWallet: number, call: SubWalletCall, opts?: ActionOptions): Promise<TxResult>;
   /** EIP-712 typed data signed by the sub-wallet, through the confirmation hook. `extra` overrides what the sheet shows (e.g. readable order rows). */
@@ -270,10 +298,16 @@ export interface MockProtocolContext {
   /** Waits `ms` (scaled by mockSpeed). */
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
   /**
-   * Asks the confirmation hook about each call as live mode would, then walks the progress steps and returns a fake
-   * hash per call. Use the same ABIs and addresses as live, so the sheet reads the same.
+   * All the calls as one transaction, as live's sendCalls: ONE sheet (with the demo network fee), the progress walked
+   * once, and the same fake hash for every entry. Use the same ABIs and addresses as live, so the sheet reads the same.
    */
   send(subWallet: number, calls: SubWalletCall[], opts?: ActionOptions): Promise<TxResult[]>;
+  /** As live's sendCalls (the demo sponsor charges 0.02 USDC, or $0.02 from the gas account, or 0.0001 BNB). */
+  sendCalls(subWallet: number, calls: SubWalletCall[], opts?: SendCallsOpts): Promise<BatchResult>;
+  /** Demo: true (the demo sponsor is always on). MAIN_ACCOUNT: autoGas. */
+  gasless(subWallet: number): boolean;
+  /** As live's feeReserve. */
+  feeReserve(subWallet: number, token: Address | 'native'): Promise<bigint>;
   signTypedData(subWallet: number, def: TypedDataDefinition, opts?: ActionOptions, extra?: Partial<Draft>): Promise<Hex>;
   signMessage(subWallet: number, message: string, opts?: ActionOptions): Promise<Hex>;
   /** Asks the confirmation hook about an API-only action, as live mode's confirm(). */

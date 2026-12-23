@@ -59,6 +59,12 @@ export function dripNonce(): bigint {
 /** The planned step a drip matches: put it in an action's intent to pre-confirm it. */
 export const DRIP_STEP: PlannedSignature = { label: 'Network fee from your gas account', kind: 'typed-data', functionName: 'GasDrip' };
 
+/**
+ * The gas account paying an account's sponsored batch (GasSponsor typed data, signed by the main key as a follow-up of
+ * the batch's own sheet). Listed only so a plan's text can name it; the batch sheet already says who pays.
+ */
+export const SPONSOR_STEP: PlannedSignature = { label: 'Network fee from your gas account', kind: 'typed-data', functionName: 'GasSponsor', optional: true };
+
 /** How the write path sizes a drip: it tops an account up to the BNB sent plus this many times the estimated fee. */
 export const AUTO_GAS_TARGET = 3n;
 
@@ -66,7 +72,7 @@ const bnb = (wei: bigint) => `${Number(formatEther(wei)).toLocaleString('en-US',
 const usdc = (amount: bigint) => `${Number(formatUnits(amount, ASSETS.USDC.decimals)).toLocaleString('en-US', { maximumFractionDigits: 2 })} USDC`;
 
 export function refText(ref: AccountRef): string {
-  return ref.kind === 'main' ? 'your main account' : ref.kind === 'subWallet' ? `sub-wallet ${ref.index + 1}` : 'a one-time receive address';
+  return ref.kind === 'main' ? 'your main account' : ref.kind === 'subWallet' ? `account ${ref.index + 1}` : 'a one-time receive address';
 }
 
 const linkNote = (ref: AccountRef) =>

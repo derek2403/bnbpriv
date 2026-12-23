@@ -17,6 +17,7 @@ import type {
   GasApi,
   GasHistoryItem,
   Hex,
+  NetworkFee,
   MarketsApi,
   PaymentRequest,
   PaymentsApi,
@@ -30,6 +31,7 @@ import type {
   RelayStatus,
   RelayTicket,
   ReturnItem,
+  SponsorApi,
   Step,
   SubWallet,
   SubWalletsApi,
@@ -40,9 +42,10 @@ import type {
   SwapTicket,
   TxResult,
 } from './api.ts';
-import { BNB_GAS_KEEP, GasAccountEmptyError } from './api.ts';
+import { GasAccountEmptyError, NoFeePayerError } from './api.ts';
 import { ASSETS, BATCHERS, ZAMA_ACL, assetOf, relayOf } from './chain.ts';
 import { createGate, PLACEHOLDER_HANDLE, type ContractCall, type Gate } from './confirm.ts';
+import { BUNDLED_SUB_ACCOUNT, networkFee, planText } from './sponsor.ts';
 import {
   accountName,
   appsOf,
@@ -61,7 +64,7 @@ import { dripOptions, gasDripTyped, dripNonce, topUpIntent } from './gas.ts';
 import deployment from './generated/deployment-97.json' with { type: 'json' };
 import { confidentialAssetAbi, pancakeSwapBatcherAbi, paymentRequestsAbi, snapMarketsAbi, snapPerpsAbi, snapRelayAbi } from './generated/abis.ts';
 import { roleOf, type Session } from './keys.ts';
-import type { MockLedger } from './protocols/mock-context.ts';
+import type { MockLedger, MockSponsor } from './protocols/mock-context.ts';
 import { MAIN_ACCOUNT } from './protocols/types.ts';
 import { aclAbi, grantCalls, revokeCalls, tokenContracts } from './live/access.ts';
 import { relayLater } from './live/relay.ts';
@@ -91,7 +94,17 @@ export interface MockDeps {
   speed: number;
   /** SnapConfig.confirm: the demo asks with the same kind of requests as live mode, so it shows the same sheets. */
   confirm?: (request: SignRequest) => Promise<boolean>;
+  /** SnapConfig.autoGas: the demo gas account pays an account's fee when the account can't. */
+  autoGas?: () => boolean;
 }
+
+/** The demo sponsor's fee per batch: 0.02 USDC from the account (or $0.02 from the gas account); the cap signed is twice it. */
+const SPONSOR_FEE = 20_000n;
+const SPONSOR_MAX = 40_000n;
+/** ... or 0.0001 BNB from the account's own BNB (it sends the transaction itself). */
+const SPONSOR_BNB_WEI = 100_000_000_000_000n;
+/** The gas the demo says a batch takes. */
+const SPONSOR_GAS = 400_000n;
 
 /** The demo's stand-in network fee: 100,000 gas at 2 gwei (0.0002 BNB). */
 const MOCK_FEE = 100_000n * 2_000_000_000n;
@@ -110,7 +123,7 @@ const rateOf = (asset: AssetSymbol) => 10n ** BigInt(assetOf(asset).underlyingDe
 /** A mock position id ("p12") as the number the contract would use. */
 const idOf = (positionId: string) => BigInt(positionId.replace(/\D/g, '') || '0');
 
-export function createMock({ session, speed, confirm }: MockDeps) {
+export function createMock({ session, speed, confirm, autoGas }: MockDeps) {
   const sleep = (ms: number, signal?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
@@ -425,13 +438,11 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   ];
   /** One relay deposit of an account transfer: quicker than a private send (the sheet was already shown). */
   const DEPOSIT_STEPS: [Step, number, string?][] = [['encrypting', 1200, 'Hiding the amount'], ['signing', 200], ['sending', 300], ['confirming', 700]];
-  /** The first payout from a relay to an account brings it a little BNB for gas (as live's minGasPayout): 0.001 BNB. */
-  const FIRST_PAYOUT_GAS = 1_000_000_000_000_000n;
   const WEI = 10n ** 12n;
   const sub = (index: number) => {
     subWalletsReady();
     const w = subWallets.find((s) => s.index === index);
-    if (!w) throw new Error(`No sub-wallet ${index}`);
+    if (!w) throw new Error(`No account ${index}`);
     return w;
   };
   /** What an account holds of `asset` (BNB: its native BNB). */
@@ -470,14 +481,64 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     relayStates.set(ticket.id, { started: Date.now(), scale, credit: once });
     setTimeout(once, 55_000 * speed * scale);
   }
-  /** A payout into account `w`: the amount (BNB as native BNB), plus 0.001 BNB on a relay's first payout to it. */
+  /**
+   * A payout into account `w`: the amount (BNB as native BNB). Unlike live, no first-payout BNB for gas: demo accounts
+   * hold 0 BNB unless BNB is what they were sent (the demo sponsor pays their network fees).
+   */
   function payout(w: SubWallet, asset: AssetSymbol, amount: bigint) {
     credit(w, asset, amount);
-    const key = `${asset}:${w.index}`;
-    if (!gasSent.has(key)) {
-      gasSent.add(key);
-      w.gas += FIRST_PAYOUT_GAS;
+    gasSent.add(`${asset}:${w.index}`);
+  }
+
+  // ---------------------------------------------------------------- the demo sponsor (live: live/sponsor.ts)
+  /**
+   * Who pays account `i`'s next batch, as live decides it: 0.02 USDC from the account when it keeps 0.04 after the
+   * action (or, `canLeave`, when the action moves its USDC at Max and leaves the cap behind); else 0.0001 BNB from the
+   * account's own BNB; else $0.02 from the gas account (autoGas on and 0.04 in it); else NoFeePayerError.
+   */
+  function sponsorFee(i: number, spends: readonly { asset: AssetSymbol; amount: bigint }[], estimate: boolean, o: { canLeave?: boolean } = {}): NetworkFee {
+    const w = sub(i);
+    const spentOf = (a: AssetSymbol) => spends.filter((x) => x.asset === a).reduce((t, x) => t + x.amount, 0n);
+    const usdc = heldOf(w, 'USDC');
+    const nativeLeft = w.gas - spentOf('BNB') * WEI;
+    const make = (f: Pick<NetworkFee, 'payer' | 'token' | 'amount' | 'max' | 'usd'>) => networkFee({ ...f, estimate, gas: SPONSOR_GAS, transactions: 1 }, w.label);
+    const inUsdc = { payer: 'account' as const, token: 'USDC' as const, amount: SPONSOR_FEE, max: SPONSOR_MAX, usd: 0.02 };
+    if (usdc - spentOf('USDC') >= SPONSOR_MAX) return make(inUsdc);
+    if (o.canLeave && spentOf('USDC') > 0n && usdc >= SPONSOR_MAX) return make(inUsdc);
+    // Its own BNB before the gas account: paying for itself keeps the account unlinked from the main account.
+    const bnbUsd = (Number(SPONSOR_BNB_WEI) / 1e18) * priceOf('BNB');
+    if (nativeLeft >= 2n * SPONSOR_BNB_WEI || (o.canLeave && spentOf('BNB') > 0n && w.gas >= 2n * SPONSOR_BNB_WEI)) {
+      return make({ payer: 'account-bnb', amount: SPONSOR_BNB_WEI, max: 2n * SPONSOR_BNB_WEI, usd: bnbUsd });
     }
+    if (autoGas?.() && gasBalance >= SPONSOR_MAX) return make({ payer: 'gas-account', amount: SPONSOR_FEE, max: SPONSOR_MAX, usd: 0.02 });
+    throw new NoFeePayerError(w.label);
+  }
+  /** Takes a batch's fee from whoever pays it. */
+  function chargeFee(i: number, fee: NetworkFee) {
+    const w = sub(i);
+    if (fee.payer === 'account') credit(w, 'USDC', -fee.amount);
+    else if (fee.payer === 'account-bnb') {
+      if (w.gas < fee.amount) throw new Error(`"${w.label}" has too little BNB for the network fee`);
+      w.gas -= fee.amount;
+    } else if (fee.payer === 'gas-account') {
+      if (gasBalance < fee.amount) throw new GasAccountEmptyError();
+      gasBalance -= fee.amount;
+      gasHistory.unshift({ at: Date.now(), kind: 'drip', amount: fee.amount, usd: Number(fee.amount) / 1e6, to: w.address, hash: fakeHash() });
+    }
+  }
+  const sponsor: MockSponsor = { fee: sponsorFee, charge: chargeFee };
+  /**
+   * One batch from account `index`, as live's sendCalls: the payer known first (NoFeePayerError, nothing asked), ONE
+   * sheet with the demo fee (estimate, then the "quote" 300 ms later), the progress once, the fee taken.
+   */
+  async function accountBatch(index: number, calls: ContractCall[], spends: { asset: AssetSymbol; amount: bigint }[], opts: ActionOptions | undefined, extra?: { later?: string[] }, steps = PLAIN_STEPS) {
+    const fee = sponsorFee(index, spends, true);
+    const final = sponsorFee(index, spends, false);
+    const later = sleep(300).then(() => final, () => undefined);
+    await gate.batch(session().subWallet(index), calls, opts, { networkFee: fee, networkFeeLater: later, ...(extra?.later ? { later: extra.later } : {}) });
+    const r = await tx(opts, steps.map(([step, ms, detail]) => [step, ms, step === 'sending' ? 'SNAP! is sending it and paying the BNB' : detail]));
+    chargeFee(index, final);
+    return { ...r, fee: final };
   }
   async function fundWith(index: number, asset: AssetSymbol, amount: bigint, scale: number, opts?: ActionOptions): Promise<RelayTicket> {
     const w = sub(index);
@@ -506,7 +567,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       const available = privateBal[asset] ?? 0n;
       const total = (spent.get(asset) ?? 0n) + (amount > 0n ? amount : 0n);
       spent.set(asset, total);
-      const q: FundQuote = { asset, amount, fee: 0n, receive: amount > 0n ? amount : 0n, least: 1n, bringsGas: !gasSent.has(`${asset}:${index}`), available };
+      const q: FundQuote = { asset, amount, fee: 0n, receive: amount > 0n ? amount : 0n, least: 1n, bringsGas: false, available, at: Date.now() };
       const problem = !relayOf(asset)
         ? `${asset} can't move privately yet`
         : amount <= 0n
@@ -517,36 +578,55 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       return problem ? { ...q, problem } : q;
     });
   }
-  /** What returning `item` from account `w` moves: all of it when no amount (BNB: keeping BNB_GAS_KEEP). */
+  /** What returning `item` from account `w` moves: all of it when no amount (the demo sponsor pays the fee). */
   function returnAmount(w: SubWallet, item: ReturnItem): bigint {
+    if (item.private) throw new Error(`This account holds no private ${item.asset}`);
     const held = heldOf(w, item.asset);
-    const most = item.asset === 'BNB' ? (held > BNB_GAS_KEEP ? held - BNB_GAS_KEEP : 0n) : held;
     if (item.amount !== undefined && item.amount <= 0n) throw new Error('Enter an amount above zero');
-    const amount = item.amount ?? most;
+    const amount = item.amount ?? held;
     if (held === 0n) throw new Error(`This account holds no ${item.asset}`);
     if (amount === 0n) throw new Error(`This account holds too little ${item.asset} to move`);
-    if (amount > most) throw new Error(`This account holds ${plainAmount(item.asset, most)} ${item.asset} it can move${item.asset === 'BNB' ? ` (it keeps ${plainAmount('BNB', BNB_GAS_KEEP)} BNB for network fees)` : ''}`);
+    if (amount > held) throw new Error(`This account holds ${plainAmount(item.asset, held)} ${item.asset} it can move`);
     return amount;
   }
-  /** The calls returning `asset` makes from the account (as live, in returnManySteps' order). */
+  /**
+   * Every item's amount and the batch's fee: an item moved at Max whose token pays the fee leaves the fee's cap behind
+   * (as live's leaveFee). Throws NoFeePayerError when no one can pay.
+   */
+  function returnPlan(w: SubWallet, items: readonly ReturnItem[], estimate: boolean) {
+    const amounts = items.map((x) => returnAmount(w, x));
+    const spends = () => items.map((x, i) => ({ asset: x.asset, amount: amounts[i]! }));
+    let fee = sponsorFee(w.index, spends(), estimate, { canLeave: true });
+    const leaveIn = fee.payer === 'account' ? 'USDC' : fee.payer === 'account-bnb' ? 'BNB' : undefined;
+    const k = items.findIndex((x) => x.asset === leaveIn && x.amount === undefined);
+    if (leaveIn && k >= 0 && heldOf(w, leaveIn) - spends().filter((x) => x.asset === leaveIn).reduce((t, x) => t + x.amount, 0n) < (leaveIn === 'BNB' ? fee.max / WEI : fee.max)) {
+      const keep = leaveIn === 'BNB' ? (fee.max + WEI - 1n) / WEI : fee.max;
+      if (amounts[k]! <= keep) throw new Error(`This account holds too little ${leaveIn} to move once the network fee is paid`);
+      amounts[k] = amounts[k]! - keep;
+      fee = sponsorFee(w.index, spends(), estimate);
+    }
+    return { amounts, fee };
+  }
+  /** The calls returning `asset` makes from the account (as live: one batch, in this order). */
   function returnCalls(account: Address, asset: AssetSymbol, amount: bigint): ContractCall[] {
     const a = assetOf(asset);
     const raw = amount * rateOf(asset);
+    const relay = relayFor(asset);
     return [
-      { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] },
       ...(asset === 'BNB' ? [{ address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: raw }] : []),
+      { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] },
       { address: a.confidential, abi: confidentialAssetAbi, functionName: 'wrap', args: [account, raw] },
-      { address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] },
+      { address: a.confidential, abi: confidentialAssetAbi, functionName: 'setOperator', args: [relay, Math.floor(Date.now() / 1000) + 365 * 86_400] },
+      { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] },
     ];
   }
-  /** Sends one return deposit (already confirmed) and starts its timeline: the private balance gets it at done. */
-  async function returnOne(w: SubWallet, asset: AssetSymbol, amount: bigint, scale: number, opts: ActionOptions | undefined, batch?: string) {
+  /** Starts the timeline of one return deposit already sent (the private balance gets it at done). */
+  function returnTicket(w: SubWallet, asset: AssetSymbol, amount: bigint, scale: number, hash: Hex, batch: string) {
     credit(w, asset, -amount);
-    const r = await tx(opts, DEPOSIT_STEPS);
-    const ticket: RelayTicket = { id: r.hash, ...(batch ? { batch } : {}), direction: 'to-main', subWallet: w.index, asset, amount, createdAt: Date.now() };
+    const ticket: RelayTicket = { id: `${hash}-${asset}`, hash, batch, direction: 'to-main', subWallet: w.index, asset, amount, createdAt: Date.now() };
     transfers.unshift(ticket);
     track(ticket, scale, () => (privateBal[asset] = (privateBal[asset] ?? 0n) + amount));
-    log({ kind: 'relay', asset, amount, description: `Moving ${fmt(amount)} ${asset} from "${w.label}" to the private balance` }, r.hash);
+    log({ kind: 'relay', asset, amount, description: `Moving ${fmt(amount)} ${asset} from "${w.label}" to the private balance` }, hash);
     return ticket;
   }
   const subWalletsApi: SubWalletsApi = {
@@ -607,16 +687,43 @@ export function createMock({ session, speed, confirm }: MockDeps) {
       const w = sub(index);
       if (!items.length) throw new Error('Add at least one token');
       for (const x of items) relayFor(x.asset);
-      const amounts = items.map((x) => returnAmount(w, x));
+      // The payer is known before the sheet: with none, nothing is asked or sent.
+      const { amounts } = returnPlan(w, items, true);
       const intent = opts?.intent ?? defaultReturnIntent(w.label, items);
       const o = { ...opts, intent };
       const account = session().subWallet(index);
-      // ONE sheet, from the account: the first deposit asks (with what the transfer sets going), every other call is a planned step.
+      // ONE sheet and ONE transaction for every token (as live: atomic, one hash for all the tickets).
       const calls = items.flatMap((x, i) => returnCalls(account.address, x.asset, amounts[i]!));
-      const first = calls.findIndex((c) => c.functionName === 'deposit' && c.address === relayFor(items[0]!.asset));
-      await ask(account, [calls[first]!, ...calls.filter((_c, i) => i !== first)], o, relayLater('to-main'));
+      const spends = items.map((x, i) => ({ asset: x.asset, amount: amounts[i]! }));
+      const r = await accountBatch(index, calls, spends, o, { later: relayLater('to-main') }, DEPOSIT_STEPS);
       const batch = newBatch();
-      return runMany(items, batch, o, ({ asset }, i, io) => returnOne(w, asset, amounts[i]!, QUICK, io, batch));
+      const tickets = items.map((x, i) => returnTicket(w, x.asset, amounts[i]!, QUICK, r.hash, batch));
+      for (const [i] of items.entries()) opts?.onItemProgress?.(i, { step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
+      return { batch, tickets, failed: [] };
+    },
+    async quoteReturn(index, items) {
+      const w = sub(index);
+      await sleep(100);
+      const out = items.map((x) => {
+        try {
+          return { asset: x.asset, amount: returnAmount(w, x) };
+        } catch (error) {
+          return { asset: x.asset, amount: 0n, problem: (error as Error).message };
+        }
+      });
+      if (out.some((x) => x.problem)) return { items: out, networkFee: null };
+      try {
+        const { amounts, fee } = returnPlan(w, items, true);
+        return { items: out.map((x, i) => ({ ...x, amount: amounts[i]! })), networkFee: fee };
+      } catch {
+        // No one can pay (NoFeePayerError) or another problem: the form shows the items, with no fee line.
+        return { items: out, networkFee: null };
+      }
+    },
+    async privateHeld(index) {
+      sub(index);
+      await sleep(100);
+      return [];
     },
     fund: (index, asset, amount, opts) => fundWith(index, asset, amount, 1, opts),
     fundAndWait: (index, asset, amount, opts) =>
@@ -624,12 +731,8 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     async acceptSmallCrowd() {},
     async returnFunds(index, asset, opts) {
       const w = sub(index);
-      const amount = asset === 'BNB' ? heldOf(w, 'BNB') - BNB_GAS_KEEP : heldOf(w, asset);
-      if (amount <= 0n) throw new Error(`"${w.label}" holds no ${asset}`);
-      const account = session().subWallet(index);
-      const calls = returnCalls(account.address, asset, amount);
-      await ask(account, [calls.at(-1)!, ...calls.slice(0, -1)], opts, relayLater('to-main'));
-      return returnOne(w, asset, amount, 1, opts);
+      if (heldOf(w, asset) <= 0n) throw new Error(`"${w.label}" holds no ${asset}`);
+      return (await subWalletsApi.returnMany(index, [{ asset }], opts)).tickets[0]!;
     },
     async relayStatus(ticket) {
       await sleep(150);
@@ -658,12 +761,11 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     async revokeApproval(index, token, spender, opts) {
       sub(index);
       const confidential = Object.values(ASSETS).some((a) => getAddress(a.confidential) === getAddress(token));
-      await ask(session().subWallet(index), [
-        confidential
-          ? { address: token, abi: confidentialAssetAbi, functionName: 'setOperator', args: [spender, 0] }
-          : { address: token, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] },
-      ], opts);
-      return tx(opts, PLAIN_STEPS);
+      const call: ContractCall = confidential
+        ? { address: token, abi: confidentialAssetAbi, functionName: 'setOperator', args: [spender, 0] }
+        : { address: token, abi: erc20Abi, functionName: 'approve', args: [spender, 0n] };
+      const { hash } = await accountBatch(index, [call], [], opts);
+      return { hash };
     },
   };
 
@@ -881,7 +983,7 @@ export function createMock({ session, speed, confirm }: MockDeps) {
   const gasRefAddress = (ref: AccountRef): Address => {
     if (ref.kind === 'main') return main().address;
     if (ref.kind === 'subWallet') return sub(ref.index).address;
-    throw new Error('The demo gas station only serves the main account and sub-wallets');
+    throw new Error('The demo gas station only serves the main account and its accounts');
   };
   const gasIndex = (ref: AccountRef) => (ref.kind === 'main' ? MAIN_ACCOUNT : ref.kind === 'subWallet' ? ref.index : NaN);
   const gas: GasApi = {
@@ -936,6 +1038,36 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     },
   };
 
+  const sponsorApi: SponsorApi = {
+    async info() {
+      await sleep(100);
+      return {
+        enabled: true,
+        sponsor: STATION,
+        code: BUNDLED_SUB_ACCOUNT,
+        maxGas: 6_000_000n,
+        maxCalls: 16,
+        feeBps: 200,
+        gasPriceWei: 2_000_000_000n,
+        feeTokens: [
+          { symbol: 'USDC', address: getAddress(ASSETS.USDC!.underlying), decimals: 6, perMillionGas: SPONSOR_FEE * 1_000_000n / SPONSOR_GAS },
+          { symbol: 'WBNB', address: getAddress(ASSETS.BNB!.underlying), decimals: 18, perMillionGas: SPONSOR_BNB_WEI * 1_000_000n / SPONSOR_GAS },
+        ],
+        gasAccountPerMillionGas: SPONSOR_FEE * 1_000_000n / SPONSOR_GAS,
+      };
+    },
+    async plan(index) {
+      const w = sub(index);
+      await sleep(50);
+      try {
+        const f = sponsorFee(index, [], true);
+        return { payer: f.payer, ...(f.token ? { token: f.token } : {}), text: planText(f.payer, f.token, w.label) };
+      } catch {
+        return { payer: 'none', text: planText('none', undefined, w.label) };
+      }
+    },
+  };
+
   return {
     gate,
     ledger,
@@ -954,7 +1086,9 @@ export function createMock({ session, speed, confirm }: MockDeps) {
     },
     /** For the in-app protocols' on-demand funding (protocols/mock-context.ts). */
     funding: { planFunding, fundAndWait: subWalletsApi.fundAndWait },
-    areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access, gas },
+    /** The demo sponsor, for the in-app protocols (protocols/mock-context.ts). */
+    sponsor,
+    areas: { balances, payments, swaps: swapsApi, subWallets: subWalletsApi, portfolio, perps, markets, activity: activityApi, access, gas, sponsor: sponsorApi },
   };
 }
 

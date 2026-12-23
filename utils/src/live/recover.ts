@@ -285,7 +285,7 @@ export function createRecovery(d: Omit<LiveModuleDeps, 'ready'>, options: Recove
       // Marked recovered: their names and apps were only on the old device, so the app can offer them to an app.
       sub: (i) =>
         d.records.update<{ index: number; label: string; createdAt: number; recovered?: boolean }[]>('subwallets', [], (list) =>
-          list.some((r) => r.index === i) ? list : [...list, { index: i, label: `Sub-wallet ${i + 1}`, createdAt: now, recovered: true }].sort((a, b) => a.index - b.index),
+          list.some((r) => r.index === i) ? list : [...list, { index: i, label: `Account ${i + 1}`, createdAt: now, recovered: true }].sort((a, b) => a.index - b.index),
         ),
       receive: (i) =>
         d.records.update<{ index: number; label?: string; createdAt: number }[]>('receive', [], (list) =>

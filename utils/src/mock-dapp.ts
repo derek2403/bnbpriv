@@ -48,17 +48,19 @@ export function createMockDapps({
       checkOrigin(origin);
       let subWallet: number;
       const own = known.get(origin)?.own;
-      if (account !== undefined) {
+      const mine = account !== undefined && account !== 'new';
+      if (mine) {
         if (!Number.isInteger(account) || account < 0 || labelOf(account) === undefined) throw new Error(`No account ${account}`);
         subWallet = account;
-      } else if (own !== undefined) {
+      } else if (own !== undefined && account !== 'new') {
         // The site's own account; never an account of the user's picked for it before.
         subWallet = own;
       } else {
+        // 'new' ("A new account for this site") always makes one, kept as the site's own from now on.
         subWallet = (await subWallets.create(new URL(origin).host, 'other')).index;
         markWebsite?.(subWallet, origin);
       }
-      const d = { subWallet, connectedAt: Date.now(), connected: true, own: account === undefined ? subWallet : own };
+      const d = { subWallet, connectedAt: Date.now(), connected: true, own: mine ? own : subWallet };
       known.set(origin, d);
       return toConnection(origin, d);
     },

@@ -83,9 +83,9 @@ export function fundManySteps(items: readonly { asset: AssetSymbol }[]): Planned
 }
 
 /**
- * Every signature returnMany may make from the account. Per item: approve on the public token (optional), BNB only:
- * deposit on WBNB (native BNB into WBNB, optional), wrap, setOperator (optional), deposit on its relay; plus the gas
- * station's drips (optional, up to 4 per item).
+ * Every call returnMany may make from the account, all in ONE sponsored batch. Per item: approve on the public token
+ * (optional), BNB only: deposit on WBNB (native BNB into WBNB, optional), wrap, setOperator (optional), deposit on its
+ * relay.
  */
 export function returnManySteps(items: readonly { asset: AssetSymbol }[]): PlannedSignature[] {
   const steps: PlannedSignature[] = [];
@@ -100,7 +100,6 @@ export function returnManySteps(items: readonly { asset: AssetSymbol }[]): Plann
       { label: `Deposit ${asset} into the relay`, functionName: 'deposit', ...(relay ? { contract: relay } : {}) },
     );
   }
-  steps.push({ ...DRIP_STEP, optional: true, repeat: 4 * Math.max(1, items.length) });
   return steps;
 }
 
@@ -295,7 +294,7 @@ export function fundingStep(asset: AssetSymbol, fee: bigint): bigint {
 /**
  * What to deposit for a top-up of `shortfall`: a small buffer on top (2%, at least half a step), plus the relay
  * fee, rounded up to a whole step (fundingStep), and never less than `least` (what the relay accepts: the fee plus,
- * for a sub-wallet's first payout, the minimum that brings it gas).
+ * for an account's first payout from a relay, its minimum).
  */
 export function fundingDeposit(asset: AssetSymbol, shortfall: bigint, fee: bigint, least: bigint): bigint {
   if (shortfall <= 0n) return 0n;

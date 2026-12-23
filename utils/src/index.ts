@@ -53,7 +53,8 @@ export {
 export { deriveAccount, isValidPhrase, memoryStore, voucherSecret } from './keys.ts';
 export { KNOWN_CONTRACTS, contractName } from './confirm.ts';
 export { fundManySteps, fundingAmountText, relayDetail, returnManySteps, type FundingPlan } from './funding.ts';
-export { DRIP_STEP, GAS_DOMAIN, GAS_TYPES } from './gas.ts';
+export { DRIP_STEP, GAS_DOMAIN, GAS_TYPES, SPONSOR_STEP } from './gas.ts';
+export { feeText, planText } from './sponsor.ts';
 export { createZama, type DecryptItem, type Zama } from './live/zama.ts';
 export { bindingOf, relayInfo, ticketRelay } from './live/relay.ts';
 export { SWEEP_FEE, sweepFeeOf } from './live/receive.ts';
@@ -135,9 +136,10 @@ export function createSnap(config: SnapConfig): Snap {
     // never counted (protocols/positions.ts).
     portfolio: withProtocolPositions(live.portfolio, fast.platformPositions),
     gas: live.gas,
+    sponsor: live.sponsor,
     prewarm: () => live.zama.prewarm(),
     protocols: live.protocols,
-    dapps: createDapps({ publicClient: live.siteClient, session, store, subWallets: live.subWallets, gate: live.gate }),
+    dapps: createDapps({ publicClient: live.siteClient, session, store, subWallets: live.subWallets, gate: live.gate, sponsor: live.dappSponsor }),
     cache: fast.cache,
     quick: fast.quick,
   };

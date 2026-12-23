@@ -19,6 +19,8 @@ import type {
   FundItem,
   FundQuote,
   Hex,
+  MultiOptions,
+  MultiResult,
   Protocol,
   RelayStatus,
   RelayTicket,
@@ -44,10 +46,10 @@ import {
   withTotal,
   type FundingPlan,
 } from '../funding.ts';
-import { DRIP_STEP } from '../gas.ts';
 import { confidentialAssetAbi, snapRelayAbi } from '../generated/abis.ts';
-import type { LiveModuleDeps } from './deps.ts';
-import { accountBalances, readBalancesOnce } from './quickList.ts';
+import type { BatchCall, LiveModuleDeps, TokenSpend } from './deps.ts';
+import { accountBalances, MULTICALL3, readBalancesOnce } from './quickList.ts';
+import { isUnsure, type AccountBalances } from './sponsor.ts';
 
 /**
  * What a relay deposit sets going, for the confirmation sheet (SignRequest.later). The withdrawal that finishes a
@@ -60,7 +62,7 @@ export function relayLater(direction: RelayTicket['direction']): string[] {
     ? [
         "Once the relay batch is full and a random wait has passed, the account signs its withdrawal and the SNAP! server sends it. You won't be asked again.",
         'The amount the account receives becomes public at its address. The relay keeps its fee.',
-        'BNB arrives as WBNB and the account turns it into BNB right away.',
+        "BNB arrives as WBNB and turns into BNB right away; that network fee comes out of what arrived, or out of the account's USDC.",
       ]
     : [
         "Once the relay batch is full and a random wait has passed, your main account takes it out of the relay into your private balance. You won't be asked again.",
@@ -73,15 +75,19 @@ export function relayLater(direction: RelayTicket['direction']): string[] {
  *
  * Funding a sub-wallet: the main account deposits an encrypted amount with a lock bound to the sub-wallet; once
  * the bucket is full, holds enough people and a random delay has passed, the sub-wallet signs a withdrawal and
- * the SNAP! backend sends it; the payout arrives as public tokens, plus a little BNB for gas.
- * Returning funds: the sub-wallet wraps its tokens and deposits them with a lock bound to the main account;
- * later the main account withdraws them itself, still encrypted.
+ * the SNAP! backend sends it; the payout arrives as public tokens.
+ * Returning funds: the sub-wallet wraps its tokens and deposits them with a lock bound to the main account, every
+ * token in ONE sponsored batch (live/sponsor.ts); later the main account withdraws them itself, still encrypted.
  *
  * Every ticket is recorded before its deposit is sent, so a deposit whose answer was lost (app closed, network
  * cut) is found again by relayStatus() instead of stranding the funds.
  */
 
 const OPERATOR_SECONDS = 365 * 86_400;
+/** A relay's fee and first-payout minimum are kept this long (the owner changes them rarely). */
+const TERMS_TTL_MS = 10 * 60_000;
+/** Log chunks read to find when a bucket filled (each LOG_CHUNK blocks). */
+const MAX_FILL_CHUNKS = 20;
 /** Random wait between a bucket filling and the withdrawal, so deposit and withdrawal times don't line up. */
 const DEFAULT_DELAY_MS = { min: 30_000, max: 120_000 };
 /** Fewest people a bucket must hold before withdrawing from it (SnapConfig.relayMinCrowd). */
@@ -100,6 +106,7 @@ const ZERO_HANDLE = `0x${'0'.repeat(64)}` as Hex;
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const wrapAbi = parseAbi(['function wrap(address to, uint256 amount) returns (bytes32)']);
 const wbnbAbi = parseAbi(['function deposit() payable', 'function withdraw(uint256 wad)']);
+const operatorAbi = parseAbi(['function isOperator(address holder, address spender) view returns (bool)', 'function confidentialBalanceOf(address account) view returns (bytes32)']);
 /** BNB_GAS_KEEP in wei. */
 const GAS_KEEP_WEI = BNB_GAS_KEEP * 10n ** 12n;
 
@@ -133,6 +140,8 @@ export interface StoredTicket {
   depositBlock?: string;
   /** People in the full bucket (see crowdOf), once counted. */
   crowd?: number;
+  /** When the bucket filled (ms since epoch, the block of its last deposit): the random wait counts from here. */
+  filledAt?: number;
   /** The user chose to withdraw from a bucket with fewer people than relayMinCrowd (acceptSmallCrowd). */
   acceptSmallCrowd?: boolean;
   readyAt?: number;
@@ -191,6 +200,12 @@ export interface RelayDeps extends LiveModuleDeps {
   minCrowd?: number;
   /** The main account's private balances (balances.private: one read, the decryption cache), for quoteFund. */
   privateBalances?: () => Promise<Balance[]>;
+  /** A move back to the private balance landed: live/index.ts reads the private balance afresh from now on. */
+  onPrivateChanged?: () => void;
+  /** A fresh read of an account's USDC, WBNB and BNB, for the sponsor's choice of payer (live/sponsor.ts). */
+  noteBalances?: (address: Address, b: Omit<AccountBalances, 'at'>) => void;
+  /** An account's USDC, WBNB and BNB, cached 60 s (live/sponsor.ts). */
+  sponsorBalances?: (address: Address, fresh?: boolean) => Promise<AccountBalances>;
 }
 
 const infoOf = (r: RelayDeployment) => ({ address: getAddress(r.address), bucketSize: r.bucketSize, submitter: getAddress(r.submitter), token: getAddress(r.token) });
@@ -265,7 +280,7 @@ export function relayTickets(d: Pick<LiveModuleDeps, 'records' | 'ready'>) {
 
 export function createRelay(d: RelayDeps): Pick<
   SubWalletsApi,
-  'list' | 'balancesOf' | 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers' | 'quoteFund' | 'fundMany' | 'returnMany'
+  'list' | 'balancesOf' | 'create' | 'rename' | 'setApp' | 'fund' | 'returnFunds' | 'relayStatus' | 'transfers' | 'quoteFund' | 'fundMany' | 'returnMany' | 'quoteReturn' | 'privateHeld'
 > & {
   acceptSmallCrowd: NonNullable<SubWalletsApi['acceptSmallCrowd']>;
   planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan>;
@@ -293,31 +308,30 @@ export function createRelay(d: RelayDeps): Pick<
     }
   }
 
+  type DepositBase = Pick<StoredTicket, 'direction' | 'subWallet' | 'asset' | 'amount' | 'recipient' | 'batch'>;
+
   /**
-   * Deposits `base.amount` from `from`, locked to `base.recipient` under a fresh voucher. The ticket is recorded
-   * just before sending and gets the hash as soon as it is known, so relayStatus can finish the job if the answer
-   * is lost.
+   * A deposit of `base.amount` from `from`, locked to `base.recipient` under a fresh voucher: the ticket (not recorded
+   * yet) and the relay call with the encrypted amount and lock.
    */
-  async function deposit(
-    from: HDAccount,
-    base: Pick<StoredTicket, 'direction' | 'subWallet' | 'asset' | 'amount' | 'recipient' | 'batch'>,
-    opts?: ActionOptions,
-  ): Promise<StoredTicket> {
+  async function prepareDeposit(from: HDAccount, base: DepositBase, opts?: ActionOptions): Promise<{ t: StoredTicket; call: BatchCall & { abi: typeof snapRelayAbi } }> {
     const relay = relayInfo(base.asset);
-    const call = (amount: Hex, lock: Hex, inputProof: Hex) => ({ address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [amount, lock, inputProof] });
-    // Asked first (before the operator approval and the slow encryption), with what the transfer sets going.
-    if (!d.gate.isAhead(opts, from, call(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'))) {
-      opts = await d.gate.ahead(from, call(PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'), opts, { later: relayLater(base.direction) });
-    }
-    await ensureOperator(from, assetOf(base.asset).confidential, relay.address, opts);
     const voucher = await tickets.nextVoucher();
     const lock = d.session().voucherSecret(voucher) ^ bindingOf(relay.address, base.recipient);
     opts?.onProgress?.({ step: 'encrypting', detail: 'Hiding the amount' });
     const { handles, inputProof } = await d.zama.encrypt(relay.address, from.address, [BigInt(base.amount), lock]);
-    const fromBlock = await d.publicClient.getBlockNumber();
-    const t: StoredTicket = {
-      ...base, id: `relay-${voucher}`, createdAt: Date.now(), relay: relay.address, voucher, depositor: from.address, fromBlock: fromBlock.toString(),
-    };
+    const t: StoredTicket = { ...base, id: `relay-${voucher}`, createdAt: Date.now(), relay: relay.address, voucher, depositor: from.address };
+    return { t, call: { address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [handles[0]!, handles[1]!, inputProof] } };
+  }
+
+  /**
+   * Sends a prepared deposit from the main account. The ticket is recorded just before sending and gets the hash as
+   * soon as it is known, so relayStatus can finish the job if the answer is lost.
+   */
+  async function sendDeposit(from: HDAccount, prepared: { t: StoredTicket; call: BatchCall & { abi: typeof snapRelayAbi } }, fromBlock: bigint, opts?: ActionOptions): Promise<StoredTicket> {
+    const t: StoredTicket = { ...prepared.t, fromBlock: fromBlock.toString() };
+    const c = prepared.call as { address: Address; abi: typeof snapRelayAbi; functionName: string; args: readonly unknown[] };
+    await ensureOperator(from, assetOf(t.asset).confidential, t.relay, opts);
     await tickets.add(t);
     let sending = false;
     const tracked: ActionOptions = {
@@ -329,12 +343,7 @@ export function createRelay(d: RelayDeps): Pick<
     };
     let hash: Hex;
     try {
-      ({ hash } = await d.write(
-        from,
-        call(handles[0]!, handles[1]!, inputProof),
-        tracked,
-        (h) => tickets.patch(t.id, { hash: h }),
-      ));
+      ({ hash } = await d.write(from, c, tracked, (h) => tickets.patch(t.id, { hash: h })));
     } catch (error) {
       // Refused before sending (the simulation failed): nothing went out, so the ticket goes. Once sending
       // started, the outcome is unknown and relayStatus finds out: the error carries the ticket (sentTicket).
@@ -353,14 +362,44 @@ export function createRelay(d: RelayDeps): Pick<
     }
   }
 
-  /** The relay's fee and the least a transfer to `recipient` may move (a first payout must reach minGasPayout to bring gas). */
+  /** Asks the deposit's sheet (unless asked ahead already), with what the transfer sets going. */
+  async function askDeposit(from: HDAccount, asset: AssetSymbol, direction: RelayTicket['direction'], opts?: ActionOptions) {
+    const relay = relayInfo(asset);
+    const placeholder = { address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] };
+    if (d.gate.isAhead(opts, from, placeholder)) return opts;
+    return d.gate.ahead(from, placeholder, opts, { later: relayLater(direction) });
+  }
+
+  /** Deposits from the main account (fund): asked first, before the operator approval and the slow encryption. */
+  async function deposit(from: HDAccount, base: DepositBase, opts?: ActionOptions): Promise<StoredTicket> {
+    const o = await askDeposit(from, base.asset, base.direction, opts);
+    const prepared = await prepareDeposit(from, base, o);
+    return sendDeposit(from, prepared, await d.publicClient.getBlockNumber(), o);
+  }
+
+  /** Each relay's fee and first-payout minimum, kept 10 min; recipients a relay has paid its gas allowance (that never changes back). */
+  const termsKept = new Map<Address, { at: number; p: Promise<readonly [bigint, bigint]> }>();
+  const gasPaid = new Set<string>();
+  /** The relay's fee and the least a transfer to `recipient` may move (a first payout must reach minGasPayout). */
   async function relayTerms(relay: Address, recipient: Address) {
-    const [fee, minGas, hasGas] = await Promise.all([
-      d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'relayFee' }),
-      d.publicClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'minGasPayout' }),
-      // Names the sub-wallet: never in the same batch as the main account's reads.
-      d.soloClient.readContract({ address: relay, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }),
+    const r = getAddress(relay);
+    let kept = termsKept.get(r);
+    if (!kept || Date.now() - kept.at > TERMS_TTL_MS) {
+      const p = Promise.all([
+        d.publicClient.readContract({ address: r, abi: snapRelayAbi, functionName: 'relayFee' }),
+        d.publicClient.readContract({ address: r, abi: snapRelayAbi, functionName: 'minGasPayout' }),
+      ] as const);
+      kept = { at: Date.now(), p };
+      termsKept.set(r, kept);
+      p.catch(() => termsKept.delete(r));
+    }
+    const key = `${r}:${getAddress(recipient)}`;
+    const [[fee, minGas], hasGas] = await Promise.all([
+      kept.p,
+      // Names the account: never in the same batch as the main account's reads.
+      gasPaid.has(key) ? Promise.resolve(true) : d.soloClient.readContract({ address: r, abi: snapRelayAbi, functionName: 'gasSent', args: [recipient] }),
     ]);
+    if (hasGas) gasPaid.add(key);
     return { fee, minGas, hasGas, least: fee + (hasGas || minGas === 0n ? 1n : minGas) };
   }
 
@@ -514,7 +553,7 @@ export function createRelay(d: RelayDeps): Pick<
       message: withdrawal,
     } as const;
     // Confirmed when the transfer started (relayLater): only this one withdrawal goes ahead without a sheet.
-    await d.gate.typedData(sub, typed, followUp(`Finish moving ${fmt(t.asset, BigInt(t.amount))} ${t.asset} to the sub-wallet`, { label: 'Withdraw', kind: 'typed-data', functionName: 'Withdrawal', contract: t.relay }));
+    await d.gate.typedData(sub, typed, followUp(`Finish moving ${fmt(t.asset, BigInt(t.amount))} ${t.asset} to the account`, { label: 'Withdraw', kind: 'typed-data', functionName: 'Withdrawal', contract: t.relay }));
     const signature = await sub.signTypedData(typed);
     const res = await d.fetch(`${d.backendUrl}/relay/withdraw`, {
       method: 'POST',
@@ -589,7 +628,12 @@ export function createRelay(d: RelayDeps): Pick<
     const tokens = [undefined, ...assets.map((a) => getAddress(a.underlying))];
     const multicall = d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined;
     const raw = await withTimeout(readBalancesOnce(d.soloClient, address, tokens, multicall), LIST_READ_TIMEOUT_MS, "This account's balances took too long to read");
-    return accountBalances(raw, assets, { USDC: 1 });
+    const out = accountBalances(raw, assets, { USDC: 1 });
+    // The sponsor picks who pays an account's next fee from this read for a minute (no read of its own).
+    const usdc = raw[1 + assets.findIndex((a) => a.symbol === 'USDC')];
+    const wbnb = raw[1 + assets.findIndex((a) => a.symbol === 'BNB')];
+    if (raw[0] != null && usdc != null && wbnb != null) d.noteBalances?.(address, { native: raw[0], usdc, wbnb });
+    return out;
   }
 
   /** Each sub-wallet's last successful read in this session (by wallet and index), shown when a later one fails. */
@@ -632,10 +676,10 @@ export function createRelay(d: RelayDeps): Pick<
     return Promise.all(records.map((r) => readOne(r, owner)));
   }
 
-  /** Account `index`'s record, or throws "No sub-wallet n". Doesn't wait for a recovery scan. */
+  /** Account `index`'s record, or throws "No account n". Doesn't wait for a recovery scan. */
   async function recordOf(index: number): Promise<StoredSubWallet> {
     const r = (await d.records.load<StoredSubWallet[]>('subwallets', [])).find((x) => x.index === index);
-    if (!r) throw new Error(`No sub-wallet ${index}`);
+    if (!r) throw new Error(`No account ${index}`);
     return r;
   }
 
@@ -646,7 +690,7 @@ export function createRelay(d: RelayDeps): Pick<
     if (!relayOf(asset)) return `${asset} can't move privately yet`;
     if (amount <= 0n) return 'Enter an amount above zero';
     if (terms && amount < terms.least) {
-      const gasPart = !terms.hasGas && terms.minGas > 0n ? `, and the first payout to an account must be at least ${u(terms.minGas)} to bring it BNB for gas` : '';
+      const gasPart = !terms.hasGas && terms.minGas > 0n ? `, and an account's first payout from this relay must be at least ${u(terms.minGas)}` : '';
       return `At least ${u(terms.least)}: the relay takes a ${u(terms.fee)} fee${gasPart}`;
     }
     if (q.available !== null && spent > q.available) return `More than your private ${asset} (${plainAmount(asset, q.available)})`;
@@ -671,46 +715,277 @@ export function createRelay(d: RelayDeps): Pick<
       const available = privateBalances ? (privateBalances.find((b) => b.asset === asset)?.amount ?? 0n) : null;
       const total = (spent.get(asset) ?? 0n) + (amount > 0n ? amount : 0n);
       spent.set(asset, total);
-      const q: FundQuote = { asset, amount, fee, receive, least: t?.least ?? 0n, bringsGas: !!t && !t.hasGas && t.minGas > 0n && receive >= t.minGas, available };
+      const q: FundQuote = { asset, amount, fee, receive, least: t?.least ?? 0n, bringsGas: !!t && !t.hasGas && t.minGas > 0n && receive >= t.minGas, available, at: Date.now() };
       const problem = fundProblem(q, t, total);
       return problem ? { ...q, problem } : q;
     });
   }
 
-  /**
-   * Moves `amount` (undefined: all it holds; BNB: native too, keeping BNB_GAS_KEEP) of the account's public `asset`
-   * into the relay, locked to the main account. `nativeToo` false (the legacy returnFunds) moves only WBNB for BNB.
-   */
-  async function returnOne(index: number, asset: AssetSymbol, amount: bigint | undefined, opts: ActionOptions | undefined, extra: { batch?: string; nativeToo: boolean }): Promise<RelayTicket> {
-    const relay = relayInfo(asset).address;
-    const sub = d.session().subWallet(index);
-    const a = assetOf(asset);
-    const rate = wrapRate(asset);
-    const bnb = asset === 'BNB' && extra.nativeToo;
-    const [held, native] = await Promise.all([
-      d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] }),
-      bnb ? d.soloClient.getBalance({ address: sub.address }) : Promise.resolve(0n),
+  /** What a move back reads, in ONE request naming the account alone. */
+  interface ReturnState {
+    native: bigint;
+    usdc: bigint;
+    wbnb: bigint;
+    /** Per item: its public token held, its allowance to the confidential token, whether the relay is its operator, its confidential balance handle. */
+    items: { held: bigint; allowance: bigint; operator: boolean; handle: Hex }[];
+  }
+  async function readReturnState(sub: HDAccount, items: readonly ReturnItem[]): Promise<ReturnState> {
+    const per = items.flatMap((x) => {
+      const a = assetOf(x.asset);
+      const relay = relayInfo(x.asset).address;
+      return [
+        { address: a.underlying, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] },
+        { address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] },
+        { address: a.confidential, abi: operatorAbi, functionName: 'isOperator', args: [sub.address, relay] },
+        { address: a.confidential, abi: operatorAbi, functionName: 'confidentialBalanceOf', args: [sub.address] },
+      ];
+    });
+    const multicallAddress = (d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined) ?? MULTICALL3;
+    const [base, rest] = await Promise.all([
+      readBalancesOnce(d.soloClient, sub.address, [undefined, getAddress(ASSETS.USDC!.underlying), getAddress(ASSETS.BNB!.underlying)], multicallAddress),
+      per.length
+        ? d.soloClient.multicall({ allowFailure: true, batchSize: 1 << 20, multicallAddress, contracts: per as never })
+        : Promise.resolve([] as { status: string; result?: unknown }[]),
     ]);
-    // Native BNB beyond what the account keeps for fees can be wrapped into WBNB first.
-    const spareNative = native > GAS_KEEP_WEI ? native - GAS_KEEP_WEI : 0n;
-    const most = held + spareNative;
-    // Wrapping takes whole confidential units: dust below one (an 18-decimal token) stays in the account.
-    const want = amount === undefined ? (most / rate) * rate : amount * rate;
-    if (amount !== undefined && amount <= 0n) throw new Error('Enter an amount above zero');
-    if (want === 0n) throw new Error(held === 0n && native === 0n ? `This account holds no ${asset}` : `This account holds too little ${asset} to move`);
-    if (want > most) {
-      throw new Error(`This account holds ${plainAmount(asset, most / rate)} ${asset} it can move${bnb ? ` (it keeps ${plainAmount('BNB', BNB_GAS_KEEP)} BNB for network fees)` : ''}`);
+    const r = rest as { status: string; result?: unknown }[];
+    const ok = <T>(i: number, fallback: T): T => (r[i]?.status === 'success' ? (r[i]!.result as T) : fallback);
+    if (base[0] === null || base[0] === undefined) throw new Error("Couldn't read this account's balances. Try again.");
+    const state: ReturnState = {
+      native: base[0], usdc: base[1] ?? 0n, wbnb: base[2] ?? 0n,
+      items: items.map((_, i) => ({ held: ok<bigint>(i * 4, 0n), allowance: ok<bigint>(i * 4 + 1, 0n), operator: ok<boolean>(i * 4 + 2, false), handle: ok<Hex>(i * 4 + 3, ZERO_HANDLE) })),
+    };
+    d.noteBalances?.(sub.address, { native: state.native, usdc: state.usdc, wbnb: state.wbnb });
+    return state;
+  }
+
+  /**
+   * A move back's state from the account's last list read (at most 60 s old), for asking the sheet before any read:
+   * allowances and operators count as not given yet (the exact read after the sheet drops what isn't needed).
+   */
+  function cachedReturnState(index: number, items: readonly ReturnItem[]): ReturnState | undefined {
+    if (items.some((x) => x.private)) return undefined;
+    let owner: Address;
+    try {
+      owner = main().address;
+    } catch {
+      return undefined;
     }
-    // The first sheet is the deposit's, with what the transfer sets going; the approval and wrap before it are
-    // steps of the same action (the screen's intent plans them).
-    const depositCall = { address: relay, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] } as const;
-    opts = d.gate.isAhead(opts, sub, depositCall) ? opts : await d.gate.ahead(sub, depositCall, opts, { later: relayLater('to-main') });
-    if (want > held) await d.write(sub, { address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: want - held }, opts);
-    const allowance = await d.soloClient.readContract({ address: a.underlying, abi: erc20Abi, functionName: 'allowance', args: [sub.address, a.confidential] });
-    if (allowance < want) await d.write(sub, { address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, maxUint256] }, opts);
-    await d.write(sub, { address: a.confidential, abi: wrapAbi, functionName: 'wrap', args: [sub.address, want] }, opts);
-    const t = await deposit(sub, { direction: 'to-main', subWallet: index, asset, amount: (want / rate).toString(), recipient: main().address, batch: extra.batch }, opts);
-    return toTicket(t);
+    const kept = lastRead.get(`${owner}:${index}`);
+    if (!kept || Date.now() - kept.at > 60_000) return undefined;
+    const raw = (asset: AssetSymbol) => {
+      const r = (kept.balances.find((b) => b.asset === asset)?.amount ?? 0n) * wrapRate(asset);
+      // An account's BNB is native + WBNB: the public token is the WBNB part.
+      return asset === 'BNB' ? (r > kept.gas ? r - kept.gas : 0n) : r;
+    };
+    return { native: kept.gas, usdc: raw('USDC'), wbnb: raw('BNB'), items: items.map((x) => ({ held: raw(x.asset), allowance: 0n, operator: false, handle: ZERO_HANDLE })) };
+  }
+
+  /**
+   * How much of each item moves (confidential units): Max is everything (BNB: native too), whole wrap units; when
+   * the account pays its own fee in BNB (`keepGas`) BNB_GAS_KEEP stays; `leave` keeps that much of one token (raw
+   * units) for a fee paid in it. `privateAmounts`: the decrypted confidential balances of private items.
+   */
+  function returnAmounts(items: readonly ReturnItem[], st: ReturnState, privateAmounts: (bigint | undefined)[], o: { keepGas: boolean; nativeToo: boolean; leave?: { asset: AssetSymbol; raw: bigint } }) {
+    return items.map((item, i): { amount: bigint; problem?: string; wrapFromNative: bigint } => {
+      const asset = item.asset;
+      if (item.amount !== undefined && item.amount <= 0n) return { amount: 0n, wrapFromNative: 0n, problem: 'Enter an amount above zero' };
+      if (item.private) {
+        const held = privateAmounts[i] ?? 0n;
+        if (held === 0n) return { amount: 0n, wrapFromNative: 0n, problem: `This account holds no private ${asset}` };
+        const amount = item.amount ?? held;
+        if (amount > held) return { amount: 0n, wrapFromNative: 0n, problem: `This account holds ${plainAmount(asset, held)} private ${asset}` };
+        return { amount, wrapFromNative: 0n };
+      }
+      const rate = wrapRate(asset);
+      const held = st.items[i]!.held;
+      const bnb = asset === 'BNB' && o.nativeToo;
+      const keep = o.keepGas ? GAS_KEEP_WEI : 0n;
+      const spareNative = bnb ? (st.native > keep ? st.native - keep : 0n) : 0n;
+      // A fee paid in this token at Max stays behind as the token itself (USDC, or WBNB for BNB), so it comes out
+      // of what is held as the token, not out of native BNB: the wrap takes native BNB for the rest.
+      const leaving = o.leave && o.leave.asset === asset && item.amount === undefined ? o.leave.raw : 0n;
+      const usable = held > leaving ? held - leaving : 0n;
+      const most = leaving > held ? usable + (spareNative > leaving - held ? spareNative - (leaving - held) : 0n) : usable + spareNative;
+      // Wrapping takes whole confidential units: dust below one (an 18-decimal token) stays in the account.
+      const want = item.amount === undefined ? (most / rate) * rate : item.amount * rate;
+      if (want === 0n) {
+        return { amount: 0n, wrapFromNative: 0n, problem: held === 0n && (!bnb || st.native === 0n) ? `This account holds no ${asset}` : `This account holds too little ${asset} to move` };
+      }
+      if (want > (item.amount === undefined ? most : held + spareNative)) {
+        return { amount: 0n, wrapFromNative: 0n, problem: `This account holds ${plainAmount(asset, most / rate)} ${asset} it can move${bnb && o.keepGas ? ` (it keeps ${plainAmount('BNB', BNB_GAS_KEEP)} BNB for network fees)` : ''}` };
+      }
+      return { amount: want / rate, wrapFromNative: want > usable ? want - usable : 0n };
+    });
+  }
+
+  /** The calls one item makes, in order: [WBNB.deposit], [approve exact], wrap, [setOperator], relay.deposit. */
+  function returnCalls(sub: HDAccount, item: ReturnItem, amount: bigint, wrapFromNative: bigint, st: ReturnState['items'][number], deposit: BatchCall): BatchCall[] {
+    const a = assetOf(item.asset);
+    const relay = relayInfo(item.asset).address;
+    const raw = amount * wrapRate(item.asset);
+    const until = Math.floor(Date.now() / 1000) + OPERATOR_SECONDS;
+    const calls: BatchCall[] = [];
+    if (!item.private) {
+      if (wrapFromNative > 0n) calls.push({ address: a.underlying, abi: wbnbAbi, functionName: 'deposit', value: wrapFromNative });
+      if (st.allowance < raw) calls.push({ address: a.underlying, abi: erc20Abi, functionName: 'approve', args: [a.confidential, raw] });
+      calls.push({ address: a.confidential, abi: wrapAbi, functionName: 'wrap', args: [sub.address, raw] });
+    }
+    if (!st.operator) calls.push({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'setOperator', args: [relay, until] });
+    calls.push(deposit);
+    return calls;
+  }
+
+  /** The relay deposit with stand-ins for its encrypted inputs (for the sheet, before they exist). */
+  const placeholderDeposit = (asset: AssetSymbol): BatchCall => ({ address: relayInfo(asset).address, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] });
+
+  /** What each item spends of the tokens a fee can be paid in (raw units), for the payer's choice. */
+  function returnSpends(items: readonly ReturnItem[], amounts: { amount: bigint; wrapFromNative: bigint }[]): TokenSpend[] {
+    return items.flatMap((x, i): TokenSpend[] => {
+      if (x.private || (x.asset !== 'USDC' && x.asset !== 'BNB')) return [];
+      const raw = amounts[i]!.amount * wrapRate(x.asset);
+      // BNB: the WBNB.deposit call's value is counted as native spent; what the wrap takes beyond it is WBNB.
+      return [{ token: getAddress(assetOf(x.asset).underlying), amount: raw - amounts[i]!.wrapFromNative }];
+    });
+  }
+
+  /** No payer while moving all of its BNB back: keeping BNB_GAS_KEEP lets the account send it itself. */
+  function keepsGasToPay(error: unknown, items: readonly ReturnItem[], nativeToo: boolean): boolean {
+    return nativeToo && error instanceof Error && error.name === 'NoFeePayerError' && items.some((x) => x.asset === 'BNB' && x.amount === undefined && !x.private);
+  }
+
+  /** The decrypted confidential balances of private items (the account reads its own), one decryption for all. */
+  async function privateAmountsOf(sub: HDAccount, items: readonly ReturnItem[], st: ReturnState): Promise<(bigint | undefined)[]> {
+    const want = items.map((x, i) => (x.private && st.items[i]!.handle !== ZERO_HANDLE ? i : -1)).filter((i) => i >= 0);
+    if (want.length === 0) return items.map((x) => (x.private ? 0n : undefined));
+    const got = await d.zama.decryptMany(sub, want.map((i) => ({ contract: assetOf(items[i]!.asset).confidential, handle: st.items[i]!.handle })));
+    return items.map((x, i) => (x.private ? (want.includes(i) ? got[want.indexOf(i)]! : 0n) : undefined));
+  }
+
+  /**
+   * Moves items from account `index` into their relays, locked to the main account, as ONE sponsored batch (one
+   * sheet, one transaction, all or nothing). `nativeToo` false (the legacy returnFunds) moves only WBNB for BNB.
+   */
+  async function returnBatch(index: number, items: readonly ReturnItem[], opts: MultiOptions | undefined, extra: { nativeToo: boolean }): Promise<MultiResult> {
+    const r = await recordOf(index);
+    if (!items.length) throw new Error('Add at least one token');
+    for (const x of items) relayInfo(x.asset);
+    if (!d.sendCalls || !d.feeFor) throw new Error('Sponsored sending is not set up');
+    const sub = d.session().subWallet(index);
+    const batch = newBatch();
+    const { onItemProgress, ...rest } = opts ?? {};
+    const o: ActionOptions = {
+      ...rest,
+      intent: opts?.intent ?? defaultReturnIntent(r.label, items),
+      onProgress: (p) => {
+        rest.onProgress?.(p);
+        items.forEach((_, i) => onItemProgress?.(i, p));
+      },
+    };
+    // 1. The sheet first: from this account's balances read in the last minute when there is one (no read before the
+    //    sheet), else one read naming the account alone (it also feeds the sponsor's choice of payer).
+    const cached = cachedReturnState(index, items);
+    let st = cached ?? (await readReturnState(sub, items));
+    const privates = await privateAmountsOf(sub, items, st);
+    let first = returnAmounts(items, st, privates, { keepGas: false, nativeToo: extra.nativeToo });
+    const problem = first.find((x) => x.problem)?.problem;
+    if (problem) throw new Error(problem);
+    // 2. The one sheet, with the fee estimated from cached terms (NoFeePayerError here: nothing asked or sent).
+    const feeFor = d.feeFor;
+    const estimate = (amounts: typeof first) => {
+      const planned = items.flatMap((x, i) => returnCalls(sub, x, amounts[i]!.amount, amounts[i]!.wrapFromNative, st.items[i]!, placeholderDeposit(x.asset)));
+      return feeFor(sub, planned, { spends: returnSpends(items, amounts), canLeave: true }).then((fee) => ({ planned, fee }));
+    };
+    const { planned, fee } = await estimate(first).catch(async (error: unknown) => {
+      // All of its BNB and nothing else to pay with: it keeps a little BNB and sends this itself.
+      if (!keepsGasToPay(error, items, extra.nativeToo)) throw error;
+      first = returnAmounts(items, st, privates, { keepGas: true, nativeToo: extra.nativeToo });
+      const kept = first.find((x) => x.problem)?.problem;
+      if (kept) throw error;
+      return estimate(first);
+    });
+    await d.gate.batch(sub, planned, o, { networkFee: fee, later: relayLater('to-main') });
+    if (cached) {
+      // Now the exact state: allowances and operators already given are dropped from the batch.
+      st = await readReturnState(sub, items);
+      first = returnAmounts(items, st, privates, { keepGas: false, nativeToo: extra.nativeToo });
+      const changed = first.find((x) => x.problem)?.problem;
+      if (changed) throw new Error(changed);
+    }
+    // 3. The amounts for the payer: everything when sponsored, BNB_GAS_KEEP when the account pays in BNB itself, and
+    //    the fee's cap left behind when the fee is paid in a token moved at Max.
+    const keepGas = fee.payer === 'account-bnb';
+    const feeAsset = fee.payer === 'account' ? (fee.token === 'WBNB' ? 'BNB' : 'USDC') : undefined;
+    const feeHeld = feeAsset === 'USDC' ? st.usdc : feeAsset === 'BNB' ? st.wbnb : 0n;
+    const feeSpent = returnSpends(items, first).filter((x) => feeAsset && x.token !== 'native' && getAddress(x.token) === getAddress(assetOf(feeAsset).underlying)).reduce((t, x) => t + x.amount, 0n);
+    const leave = feeAsset && items.some((x) => x.asset === feeAsset && x.amount === undefined && !x.private) && feeHeld - feeSpent < fee.max
+      ? { asset: feeAsset, raw: ((fee.max + wrapRate(feeAsset) - 1n) / wrapRate(feeAsset)) * wrapRate(feeAsset) }
+      : undefined;
+    const amounts = keepGas || leave ? returnAmounts(items, st, privates, { keepGas, nativeToo: extra.nativeToo, ...(leave ? { leave } : {}) }) : first;
+    const late = amounts.find((x) => x.problem)?.problem;
+    if (late) throw new Error(late);
+    // 4. One voucher per token, every amount encrypted at once, every ticket recorded before sending.
+    const prepared = await Promise.all(
+      items.map((x, i) => prepareDeposit(sub, { direction: 'to-main', subWallet: index, asset: x.asset, amount: amounts[i]!.amount.toString(), recipient: main().address, batch }, o)),
+    );
+    const fromBlock = (await d.publicClient.getBlockNumber()).toString();
+    const recorded = prepared.map((x) => ({ ...x.t, fromBlock }));
+    for (const t of recorded) await tickets.add(t);
+    const groups = items.map((x, i) => returnCalls(sub, x, amounts[i]!.amount, amounts[i]!.wrapFromNative, st.items[i]!, prepared[i]!.call));
+    const calls = groups.flat();
+    const done = new Set<string>();
+    /** A transaction sent whose receipt hasn't been read yet (a split batch sends one per chunk). */
+    let pendingHash: Hex | undefined;
+    try {
+      await d.sendCalls(sub, calls, {
+        ...o,
+        confirmedFee: fee,
+        groups: groups.map((g) => g.length),
+        spends: returnSpends(items, amounts),
+        onSent: async (hash) => {
+          pendingHash = hash;
+          for (const t of recorded) if (!done.has(t.id)) await tickets.patch(t.id, { hash });
+        },
+        onReceipt: async (receipt) => {
+          pendingHash = undefined;
+          // Every deposit in this transaction: by relay and depositor, in order (the same token twice: one each).
+          const seen = new Map<string, number>();
+          for (const t of recorded) {
+            if (done.has(t.id)) continue;
+            const key = getAddress(t.relay);
+            const k = seen.get(key) ?? 0;
+            const ev = parseEventLogs({ abi: snapRelayAbi, eventName: 'Deposited', logs: receipt.logs }).filter(
+              (l) => getAddress(l.address) === key && getAddress(l.args.depositor) === getAddress(sub.address),
+            )[k];
+            if (!ev) continue;
+            seen.set(key, k + 1);
+            done.add(t.id);
+            await tickets.patch(t.id, { hash: receipt.transactionHash, depositIndex: ev.args.index.toString(), depositBlock: receipt.blockNumber.toString() });
+          }
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const reverted = /^The transaction failed/.test(message) || (error as { reverted?: boolean }).reverted === true;
+      if ((pendingHash || isUnsure(error)) && !reverted) {
+        // Maybe sent, its answer lost: every transfer not yet seen is kept as under way. relayStatus finds each
+        // deposit through the logs (by depositor, from fromBlock), or marks it failed once it never reached the chain.
+        const all = await tickets.all();
+        return { batch, tickets: recorded.map((t) => toTicket(all.find((x) => x.id === t.id) ?? { ...t, ...(pendingHash ? { hash: pendingHash } : {}) })), failed: [] };
+      }
+      // Not sent, or it reverted (atomic: nothing moved): those tickets go.
+      for (const t of recorded) if (!done.has(t.id)) await tickets.remove(t.id);
+      if (done.size === 0) throw error;
+      // A batch split in several transactions: the first ones went through.
+      const all = await tickets.all();
+      return {
+        batch,
+        tickets: recorded.filter((t) => done.has(t.id)).map((t) => toTicket(all.find((x) => x.id === t.id) ?? t)),
+        failed: items.flatMap((x, i) => (done.has(recorded[i]!.id) ? [] : [{ i, asset: x.asset, error: message.split('\n')[0]! }])),
+      };
+    }
+    o.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
+    const all = await tickets.all();
+    return { batch, tickets: recorded.map((t) => toTicket(all.find((x) => x.id === t.id) ?? t)), failed: [] };
   }
 
   /** Records currently being written with an app, so one use writes once. */
@@ -751,7 +1026,7 @@ export function createRelay(d: RelayDeps): Pick<
           return { ...r, label: name };
         }),
       );
-      if (!found) throw new Error(`No sub-wallet ${index}`);
+      if (!found) throw new Error(`No account ${index}`);
     },
     async setApp(index, protocol) {
       let found = false;
@@ -763,7 +1038,7 @@ export function createRelay(d: RelayDeps): Pick<
           return protocol ? { ...rest, protocol } : rest;
         }),
       );
-      if (!found) throw new Error(`No sub-wallet ${index}`);
+      if (!found) throw new Error(`No account ${index}`);
     },
     async recordUse(index, app) {
       if (app === 'other' || !Number.isInteger(index) || index < 0) return;
@@ -795,38 +1070,94 @@ export function createRelay(d: RelayDeps): Pick<
     async fundMany(index, items, opts) {
       const r = await recordOf(index);
       if (!items.length) throw new Error('Add at least one token');
-      const quotes = await quoteFund(index, items);
+      // The form's own quotes when they are for these items and fresh: no second read of the relays and the balance.
+      const given = opts?.quotes;
+      const fresh =
+        given &&
+        given.length === items.length &&
+        given.every((q, i) => q.asset === items[i]!.asset && q.amount === items[i]!.amount && Date.now() - (q.at ?? 0) <= 60_000);
+      const quotes = fresh ? given : await quoteFund(index, items);
       const problem = firstProblem(quotes);
       if (problem) throw new Error(problem);
       // A deposit above the private balance would move zero: without a balance read, nothing goes.
       if (quotes.some((q) => q.available === null)) throw new Error("Couldn't read your private balance. Try again.");
       const batch = newBatch();
       const recipient = d.session().subWallet(index).address;
+      const { quotes: _q, ...rest } = opts ?? {};
       const intent = opts?.intent ?? defaultFundIntent(r.label, items);
-      // One after the other (the main account's nonce); the first deposit asks the one sheet (Gate.ahead), the others
-      // find their planned slot in the same intent and go ahead.
-      return runMany(items, batch, { ...opts, intent }, async (item, _i, o) => {
-        const t = await deposit(main(), { direction: 'to-sub-wallet', subWallet: index, asset: item.asset, amount: item.amount.toString(), recipient, batch }, o);
-        o.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
+      const m = main();
+      // The one sheet first (the first deposit's, asked ahead); the others find their planned slot in the same intent.
+      const o = (await askDeposit(m, items[0]!.asset, 'to-sub-wallet', { ...rest, intent })) ?? { ...rest, intent };
+      // Every amount encrypted at once, then the deposits one after the other (the main account's nonce).
+      const prepared = await Promise.all(
+        items.map((item) => prepareDeposit(m, { direction: 'to-sub-wallet', subWallet: index, asset: item.asset, amount: item.amount.toString(), recipient, batch }, o)),
+      );
+      const fromBlock = await d.publicClient.getBlockNumber();
+      return runMany(items, batch, o as MultiOptions, async (_item, i, io) => {
+        const t = await sendDeposit(m, prepared[i]!, fromBlock, io);
+        io.onProgress?.({ step: 'waiting-relay', detail: 'Waiting for the batch to fill and a random delay' });
         return toTicket(t);
       });
     },
     async returnMany(index, items, opts) {
-      const r = await recordOf(index);
-      if (!items.length) throw new Error('Add at least one token');
+      return returnBatch(index, items, opts, { nativeToo: true });
+    },
+    async quoteReturn(index, items) {
+      await recordOf(index);
+      if (!items.length) return { items: [], networkFee: null };
       for (const x of items) relayInfo(x.asset);
-      const batch = newBatch();
-      const intent = opts?.intent ?? defaultReturnIntent(r.label, items);
-      return runMany(items as ReturnItem[], batch, { ...opts, intent }, (item, _i, o) => returnOne(index, item.asset, item.amount, o, { batch, nativeToo: true }));
+      const sub = d.session().subWallet(index);
+      const st = await readReturnState(sub, items);
+      const privates = await privateAmountsOf(sub, items, st);
+      const first = returnAmounts(items, st, privates, { keepGas: false, nativeToo: true });
+      const out = items.map((x, i) => ({ asset: x.asset, amount: first[i]!.amount, ...(first[i]!.problem ? { problem: first[i]!.problem } : {}) }));
+      if (out.some((x) => x.problem) || !d.feeFor) return { items: out, networkFee: null };
+      const feeFor = d.feeFor;
+      const estimate = (amounts: typeof first) =>
+        feeFor(sub, items.flatMap((x, i) => returnCalls(sub, x, amounts[i]!.amount, amounts[i]!.wrapFromNative, st.items[i]!, placeholderDeposit(x.asset))), { spends: returnSpends(items, amounts), canLeave: true });
+      const fee = await estimate(first)
+        .catch((error: unknown) => {
+          // All of its BNB and nothing else to pay with: it keeps a little BNB and sends this itself (as returnMany).
+          if (!keepsGasToPay(error, items, true)) throw error;
+          const kept = returnAmounts(items, st, privates, { keepGas: true, nativeToo: true });
+          if (kept.some((x) => x.problem)) throw error;
+          return estimate(kept);
+        })
+        .catch(() => null);
+      if (!fee) return { items: out, networkFee: null };
+      // What Max really moves once the payer is known: BNB_GAS_KEEP when it pays in BNB, the fee's cap in its token.
+      const feeAsset = fee.payer === 'account' ? (fee.token === 'WBNB' ? 'BNB' : 'USDC') : undefined;
+      const k = items.findIndex((x) => x.asset === feeAsset && x.amount === undefined && !x.private);
+      const keepGas = fee.payer === 'account-bnb';
+      if (!keepGas && k < 0) return { items: out, networkFee: fee };
+      const leave = k >= 0 && feeAsset ? { asset: feeAsset, raw: ((fee.max + wrapRate(feeAsset) - 1n) / wrapRate(feeAsset)) * wrapRate(feeAsset) } : undefined;
+      const again = returnAmounts(items, st, privates, { keepGas, nativeToo: true, ...(leave ? { leave } : {}) });
+      return { items: items.map((x, i) => ({ asset: x.asset, amount: again[i]!.amount, ...(again[i]!.problem ? { problem: again[i]!.problem } : {}) })), networkFee: fee };
+    },
+    async privateHeld(index) {
+      await recordOf(index);
+      const sub = d.session().subWallet(index);
+      const assets = Object.values(ASSETS);
+      // One request naming the account alone: every confidential balance handle; zero handles need no decryption.
+      const handles = (await d.soloClient.multicall({
+        allowFailure: true,
+        batchSize: 1 << 20,
+        contracts: assets.map((a) => ({ address: a.confidential, abi: operatorAbi, functionName: 'confidentialBalanceOf', args: [sub.address] }) as const),
+      })) as { status: string; result?: Hex }[];
+      const held = assets.map((a, i) => ({ a, h: handles[i]?.status === 'success' ? handles[i]!.result! : ZERO_HANDLE })).filter((x) => x.h !== ZERO_HANDLE);
+      if (held.length === 0) return [];
+      // Decrypted with the account's own key: it reads its own balances.
+      const amounts = await d.zama.decryptMany(sub, held.map((x) => ({ contract: x.a.confidential, handle: x.h })));
+      return held.map((x, i): Balance => ({ asset: x.a.symbol, amount: amounts[i]!, usd: null })).filter((b) => b.amount > 0n);
     },
     async fund(index, asset, amount, opts) {
-      if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No sub-wallet ${index}`);
+      if (!(await subWalletRecords()).some((r) => r.index === index)) throw new Error(`No account ${index}`);
       const relay = relayInfo(asset);
       const a = assetOf(asset);
       const m = main();
       const recipient = d.session().subWallet(index).address;
-      // Checked before anything is sent: the payout is the amount less the relay fee, and a sub-wallet's first
-      // payout must reach minGasPayout to bring it BNB for gas. A deposit above the balance would move zero.
+      // Checked before anything is sent: the payout is the amount less the relay fee, and an account's first payout
+      // from a relay must reach minGasPayout. A deposit above the balance would move zero.
       const [{ fee, minGas, hasGas, least }, handle] = await Promise.all([
         relayTerms(relay.address, recipient),
         d.publicClient.readContract({ address: a.confidential, abi: confidentialAssetAbi, functionName: 'confidentialBalanceOf', args: [m.address] }) as Promise<Hex>,
@@ -834,7 +1165,7 @@ export function createRelay(d: RelayDeps): Pick<
       if (amount < least) {
         throw new Error(
           `Send at least ${fmt(asset, least)} ${asset}: the relay takes a ${fmt(asset, fee)} ${asset} fee` +
-            (hasGas ? '' : `, and a new sub-wallet needs at least ${fmt(asset, minGas)} ${asset} to get BNB for gas`),
+            (hasGas ? '' : `, and an account's first payout from this relay must be at least ${fmt(asset, minGas)} ${asset}`),
         );
       }
       opts?.onProgress?.({ step: 'decrypting', detail: 'Checking your private balance' });
@@ -846,8 +1177,8 @@ export function createRelay(d: RelayDeps): Pick<
       return toTicket(t);
     },
     async returnFunds(index, asset, opts) {
-      await recordOf(index);
-      return returnOne(index, asset, undefined, opts, { nativeToo: false });
+      const r = await returnBatch(index, [{ asset }], opts, { nativeToo: false });
+      return r.tickets[0]!;
     },
     /**
      * Reports where a transfer is, and takes its next step when it is due: finds a deposit whose answer was lost,
@@ -883,6 +1214,27 @@ export function createRelay(d: RelayDeps): Pick<
       return (await tickets.all()).map(toTicket);
     },
   };
+
+  /**
+   * When bucket `bucket` filled: the block time of its last deposit (index (bucket+1)*size-1), read from this ticket's
+   * deposit block forward. The reads name only the relay. Undefined when not found in reach.
+   */
+  async function fillTime(t: StoredTicket, bucket: bigint, size: bigint): Promise<number | undefined> {
+    const last = (bucket + 1n) * size - 1n;
+    const head = await d.publicClient.getBlockNumber();
+    let from = t.depositBlock !== undefined ? BigInt(t.depositBlock) : head > LOG_CHUNK ? head - LOG_CHUNK : 0n;
+    for (let i = 0; i < MAX_FILL_CHUNKS && from <= head; i++) {
+      const to = from + LOG_CHUNK - 1n < head ? from + LOG_CHUNK - 1n : head;
+      const logs = await d.publicClient.getContractEvents({ address: t.relay, abi: snapRelayAbi, eventName: 'Deposited', args: { index: last }, fromBlock: from, toBlock: to });
+      const hit = logs[0];
+      if (hit) {
+        const block = await d.publicClient.getBlock({ blockNumber: hit.blockNumber });
+        return Number(block.timestamp) * 1000;
+      }
+      from = to + 1n;
+    }
+    return undefined;
+  }
 
   async function relayStatus(ticket: RelayTicket): Promise<RelayStatus> {
     let t = (await tickets.all()).find((x) => x.id === ticket.id);
@@ -921,7 +1273,11 @@ export function createRelay(d: RelayDeps): Pick<
         } satisfies RelayStatus;
       }
       const delay = d.delayMs ?? DEFAULT_DELAY_MS;
-      if (!t.readyAt) t = await tickets.patch(t.id, { readyAt: Date.now() + delay.min + Math.random() * (delay.max - delay.min) });
+      if (!t.readyAt) {
+        // The random wait counts from when the bucket filled (its last deposit's block), not from this check.
+        const filledAt = t.filledAt ?? (await fillTime(t, bucket, size).catch(() => undefined)) ?? Date.now();
+        t = await tickets.patch(t.id, { filledAt, readyAt: filledAt + delay.min + Math.random() * (delay.max - delay.min) });
+      }
       if (Date.now() < t.readyAt!) return { state: 'waiting-delay', readyAt: t.readyAt };
       try {
         // A withdrawal already sent is followed up first: a second one would only move zero.
@@ -935,6 +1291,7 @@ export function createRelay(d: RelayDeps): Pick<
       }
       if (t.direction === 'to-main') {
         await tickets.patch(t.id, { done: true });
+        d.onPrivateChanged?.();
         return { state: 'done' };
       }
     }
@@ -956,18 +1313,21 @@ export function createRelay(d: RelayDeps): Pick<
       return { state: 'unwrapping', detail: 'Turning WBNB into BNB' };
     }
     await tickets.patch(t.id, { done: true });
-    return t.nativeHash === 'failed' ? { state: 'done', detail: 'Arrived as WBNB' } : { state: 'done' };
+    return t.nativeHash === 'failed' || t.nativeHash === 'skipped' ? { state: 'done', detail: 'Arrived as WBNB' } : { state: 'done' };
   }
 
   /**
-   * Sends WBNB.withdraw from the account for what a BNB payout brought (at most its WBNB), so it holds BNB. Confirmed
-   * with the transfer (relayLater): no sheet. The hash is recorded once sent, so a reload never sends it twice.
+   * Turns what a BNB payout brought (at most its WBNB) into BNB with WBNB.withdraw, as a sponsored batch. Confirmed
+   * with the transfer (relayLater): no sheet. The fee is the account's USDC when it holds enough, else it comes out of
+   * the arriving WBNB (withdraw(payout - maxFee)). With no payer at all it stays WBNB ('skipped'; it still counts as
+   * BNB everywhere). The hash is recorded once sent, so a reload never sends it twice.
    */
   async function toNative(t: StoredTicket) {
     const sub = d.session().subWallet(t.subWallet!);
     const wbnb = getAddress(assetOf('BNB').underlying);
     const [held, fee] = await Promise.all([
-      d.soloClient.readContract({ address: wbnb, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] }),
+      // Read now, not from a cache: it must see the payout that just arrived.
+      d.sponsorBalances ? d.sponsorBalances(sub.address, true).then((b) => b.wbnb) : d.soloClient.readContract({ address: wbnb, abi: erc20Abi, functionName: 'balanceOf', args: [sub.address] }),
       d.publicClient.readContract({ address: t.relay, abi: snapRelayAbi, functionName: 'relayFee' }).catch(() => 0n),
     ]);
     const amount = BigInt(t.amount);
@@ -977,11 +1337,28 @@ export function createRelay(d: RelayDeps): Pick<
       await tickets.patch(t.id, { nativeHash: 'skipped' });
       return;
     }
-    const intent = {
-      title: `Turn the ${fundingAmountText('BNB', wei / wrapRate('BNB'))} WBNB that arrived into BNB`,
-      preConfirmed: true,
-      steps: [{ label: 'Unwrap', functionName: 'withdraw', contract: wbnb }, { ...DRIP_STEP, optional: true }],
-    };
-    await d.write(sub, { address: wbnb, abi: wbnbAbi, functionName: 'withdraw', args: [wei] }, { intent }, (h) => tickets.patch(t.id, { nativeHash: h }));
+    const withdraw = (x: bigint): BatchCall => ({ address: wbnb, abi: wbnbAbi, functionName: 'withdraw', args: [x] });
+    const opts = followUp(`Turn the ${fundingAmountText('BNB', wei / wrapRate('BNB'))} WBNB that arrived into BNB`, { label: 'Unwrap', functionName: 'withdraw', contract: wbnb });
+    if (!d.sendCalls) {
+      await d.write(sub, withdraw(wei) as never, opts, (h) => tickets.patch(t.id, { nativeHash: h }));
+      return;
+    }
+    try {
+      await d.sendCalls(sub, [withdraw(wei)], {
+        ...opts,
+        spends: [{ token: wbnb, amount: wei }],
+        // No sheet asks now: the gas account (which tells the server whose account this is) never pays for it.
+        noGasAccount: true,
+        // Paid in WBNB: the fee's cap stays behind as WBNB, the rest becomes BNB.
+        leaveFee: (f) => (f.payer === 'account' && f.token === 'WBNB' && wei > f.max ? [withdraw(wei - f.max)] : [withdraw(wei)]),
+        onSent: (h) => tickets.patch(t.id, { nativeHash: h }),
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'NoFeePayerError') {
+        await tickets.patch(t.id, { nativeHash: 'skipped' });
+        return;
+      }
+      throw error;
+    }
   }
 }

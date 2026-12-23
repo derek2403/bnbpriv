@@ -76,10 +76,12 @@ export interface SnapConfig {
    */
   confirm?: (request: SignRequest) => Promise<boolean>;
   /**
-   * Cover network fees from the gas account (`Snap.gas`): before a transaction from an account holding less BNB than
-   * 1.5 times its estimated fee (plus any BNB it sends), the gas station sends that account BNB first, paid from the
-   * gas account, then the transaction goes ahead. A function is read before every transaction, so a switch in the UI
-   * takes effect at once. Off when unset (tests, scripts); the apps turn it on.
+   * "Cover network fees automatically". Accounts (sub-wallets) never need BNB: SNAP! sends their transactions as
+   * sponsored EIP-7702 batches (`Snap.sponsor`), paid in the account's own USDC or WBNB when it holds enough. When it
+   * doesn't and this is on, the gas account (`Snap.gas`) pays instead (the SNAP! server then learns the account is
+   * yours). For the main account: before a transaction from it while it holds less BNB than 1.5 times the estimated
+   * fee, the gas station sends it BNB first, paid from the gas account. A function is read before every transaction,
+   * so a switch in the UI takes effect at once. Off when unset (tests, scripts); the apps turn it on.
    */
   autoGas?: boolean | (() => boolean);
 }
@@ -170,9 +172,107 @@ export interface SignRequest {
   notes?: string[];
   /**
    * Set when the network fee comes from the gas account (SnapConfig.autoGas): the gas station first sends the signer
-   * up to `wei` BNB, paid from the gas account, so the sheet should say the fee is paid from there.
+   * up to `wei` BNB, paid from the gas account, so the sheet should say the fee is paid from there. Main account only:
+   * accounts use `networkFee`.
    */
   gasAccount?: { wei: bigint };
+  /**
+   * Every call of a batch, in order, when the request is one transaction made of several calls (an account's
+   * sponsored batch, Gate.batch). `contract`/`functionName`/`args` above are then the main call's (the last one that
+   * isn't an approval).
+   */
+  calls?: { contract: { address: Address; name?: string }; functionName?: string; args?: { name: string; value: string }[]; value?: bigint; data?: Hex }[];
+  /** Who pays the network fee and about how much (accounts; feeText in utils/src/sponsor.ts makes the words). */
+  networkFee?: NetworkFee;
+  /** The fee once the sponsor has quoted it: replaces `networkFee` while the sheet is open. Never rejects (undefined on error). */
+  networkFeeLater?: Promise<NetworkFee | undefined>;
+}
+
+// ------------------------------------------------------------------ sponsored network fees (EIP-7702)
+
+/**
+ * Who pays an account's network fee. 'account': its own USDC or WBNB (SNAP! sends the transaction and is paid back
+ * on-chain; nothing links the account to you). 'gas-account': your prepaid gas account (the SNAP! server learns the
+ * account is yours). 'account-bnb': the account sends the transaction itself, paying in its own BNB. 'main': the main
+ * account pays in BNB as usual.
+ */
+export type FeePayerKind = 'account' | 'gas-account' | 'account-bnb' | 'main';
+
+export interface NetworkFee {
+  payer: FeePayerKind;
+  /** payer 'account': the token it pays in. */
+  token?: 'USDC' | 'WBNB';
+  /** Expected fee: token units (USDC 6 decimals, WBNB 18) | micro-USD (gas-account) | wei (account-bnb, main). */
+  amount: bigint;
+  /** The most it can cost (the cap signed), in the same units. */
+  max: bigint;
+  usd: number | null;
+  /** "About 0.03 USDC from Trading". */
+  text: string;
+  /** Second line: who sends it and what it reveals. */
+  detail: string;
+  /** True until the sponsor quoted it (the sheet then replaces it, see SignRequest.networkFeeLater). */
+  estimate: boolean;
+  /** Gas the fee is for. */
+  gas: bigint;
+  /** On-chain transactions it takes: 1 unless the batch had to be split. */
+  transactions: number;
+}
+
+/** What a sent batch actually paid. */
+export interface PaidFee {
+  payer: FeePayerKind;
+  token?: 'USDC' | 'WBNB';
+  amount: bigint;
+}
+
+/** An account's calls sent as one transaction (or a few, when split). `hash` is the last one's. */
+export interface BatchResult {
+  hash: Hex;
+  hashes: Hex[];
+  fee?: PaidFee;
+}
+
+/** How an account would pay its network fees now (Snap.sponsor.plan), for its card. */
+export interface FeePlan {
+  payer: FeePayerKind | 'none';
+  token?: 'USDC' | 'WBNB';
+  /** "Network fees: paid in USDC by Trading. SNAP! sends its transactions." */
+  text: string;
+}
+
+/** GET /sponsor/info, read. */
+export interface SponsorInfo {
+  enabled: boolean;
+  /** Who sends the batches (the batch's submitter). */
+  sponsor: Address;
+  /** The SnapSubAccount code an authorization names. */
+  code: Address;
+  maxGas: bigint;
+  maxCalls: number;
+  feeBps: number;
+  gasPriceWei: bigint | null;
+  feeTokens: { symbol: 'USDC' | 'WBNB'; address: Address; decimals: number; perMillionGas: bigint | null }[];
+  /** The gas account's cost for one million gas, in micro-USD. */
+  gasAccountPerMillionGas: bigint | null;
+}
+
+/** Sponsored sending for accounts (both modes). */
+export interface SponsorApi {
+  /** The sponsor's terms, cached; null when sponsorship is off, unreachable, or names other code than the app bundles. */
+  info(): Promise<SponsorInfo | null>;
+  /** How account `index` would pay network fees now (from cached balances; no sheet). */
+  plan(index: number): Promise<FeePlan>;
+}
+
+/** No one can pay an account's network fee: nothing was sent. The message says what to do. */
+export class NoFeePayerError extends Error {
+  readonly label: string;
+  constructor(label: string, message?: string) {
+    super(message ?? `${label} can't pay the network fee: add USDC to ${label}, or top up your gas account.`);
+    this.name = 'NoFeePayerError';
+    this.label = label;
+  }
 }
 
 /** The user cancelled a confirmation sheet: nothing was signed or sent. */
@@ -489,8 +589,25 @@ export interface FundItem {
 /** One token to move from an account back to the private balance (subWallets.returnMany). */
 export interface ReturnItem {
   asset: AssetSymbol;
-  /** Omitted: all it holds (BNB: less BNB_GAS_KEEP, kept for network fees). */
+  /**
+   * Omitted: all it holds (BNB: native BNB too). With sponsorship on, everything moves; only an account paying its
+   * own fees in BNB keeps BNB_GAS_KEEP.
+   */
   amount?: bigint;
+  /**
+   * Move the account's private (confidential) balance of `asset` instead of its public tokens: funds left at the
+   * account in private form (subWallets.privateHeld), e.g. after a move back that wrapped but didn't deposit.
+   */
+  private?: true;
+}
+
+/** subWallets.quoteReturn: one item, with Max resolved. */
+export interface ReturnQuote {
+  asset: AssetSymbol;
+  /** What would move (Max resolved; whole wrap units). */
+  amount: bigint;
+  /** Plain words when it can't go as is. */
+  problem?: string;
 }
 
 /** subWallets.quoteFund: what funding one item would take and bring, read now. Sends nothing. */
@@ -503,7 +620,10 @@ export interface FundQuote {
   receive: bigint;
   /** Least this relay accepts for this account now: fee + (relay's first payout to it ? minGasPayout : 1). */
   least: bigint;
-  /** This payout also brings a little BNB for gas (this relay's first payout to this account and receive >= minimum). */
+  /**
+   * This payout also brings the relay's small BNB payout (this relay's first payout to this account and receive >=
+   * minimum). Not for display: accounts' network fees are sponsored, not paid from it.
+   */
   bringsGas: boolean;
   /** Private balance of the asset as read for the check; null when it couldn't be read. */
   available: bigint | null;
@@ -512,11 +632,18 @@ export interface FundQuote {
    * USDC (4.20)", "NVDA can't move privately yet"). fundMany refuses (before any sheet) while any item has one.
    */
   problem?: string;
+  /** When it was read (ms since epoch): fundMany reuses quotes read in the last 60 s (MultiOptions.quotes). */
+  at: number;
 }
 
 export interface MultiOptions extends ActionOptions {
   /** Progress of item i (order given). onProgress still gets every event. */
   onItemProgress?: (i: number, progress: Progress) => void;
+  /**
+   * fundMany: the quotes the form already read (quoteFund) for these exact items. Used instead of reading again when
+   * they match the items and are at most 60 s old.
+   */
+  quotes?: FundQuote[];
 }
 
 /** What fundMany and returnMany sent. */
@@ -529,7 +656,10 @@ export interface MultiResult {
   failed: { i: number; asset: AssetSymbol; error: string }[];
 }
 
-/** BNB an account keeps for fees when everything is moved back: 0.002 BNB in BNB's 6-decimal units. */
+/**
+ * BNB an account paying its own fees in BNB keeps when everything is moved back: 0.002 BNB in BNB's 6-decimal units.
+ * With sponsorship on it counts as 0 (Max moves everything).
+ */
 export const BNB_GAS_KEEP = 2_000n;
 
 /** The longest account name; longer ones are cut (subWallets.create and rename). */
@@ -592,7 +722,7 @@ export class RelayHeldError extends Error {
   constructor(ticket: RelayTicket, status: RelayStatus) {
     super(
       'The relay batch holds too few people to withdraw without linking this transfer to you, so SNAP! holds it. ' +
-        'The money stays in the relay; you can move it on from Sub-wallets.',
+        'The money stays in the relay; you can move it on from the Accounts page.',
     );
     this.name = 'RelayHeldError';
     this.ticket = ticket;
@@ -646,12 +776,22 @@ export interface SubWalletsApi {
    */
   fundMany(index: number, items: FundItem[], opts?: MultiOptions): Promise<MultiResult>;
   /**
-   * The reverse: for each item the account shields its public tokens (BNB: native BNB is wrapped into WBNB first,
-   * keeping BNB_GAS_KEEP) and deposits them into the relay locked to the main account, under ONE sheet (steps:
-   * returnManySteps(items)). Same failure rules as fundMany. No relay fee; the main account withdraws each later,
-   * still encrypted (relayStatus).
+   * The reverse: for each item the account shields its public tokens (BNB: native BNB is wrapped into WBNB first)
+   * and deposits them into the relay locked to the main account, under ONE sheet, as ONE sponsored transaction for all
+   * items (atomic: if it fails nothing moved). No relay fee; the main account withdraws each later, still encrypted
+   * (relayStatus). Throws NoFeePayerError (nothing sent) when no one can pay the network fee.
    */
   returnMany(index: number, items: ReturnItem[], opts?: MultiOptions): Promise<MultiResult>;
+  /**
+   * What returnMany(index, items) would move (Max resolved) and each item's problem, plus the network fee of the one
+   * batch (null when it can't be estimated). Sends nothing, no sheet.
+   */
+  quoteReturn(index: number, items: ReturnItem[]): Promise<{ items: ReturnQuote[]; networkFee: NetworkFee | null }>;
+  /**
+   * What account `index` holds in private (confidential) form, decrypted with its own key; only amounts above 0.
+   * Move it on with returnMany(index, [{ asset, private: true }]).
+   */
+  privateHeld(index: number): Promise<Balance[]>;
   /** @deprecated Use fundMany. Moves `amount` from the private balance to the sub-wallet through the relay. */
   fund(index: number, asset: AssetSymbol, amount: bigint, opts?: ActionOptions): Promise<RelayTicket>;
   /** @deprecated Use returnMany. Moves the sub-wallet's public `asset` (BNB: its WBNB only) back into the private balance through the relay. */
@@ -950,10 +1090,11 @@ export interface EnsureGasResult {
 }
 
 /**
- * A prepaid gas account, like Rabby's gas top-up: the user pays the SNAP! gas station in private USDC once, and the
- * station then sends BNB for network fees to any of the wallet's accounts when they run low (SnapConfig.autoGas does
- * it before each transaction). The account is keyed by the main address. The station (the SNAP! backend) learns
- * which accounts it sends BNB to for this wallet; on-chain, its transfers look like the relay's gas allowances.
+ * A prepaid gas account, like Rabby's gas top-up: the user pays the SNAP! gas station in private USDC once. It pays
+ * network fees for the main account when it runs low on BNB (the station sends it BNB before a transaction,
+ * SnapConfig.autoGas), and for an account's sponsored batch when the account holds no USDC, WBNB or BNB to pay with (a
+ * GasSponsor signature by the main key; then the SNAP! server learns the account is yours, nothing on-chain shows it).
+ * The gas account is keyed by the main address.
  */
 export interface GasApi {
   info(): Promise<GasInfo>;
@@ -998,6 +1139,8 @@ export interface Snap {
   prewarm?(): void;
   /** Websites connected through the browser extension, each to its own sub-wallet (see DappsApi below). */
   dapps?: DappsApi;
+  /** Sponsored network fees for accounts (EIP-7702 batches): terms, and how an account pays. */
+  sponsor: SponsorApi;
   /** Public protocols used inside the app from a sub-wallet (PancakeSwap, Aster, Venus, Predict.fun, Flap). */
   protocols: ProtocolsApi;
 }
@@ -1058,6 +1201,11 @@ export interface DappFeeEstimate {
   balance: bigint;
   /** Set when the network says the transaction would fail. */
   error?: string;
+  /**
+   * Set when the account holds too little BNB to send it itself: SNAP! sends it as a sponsored transaction instead,
+   * paid as this says (the account's USDC, or the gas account). Show this as the fee rather than `fee`.
+   */
+  networkFee?: NetworkFee;
 }
 
 /** Signs as one sub-wallet, for a website. Throws `LockedError` while the wallet is locked. */
@@ -1077,10 +1225,11 @@ export interface DappsApi {
   connections(): Promise<DappConnection[]>;
   /**
    * Connects `origin` to an account. With `account` (an existing SubWallet.index), that one, remembered for the origin
-   * (rejects for an unknown index). Without: the site's own account (one made for it earlier), else a new one named
-   * after its host. An account of the user's picked for the site before is never reused without `account`.
+   * (rejects for an unknown index). 'new': always a new account named after its host, kept as the site's own. Without:
+   * the site's own account (one made for it earlier), else a new one. An account of the user's picked for the site
+   * before is never reused without `account`.
    */
-  connect(origin: string, account?: number): Promise<DappConnection>;
+  connect(origin: string, account?: number | 'new'): Promise<DappConnection>;
   /** The site no longer sees the sub-wallet. The sub-wallet and its funds stay in the wallet. */
   disconnect(origin: string): Promise<void>;
   /** The sub-wallet `origin` has, connected or not (it gets the same one back when it connects again). */
