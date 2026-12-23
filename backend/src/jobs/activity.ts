@@ -5,7 +5,7 @@
 import { confidentialAssetAbi } from '@snap/utils/generated/abis';
 import { getAddress, type Address, type Hex } from 'viem';
 
-import { contracts, publicClient, snapDeployment } from '../config.ts';
+import { account, contracts, publicClient, snapDeployment } from '../config.ts';
 import { follow } from '../events.ts';
 import { RELAYS } from '../relays.ts';
 
@@ -14,10 +14,12 @@ const tokenSymbol = new Map(contracts.tokens.map((t) => [t.address, t.symbol]));
 const transfers = follow(contracts.tokens.map((t) => t.address), confidentialAssetAbi, 'ConfidentialTransfer');
 
 /** Contracts that give a transfer its meaning. */
-const roles = new Map<Address, 'relay' | 'swap' | 'request'>();
+const roles = new Map<Address, 'relay' | 'swap' | 'request' | 'gas'>();
 for (const b of contracts.batchers) roles.set(b.batcher, 'swap');
 for (const r of RELAYS) roles.set(r.address, 'relay');
 if (snapDeployment?.paymentRequests) roles.set(getAddress(snapDeployment.paymentRequests), 'request');
+// The gas station is the keeper's address: a confidential transfer to it is a gas-account top-up (gas.ts).
+roles.set(getAddress(account.address), 'gas');
 
 export interface IndexedTransfer {
   hash: Hex;
@@ -29,7 +31,7 @@ export interface IndexedTransfer {
   to: Address;
   amountHandle: Hex;
   /** What the transfer is, seen from the address queried. */
-  kind?: 'shield' | 'unshield' | 'send' | 'receive' | 'relay' | 'swap' | 'request';
+  kind?: 'shield' | 'unshield' | 'send' | 'receive' | 'relay' | 'swap' | 'request' | 'gas';
 }
 
 const byAddress = new Map<Address, IndexedTransfer[]>();
