@@ -1,0 +1,587 @@
+/* ---- Buttons with depth ----
+   A button is a solid key: a smooth face, a lit bevel along its top edge, a side wall you can see under it, and a soft
+   shadow on the page. There is no outline: the wall and the shadow draw its shape. Pressing it pushes the key down
+   until the wall is gone. Every state is the same five shadows in the same order, so the browser can move between them
+   smoothly: bevel, wall, inner shade, contact shadow, soft shadow.
+   Sizes, corners and colours stay with each screen. Text links, list rows and content cards stay flat; so do disabled
+   buttons, so depth always means "press me". A new button style joins by adding its class to the lists below. */
+:root {
+  --btn-ink: 74 20 58;
+  --btn-face: #fdf5fa;
+  --btn-face-hover: #fffafd;
+  --btn-well: #f0dfea;
+  --btn-bevel: #ffffff;
+  --btn-side: #e3c8d8;
+  --btn-solid-bevel: rgb(255 255 255 / 0.34);
+  --btn-solid-side: rgb(50 6 38 / 0.36);
+  --btn-near: rgb(var(--btn-ink) / 0.16);
+  --btn-far: rgb(var(--btn-ink) / 0.16);
+  --btn-sunk: rgb(var(--btn-ink) / 0.16);
+}
+:root[data-theme="dark"] {
+  --btn-face: #553950;
+  --btn-face-hover: #60425b;
+  --btn-well: #3a2338;
+  --btn-bevel: rgb(255 255 255 / 0.2);
+  --btn-side: #2a1728;
+  --btn-solid-bevel: rgb(255 255 255 / 0.3);
+  --btn-solid-side: rgb(24 0 18 / 0.46);
+  --btn-near: rgb(0 0 0 / 0.36);
+  --btn-far: rgb(0 0 0 / 0.34);
+  --btn-sunk: rgb(0 0 0 / 0.42);
+}
+
+:root
+  :is(button, a):is(
+    .acctCopy,
+    .acctAction,
+    .acctMax,
+    .acctRemove,
+    .pmChoiceBtn,
+    .ppSoft,
+    .pfPause,
+    .pfPill,
+    .pfRound,
+    .prGhost,
+    .prIcon,
+    .prMax,
+    .apBar,
+    .dropdownTrigger,
+    .swMax,
+    .swFlip,
+    .cfCancel,
+    .cnSecondary,
+    .cnChip,
+    .gasMax,
+    .lnRetry,
+    .frHide,
+    .scGhost,
+    .scDanger,
+    .rcvButton,
+    .reqSmall,
+    .sndToken,
+    .sndFlip,
+    .sndRow,
+    .round,
+    .assetShield,
+    .assetOptions,
+    .pfBig,
+    .pfSmall,
+    .wsBack,
+    .addrChip,
+    .dkRound,
+    .asSmallButton,
+    .asWide,
+    .themeToggle,
+    .assetMore,
+    .obSecondary,
+    .obBack,
+    .dkFold,
+    .nymAction,
+    .pmChips > button,
+    .pmQuick > button,
+    .ppChips > button,
+    .gasRow > button,
+    .actions > button,
+    .addWallet > button,
+    .appFilters > button,
+    .assetChips > button,
+    .wsFilters > button,
+    .starKey > button,
+    .dkActions > button,
+    .pfTopics > button,
+    .primary,
+    .prPrimary,
+    .pmPrimary,
+    .ppPrimary,
+    .ppOpen,
+    .ppDanger,
+    .swPrimary,
+    .swClaim,
+    .cfConfirm,
+    .cnPrimary,
+    .scContinue,
+    .prvCreate,
+    .prvMove,
+    .netPrimary,
+    .sndTo,
+    .obPrimary,
+    .secDanger
+  ),
+:root
+  :is(
+    .rcvTabs,
+    .shdSwitch,
+    .paneToggle,
+    .dkViewToggle,
+    .ppMiniSegment,
+    .ppSeg,
+    .swSide,
+    .ppSegment
+  )
+  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
+:root .dkNav button[aria-current="page"] {
+  --lit: var(--btn-bevel);
+  --side: var(--btn-side);
+  --wall: 2px;
+  border-width: 0;
+  box-shadow:
+    inset 0 1.5px 0.5px var(--lit),
+    inset 0 calc(-1 * var(--wall)) 0.5px var(--side),
+    inset 0 0 0 transparent,
+    0 1px 2px var(--btn-near),
+    0 calc(2 * var(--wall)) calc(4 * var(--wall)) calc(-0.5 * var(--wall)) var(--btn-far);
+  transition:
+    box-shadow 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    translate 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 0.2s ease;
+}
+/* Light faces. Screens paint them with --soft or --card, which mean the button's face in here. */
+:root
+  :is(button, a):is(
+    .acctCopy,
+    .acctAction,
+    .acctMax,
+    .acctRemove,
+    .pmChoiceBtn,
+    .ppSoft,
+    .pfPause,
+    .pfPill,
+    .pfRound,
+    .prGhost,
+    .prIcon,
+    .prMax,
+    .apBar,
+    .dropdownTrigger,
+    .swMax,
+    .swFlip,
+    .cfCancel,
+    .cnSecondary,
+    .cnChip,
+    .gasMax,
+    .lnRetry,
+    .frHide,
+    .scGhost,
+    .scDanger,
+    .rcvButton,
+    .reqSmall,
+    .sndToken,
+    .sndFlip,
+    .sndRow,
+    .round,
+    .assetShield,
+    .assetOptions,
+    .pfBig,
+    .pfSmall,
+    .wsBack,
+    .addrChip,
+    .dkRound,
+    .asSmallButton,
+    .asWide,
+    .themeToggle,
+    .assetMore,
+    .obSecondary,
+    .obBack,
+    .dkFold,
+    .nymAction,
+    .pmChips > button,
+    .pmQuick > button,
+    .ppChips > button,
+    .gasRow > button,
+    .actions > button,
+    .addWallet > button,
+    .appFilters > button,
+    .assetChips > button,
+    .wsFilters > button,
+    .starKey > button,
+    .dkActions > button,
+    .pfTopics > button
+  ) {
+  --soft: var(--btn-face);
+  --soft-hover: var(--btn-face-hover);
+  --card: var(--btn-face);
+}
+/* Filled ones, and the chosen chip, page or side: the same key in a colour. */
+:root
+  :is(button, a):is(
+    .primary,
+    .prPrimary,
+    .pmPrimary,
+    .ppPrimary,
+    .ppOpen,
+    .ppDanger,
+    .swPrimary,
+    .swClaim,
+    .cfConfirm,
+    .cnPrimary,
+    .scContinue,
+    .prvCreate,
+    .prvMove,
+    .netPrimary,
+    .sndTo,
+    .obPrimary,
+    .secDanger,
+    .asSmallButton.dark,
+    .asSmallButton.abDanger,
+    .dkActions > .accent,
+    .dkSide .addrChip
+  ),
+:root
+  :is(
+    .pmChips > button,
+    .ppChips > button,
+    .appFilters > button,
+    .assetChips > button,
+    .wsFilters > button
+  ):is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
+:root .ppSegment > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
+:root .dkNav button[aria-current="page"] {
+  --lit: var(--btn-solid-bevel);
+  --side: var(--btn-solid-side);
+}
+/* Big keys are thicker. */
+:root
+  :is(button, a):is(
+    .dkActions > button,
+    .actions > button,
+    .asWide,
+    .obSecondary,
+    .cfCancel,
+    .cnSecondary,
+    .rcvButton,
+    .pmChoiceBtn,
+    .pfBig,
+    .sndRow,
+    .primary,
+    .prPrimary,
+    .pmPrimary,
+    .ppPrimary,
+    .ppOpen,
+    .swPrimary,
+    .cfConfirm,
+    .cnPrimary,
+    .prvCreate,
+    .prvMove,
+    .sndTo,
+    .obPrimary
+  ),
+:root .dkNav button[aria-current="page"] {
+  --wall: 4px;
+}
+/* Labels sit in the middle of the face, not of the face and its wall. */
+:root
+  :is(button, a):is(
+    .primary,
+    .prPrimary,
+    .pmPrimary,
+    .ppPrimary,
+    .swPrimary,
+    .cfConfirm,
+    .cfCancel,
+    .cnPrimary,
+    .cnSecondary,
+    .rcvButton,
+    .prvCreate
+  ) {
+  padding-bottom: var(--wall);
+}
+/* On a phone Send's recipient field is a light one (wallet.css). */
+:root .dk.narrow button.sndTo.sndTo {
+  --soft: var(--btn-face);
+  --lit: var(--btn-bevel);
+  --side: var(--btn-side);
+}
+
+/* Held down: the key sinks by its wall. */
+:root
+  :is(button, a):is(
+    .acctCopy,
+    .acctAction,
+    .acctMax,
+    .acctRemove,
+    .pmChoiceBtn,
+    .ppSoft,
+    .pfPause,
+    .pfPill,
+    .pfRound,
+    .prGhost,
+    .prIcon,
+    .prMax,
+    .apBar,
+    .dropdownTrigger,
+    .swMax,
+    .swFlip,
+    .cfCancel,
+    .cnSecondary,
+    .cnChip,
+    .gasMax,
+    .lnRetry,
+    .frHide,
+    .scGhost,
+    .scDanger,
+    .rcvButton,
+    .reqSmall,
+    .sndToken,
+    .sndFlip,
+    .sndRow,
+    .round,
+    .assetShield,
+    .assetOptions,
+    .pfBig,
+    .pfSmall,
+    .wsBack,
+    .addrChip,
+    .dkRound,
+    .asSmallButton,
+    .asWide,
+    .themeToggle,
+    .assetMore,
+    .obSecondary,
+    .obBack,
+    .dkFold,
+    .nymAction,
+    .pmChips > button,
+    .pmQuick > button,
+    .ppChips > button,
+    .gasRow > button,
+    .actions > button,
+    .addWallet > button,
+    .appFilters > button,
+    .assetChips > button,
+    .wsFilters > button,
+    .starKey > button,
+    .dkActions > button,
+    .pfTopics > button,
+    .primary,
+    .prPrimary,
+    .pmPrimary,
+    .ppPrimary,
+    .ppOpen,
+    .ppDanger,
+    .swPrimary,
+    .swClaim,
+    .cfConfirm,
+    .cnPrimary,
+    .scContinue,
+    .prvCreate,
+    .prvMove,
+    .netPrimary,
+    .sndTo,
+    .obPrimary,
+    .secDanger
+  ):active:not(:disabled) {
+  --soft: var(--btn-well);
+  --soft-hover: var(--btn-well);
+  --card: var(--btn-well);
+  translate: 0 calc(var(--wall) - 1px);
+  opacity: 1;
+  box-shadow:
+    inset 0 1px 0.5px transparent,
+    inset 0 -1px 0.5px var(--side),
+    inset 0 2px 5px var(--btn-sunk),
+    0 0 1px var(--btn-near),
+    0 0 0 0 transparent;
+  transition-duration: 0.07s;
+}
+/* A light toggle that is on (balances hidden, a starred market, an open menu) stays down. */
+:root
+  :is(button, a):is(
+    .acctCopy,
+    .acctAction,
+    .acctMax,
+    .acctRemove,
+    .pmChoiceBtn,
+    .ppSoft,
+    .pfPause,
+    .pfPill,
+    .pfRound,
+    .prGhost,
+    .prIcon,
+    .prMax,
+    .apBar,
+    .dropdownTrigger,
+    .swMax,
+    .swFlip,
+    .cfCancel,
+    .cnSecondary,
+    .cnChip,
+    .gasMax,
+    .lnRetry,
+    .frHide,
+    .scGhost,
+    .scDanger,
+    .rcvButton,
+    .reqSmall,
+    .sndToken,
+    .sndFlip,
+    .sndRow,
+    .round,
+    .assetShield,
+    .assetOptions,
+    .pfBig,
+    .pfSmall,
+    .wsBack,
+    .addrChip,
+    .dkRound,
+    .asSmallButton,
+    .asWide,
+    .themeToggle,
+    .assetMore,
+    .obSecondary,
+    .obBack,
+    .dkFold,
+    .nymAction,
+    .pmQuick > button,
+    .gasRow > button,
+    .actions > button,
+    .addWallet > button,
+    .starKey > button,
+    .dkActions > button,
+    .pfTopics > button
+  ):is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], .dropdownTrigger[aria-expanded="true"]) {
+  --soft: var(--btn-well);
+  --card: var(--btn-well);
+  box-shadow:
+    inset 0 1px 0.5px transparent,
+    inset 0 -1px 0.5px var(--btn-bevel),
+    inset 0 2px 5px var(--btn-sunk),
+    0 0 1px transparent,
+    0 0 0 0 transparent;
+}
+:root
+  :is(button, a):is(
+    .acctCopy,
+    .acctAction,
+    .acctMax,
+    .acctRemove,
+    .pmChoiceBtn,
+    .ppSoft,
+    .pfPause,
+    .pfPill,
+    .pfRound,
+    .prGhost,
+    .prIcon,
+    .prMax,
+    .apBar,
+    .dropdownTrigger,
+    .swMax,
+    .swFlip,
+    .cfCancel,
+    .cnSecondary,
+    .cnChip,
+    .gasMax,
+    .lnRetry,
+    .frHide,
+    .scGhost,
+    .scDanger,
+    .rcvButton,
+    .reqSmall,
+    .sndToken,
+    .sndFlip,
+    .sndRow,
+    .round,
+    .assetShield,
+    .assetOptions,
+    .pfBig,
+    .pfSmall,
+    .wsBack,
+    .addrChip,
+    .dkRound,
+    .asSmallButton,
+    .asWide,
+    .themeToggle,
+    .assetMore,
+    .obSecondary,
+    .obBack,
+    .dkFold,
+    .nymAction,
+    .pmChips > button,
+    .pmQuick > button,
+    .ppChips > button,
+    .gasRow > button,
+    .actions > button,
+    .addWallet > button,
+    .appFilters > button,
+    .assetChips > button,
+    .wsFilters > button,
+    .starKey > button,
+    .dkActions > button,
+    .pfTopics > button,
+    .primary,
+    .prPrimary,
+    .pmPrimary,
+    .ppPrimary,
+    .ppOpen,
+    .ppDanger,
+    .swPrimary,
+    .swClaim,
+    .cfConfirm,
+    .cnPrimary,
+    .scContinue,
+    .prvCreate,
+    .prvMove,
+    .netPrimary,
+    .sndTo,
+    .obPrimary,
+    .secDanger
+  ):disabled {
+  box-shadow: none;
+}
+
+/* A toggle's chosen key has the button's face, so in the dark it is lighter than its track. */
+:root[data-theme="dark"]
+  :is(
+    .rcvTabs,
+    .shdSwitch,
+    .paneToggle,
+    .dkViewToggle,
+    .ppMiniSegment,
+    .ppSeg,
+    .swSide,
+    .ppSegment
+  )
+  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+  --card: var(--btn-face);
+}
+.prGhost {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Outlined icon buttons and topic chips get a face, to have something to raise. */
+:root .pr :is(.pfPause, .pfRound, .pfBar .prIcon, .pfTopics > button) {
+  background: var(--soft);
+}
+/* Menus set as plain text ("Main account" under a title) have no surface. */
+:root .scopeDropdown button.dropdownTrigger.dropdownTrigger.dropdownTrigger {
+  box-shadow: none;
+  translate: none;
+}
+
+/* Toggles: the choice is a key in a shallow track. */
+.rcvTabs,
+.shdSwitch,
+.paneToggle,
+.dkViewToggle,
+.ppMiniSegment,
+.ppSeg,
+.swSide,
+.ppSegment {
+  box-shadow: inset 0 1px 3px rgb(var(--btn-ink) / 0.12);
+}
+
+/* Rows that scroll sideways cut off what sticks out: room for the shadow, without moving what is below. */
+:root :is(.wsFilters.wsFilters, .assetChips.assetChips) {
+  margin-bottom: -4px;
+  padding-bottom: 10px;
+}
+:root :is(.pfTopics, .pfTicker) {
+  margin-bottom: -10px;
+  padding-bottom: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root :is(button, a) {
+    transition: none;
+  }
+}

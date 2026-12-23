@@ -132,8 +132,3 @@
 .snd p.abSaved {
   color: var(--up);
 }
-.snd .sndDone p.abSentTo {
-  margin-bottom: 4px;
-  font-size: 16px;
-  font-weight: 600;
-}

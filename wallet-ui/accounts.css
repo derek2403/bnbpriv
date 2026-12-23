@@ -151,6 +151,7 @@
   font-weight: 650;
 }
 .acctTitle h2 button {
+  display: block;
   max-width: 100%;
   padding: 0;
   overflow: hidden;
