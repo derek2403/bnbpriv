@@ -162,7 +162,7 @@ To confirm with the organisers: whether one project can win in both.
 
 ## 9. Out of scope for the hackathon
 - Mainnet-only protocols (shown as the roadmap).
-- Gas sponsorship (sub-wallet gas goes through the relay instead).
+- Gas sponsorship on mainnet (on testnet, sub-wallet transactions are sponsored EIP-7702 batches, paid back in the sub-wallet's USDC or WBNB or by the gas account).
 - Real stocks and treasuries: test tokens, clearly labelled.
 - Native options module.
 

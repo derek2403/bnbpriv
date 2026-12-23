@@ -117,3 +117,61 @@ test("No choice screen, no Sub-wallets tab, no automatic top-ups, and no Low on 
   await expect(page.getByText(/Top up privately/)).toHaveCount(0);
   expect(await sheetsShown(page)).toEqual([]);
 });
+
+/** The extension's side panel, faked: a background port the test sends website requests through (connect/bridge.ts). */
+async function asExtension(page: Page) {
+  await page.addInitScript(() => {
+    // The <html> element may not exist yet when this runs.
+    const mark = () => !!document.documentElement && !!(document.documentElement.dataset.surface = "extension");
+    if (!mark()) new MutationObserver((_, o) => mark() && o.disconnect()).observe(document, { childList: true });
+    const listeners: ((m: unknown) => void)[] = [];
+    const w = window as unknown as { __e2eRequest: (m: unknown) => void; __e2eReplies: unknown[] };
+    w.__e2eReplies = [];
+    w.__e2eRequest = (m) => listeners.forEach((l) => l(m));
+    const port = {
+      postMessage: (m: unknown) => w.__e2eReplies.push(m),
+      disconnect() {},
+      onMessage: { addListener: (fn: (m: unknown) => void) => listeners.push(fn) },
+      onDisconnect: { addListener() {} },
+    };
+    Object.defineProperty(window, "chrome", { configurable: true, value: { runtime: { id: "e2e", connect: () => port } } });
+  });
+  await page.reload();
+  await expect(page.getByText("Total balance")).toBeVisible();
+}
+const siteRequest = (page: Page, id: string, method: string) =>
+  page.evaluate(([i, m]) => (window as unknown as { __e2eRequest: (x: unknown) => void }).__e2eRequest({ type: "request", id: i, origin: "https://site.example", method: m, params: [] }), [id, method]);
+
+test("A site's own account shows only under Site accounts, and a new one can be made for the site", async ({ page }) => {
+  await asExtension(page);
+  await siteRequest(page, "c1", "eth_requestAccounts");
+  const connect = page.getByRole("dialog", { name: "Connect to this site?" });
+  await expect(connect.getByRole("combobox", { name: "Account" })).toHaveValue("new");
+  await connect.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(connect).toHaveCount(0);
+
+  // PancakeSwap's picker: the site's account isn't among the user's own, only in the collapsed "Site accounts".
+  await openApp(page, "PancakeSwap");
+  await bar(page, "PancakeSwap").click();
+  const m = menu(page, "PancakeSwap");
+  const sites = m.getByRole("group", { name: "Site accounts" });
+  await expect(m.getByRole("option", { name: /^site\.example/ })).toHaveCount(0);
+  await sites.getByRole("button", { name: /^Site accounts \(1\)/ }).click();
+  await expect(sites.getByRole("option", { name: /^site\.example/ })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(bar(page, "PancakeSwap")).not.toHaveAccessibleName(/site\.example/);
+
+  // Reconnect and choose "A new account for this site": a second site account, not the first one again.
+  await siteRequest(page, "r1", "wallet_revokePermissions");
+  await siteRequest(page, "c2", "eth_requestAccounts");
+  const again = page.getByRole("dialog", { name: "Connect to this site?" });
+  const select = again.getByRole("combobox", { name: "Account" });
+  await expect(select.locator("option").first()).toHaveText(/^site\.example/);
+  await select.selectOption("new");
+  await again.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(again).toHaveCount(0);
+  await nav(page, "Accounts").click();
+  const group = page.locator("details.acctSites");
+  await expect(group.locator("summary")).toHaveText(/Site accounts \(2\)/);
+  await expect(page.getByRole("list", { name: "Your accounts" })).not.toContainText("site.example");
+});

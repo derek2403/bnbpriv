@@ -157,7 +157,12 @@ can, rather than inventing new ones.
   through the private network and opens the confirmation sheet; a panel that bypasses it would leak the user's IP and
   skip the sheet.
 - **`useAction` for every button that acts**, so progress, errors and the calm "Cancelled. Nothing was sent." keep
-  working.
+  working. An account that can't pay a network fee gets its error ("Trading can't pay the network fee: add USDC to
+  Trading, or top up your gas account.") with [Add USDC] and [Top up gas account] from `ErrorText` (`shared.tsx`,
+  matched on that text): keep the wording if you wrap errors.
+- **Accounts never need BNB.** Every account action is one sponsored transaction (the sheet's Network fee row says who
+  pays: "About 0.02 USDC from Trading"). Don't warn about low BNB or keep BNB back for fees in an account's form unless
+  `gasCoveredFor(account)` (`wallet-ui/gas.ts`) is false; the main account still pays its own fees in BNB.
 - **No new runtime third-party assets** (fonts, images, scripts). Everything ships from our own origin.
 - **The e2e tests** in `e2e/demo/protocols.spec.ts` find things by role and visible text (button names, headings,
   labels). If you rename a button or heading, update the test in the same change. Prefer keeping accessible names

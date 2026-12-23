@@ -1,9 +1,11 @@
 // Accounts: the user's named accounts (the old per-app sub-wallets among them), creating one, adding several tokens
-// to it under one confirmation sheet, cancelling, and moving funds back to the private balance. Demo mode: a relay
-// transfer arrives about 11 s after it is confirmed.
+// to it under one confirmation sheet, cancelling, and moving funds back to the private balance (one sheet and one
+// transaction for every token; its network fee, 0.02 USDC in demo mode, is paid in the account's USDC, so a Max of
+// USDC leaves the most it could cost, 0.04 USDC, behind). Demo mode: a relay transfer arrives about 11 s after it is
+// confirmed.
 import { type Page } from "@playwright/test";
 
-import { amountIn, cancelSheet, confirmSheet, expect, nav, openApp, openWallet, sheetsShown, test } from "../support/fixtures";
+import { amountIn, cancelSheet, confirmSheet, expect, nav, openApp, openWallet, sheet, sheetsShown, test } from "../support/fixtures";
 
 const OLD = ["Aster perps", "Venus lending", "PancakeSwap trades", "Predict.fun bets", "Flap coins"];
 
@@ -106,10 +108,12 @@ test("move an account's USDC back to the private balance", async ({ page }) => {
   await form.getByRole("combobox", { name: "Token 1" }).selectOption("USDC");
   await form.getByRole("button", { name: "Max", exact: true }).click();
   await expect(form.getByRole("textbox", { name: "Amount of USDC to move" })).toHaveValue("310");
+  // The network fee, from the account's own USDC (Max leaves it behind).
+  await expect(form.getByText(/^Network fee: about 0\.02 USDC from Aster perps/)).toBeVisible();
   await form.getByRole("button", { name: "Move to private balance" }).click();
   await confirmSheet(page, "Move 310 USDC from Aster perps to your private balance");
-  await expect(aster.getByRole("status").filter({ hasText: "Back in your private balance: 310 USDC" })).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 310, 2);
+  await expect(aster.getByRole("status").filter({ hasText: "Back in your private balance: 309.96 USDC" })).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 309.96, 2);
 });
 
 test("the whole journey: create, add two tokens, use it in PancakeSwap, move it back", async ({ page }) => {
@@ -149,8 +153,8 @@ test("the whole journey: create, add two tokens, use it in PancakeSwap, move it 
   await expect(back.getByRole("textbox", { name: "Amount of USDC to move" })).toHaveValue("50");
   await back.getByRole("button", { name: "Move to private balance" }).click();
   await confirmSheet(page, "Move 50 USDC from Trading to your private balance");
-  await expect(trading.getByRole("status").filter({ hasText: "Back in your private balance: 50 USDC" })).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 50, 2);
+  await expect(trading.getByRole("status").filter({ hasText: "Back in your private balance: 49.96 USDC" })).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => privateUsdc(page)).toBeCloseTo(before + 49.96, 2);
   expect(await sheetsShown(page)).toEqual(["Add 50 USDC and 0.1 BNB to Trading", "Move 50 USDC from Trading to your private balance"]);
 });
 
@@ -171,4 +175,92 @@ test("rename an account", async ({ page }) => {
   await flap.getByRole("button", { name: "Save" }).click();
   await expect(card(page, "Memes")).toBeVisible();
   await expect(card(page, "Flap coins")).toHaveCount(0);
+});
+
+/** Home's private amount of the asset named `name` (e.g. "NVIDIA"), from its row in Assets. */
+async function privateOf(page: Page, name: string, symbol: string) {
+  await nav(page, "Home").click();
+  const row = page.getByRole("region", { name: "Assets" }).getByRole("button", { name: new RegExp(`^${name}\\b.* [\\d,.]+ ${symbol}$`) });
+  if (!(await row.count())) return 0;
+  return amountIn((await row.first().innerText()).split("\n").find((l) => l.endsWith(symbol))!);
+}
+
+test("moving two tokens back is one sheet and one transaction, and the private balance shows both", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openAccounts(page);
+  await createTrading(page);
+  const trading = card(page, "Trading");
+  const form = trading.getByRole("form", { name: "Add funds to Trading" });
+  await form.getByRole("combobox", { name: "Token 1" }).selectOption("USDC");
+  await form.getByRole("textbox", { name: "Amount of USDC to add" }).fill("20");
+  await form.getByRole("button", { name: "Add another token" }).click();
+  await form.getByRole("combobox", { name: "Token 2" }).selectOption("NVDA");
+  await form.getByRole("textbox", { name: "Amount of NVDA to add" }).fill("1");
+  await form.getByRole("button", { name: "Add funds", exact: true }).click();
+  await confirmSheet(page, "Add 20 USDC and 1 NVDA to Trading");
+  await expect(trading.getByRole("status").filter({ hasText: "Arrived in Trading: 20 USDC and 1 NVDA" })).toBeVisible({ timeout: 30_000 });
+
+  const usdcBefore = await privateUsdc(page);
+  const nvdaBefore = await privateOf(page, "NVIDIA", "NVDA");
+  await openAccounts(page);
+  await trading.getByRole("button", { name: "Trading", exact: true }).click();
+  await trading.getByRole("button", { name: "Move to private balance" }).click();
+  const back = trading.getByRole("form", { name: "Move to your private balance" });
+  await back.getByRole("combobox", { name: "Token 1" }).selectOption("USDC");
+  await back.getByRole("button", { name: "Max", exact: true }).click();
+  await back.getByRole("button", { name: "Add another token" }).click();
+  await back.getByRole("combobox", { name: "Token 2" }).selectOption("NVDA");
+  await back.getByRole("textbox", { name: "Amount of NVDA to move" }).fill("1");
+  await back.getByRole("button", { name: "Move to private balance" }).click();
+
+  // ONE sheet: one transaction for both tokens, with its fee row.
+  const s = sheet(page);
+  await expect(s.locator("dt", { hasText: "Signatures" }).locator("xpath=following-sibling::dd")).toHaveText(/^One transaction: /);
+  await expect(s.locator("dt", { hasText: "Network fee" }).locator("xpath=following-sibling::dd")).toContainText(/USDC from Trading/);
+  await confirmSheet(page, "Move 20 USDC and 1 NVDA from Trading to your private balance");
+  const moving = trading.getByRole("region", { name: "Moving to your private balance from Trading" });
+  await expect(moving.getByText("Arrived", { exact: true })).toHaveCount(2, { timeout: 30_000 });
+  await expect(moving.getByRole("status")).toContainText("Back in your private balance:");
+  expect((await sheetsShown(page)).filter((t) => t.startsWith("Move"))).toEqual(["Move 20 USDC and 1 NVDA from Trading to your private balance"]);
+  // Home shows both, without a reload.
+  await expect.poll(() => privateOf(page, "NVIDIA", "NVDA"), { timeout: 15_000 }).toBeCloseTo(nvdaBefore + 1, 4);
+  await expect.poll(() => privateUsdc(page), { timeout: 15_000 }).toBeCloseTo(usdcBefore + 19.96, 2);
+});
+
+test("the add-funds sheet opens at once", async ({ page }) => {
+  await openAccounts(page);
+  await createTrading(page);
+  const form = card(page, "Trading").getByRole("form", { name: "Add funds to Trading" });
+  await form.getByRole("combobox", { name: "Token 1" }).selectOption("USDC");
+  await form.getByRole("textbox", { name: "Amount of USDC to add" }).fill("10");
+  await form.getByRole("button", { name: "Add another token" }).click();
+  await form.getByRole("combobox", { name: "Token 2" }).selectOption("NVDA");
+  await form.getByRole("textbox", { name: "Amount of NVDA to add" }).fill("1");
+  await expect(form.getByText(/^No relay fee · 1 NVDA arrives/)).toBeVisible();
+  const t0 = Date.now();
+  await form.getByRole("button", { name: "Add funds", exact: true }).click();
+  await expect(sheet(page)).toBeVisible({ timeout: 1_500 });
+  expect(Date.now() - t0).toBeLessThan(1_500);
+  await expect(sheet(page)).toContainText("USDC");
+  await expect(sheet(page)).toContainText("NVDA");
+  await cancelSheet(page);
+});
+
+test("no talk of BNB for gas, and the relay's time in demo mode", async ({ page }) => {
+  await openAccounts(page);
+  const aster = card(page, "Aster perps");
+  await aster.getByRole("button", { name: "Aster perps", exact: true }).click();
+  await expect(aster.getByText(/^Network fees: /)).toBeVisible();
+  await aster.getByRole("button", { name: "Move to private balance" }).click();
+  await expect(aster.getByText(/usually about 10 seconds/)).toBeVisible();
+  await aster.getByRole("button", { name: "Cancel" }).click();
+  await aster.getByRole("button", { name: "Add funds" }).click();
+  await expect(aster.getByText(/usually about 10 seconds/)).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(/Low on BNB|keeps 0\.002 BNB|a little BNB for gas|4 to 8 minutes/);
+});
+
+test("the Accounts page shows Create account at once, and the accounts before their balances are read", async ({ page }) => {
+  await nav(page, "Accounts").click();
+  await expect(page.getByRole("button", { name: "Create account", exact: true })).toBeVisible({ timeout: 1_000 });
+  await expect(card(page, "Aster perps")).toBeVisible();
 });
