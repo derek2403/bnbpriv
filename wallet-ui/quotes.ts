@@ -71,8 +71,17 @@ function cached<T>(seconds: number, load: () => Promise<T>) {
   };
 }
 
+/**
+ * The fetch the price requests use. On the server (the apps' /api/quotes route) the platform's; in the extension the
+ * wallet sets its public-route fetch (snap.ts fetchVia("public"): prices name nobody, so direct outside Maximum).
+ */
+let quotesFetch: typeof fetch | undefined;
+export function setQuotesFetch(f: typeof fetch | undefined) {
+  quotesFetch = f;
+}
+
 async function getJson(url: string) {
-  const response = await fetch(url, {
+  const response = await (quotesFetch ?? fetch)(url, {
     signal: AbortSignal.timeout(7000),
     credentials: "omit",
     referrerPolicy: "no-referrer",

@@ -67,7 +67,7 @@ const features = [
   },
   {
     title: "Network privacy",
-    description: "See how every wallet request goes through the Nym mixnet.",
+    description: "Nym where it protects you: anything that names one of your accounts goes through the Nym mixnet.",
     action: "Explore network privacy",
     target: "Network privacy",
   },
@@ -88,7 +88,7 @@ export const explanations: Record<string, string> = {
   "Account visibility":
     "The public view shows addresses and times with every amount hidden. An accountant can be given read access to your real amounts until a date you choose, and you can end it at any time.",
   "Network privacy":
-    "Every request the wallet makes goes through the Nym mixnet, and the page is locked so a direct connection is impossible: nothing falls back to the open internet. Profile shows the route, the exit address websites see, and a self-test.",
+    "Balanced, the default, puts Nym where it protects you: anything that names one of your accounts goes through the Nym mixnet, so no server can tie an account to your IP address, while prices, public chain data and your main account go direct and Home loads in seconds. Maximum sends everything through Nym; Fast uses no Nym. The page is locked to the hosts the mode allows, so nothing goes around it. Profile shows the rule, how many requests went each way, the exit address servers see, and a self-test.",
   "Private receive":
     "A payer pays a fresh one-time address that has no link to you. The payment then moves through a shared relay into your private balance, so the payer never learns your main address.",
   "Secret rules":

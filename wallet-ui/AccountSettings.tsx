@@ -31,7 +31,8 @@ import { AppImage, hasAppImage } from "./Icons";
 import { useAccountSettings, type AccountSettings } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProtection } from "./protection";
-import { coreMode, getSnap, nymEnabled, ownRpcUrl, setOwnRpcUrl, sourceOf, subscribeOwnRpc, testRpcUrl } from "./snap";
+import { coreMode, getSnap, ownRpcNeedsReload, ownRpcUrl, setOwnRpcUrl, sourceOf, subscribeOwnRpc, testRpcUrl } from "./snap";
+import { useNetworkMode } from "./nym/hooks";
 import { openAccounts, type AccountsRequest } from "./accountsNav";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
@@ -167,8 +168,8 @@ function Transfers({ items, hidden, empty }: { items: ActivityItem[]; hidden: bo
 
 /**
  * What anyone can learn about an address: which private balances it has (not how much), its public tokens, and its
- * transfers with the amounts hidden, except where the chain shows them (shielding and unshielding). Read on request,
- * since each read goes through the mixnet.
+ * transfers with the amounts hidden, except where the chain shows them (shielding and unshielding). Read on request:
+ * an account's read goes through the Nym mixnet (outside Fast), which is slow.
  */
 function PublicViewSection({ address, isSub }: { address: string; isSub?: boolean }) {
   const { hidden } = useHideBalances();
@@ -865,15 +866,25 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
 
 const noOwnRpc = () => undefined;
 
+/** What the own RPC sees in each network mode (utils/src/routing.ts ownRpcAllowed: never an account's request outside Fast). */
+const OWN_RPC_SEES: Record<"balanced" | "maximum" | "fast", string> = {
+  balanced: "It sees requests about your main account and public data, never your accounts': theirs go through Nym to the public nodes. It sees your IP address.",
+  maximum: "It sees requests about your main account and public data, never your accounts': theirs go through Nym to the public nodes. It doesn't see your IP address.",
+  fast: "It sees every request, your accounts' too, with your IP address.",
+};
+
 /**
  * Profile > Advanced: the user's own BNB testnet RPC URL (an Alchemy or NodeReal endpoint), kept on this device only
- * (snap.ts). Test asks it for its chain id the way the wallet will (through the mixnet when that's on); Save tests it
- * the same way if it wasn't yet, and only a BNB testnet answer is saved. From then the core tries it first for every
- * call (no reload), with the public nodes after it. Once saved it is shown masked: the URL
- * holds the user's API key. Rows for a `dkCard dkSettings` card.
+ * (snap.ts). Test asks it for its chain id (eth_chainId names nobody); Save tests it the same way if it wasn't yet,
+ * and only a BNB testnet answer is saved. From then the core tries it first for public and main-account calls (in
+ * Fast for every call), with the public nodes after it. In Balanced a host saved after the page loaded is used direct
+ * only after a reload ("Reload now"). Once saved it is shown masked: the URL holds the user's API key. Rows for a
+ * `dkCard dkSettings` card.
  */
 export function OwnRpcSetting() {
   const saved = useSyncExternalStore(subscribeOwnRpc, ownRpcUrl, noOwnRpc);
+  const mode = useNetworkMode();
+  const needsReload = useSyncExternalStore(subscribeOwnRpc, ownRpcNeedsReload, () => false);
   const [editing, setEditing] = useState(false);
   const [url, setUrl] = useState("");
   const [result, setResult] = useState<{ testing: true } | { ok: true; text: string; url: string } | { ok: false; text: string } | null>(null);
@@ -910,10 +921,17 @@ export function OwnRpcSetting() {
         <small>{saved ? `${maskRpcUrl(saved)} · tried first, public nodes after it` : "None · the public BNB testnet nodes"}</small>
       </span>
       <p className="abNote">
-        An Alchemy, NodeReal or other BNB testnet endpoint can make the wallet faster. But your provider can link all your addresses together through the
-        API key in the URL. {live && nymEnabled() ? "Your requests still go through the Nym mixnet, so it doesn't see your IP address." : "With network privacy off, it also sees your IP address."}{" "}
-        That&apos;s why the public nodes are the default. The URL stays on this device.
+        An Alchemy, NodeReal or other BNB testnet endpoint can make the wallet faster. But your provider can link the addresses it sees together through the
+        API key in the URL. {OWN_RPC_SEES[live ? mode : "fast"]} That&apos;s why the public nodes are the default. The URL stays on this device.
       </p>
+      {needsReload && (
+        <div className="abForm">
+          <p className="abNote">Applies after the page reloads. Until then its requests go through Nym.</p>
+          <button type="button" className="asSmallButton" onClick={() => location.reload()}>
+            Reload now
+          </button>
+        </div>
+      )}
       {saved && !editing ? (
         <div className="abForm">
           <button type="button" className="asSmallButton" onClick={() => (setEditing(true), setResult(null))}>

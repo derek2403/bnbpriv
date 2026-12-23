@@ -1,10 +1,15 @@
-// The wallet's fetch. data:, blob: and this app's own origin use the browser's fetch; every other request goes
-// through the Nym mixnet and must be https. There is no fallback to the clearnet: if the tunnel is down the request
-// fails. The one exception is fast mode, which the user turns on: then only Zama's encryption proof upload for the
-// main account goes direct (see FAST_MODE_PATH, fastModeDirect), and only if the page's Content Security Policy
-// allows the relayer.
-import { classify, FAST_MODE_HOST, FAST_MODE_PATH, loggedPath, rpcMethod, withoutPath } from "./hosts";
+// The wallet's fetch. data:, blob: and this app's own origin use the browser's fetch. Every other request has a route
+// class (utils/src/routing.ts), given by the caller (fetchFor(route), which the core gets as SnapConfig.fetchFor) or,
+// for the global fetch (the Zama SDK, stray callers), worked out here fail-closed (globalRoute). The network mode
+// (mode.ts) then says direct or Nym: Balanced sends public and main-account requests direct and anything naming one of
+// the user's accounts through the Nym mixnet; Maximum sends everything through Nym; Fast nothing. A Nym request never
+// falls back to the clearnet: if the tunnel is down it fails. Every request must be https.
+import { noteRelayerJob, relayerRoute, viaFor, type RouteClass } from "@snap/utils/mock";
+
+import { BACKEND_HOST, classify, isZamaRelayer, loggedPath, rpcMethod, SEPOLIA_RPC_URL, withoutPath, ZAMA_KEY_HOST } from "./hosts";
+import { directAllowed, networkMode, writesInFlight } from "./mode";
 import { errorText, recordRoute, type RouteEntry, type RouteTag } from "./routeLog";
+import { createStore } from "./store";
 import { ensureTunnel, getTunnelSnapshot, noteMixnetResult, noteMixnetSend, TunnelError, unlessTunnelFails, whenConnected } from "./tunnel";
 
 /** Mixnet requests without their own signal give up after this long (the tunnel's own request still finishes). */
@@ -25,61 +30,73 @@ export function mirrorHost(host: string, localPrefix: string, paths?: Iterable<s
   mirrors.set(host.toLowerCase(), { prefix: localPrefix.replace(/\/$/, ""), paths: paths ? new Set(paths) : undefined });
 }
 
-// ---- Fast mode ---------------------------------------------------------------------------------------------------
-
-const FAST_KEY = "snap-fast-mode";
-const FAST_EVENT = "snap-fast-mode";
-
-/** Off unless the user turned it on on this device. */
-export function isFastMode(): boolean {
-  try {
-    return localStorage.getItem(FAST_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-export function setFastMode(on: boolean) {
-  try {
-    if (on) localStorage.setItem(FAST_KEY, "1");
-    else localStorage.removeItem(FAST_KEY);
-  } catch {}
-  window.dispatchEvent(new Event(FAST_EVENT));
-}
-export function subscribeFastMode(update: () => void) {
-  window.addEventListener("storage", update);
-  window.addEventListener(FAST_EVENT, update);
-  return () => {
-    window.removeEventListener("storage", update);
-    window.removeEventListener(FAST_EVENT, update);
-  };
-}
-const isFastModeRequest = (url: URL) => url.host === FAST_MODE_HOST && url.pathname.startsWith(FAST_MODE_PATH);
+// ---- Route classes for requests that don't say -------------------------------------------------------------------
 
 /**
- * The main account's address (the app sets it once the core exists). Fast mode sends only that account's proofs
- * direct: a proof names the address it is for, so a sub-wallet's or one-time address's proof sent with the user's IP
- * address would let the relayer link it to the main account. Until it is set, every proof goes through the mixnet.
+ * The main account's address (the app sets it once the core exists; undefined while locked). A Zama relayer request
+ * for it is route "main"; for any other address, or while it's unknown, "account".
  */
-let fastModeAccount: () => string | undefined = () => undefined;
-export function setFastModeAccount(get: () => string | undefined) {
-  fastModeAccount = get;
+let mainAddress: () => string | undefined = () => undefined;
+export function setMainAddress(get: () => string | undefined) {
+  mainAddress = get;
 }
-/** Proof jobs whose upload went direct: their polls go direct too. Every other job is polled through the mixnet. */
-const directJobs = new Set<string>();
+/** Relayer jobs by id, with the route their POST took: each poll goes the same way. */
+const relayerJobs = new Map<string, RouteClass>();
 
-/** A fast-mode request that may go direct: the main account's proof upload, or a poll of a job it started. */
-function fastModeDirect(url: URL, method: string, init?: RequestInit): boolean {
-  if (!isFastModeRequest(url) || !isFastMode()) return false;
-  if (method === "GET") return directJobs.has(url.pathname.slice(FAST_MODE_PATH.length + 1));
-  const main = fastModeAccount()?.toLowerCase();
-  if (method !== "POST" || url.pathname !== FAST_MODE_PATH || !main || typeof init?.body !== "string") return false;
-  try {
-    const user = (JSON.parse(init.body) as { userAddress?: unknown }).userAddress;
-    return typeof user === "string" && user.toLowerCase() === main;
-  } catch {
-    return false;
+const SEPOLIA_HOST = new URL(SEPOLIA_RPC_URL).host;
+
+/**
+ * The route class of a request that came without one (the global fetch: the Zama SDK and anything else). Zama's
+ * relayer: from the address its body names (relayerRoute). Zama's key bucket and the Sepolia RPC (its key check):
+ * public. Anything else: "account", so it goes through Nym outside Fast (fail-closed).
+ */
+function globalRoute(url: URL, method: string, init?: RequestInit): RouteClass {
+  const host = url.host.toLowerCase();
+  if (isZamaRelayer(host)) return relayerRoute({ path: url.pathname, method, body: typeof init?.body === "string" ? init.body : undefined }, mainAddress()?.toLowerCase(), relayerJobs);
+  if (host === ZAMA_KEY_HOST || host === SEPOLIA_HOST) return "public";
+  return "account";
+}
+
+// ---- The quiet window after a main-account action ------------------------------------------------------------------
+// An account's reads through Nym never leave in the same few seconds as an action on the main account (which goes
+// direct in Balanced): a random 2 to 6 s gap, so the two can't be paired by timing.
+
+const QUIET_MIN_MS = 2_000;
+const QUIET_SPREAD_MS = 4_000;
+let quietUntil = 0;
+
+/** Starts (or extends) the quiet window for account reads. Called after a main-account write leaves. */
+export function noteMainAction() {
+  quietUntil = Math.max(quietUntil, Date.now() + QUIET_MIN_MS + Math.random() * QUIET_SPREAD_MS);
+}
+
+/** Resolves once the quiet window has passed (at once when there is none). */
+async function quiet(signal: AbortSignal) {
+  for (let wait = quietUntil - Date.now(); wait > 0; wait = quietUntil - Date.now()) {
+    await abortable(new Promise((r) => setTimeout(r, wait)), signal);
   }
 }
+
+/**
+ * An action on the main account that the quiet window follows: a transaction, an encryption proof (it precedes one),
+ * a backend call that does something (a gas top-up, the faucet). Reads, decryptions and the gas account's balance
+ * read aren't.
+ */
+function mainAction(url: URL, method: string, rpc: string | undefined): boolean {
+  if (rpc !== undefined) return /eth_send/.test(rpc);
+  if (method !== "POST") return false;
+  const host = url.host.toLowerCase();
+  if (isZamaRelayer(host)) return /\/input-proof/.test(url.pathname);
+  if (host === BACKEND_HOST) return url.pathname !== "/gas/account";
+  return true;
+}
+
+// ---- Account requests that couldn't go out privately --------------------------------------------------------------
+
+const nymNeeded = createStore(false);
+/** True once a Nym request failed because the tunnel is down (NetworkBanner, Balanced: "Your accounts can't be refreshed privately"). */
+export const getNymNeeded = nymNeeded.get;
+export const subscribeNymNeeded = nymNeeded.subscribe;
 
 // ---- The routed fetch ----------------------------------------------------------------------------------------------
 
@@ -119,20 +136,32 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag?: RouteTag): Promise<Response> {
+interface SendOptions {
+  /** The request's route class; unset: worked out from the request (globalRoute, fail-closed). */
+  route?: RouteClass;
+  /** Logged with the entry, and left out of the stats and counts (the tunnel's and self-test's own requests). */
+  tag?: RouteTag;
+  /** Through Nym whatever the mode (the self-test's mixnet side). */
+  forceNym?: boolean;
+}
+
+async function send(input: RequestInfo | URL, init: RequestInit | undefined, opts: SendOptions = {}): Promise<Response> {
   const url = urlOf(input);
   if (!url) return nativeFetch()(input, init); // not a URL at all: let the browser throw its usual TypeError
   const local = isLocal(url);
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
   const kind = classify(url, local);
+  const rpc = rpcMethod(init?.body);
+  const route = local ? undefined : (opts.route ?? globalRoute(url, method, init));
   const base: Omit<RouteEntry, "id" | "at" | "via" | "ms" | "ok"> = {
     host: url.protocol === "data:" || url.protocol === "blob:" ? url.protocol : url.host,
     // A blockchain RPC's path may hold the user's API key (their own RPC): never kept in the log (hosts.ts).
     path: url.protocol === "data:" ? "" : loggedPath(url, kind),
     method,
     kind,
-    rpc: rpcMethod(init?.body),
-    tag,
+    route,
+    rpc,
+    tag: opts.tag,
   };
   const failure = (e: unknown) => withoutPath(errorText(e), url, kind);
   const t0 = performance.now();
@@ -147,7 +176,7 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
     }
   };
 
-  if (local) return run("local", () => nativeFetch()(input, init));
+  if (local || !route) return run("local", () => nativeFetch()(input, init));
 
   const mirror = mirrors.get(url.host.toLowerCase());
   if (mirror !== undefined && method === "GET" && (!mirror.paths || mirror.paths.has(url.pathname))) {
@@ -156,25 +185,32 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
   }
 
   if (url.protocol !== "https:") {
-    const error = new RouteRefusedError(`Refused a ${url.protocol} request to ${url.host}: only https can go through the mixnet.`);
+    const error = new RouteRefusedError(`Refused a ${url.protocol} request to ${url.host}: only https may leave this device.`);
     recordRoute({ ...base, via: "blocked", ms: 0, ok: false, error: error.message });
     throw error;
   }
 
-  if (fastModeDirect(url, method, init)) {
+  const write = changesState(method, rpc);
+  const relayerPost = method === "POST" && isZamaRelayer(url.host.toLowerCase());
+  /** After a relayer POST: its job's polls go the same way (read before the SDK sees the answer). */
+  const noteJob = async (res: Response) => {
+    if (relayerPost) noteRelayerJob(relayerJobs, await res.clone().json().catch(() => undefined), route);
+  };
+  const afterWrite = () => {
+    if (write && route === "main" && mainAction(url, method, rpc)) noteMainAction();
+  };
+
+  // Direct, when the mode allows it for this route and the page's policy lets it through. A host the policy doesn't
+  // list (an RPC URL saved after the page loaded) goes through Nym instead: still private, just slower.
+  if (!opts.forceNym && viaFor(networkMode(), route) === "direct" && directAllowed(url.host)) {
+    if (write) writesInFlight.direct++;
     try {
-      const res = await nativeFetch()(input, init);
-      recordRoute({ ...base, via: "direct", ms: since(t0), ok: res.ok, status: res.status });
-      if (method === "POST") {
-        // Read before the SDK sees the answer, so its first poll already knows the job went direct.
-        const job = (await res.clone().json().catch(() => undefined)) as { result?: { jobId?: unknown } } | undefined;
-        if (typeof job?.result?.jobId === "string") directJobs.add(job.result.jobId);
-      }
+      const res = await run("direct", () => nativeFetch()(input, init));
+      await noteJob(res);
       return res;
-    } catch (e) {
-      // Blocked by the page's CSP (or offline). Going through the mixnet instead is still private, so do that.
-      if (!(e instanceof TypeError)) throw e;
-      recordRoute({ ...base, via: "blocked", ms: since(t0), ok: false, error: `Fast mode: ${failure(e)}; sent through the mixnet instead` });
+    } finally {
+      if (write) writesInFlight.direct--;
+      afterWrite();
     }
   }
 
@@ -183,69 +219,92 @@ async function send(input: RequestInfo | URL, init: RequestInit | undefined, tag
   if (tunnel.phase === "failed") {
     const error = new TunnelError(tunnel.error ?? "The mixnet connection is down. Reconnect to try again.");
     recordRoute({ ...base, via: "mixnet", ms: 0, ok: false, error: error.message });
+    if (!opts.tag) nymNeeded.set(true);
     throw error;
   }
 
   const signal = signalFor(input, init);
-  return run("mixnet", async () => {
-    // A read is sent as soon as the tunnel connects, not after a check request: the first answer to it is what proves
-    // the exit forwards (nym/tunnel.ts), so the wallet's first read is the first thing through the tunnel. A write
-    // waits until an answer has proved the exit (it is never sent through one that may forward nothing).
-    const write = changesState(method, base.rpc);
-    const mixFetch = await abortable(write ? ensureTunnel() : whenConnected(), signal);
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    // mix-fetch would otherwise send a browser's HTML Accept header, and some APIs answer that with a web page.
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-    const t = performance.now();
-    if (write) writesInFlight++;
-    try {
-      noteMixnetSend();
-      // A read sent as the tunnel connected fails with it if no answer ever comes through. A write waits for its own
-      // answer or timeout: it may have gone through, and failing it early could make the user send it twice.
-      const sent = mixFetch(input, { ...init, headers, signal });
-      const res = await (write ? sent : unlessTunnelFails(sent));
-      noteMixnetResult(true, since(t), url.host);
-      return res;
-    } catch (e) {
-      noteMixnetResult(false, since(t), url.host);
-      throw e;
-    } finally {
-      if (write) writesInFlight--;
-    }
-  });
+  try {
+    return await run("mixnet", async () => {
+      // An account's read waits out the quiet window after a main-account action.
+      if (route === "account" && !write) await quiet(signal);
+      // A read is sent as soon as the tunnel connects, not after a check request: the first answer to it is what
+      // proves the exit forwards (nym/tunnel.ts). A write waits until an answer has proved the exit (it is never sent
+      // through one that may forward nothing).
+      const mixFetch = await abortable(write ? ensureTunnel() : whenConnected(), signal);
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      // mix-fetch would otherwise send a browser's HTML Accept header, and some APIs answer that with a web page.
+      if (!headers.has("accept")) headers.set("accept", "application/json");
+      const t = performance.now();
+      if (write) writesInFlight.mixnet++;
+      try {
+        noteMixnetSend();
+        // A read sent as the tunnel connected fails with it if no answer ever comes through. A write waits for its own
+        // answer or timeout: it may have gone through, and failing it early could make the user send it twice.
+        const sent = mixFetch(input, { ...init, headers, signal });
+        const res = await (write ? sent : unlessTunnelFails(sent));
+        noteMixnetResult(true, since(t), url.host);
+        await noteJob(res);
+        return res;
+      } catch (e) {
+        noteMixnetResult(false, since(t), url.host);
+        throw e;
+      } finally {
+        if (write) writesInFlight.mixnet--;
+        afterWrite();
+      }
+    });
+  } catch (e) {
+    if (!opts.tag && (e instanceof TunnelError || getTunnelSnapshot().phase === "failed")) nymNeeded.set(true);
+    throw e;
+  }
 }
 
 /** Anything but a GET or a JSON-RPC read: a transaction, a proof upload, a relay or faucet call. */
 const changesState = (method: string, rpc: string | undefined) => method !== "GET" && (rpc === undefined || /eth_send/.test(rpc));
-let writesInFlight = 0;
 /** Mixnet requests that may change something (see changesState) still waiting for their answer. */
-export const mixnetWritesInFlight = () => writesInFlight;
+export const mixnetWritesInFlight = () => writesInFlight.mixnet;
 
-/** A drop-in fetch: pass it as the wallet core's `config.fetch` and viem's `fetchFn`. */
-export function routedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return send(input, init);
+const byRoute = new Map<RouteClass, typeof fetch>();
+/**
+ * The fetch for one route class: pass `fetchFor` as the wallet core's `config.fetchFor`. It decides direct or Nym on
+ * every request from the current network mode (mode.ts), so a switch applies at once. Memoized per route.
+ */
+export function fetchFor(route: RouteClass): typeof fetch {
+  let f = byRoute.get(route);
+  if (!f) {
+    f = (input, init) => send(input, init, { route });
+    byRoute.set(route, f);
+  }
+  return f;
 }
 
-/** routedFetch with its log entries tagged (the self-test's own requests). */
+/** The account route's fetch, kept for older imports: through Nym outside Fast. */
+export function routedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return send(input, init, { route: "account" });
+}
+
+/** A fetch that always goes through Nym, with its log entries tagged (the self-test's own requests). */
 export const taggedFetch =
   (tag: RouteTag): typeof fetch =>
   (input, init) =>
-    send(input, init, tag);
+    send(input, init, { tag, forceNym: true, route: "public" });
 
 // ---- Installing it for the whole page ----------------------------------------------------------------------------
 
 let installed = false;
 
 /**
- * Replaces window.fetch with routedFetch, for code that calls the global fetch (the Zama SDK does). Keeps the
- * browser's fetch for local requests, and installs the leak guard. Safe to call more than once; does nothing on
- * the server.
+ * Replaces window.fetch with the routed fetch, for code that calls the global fetch (the Zama SDK does). Such a
+ * request has no route class from its caller: it is worked out from the request, fail-closed (globalRoute). Keeps the
+ * browser's fetch for local requests, and installs the leak guard. Safe to call more than once; does nothing on the
+ * server.
  */
 export function installGlobalFetch() {
   if (installed || typeof window === "undefined") return;
   installed = true;
   native = window.fetch.bind(window);
-  window.fetch = routedFetch as typeof window.fetch;
+  window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => send(input, init)) as typeof window.fetch;
   installLeakGuard();
 }
 
@@ -263,7 +322,7 @@ export function installLeakGuard() {
   XMLHttpRequest.prototype.open = function guardedOpen(this: XMLHttpRequest, ...args: unknown[]) {
     const url = urlOf(String(args[1]));
     if (url && !isLocal(url)) {
-      const message = `Blocked a direct XMLHttpRequest to ${url.host}: requests leave only through the mixnet.`;
+      const message = `Blocked a direct XMLHttpRequest to ${url.host}: requests leave only through the wallet's routed fetch.`;
       const kind = classify(url, false);
       recordRoute({ host: url.host, path: loggedPath(url, kind), method: String(args[0]).toUpperCase(), kind, via: "blocked", ms: 0, ok: false, error: message });
       throw new DOMException(message, "SecurityError");
@@ -277,7 +336,7 @@ export function installLeakGuard() {
       const url = urlOf(target);
       if (url && !isLocal(url)) {
         const kind = classify(url, false);
-        recordRoute({ host: url.host, path: loggedPath(url, kind), method: "POST", kind, via: "blocked", ms: 0, ok: false, error: "sendBeacon bypasses the mixnet" });
+        recordRoute({ host: url.host, path: loggedPath(url, kind), method: "POST", kind, via: "blocked", ms: 0, ok: false, error: "sendBeacon bypasses the routed fetch" });
         return false;
       }
       return beacon(target, data);

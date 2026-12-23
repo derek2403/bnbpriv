@@ -41,7 +41,7 @@ import { holdings, performance, signedPct, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
-import NetworkPanel from "./NetworkPanel";
+import NetworkPanel, { NetworkModeSetting } from "./NetworkPanel";
 import SecurityCard from "./Security";
 import AddressBookCard from "./AddressBook.tsx";
 import { ConnectedSitesCard } from "./connect/ConnectRequests";
@@ -53,9 +53,7 @@ import {
   getServerFreshness,
   getSnap,
   nymAvailable,
-  nymEnabled,
   setCoreMode,
-  setNymEnabled,
   sourceOf,
   subscribeFreshness,
 } from "./snap";
@@ -839,14 +837,10 @@ function Profile({
           Hide balances
           <span className={`dkSwitch ${hidden ? "on" : ""}`} aria-hidden />
         </button>
-        <button onClick={() => nymAvailable() && coreMode() === "live" && setNymEnabled(!nymEnabled())} disabled={!nymAvailable() || coreMode() !== "live"}>
-          Network privacy
-          <span className="dkMuted">
-            {!nymAvailable() ? "Direct" : coreMode() !== "live" ? "Demo mode makes no network requests" : nymEnabled() ? "Nym mixnet · on" : "Direct · turn on the Nym mixnet"}
-          </span>
-        </button>
+        {/* Balanced, Maximum or Fast: a row that opens the three choices (NetworkPanel.tsx). */}
+        <NetworkModeSetting />
       </section>
-      {nymEnabled() && <NetworkPanel />}
+      {nymAvailable() && coreMode() === "live" && <NetworkPanel />}
       <AddressBookCard />
       <ConnectedSitesCard />
       <SecurityCard />

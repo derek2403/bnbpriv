@@ -1,22 +1,28 @@
 "use client";
-// An honest loading line for live mode. Every request goes through the Nym mixnet, and connecting takes about 10 to
-// 20 seconds, so instead of a bare spinner this says what the wait is: connecting privately, then whatever the screen
-// is reading (the private balance, an app's sub-wallet...). The connection part follows the tunnel's real state
-// (nym/hooks.ts); the step after it comes from the caller. Once the tunnel has connected, the screen's own read is the
-// first request through it (nym/tunnel.ts whenConnected), so from then on the line says what is being read. It counts
-// the seconds and says so when the wait runs past the usual, rather than promising a time it can't keep.
+// An honest loading line for live mode. A request goes direct or through the Nym mixnet by its route class and the
+// network mode (utils/src/routing.ts): in Balanced, the default, the main account's reads go direct and only an
+// account's go through Nym, whose connection takes about 10 to 15 seconds. So the line says "connecting" only when
+// the screen's own read waits for Nym (`route`), then whatever the screen is reading (the private balance, an app's
+// account...). The connection part follows the tunnel's real state (nym/hooks.ts); the step after it comes from the
+// caller. It counts the seconds and says so when the wait runs past the usual, rather than promising a time it can't
+// keep.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { LoaderCircle, ShieldCheck, TriangleAlert } from "lucide-react";
+import { DEFAULT_NETWORK_MODE, viaFor, type RouteClass } from "@snap/utils/mock";
 
-import { useTunnel } from "./nym/hooks";
-import { nymEnabled } from "./snap";
+import { useNetworkMode, useTunnel } from "./nym/hooks";
+import { networkMode, subscribeNetworkMode } from "./nym/mode";
+import { coreMode, nymAvailable } from "./snap";
 import type { TunnelState } from "./nym/tunnel";
 
 /** What the screen is waiting for once the mixnet connection is up. */
 export type LoadingStep = "balance" | "positions" | "activity" | "app" | "send" | "custom";
 
-/** About how long connecting to the mixnet takes, in seconds (finding a gateway and an exit). */
-export const TYPICAL_CONNECT_S = 20;
+/** About how long connecting to the mixnet takes, in seconds (finding a gateway and an exit; measured about 10 s). */
+export const TYPICAL_CONNECT_S = 15;
+
+/** The route class a step's read is on, unless the caller says: the main account's reads, or an account's. */
+const STEP_ROUTE: Record<LoadingStep, RouteClass> = { balance: "main", send: "main", activity: "main", custom: "main", positions: "account", app: "account" };
 
 const STEPS: Record<Exclude<LoadingStep, "custom" | "app">, { title: string; hint: string }> = {
   balance: {
@@ -25,20 +31,17 @@ const STEPS: Record<Exclude<LoadingStep, "custom" | "app">, { title: string; hin
   },
   positions: {
     title: "Reading your positions…",
-    hint: "Each platform is read from the accounts you used in it, through the mixnet.",
+    hint: "Each platform is read from the accounts you used in it, through the Nym mixnet.",
   },
   activity: {
     title: "Reading your activity…",
-    hint: "Fetched through the mixnet, so the server doesn't see your IP address.",
+    hint: "Fetched through the Nym mixnet, so the server doesn't see your IP address.",
   },
   send: {
     title: "Preparing your private transfer…",
     hint: "The amount is encrypted here before it leaves this browser.",
   },
 };
-
-/** nymEnabled() changes only with a page reload. */
-const noChange = () => () => {};
 
 function useSecondsSince(start: number | undefined, running: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -60,6 +63,7 @@ export default function LoadingNote({
   onRetry,
   compact = false,
   tunnel: override,
+  route: routeProp,
 }: {
   /** What the screen reads once connected. */
   step?: LoadingStep;
@@ -76,12 +80,22 @@ export default function LoadingNote({
   compact?: boolean;
   /** A fixed tunnel state instead of the live one (previews and tests). */
   tunnel?: TunnelState;
+  /** The route class of the screen's read (default by step: balance, send, activity, custom → main; positions, app → account). */
+  route?: RouteClass;
 }) {
   const real = useTunnel();
   const tunnel = override ?? real;
-  // With network privacy off (Profile), nothing goes through the mixnet: no connection to wait for.
-  const mixnet = useSyncExternalStore(noChange, nymEnabled, () => true);
-  const live = liveProp && (mixnet || !!override);
+  const mode = useNetworkMode();
+  const route = routeProp ?? STEP_ROUTE[step];
+  // Only a read that goes through Nym waits for its connection: in Balanced, Home's balance never says "connecting".
+  const viaNym = useSyncExternalStore(
+    subscribeNetworkMode,
+    () => nymAvailable() && coreMode() === "live" && viaFor(networkMode(), route) === "nym",
+    () => viaFor(DEFAULT_NETWORK_MODE, route) === "nym",
+  );
+  const mixnet = !!override || viaNym;
+  const live = liveProp && mixnet;
+  const forAccount = route === "account" && mode === "balanced";
   // Reloading to reconnect (nym/tunnel.ts reloadToReconnect) is still connecting, as far as the user is concerned.
   const reloading = live && tunnel.phase === "failed" && !!tunnel.reloading;
   // "probing" (connected, its first answer still on the way) is not: the screen's own read is already being sent.
@@ -98,20 +112,26 @@ export default function LoadingNote({
     line = "Reconnecting through a new route…";
     sub = "The page reloads to pick another way through the mixnet. Nothing is sent in the clear meanwhile.";
   } else if (connecting) {
-    line = seconds > TYPICAL_CONNECT_S + 10 ? "Still connecting through the Nym mixnet…" : `Connecting privately through the Nym mixnet… about ${TYPICAL_CONNECT_S} s`;
-    sub =
-      seconds > TYPICAL_CONNECT_S + 10
-        ? "Taking longer than usual. Some gateways are slow; it keeps trying and never falls back to a direct connection."
+    const slow = seconds > TYPICAL_CONNECT_S + 10;
+    line = slow
+      ? "Still connecting through the Nym mixnet…"
+      : forAccount
+        ? `Connecting to Nym for your account… about ${TYPICAL_CONNECT_S} s`
+        : `Connecting privately through the Nym mixnet… about ${TYPICAL_CONNECT_S} s`;
+    sub = slow
+      ? "Taking longer than usual. Some gateways are slow; it keeps trying and never falls back to a direct connection."
+      : forAccount
+        ? "Your account's requests go through the Nym mixnet, so no server can tie it to your IP address. Your main account doesn't wait for this."
         : "Your requests hop through several relays so no server sees your IP address. Only the first connection is slow.";
   } else if (step === "app") {
     line = title ?? `Opening ${appName ?? "the app"}: reading your account…`;
-    sub = hint ?? "Accounts are funded privately through the relay. Their balances are read through the mixnet.";
+    sub = hint ?? (mixnet ? "Accounts are funded privately through the relay. Their balances are read through the Nym mixnet." : "Accounts are funded privately through the relay.");
   } else if (step === "custom") {
     line = title ?? "Loading…";
     sub = hint;
   } else {
     line = title ?? STEPS[step].title;
-    // The activity and positions hints are about the mixnet: left out when it is off.
+    // The activity and positions hints are about the mixnet: left out when this read doesn't use it.
     sub = hint ?? (mixnet || step === "balance" || step === "send" ? STEPS[step].hint : undefined);
   }
 

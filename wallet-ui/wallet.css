@@ -5088,3 +5088,168 @@ dialog .prNote {
   background: var(--up-soft);
   color: var(--up);
 }
+
+/* ---- Network privacy mode (NetworkPanel.tsx NetworkModeSetting, the panel's rule and counts, NetworkBanner's notice)
+   and the "via Nym" marker (ViaNym.tsx) ---- */
+.dkSettings > .netMode {
+  display: block;
+  padding-top: 4px;
+  border-top: 0;
+}
+.netModeGroup {
+  display: grid;
+  gap: 8px;
+}
+.netModeOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  cursor: pointer;
+}
+.netModeOption.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.netModeOption input {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+.netModeText {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.netModeName {
+  font-size: 15px;
+  font-weight: 600;
+}
+.netModeBadge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--up-soft);
+  color: var(--up);
+  font-size: 12px;
+  font-weight: 600;
+}
+.netModeText small {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.netModeWarn {
+  display: flex;
+  flex-basis: 100%;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.netModeWarn svg {
+  flex: none;
+  margin-top: 1px;
+}
+.netModeWarn strong {
+  font-weight: 650;
+}
+.nymPanel > .netModeWarn {
+  margin: 8px 0 12px;
+}
+.netModeConfirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--soft);
+}
+.netModeConfirm p {
+  margin: 0;
+  font-size: 14px;
+}
+.netModeNote {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.netModeRule {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  list-style: none;
+}
+.netModeRule strong {
+  font-weight: 600;
+}
+.netModeCounts .nymEmpty {
+  margin-bottom: 8px;
+}
+.netModeCounts .netModeLeak {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.netModeClass {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+}
+.netModeClass.account {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.netBanner.netModeNotice {
+  border-color: var(--border);
+  background: var(--card);
+  color: var(--ink);
+}
+.netBanner.netModeNotice .netPrimary {
+  background: var(--accent);
+  color: var(--card);
+}
+.viaNym {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--up-soft);
+  color: var(--up);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.viaNym.compact {
+  padding: 0 4px;
+}
+.viaNym.compact .viaNymText {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

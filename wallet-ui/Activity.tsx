@@ -2,17 +2,21 @@
 // Activity: what this wallet did, newest first, from the wallet core. Amounts are yours to see (they're
 // encrypted on-chain); they're masked here too while balances are hidden.
 //
-// Live, the list comes from the SNAP! backend's activity index through the mixnet, so the first answer can take a
-// while. Until the index has answered once, this says it is loading (or that it can't reach the index yet and keeps
-// trying): "Nothing yet" only ever means the index answered with nothing.
+// Live, the list comes from the SNAP! backend's activity index (the main account's: direct in Balanced, through the
+// Nym mixnet in Maximum, where the first answer can take a while). Until the index has answered once, this says it is
+// loading (or that it can't reach the index yet and keeps trying): "Nothing yet" only ever means the index answered
+// with nothing. A row whose counterparty is one of the user's accounts carries a "via Nym" marker (ViaNym): what names
+// an account is read and sent through Nym.
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, FileText, Gift, Lock, Shuffle, TrendingUp, Unlock, Vote } from "lucide-react";
 import { formatAmount, type ActivityItem } from "@snap/utils/mock";
 
 import LoadingNote from "./LoadingNote";
+import { useNetworkMode } from "./nym/hooks";
 import { mask, useHideBalances } from "./privacy";
-import { coreMode, getSnap, RPC_URL } from "./snap";
+import { coreMode, fetchVia, getSnap, isOwnAccount, RPC_URL } from "./snap";
 import { pollEvery, startPoll } from "./apps/pacing";
+import ViaNym from "./ViaNym";
 
 const icons: Record<ActivityItem["kind"], typeof ArrowUpRight> = {
   send: ArrowUpRight,
@@ -39,14 +43,14 @@ const ZERO = /^0x0{40}$/i;
 // ---- Test tokens ---------------------------------------------------------------------------------------------------
 // The index lists any credit minted into the private balance as "shield", whoever made it. The test-token faucet wraps
 // tokens straight into the wallet's private balance from its own address, so a "shield" whose transaction this wallet
-// didn't send is test tokens received. Who sent a transaction is public; it is asked once per hash, through the same
-// fetch as everything else (the mixnet, live), and kept in memory only.
+// didn't send is test tokens received. Who sent a transaction is public; it is asked once per hash, on the main route
+// (a shield into the main account: direct in Balanced, through the mixnet in Maximum), and kept in memory only.
 
 const senders = new Map<string, Promise<string | null>>();
 function senderOf(hash: string): Promise<string | null> {
   let p = senders.get(hash);
   if (!p) {
-    p = fetch(RPC_URL, {
+    p = fetchVia("main")(RPC_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionByHash", params: [hash] }),
@@ -74,8 +78,8 @@ async function receivedShields(items: ActivityItem[], main: string): Promise<Set
 }
 
 /**
- * Live, each read is the index through the mixnet plus a decryption of the amounts: every 30 s (60 s in the
- * extension), only while the page is visible, never two at once. Demo reads are local and cheap.
+ * Live, each read is the index plus a decryption of the amounts: every 30 s (60 s in the extension), only while the
+ * page is visible, never two at once. Demo reads are local and cheap.
  */
 const POLL_MS = 30_000;
 const DEMO_POLL_MS = 5_000;
@@ -86,6 +90,7 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
   const [failures, setFailures] = useState(0);
   const [gifts, setGifts] = useState<ReadonlySet<string>>(new Set());
   const { hidden } = useHideBalances();
+  const mode = useNetworkMode();
   const busy = useRef(false);
   useEffect(() => {
     let live = true;
@@ -122,7 +127,7 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
       <LoadingNote
         step="custom"
         title="Can't reach your activity yet. Trying again…"
-        hint="The activity list comes through the mixnet from the SNAP! server. Nothing is lost: it shows here once the server answers."
+        hint={`The activity list comes from the SNAP! server${coreMode() === "live" && mode === "maximum" ? " through the Nym mixnet" : ""}. Nothing is lost: it shows here once the server answers.`}
         live={coreMode() === "live"}
       />
     ) : (
@@ -159,6 +164,7 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
                     <small>
                       {when(a.at)}
                       {gift ? " · into your private balance" : counterparty && ` · ${counterparty.slice(0, 6)}…${counterparty.slice(-4)}`}
+                      {counterparty && isOwnAccount(counterparty) && <ViaNym before=" · " />}
                     </small>
                   </span>
                   {a.amount !== null && a.asset && (

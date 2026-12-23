@@ -11,6 +11,7 @@
 import type { SetupMixTunnelOpts } from "@nymproject/mix-fetch";
 
 import { classify, IP_ECHO_URL, loggedPath, RPC_URL, rpcMethod, withoutPath, ZAMA_RELAYER_URL } from "./hosts";
+import { networkMode } from "./mode";
 import { errorText, recordRoute, type RouteTag } from "./routeLog";
 import { createStore } from "./store";
 
@@ -177,6 +178,7 @@ function start() {
   connected.catch(() => {});
   pending = connect();
   pending.catch(() => {});
+  for (const task of onStart.splice(0)) task();
 }
 
 /** While the tunnel waits for its first answer: what each mixnet request's outcome tells it (noteMixnetResult). */
@@ -409,9 +411,18 @@ function recentAutoReconnects(): number[] {
   }
 }
 
-/** Whether the app may reload by itself to reconnect: fewer than `maxAttempts` page loads in a row, and not too often. */
+/**
+ * Whether the network mode lets the page reload by itself to reconnect: only in Maximum, where nothing works without
+ * the tunnel. In Balanced the main account works without it, so a reload is the user's choice.
+ */
+export const autoReconnectAllowed = () => networkMode() === "maximum";
+
+/**
+ * Whether the app may reload by itself to reconnect: the mode allows it, fewer than `maxAttempts` page loads in a row,
+ * and not too often.
+ */
 export function canAutoReconnect(maxAttempts = 3): boolean {
-  return store.get().attempt < maxAttempts && recentAutoReconnects().length < AUTO_MAX;
+  return autoReconnectAllowed() && store.get().attempt < maxAttempts && recentAutoReconnects().length < AUTO_MAX;
 }
 
 /** reloadToReconnect, counted against canAutoReconnect's limit. */
@@ -428,7 +439,7 @@ export function autoReconnect() {
  */
 export function reconnectIfFailed(maxAttempts = 3): boolean {
   const s = store.get();
-  if (s.phase !== "failed") return false;
+  if (s.phase !== "failed" || !autoReconnectAllowed()) return false;
   if (canAutoReconnect(maxAttempts)) {
     autoReconnect();
     return true;
@@ -512,18 +523,24 @@ let laterSent = false;
 /**
  * What the tunnel holds back while the wallet's first reads use it: the IP echo (the exit's address, for the Network
  * panel), unless it was asked as the tunnel connected. Call once the first balance has been read; sent once the tunnel
- * is ready. No other host is warmed then: Zama's Sepolia key check is made (and kept for a day) by the encryption
- * setup itself (live/zama.ts), and the SNAP! backend is opened by Home's own reads, so a warm-up would only open a
- * second connection beside theirs. Never throws.
+ * is ready. It never starts the tunnel itself: in Balanced the tunnel opens when the wallet needs it, and the echo
+ * follows then. No other host is warmed: Zama's Sepolia key check is made (and kept for a day) by the encryption setup
+ * itself (live/zama.ts), and the SNAP! backend is opened by Home's own reads, so a warm-up would only open a second
+ * connection beside theirs. Never throws.
  */
 export function warmLater() {
   if (laterSent) return;
   laterSent = true;
-  void ensureTunnel().then(
-    (mixFetch) => void askEcho(mixFetch),
-    () => undefined,
-  );
+  const ask = () =>
+    void pending!.then(
+      (mixFetch) => void askEcho(mixFetch),
+      () => undefined,
+    );
+  if (pending) ask();
+  else onStart.push(ask);
 }
+/** Run when the tunnel starts (warmLater before it has). */
+const onStart: (() => void)[] = [];
 
 /** Each warm-up sent on this page, by method and URL: a host is warmed once, however often it is asked for. */
 const warming = new Map<string, Promise<WarmResult>>();

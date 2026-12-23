@@ -1,11 +1,13 @@
 "use client";
 // Buy, on testnet: free test tokens from the SNAP! backend's faucet. It sends a little tBNB for gas and wraps test
-// USDC, NVDA and TSLA straight into this wallet's private balance; nothing to sign. The request goes through the same
-// fetch as everything else, so through the Nym mixnet when network privacy is on.
+// USDC, NVDA and TSLA straight into this wallet's private balance; nothing to sign. It names the main account, so it
+// is on the main route: direct in Balanced and Fast, through the Nym mixnet in Maximum.
 import { useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, X } from "lucide-react";
 
-import { BACKEND_URL, getSnap } from "./snap";
+import { BACKEND_URL, fetchVia, getSnap } from "./snap";
+
+const mainFetch = fetchVia("main");
 import { errorText } from "./errors";
 
 interface FaucetStatus {
@@ -44,7 +46,7 @@ export default function TestTokens({ done, close }: { done: () => void; /** Clos
 
   async function read() {
     // Never a cached answer: each read is what shows the next item ticked.
-    const r = await fetch(`${BACKEND_URL}/faucet/${address.current}`, { cache: "no-store" });
+    const r = await mainFetch(`${BACKEND_URL}/faucet/${address.current}`, { cache: "no-store" });
     const s = (await r.json()) as FaucetStatus;
     setStatus((prev) => merge(prev, s));
     if (s.state === "done" && !finished.current) {
@@ -67,7 +69,7 @@ export default function TestTokens({ done, close }: { done: () => void; /** Clos
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // While a claim runs, follow it: one read at a time (each goes through the mixnet and can take seconds), the next
+  // While a claim runs, follow it: one read at a time (through the mixnet, in Maximum, each can take seconds), the next
   // shortly after the last answer, so every item ticks soon after it arrives.
   const following = status?.state === "queued" || status?.state === "sending";
   useEffect(() => {
@@ -99,7 +101,7 @@ export default function TestTokens({ done, close }: { done: () => void; /** Clos
     setAsking(true);
     setError("");
     try {
-      const r = await fetch(`${BACKEND_URL}/faucet`, {
+      const r = await mainFetch(`${BACKEND_URL}/faucet`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ address: address.current }),

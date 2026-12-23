@@ -9,13 +9,20 @@
 // It only shows once a connection attempt has ended in failure, never while the first one is still under way (Home's
 // loading line covers that), and never when the page is already reloading to reconnect. A first connection that
 // failed reads "Couldn't connect privately", not "lost": nothing was ever connected on this page.
+//
+// That is Maximum, where everything goes through Nym. In Balanced (the default) only the accounts' requests do, so the
+// main account works without the tunnel: the bar shows only once an account's request waited for it and failed, says
+// just that, and never reloads by itself (Reconnect is the user's choice). In Fast there is no tunnel.
+//
+// Live, it also shows once the notice that an existing wallet moved to Balanced from the old Nym switch.
 import { useEffect, useRef, useState } from "react";
-import { WifiOff } from "lucide-react";
+import { ShieldCheck, WifiOff } from "lucide-react";
 
-import { useTunnel } from "./nym/hooks";
+import { useModeNotice, useNetworkMode, useNymNeeded, useTunnel } from "./nym/hooks";
+import { dismissModeNotice } from "./nym/mode";
 import { mixnetWritesInFlight } from "./nym/routedFetch";
 import { autoReconnect, canAutoReconnect, reloadToReconnect } from "./nym/tunnel";
-import { coreMode, nymEnabled } from "./snap";
+import { coreMode, nymAvailable } from "./snap";
 
 const COUNTDOWN_S = 10;
 /** Waiting for a transaction or upload in flight (it may still answer, which brings the tunnel back) at most this long. */
@@ -34,7 +41,13 @@ type Wait = "typing" | "busy" | undefined;
 
 export default function NetworkBanner() {
   const tunnel = useTunnel();
-  const down = tunnel.phase === "failed" && !tunnel.reloading && coreMode() === "live" && nymEnabled();
+  const mode = useNetworkMode();
+  const needed = useNymNeeded();
+  const notice = useModeNotice();
+  const live = coreMode() === "live" && nymAvailable();
+  // Balanced: only when an account's request needed the tunnel and couldn't get through.
+  const down = tunnel.phase === "failed" && !tunnel.reloading && live && mode !== "fast" && (mode === "maximum" || needed);
+  const balanced = mode === "balanced";
   const lost = !!tunnel.connected;
   const auto = down && canAutoReconnect();
   const [left, setLeft] = useState(COUNTDOWN_S);
@@ -70,7 +83,38 @@ export default function NetworkBanner() {
     autoReconnect();
   }, [auto, held, left]);
 
+  if ((!down || held) && notice && live)
+    return (
+      <div className="netBanner netModeNotice">
+        <ShieldCheck size={18} aria-hidden />
+        <span role="status">
+          <strong>Network privacy is now Balanced:</strong> Nym for your accounts, direct for your main account. Change it in Profile.
+        </span>
+        <span className="netBannerButtons">
+          <button type="button" className="netPrimary" onClick={dismissModeNotice}>
+            OK
+          </button>
+        </span>
+      </div>
+    );
   if (!down || held) return null;
+  if (balanced)
+    return (
+      <div className="netBanner">
+        <WifiOff size={18} aria-hidden />
+        <span role="alert">
+          <strong>Your accounts can&apos;t be refreshed privately right now.</strong> Your main account works as usual.
+        </span>
+        <span className="netBannerButtons">
+          <button type="button" className="netGhost" onClick={() => setHeld(true)}>
+            Not now
+          </button>
+          <button type="button" className="netPrimary" onClick={reloadToReconnect}>
+            Reconnect
+          </button>
+        </span>
+      </div>
+    );
   return (
     <div className="netBanner">
       <WifiOff size={18} aria-hidden />

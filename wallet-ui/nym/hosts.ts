@@ -1,4 +1,5 @@
 // The hosts the wallet talks to, and the kind of request each one carries (for the route log and latency stats).
+import { PUBLIC_RPC_URLS } from "@snap/utils/mock";
 
 /** The wallet's first public BNB testnet RPC (utils/src/rpc.ts PUBLIC_RPC_URLS): it also serves the event logs. */
 export const RPC_URL = "https://bsc-prebsc-dataseed.bnbchain.org";
@@ -13,9 +14,26 @@ export const IP_ECHO_URL = "https://api.ipify.org?format=json";
 /** The Nym directory: the one external host the page itself talks to (clearnet by design, to find a gateway). */
 export const NYM_VALIDATOR_URL = "https://validator.nymtech.net";
 
-/** Fast mode: the only requests that may go direct are these, on the Zama relayer (proof upload and its job polls). */
-export const FAST_MODE_HOST = new URL(ZAMA_RELAYER_URL).host;
-export const FAST_MODE_PATH = "/v2/input-proof";
+export const ZAMA_RELAYER_HOST = new URL(ZAMA_RELAYER_URL).host;
+/** The SNAP! backend (wallet-ui/snap.ts BACKEND_URL) and the web app, whose /api/quotes the extension reads. */
+export const BACKEND_HOST = "api.snapwallet.xyz";
+export const WEB_HOST = "snapwallet.xyz";
+
+/**
+ * The hosts a Balanced page may reach directly (its connection policy lists them, and nothing else but this origin
+ * and Nym): the public BNB testnet nodes, the Sepolia RPC (Zama's key check), Zama's relayer and key bucket, and the
+ * SNAP! backend and web app. They carry public and main-account requests only: what names one of the user's accounts
+ * goes through Nym, whatever its host. Third-party app servers (Aster, Predict.fun, Flap, Venus) are never listed, so
+ * nothing reaches them direct by mistake. snap.ts adds the user's own RPC host when one is set at load.
+ */
+export const DIRECT_HOSTS: readonly string[] = [
+  ...PUBLIC_RPC_URLS.map((u) => new URL(u).host),
+  new URL(SEPOLIA_RPC_URL).host,
+  ZAMA_RELAYER_HOST,
+  ZAMA_KEY_HOST,
+  BACKEND_HOST,
+  WEB_HOST,
+];
 
 export type RouteKind = "rpc" | "keycheck" | "proof" | "decrypt" | "relayer" | "zamakeys" | "prices" | "backend" | "ipecho" | "app" | "other";
 
@@ -41,14 +59,16 @@ export function registerHost(host: string, kind: RouteKind) {
 
 const PRICE_HOSTS = /(^|\.)(binance\.vision|binance\.com|finance\.yahoo\.com|hyperliquid\.xyz|coingecko\.com)$/;
 
+export const isZamaRelayer = (host: string) => host === ZAMA_RELAYER_HOST || /^relayer\.[a-z.]*zama\.(org|ai)$/.test(host);
+
 /** The kind of request a URL carries. `local` means data:, blob: or this app's own origin. */
 export function classify(url: URL, local: boolean): RouteKind {
   if (local) return "app";
   const host = url.host.toLowerCase();
   const known = registered.get(host);
   if (known) return known;
-  if (host === FAST_MODE_HOST || /^relayer\.[a-z.]*zama\.(org|ai)$/.test(host)) {
-    if (url.pathname.startsWith(FAST_MODE_PATH)) return "proof";
+  if (isZamaRelayer(host)) {
+    if (/\/input-proof/.test(url.pathname)) return "proof";
     if (/\/(public|user|delegated-user)-decrypt/.test(url.pathname)) return "decrypt";
     return "relayer";
   }

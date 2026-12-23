@@ -2,7 +2,9 @@
 // beside the page, instead of a popup.
 //
 // It also relays website requests (window.ethereum, see wallet-ui/connect/protocol.ts) between each tab's content
-// script and the side panel, where the keys and the Nym tunnel live. It answers the chain id and eth_accounts itself;
+// script and the side panel, where the keys and the Nym tunnel live. A site's requests name its account, so the
+// panel sends them on the account route: through Nym in Balanced and Maximum (wallet-ui/nym, utils/src/routing.ts),
+// direct only in Fast. It answers the chain id and eth_accounts itself;
 // everything else goes to the side panel, which is connected only while the wallet is open and unlocked. While it
 // isn't, reads fail at once and requests the user must answer wait for it a little while, with a badge on the icon.
 import {
@@ -24,7 +26,8 @@ import {
 const WAIT_FOR_PANEL_MS = 120_000;
 /**
  * Requests one website may have open at once (waiting for the panel or with it), over all its tabs. Every read goes
- * through the wallet's one Nym tunnel: without a cap a page could queue thousands and starve the wallet's own requests.
+ * through the wallet's one Nym tunnel (outside Fast): without a cap a page could queue thousands and starve the
+ * wallet's own account requests.
  */
 const MAX_OPEN_PER_SITE = 32;
 /** Of those, requests waiting for the wallet to open (the request sheet takes 5 per site at a time anyway). */

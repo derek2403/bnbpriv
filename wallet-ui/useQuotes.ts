@@ -3,14 +3,15 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { balanceSettled, whenBalanceSettled } from "./apps/pacing";
-import { loadQuotes, type Quotes } from "./quotes";
-import { nymEnabled } from "./snap";
+import { loadQuotes, setQuotesFetch, type Quotes } from "./quotes";
+import { networkMode } from "./nym/mode";
+import { coreMode, fetchVia } from "./snap";
 
 /**
  * How often prices are read. The web and phone apps ask their own server (same origin, no mixnet): every 10 s. The
- * extension asks over the network: every 30 s directly, every 60 s through the Nym mixnet, where each request shares
- * the tunnel with the wallet's own reads. A screen trading at the shown price (the stock order form) asks for the
- * fast pace while it is open: 10 s.
+ * extension asks over the network on the public route (prices name nobody): every 30 s direct (Balanced, Fast), every
+ * 60 s in Maximum, where each request goes through the Nym mixnet and shares the tunnel with the wallet's own reads. A
+ * screen trading at the shown price (the stock order form) asks for the fast pace while it is open: 10 s.
  */
 const EVERY_MS = { local: 10_000, extension: 30_000, mixnet: 60_000, fast: 10_000 };
 /** A price request that hasn't answered by then is given up (the poll must never stop on a lost request). */
@@ -35,8 +36,12 @@ let fastCount = 0;
 let deferred = false;
 
 const onExtension = () => location.protocol.endsWith("-extension:");
-const throughMixnet = () => onExtension() && nymEnabled();
-const interval = () => (fastCount > 0 ? EVERY_MS.fast : !onExtension() ? EVERY_MS.local : nymEnabled() ? EVERY_MS.mixnet : EVERY_MS.extension);
+/** Live, in Maximum: the extension's price requests go through Nym. */
+const maximum = () => coreMode() === "live" && networkMode() === "maximum";
+/** Live outside Fast: the page's policy lets it reach only the listed hosts, so the extension asks the web app's route. */
+const policed = () => coreMode() === "live" && networkMode() !== "fast";
+const throughMixnet = () => onExtension() && maximum();
+const interval = () => (fastCount > 0 ? EVERY_MS.fast : !onExtension() ? EVERY_MS.local : maximum() ? EVERY_MS.mixnet : EVERY_MS.extension);
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -70,14 +75,16 @@ async function refresh() {
   }
   busy = true;
   try {
-    // The web and phone apps ask their own server. The extension asks the price servers itself when it connects
-    // directly; through the Nym mixnet it asks the web app's server instead, as one request rather than about 20 that
-    // each time out there (a first request to a host through the mixnet takes 10 to 20 s).
+    // The web and phone apps ask their own server. The extension asks the price servers itself in Fast and demo mode;
+    // otherwise it asks the web app's server instead (on the public route: direct in Balanced, through Nym in
+    // Maximum), as one request rather than about 20, to hosts the page's connection policy doesn't list.
     const extension = onExtension();
+    const pub = fetchVia("public");
+    if (extension) setQuotesFetch(pub);
     const quotes: Quotes = await withTimeout(
-      extension && !nymEnabled()
+      extension && !policed()
         ? loadQuotes()
-        : fetch(extension ? WEB_QUOTES_URL : "/api/quotes", { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))),
+        : (extension ? pub : fetch)(extension ? WEB_QUOTES_URL : "/api/quotes", { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))),
       REQUEST_TIMEOUT_MS + 5_000,
     );
     if (!Object.keys(quotes).length) throw new Error("No prices");

@@ -2,7 +2,23 @@
 // (a recovery phrase, encrypted with the passcode and kept in this browser), real encrypted balances through Zama,
 // and the SNAP! backend at api.snapwallet.xyz. Demo mode, chosen in Profile, keeps the same keys but shows sample
 // balances, sub-wallets and positions instead.
-import { createMockSnap, normalizeRpcUrl, parseAmount, PREBSC_RPC_URL, rpcUrlProblem, type AssetSymbol, type Balance, type KeyValueStore, type Progress, type SignIntent, type Snap } from "@snap/utils/mock";
+import {
+  createMockSnap,
+  normalizeRpcUrl,
+  parseAmount,
+  PREBSC_RPC_URL,
+  rpcUrlProblem,
+  viaFor,
+  type AssetSymbol,
+  type Balance,
+  type KeyValueStore,
+  type NetworkMode,
+  type Progress,
+  type RouteClass,
+  type SignIntent,
+  type Snap,
+  type Via,
+} from "@snap/utils/mock";
 import { isAddress } from "viem";
 
 import { seedAccounts } from "./accountStore";
@@ -11,6 +27,9 @@ import { tokens, type Account } from "./data";
 import { autoGasEnabled, mainFeePayer } from "./gas";
 import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { isAsset } from "./stocks";
+import { directAllowed, networkMode, notePolicy, onModeApplied } from "./nym/mode";
+import { registerHost } from "./nym/hosts";
+import { fetchFor as routedFetchFor, setMainAddress } from "./nym/routedFetch";
 
 /** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
 const browserStore: KeyValueStore = {
@@ -32,9 +51,12 @@ export const RPC_URL = PREBSC_RPC_URL;
 
 // ---- Your own RPC (Profile > Advanced) ------------------------------------------------------------------------------
 // An https endpoint from Alchemy, NodeReal or another provider, tried first for every call but event logs, with the
-// public nodes after it (utils/src/rpc.ts). Kept in this browser only: it holds the user's API key, so it is only ever
-// sent to its own host (through the mixnet when network privacy is on), never logged (the route log shows the path as
-// "/••••", nym/hosts.ts), and shown masked once saved. The core reads it on every request: saving applies at once.
+// public nodes after it (utils/src/rpc.ts). Outside Fast it only ever carries public and main-account requests, never
+// one naming an account (utils/src/routing.ts ownRpcAllowed): its API key would link them all to you. Kept in this
+// browser only: it is only ever sent to its own host (direct in Balanced, through the mixnet in Maximum), never logged
+// (the route log shows the path as "/••••", nym/hosts.ts), and shown masked once saved. The core reads it on every
+// request; in Balanced a host saved after the page loaded isn't in the page's connection policy, so it is used direct
+// only after a reload (ownRpcNeedsReload), and through Nym meanwhile.
 const OWN_RPC_KEY = "snap-own-rpc";
 const OWN_RPC_EVENT = "snap-own-rpc";
 export function ownRpcUrl(): string | undefined {
@@ -58,6 +80,16 @@ export function setOwnRpcUrl(url: string | null) {
   } catch {}
   window.dispatchEvent(new Event(OWN_RPC_EVENT));
 }
+/** Balanced: the saved own RPC's host isn't in this page's connection policy yet, so it goes direct only after a reload. */
+export function ownRpcNeedsReload(): boolean {
+  const own = ownRpcUrl();
+  if (!own || coreMode() !== "live" || !nymAvailable() || networkMode() !== "balanced") return false;
+  try {
+    return !directAllowed(new URL(own).host);
+  } catch {
+    return false;
+  }
+}
 export function subscribeOwnRpc(update: () => void) {
   const onStorage = (e: StorageEvent) => e.key === OWN_RPC_KEY && update();
   window.addEventListener("storage", onStorage);
@@ -68,19 +100,27 @@ export function subscribeOwnRpc(update: () => void) {
   };
 }
 
-/** The Nym module once network privacy loaded it, so the own RPC's host is marked before any request goes to it. */
+/** The Nym module once loadNym loaded it (not in Fast). */
 let nymModule: typeof import("./nym") | undefined;
-/** Marks the host as a blockchain RPC for the route log (which then hides its path, where the API key is). */
+/**
+ * Marks the host as a blockchain RPC for the route log (which then hides its path, where the API key is), in every
+ * mode: Fast logs its requests too.
+ */
 function markRpcHost(url: string) {
   try {
-    nymModule?.registerHost(new URL(url.trim()).host, "rpc");
+    registerHost(new URL(url.trim()).host, "rpc");
   } catch {}
+}
+// The own RPC saved on this device is marked before any request goes to it.
+if (typeof window !== "undefined") {
+  const own = ownRpcUrl();
+  if (own) markRpcHost(own);
 }
 
 export type RpcTest = { ok: true; ms: number } | { ok: false; error: string };
 /**
- * Asks `url` for its chain id the way the wallet will use it (through the mixnet when network privacy is on) and
- * checks it is BNB testnet (97). Nothing but eth_chainId is sent, and only to that host.
+ * Asks `url` for its chain id on the public route (eth_chainId names nobody: direct in Balanced and Fast, through the
+ * mixnet in Maximum) and checks it is BNB testnet (97). Nothing but eth_chainId is sent, and only to that host.
  */
 export async function testRpcUrl(url: string): Promise<RpcTest> {
   const problem = rpcUrlProblem(url);
@@ -88,14 +128,18 @@ export async function testRpcUrl(url: string): Promise<RpcTest> {
   const target = normalizeRpcUrl(url);
   let send: typeof fetch = (input, init) => fetch(input, init);
   if (coreMode() === "live" && nymEnabled()) {
-    const nym = (nymModule ??= await import("./nym"));
+    const nym = await loadNym();
     markRpcHost(target);
-    try {
-      await nym.ensureTunnel(); // the time below is the provider's, not the mixnet connecting
-    } catch (e) {
-      return { ok: false, error: `The mixnet isn't connected, so it couldn't be asked: ${e instanceof Error ? e.message : String(e)}` };
+    // A host the page's policy doesn't list (a new one, in Balanced) goes through the mixnet: connect first, so the
+    // time below is the provider's, not the mixnet connecting.
+    if (networkMode() === "maximum" || !directAllowed(new URL(target).host)) {
+      try {
+        await nym.ensureTunnel();
+      } catch (e) {
+        return { ok: false, error: `The mixnet isn't connected, so it couldn't be asked: ${e instanceof Error ? e.message : String(e)}` };
+      }
     }
-    send = nym.routedFetch;
+    send = nym.fetchFor("public");
   }
   const t0 = performance.now();
   try {
@@ -140,34 +184,46 @@ export function setCoreMode(mode: CoreMode) {
   location.reload();
 }
 
-// Network privacy: in live mode every request to another host goes through the Nym mixnet (wallet-ui/nym), and a
-// Content-Security-Policy forbids the page any direct connection, so nothing can fall back to the clearnet. This
-// works the same in the extension's side panel: Chrome lets an extension page start blob: workers (mix-fetch's
-// included) under its MV3 policy, and enforces the meta policy below on the page and on those workers (apps/ext).
-const NYM_KEY = "snap-nym";
+// Network privacy (Profile > Privacy): the network mode, Balanced by default (wallet-ui/nym/mode.ts, the rule in
+// utils/src/routing.ts). Balanced: anything that names one of your accounts goes through the Nym mixnet; prices, public
+// chain data and the main account go direct, so Home loads in seconds. Maximum: everything through Nym. Fast: no Nym.
+// A Content-Security-Policy (a meta tag, which can only be tightened) lets the page reach only this origin, Nym and, in
+// Balanced, the fixed list of direct hosts (nym/hosts.ts DIRECT_HOSTS): nothing else can be reached directly, and the
+// third-party app servers never are. This works the same in the extension's side panel: Chrome lets an extension page
+// start blob: workers (mix-fetch's included) under its MV3 policy, and enforces the meta policy on the page and on
+// those workers (apps/ext).
+
 /** In any browser page, the extension included; never on the server. */
 export const nymAvailable = () => typeof document !== "undefined";
+/** Whether this page uses the Nym mixnet at all: live, in a browser, and not in Fast mode. */
 export function nymEnabled(): boolean {
   if (coreMode() !== "live" || !nymAvailable()) return false;
-  try {
-    return localStorage.getItem(NYM_KEY) !== "off";
-  } catch {
-    return true;
+  return networkMode() !== "fast";
+}
+/** How a request naming one of the user's accounts travels right now: through Nym (Balanced, Maximum) or direct. */
+export function accountVia(): Via {
+  if (coreMode() !== "live" || !nymAvailable()) return "direct";
+  return viaFor(networkMode(), "account");
+}
+
+/**
+ * Allow connections only to this origin, Nym (the directory, and the entry gateway over WebSocket) and, in Balanced,
+ * the direct hosts plus the user's own RPC host when it is set at load. Fast installs none.
+ */
+function installPolicy(nym: typeof import("./nym"), mode: NetworkMode) {
+  if (mode === "fast") return notePolicy("fast");
+  const hosts = new Set<string>();
+  if (mode === "balanced") {
+    for (const h of nym.DIRECT_HOSTS) hosts.add(h);
+    hosts.add(new URL(BACKEND_URL).host);
+    const own = ownRpcUrl();
+    if (own) hosts.add(new URL(own).host);
   }
-}
-/** Turning the mixnet on or off reloads the page: its security policy can only be added, never removed. */
-export function setNymEnabled(on: boolean) {
-  try {
-    localStorage.setItem(NYM_KEY, on ? "on" : "off");
-  } catch {}
-  location.reload();
-}
-/** Allow connections only to this origin and Nym (the directory, and the entry gateway over WebSocket). */
-function lockToMixnet(fastMode: boolean) {
   const meta = document.createElement("meta");
   meta.httpEquiv = "Content-Security-Policy";
-  meta.content = `connect-src 'self' data: blob: https://validator.nymtech.net wss:${fastMode ? " https://relayer.testnet.zama.org" : ""}`;
+  meta.content = `connect-src 'self' data: blob: https://validator.nymtech.net wss:${[...hosts].map((h) => ` https://${h}`).join("")}`;
   document.head.prepend(meta);
+  notePolicy(mode, hosts);
 }
 
 // ---- After the first balance ------------------------------------------------------------------------------------
@@ -204,35 +260,92 @@ function firstBalanceSettled() {
   }
 }
 
-/** The fetch the live core uses: through the mixnet when network privacy is on. */
-async function networkFetch(): Promise<typeof fetch | undefined> {
-  if (!nymEnabled()) return undefined;
-  const nym = (nymModule = await import("./nym"));
-  lockToMixnet(nym.isFastMode());
-  nym.installGlobalFetch(); // the Zama SDK uses the global fetch
-  nym.registerHost(new URL(BACKEND_URL).host, "backend");
-  const own = ownRpcUrl();
-  if (own) {
-    markRpcHost(own);
-    // The core asks it first: opened when the tunnel connects if the wallet asks nothing then (eth_chainId names no address).
-    nym.warmOnConnect({ url: own, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) } });
-  }
-  // Started before the mirror's manifest is read below, which only Zama's key reads need. The wallet's own first reads
-  // (the private balance) are the first requests through it (nym/tunnel.ts); the IP echo waits until the first balance
-  // has been read.
-  void nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3));
-  afterFirstBalance(() => setTimeout(() => nym.warmLater(), LATER_WARM_DELAY_MS));
-  // Zama's 4.6 MB key and CRS, mirrored on this origin when the app was built: far faster than the mixnet. The SDK
-  // still checks them against the on-chain digests. Files not in the mirror (after a key rotation) go through Nym.
-  try {
-    const res = await fetch("/zama-keys/manifest.json");
-    if (res.ok) {
-      const mirror = (await res.json()) as { host: string; paths: string[] };
-      nym.mirrorHost(mirror.host, "/zama-keys", mirror.paths);
+/** Balanced: the tunnel opens in the background this long after the first balance (plus up to TUNNEL_SPREAD_MS). */
+const TUNNEL_AFTER_MS = 1_000;
+const TUNNEL_SPREAD_MS = 3_000;
+
+let nymSetup: Promise<typeof import("./nym")> | undefined;
+/**
+ * Loads the Nym module and sets the page up for the current mode (not in Fast): the connection policy, the routed
+ * global fetch (the Zama SDK uses it), the hosts' names for the panel and Zama's key mirror. Maximum opens the tunnel
+ * at once (the main account's reads need it); Balanced opens it in the background a few seconds after the first
+ * balance, or sooner if an account's request needs it (nym/tunnel.ts whenConnected). Once per page.
+ */
+function loadNym(): Promise<typeof import("./nym")> {
+  nymSetup ??= (async () => {
+    const nym = (nymModule = await import("./nym"));
+    const mode = networkMode();
+    installPolicy(nym, mode);
+    nym.installGlobalFetch(); // the Zama SDK uses the global fetch
+    nym.registerHost(new URL(BACKEND_URL).host, "backend");
+    const own = ownRpcUrl();
+    if (own) markRpcHost(own);
+    if (mode === "maximum") {
+      // The core asks it first: opened when the tunnel connects if the wallet asks nothing then (eth_chainId names no address).
+      if (own) nym.warmOnConnect({ url: own, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) } });
+      // The wallet's own first reads (the private balance) are the first requests through it (nym/tunnel.ts).
+      void nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3));
+    } else {
+      // Home's reads go direct: the tunnel isn't on their path. Opened a moment after the first balance, never by a
+      // reload of its own (nym/tunnel.ts autoReconnectAllowed).
+      afterFirstBalance(() => setTimeout(() => void nym.ensureTunnel().catch(() => undefined), TUNNEL_AFTER_MS + Math.random() * TUNNEL_SPREAD_MS));
     }
-  } catch {}
-  return nym.routedFetch;
+    // The IP echo, once the tunnel is up (it never starts the tunnel itself).
+    afterFirstBalance(() => setTimeout(() => nym.warmLater(), LATER_WARM_DELAY_MS));
+    // Zama's 4.6 MB key and CRS, mirrored on this origin when the app was built: far faster than the mixnet. The SDK
+    // still checks them against the on-chain digests. Files not in the mirror (after a key rotation) are routed.
+    try {
+      const res = await fetch("/zama-keys/manifest.json");
+      if (res.ok) {
+        const mirror = (await res.json()) as { host: string; paths: string[] };
+        nym.mirrorHost(mirror.host, "/zama-keys", mirror.paths);
+      }
+    } catch {}
+    return nym;
+  })();
+  return nymSetup;
 }
+
+/** Fast: nothing to set up (no Nym module, no policy). Otherwise loadNym. */
+async function setUpNetwork(): Promise<void> {
+  if (networkMode() === "fast") return notePolicy("fast");
+  await loadNym();
+}
+
+const routeFetches = new Map<RouteClass, typeof fetch>();
+/**
+ * SnapConfig.fetchFor: the fetch for one route class. nym/routedFetch.ts decides direct or Nym per request from the
+ * current mode, and logs it for the Network panel. Outside Fast the page is set up first (loadNym: the policy, the
+ * tunnel's module); in Fast nothing is loaded and every request goes direct.
+ */
+function routeFetch(route: RouteClass): typeof fetch {
+  let f = routeFetches.get(route);
+  if (!f) {
+    f = async (input, init) => {
+      if (!nymModule && networkMode() !== "fast") await loadNym();
+      return routedFetchFor(route)(input, init);
+    };
+    routeFetches.set(route, f);
+  }
+  return f;
+}
+
+/** A fetch for the UI's own few requests on `route` (the faucet, prices, a transaction's sender): direct or Nym by the mode. */
+export function fetchVia(route: RouteClass): typeof fetch {
+  return (input, init) => (coreMode() === "live" && nymAvailable() ? routeFetch(route)(input, init) : fetch(input, init));
+}
+
+// A switch that applies without a reload (nym/mode.ts): Fast → Balanced or Maximum loads Nym and installs its policy;
+// Balanced → Maximum installs the tighter one. Maximum opens the tunnel at once.
+if (typeof window !== "undefined")
+  onModeApplied((next) => {
+    if (coreMode() !== "live" || next === "fast") return;
+    const fresh = !nymSetup;
+    void loadNym().then((nym) => {
+      if (!fresh) installPolicy(nym, next);
+      if (next === "maximum") void nym.ensureTunnel().catch(() => undefined);
+    });
+  });
 
 /**
  * SnapConfig.autoGas: this device's "Cover network fees automatically" switch (Profile > Gas account, gas.ts), read by
@@ -251,7 +364,7 @@ export function getSnap(): Promise<Snap> {
     coreMode() === "demo"
       ? Promise.resolve(createMockSnap({ storage: browserStore, confirm: confirmRequest, autoGas }))
       : (async () => {
-          const fetch = await networkFetch();
+          await setUpNetwork();
           const { createSnap } = await import("@snap/utils");
           const core = createSnap({
             // A restore's recovery scan sends its first request once the first balance has been read, so it doesn't
@@ -261,11 +374,16 @@ export function getSnap(): Promise<Snap> {
             storage: browserStore,
             // The user's own RPC when set (read on every request), else the public BNB testnet nodes.
             rpcUrl: ownRpcUrl,
-            // RPC timeouts count from when the tunnel has connected, not while it connects. Its first answer is the
-            // wallet's own first read, sent the moment it connects (nym/tunnel.ts whenConnected).
-            networkReady: fetch ? async () => void (await (nymModule ??= await import("./nym")).whenConnected()) : undefined,
+            // Each request's route class picks its fetch, which goes direct or through Nym by the mode, read per request.
+            fetchFor: routeFetch,
+            networkMode,
+            // RPC timeouts count from when the request can leave: at once on a direct route, else once the tunnel has
+            // connected (not while it connects; its first answer is the wallet's own read, nym/tunnel.ts whenConnected).
+            networkReady: async (route: RouteClass) => {
+              if (!nymAvailable() || viaFor(networkMode(), route) !== "nym") return;
+              await (await loadNym()).whenConnected();
+            },
             backendUrl: BACKEND_URL,
-            fetch,
             confirm: confirmRequest,
             autoGas,
             // BNB testnet has very few users, so a relay batch almost never holds 3 different people and a transfer
@@ -277,8 +395,9 @@ export function getSnap(): Promise<Snap> {
             // transfer usually lands in 1 to 3 minutes. Mainnet keeps the core's default, 30 to 120 s.
             relayDelayMs: { min: 5_000, max: 20_000 },
           });
-          // Fast mode sends only the main account's encryption proofs direct, never a sub-wallet's (nym/routedFetch.ts).
-          if (fetch) (await import("./nym")).setFastModeAccount(() => (core.keys.isUnlocked() ? core.keys.address() : undefined));
+          // A Zama relayer request for the main account is route "main" (direct in Balanced); for any other address, or
+          // while locked, "account" (nym/routedFetch.ts globalRoute).
+          setMainAddress(() => (core.keys.isUnlocked() ? core.keys.address() : undefined));
           return core;
         })();
   return snap;
@@ -394,6 +513,12 @@ export interface AccountSource {
 }
 const sources = new Map<string, AccountSource>();
 export const sourceOf = (account: Account) => sources.get(account.address);
+/** Whether `address` is one of the user's accounts (a sub-wallet listed on this page), e.g. an activity row's counterparty. */
+export function isOwnAccount(address: string): boolean {
+  const a = address.toLowerCase();
+  for (const s of sources.values()) if (s.kind === "sub-wallet" && s.address.toLowerCase() === a) return true;
+  return false;
+}
 
 const short = (address: string) => `${address.slice(0, 7)}…${address.slice(-5)}`;
 
@@ -529,14 +654,24 @@ function subAccount(w: ListedSub): { account: Account; balances: Balance[] | und
   return { account: balances ? account : ({ ...account, unread: true } as Account), balances };
 }
 
+/** Balanced: the accounts' list starts this long after the main balance settles (plus up to LIST_SPREAD_MS). */
+const LIST_AFTER_MS = 1_500;
+const LIST_SPREAD_MS = 2_500;
+
 /**
  * The main account (private balances) followed by each sub-wallet. Live, `onSubWallets` gets the sub-wallets as soon
- * as their list answers: their reads are plain balance reads, while the main account's private balance decrypts through
- * the mixnet for much longer, and the sub-wallets must not wait for it. Nor does the main account wait for them: with
- * `onSubWallets`, this resolves once the private balance has been read, with the sub-wallets as last listed if their
- * list hasn't answered yet (it then reaches `onSubWallets` when it does).
+ * as their list answers, and the main account doesn't wait for them: with `onSubWallets`, this resolves once the
+ * private balance has been read, with the sub-wallets as last listed if their list hasn't answered yet (it then
+ * reaches `onSubWallets` when it does).
+ *
+ * The accounts' reads go on the account route (through Nym outside Fast). In Balanced they start a random 1.5 to 4 s
+ * after the main balance settles, so the two (direct, and through Nym) aren't sent in the same second; in Maximum,
+ * once the tunnel has answered, so the balance read is the first thing through it. `accounts: "skip"` reads the main
+ * account only and keeps the accounts as last listed (Home's periodic refresh: the accounts refresh on their own
+ * jittered timer, accountStore.ts, never in lockstep with the main account's).
  */
-export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Promise<Account[]> {
+export async function loadAccounts(onSubWallets?: (subs: Account[]) => void, opts?: { accounts?: "with" | "skip" }): Promise<Account[]> {
+  const skip = opts?.accounts === "skip";
   const snap = await getSnap();
   const owner = sealedCache(snap)?.owner?.();
   const live = coreMode() === "live";
@@ -546,19 +681,26 @@ export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Pr
   } catch {
     me = undefined; // locked: the balance read below fails the same way
   }
-  // The private balance's read first: its handles (with the prices, in one request) are the first thing through a new
-  // tunnel. Each sub-wallet is read on its own request (never batched with another address), and sent beside it they
-  // would open more connections to the same node, which the tunnel carries one after the other: they go once the
-  // tunnel has answered (at once when it already has).
+  // The private balance's read first. Each sub-wallet is read on its own request (never batched with another
+  // address), on the account route.
   firstBalanceStarted();
   const balance = snap.balances.private();
   void balance.then(firstBalanceSettled, firstBalanceSettled);
   const pricing = snap.balances.prices();
-  const listStarted = Date.now();
-  const listed = (async () => {
-    if (live && nymEnabled()) await (nymModule ??= await import("./nym")).ensureTunnel();
-    return (await snap.subWallets.list()) as ListedSub[];
-  })();
+  let listStarted = Date.now();
+  const listed = skip
+    ? Promise.reject(new Error("skipped"))
+    : (async () => {
+        const mode = networkMode();
+        if (live && nymAvailable() && mode === "maximum") await (await loadNym()).ensureTunnel();
+        else if (live && nymAvailable() && mode === "balanced") {
+          await balance.catch(() => undefined);
+          await new Promise((r) => setTimeout(r, LIST_AFTER_MS + Math.random() * LIST_SPREAD_MS));
+        }
+        listStarted = Date.now();
+        return (await snap.subWallets.list()) as ListedSub[];
+      })();
+  listed.catch(() => undefined);
   let listedNow: ListedSub[] | undefined;
   void listed.then(
     (subs) => {
@@ -573,7 +715,7 @@ export async function loadAccounts(onSubWallets?: (subs: Account[]) => void): Pr
   );
   // Kept for the next reload once everything has been read (whichever comes last).
   void Promise.all([balance, listed, pricing]).then(([, subWallets, prices]) => rememberHome(snap, owner, me, subWallets, prices), () => undefined);
-  const waitForList = !(live && onSubWallets);
+  const waitForList = !skip && !(live && onSubWallets);
   const [balances, prices] = await Promise.all([balance, pricing, waitForList ? listed : undefined]);
   applyPrices(prices);
   const main = snap.keys.address();
