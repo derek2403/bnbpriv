@@ -8,6 +8,8 @@
 //   reads as lost money.
 // - With nothing known, a failed read shows "Reading…" (pending) and is read again soon; only after
 //   UNAVAILABLE_AFTER failures in a row does it say "Unavailable" (balancesError, no balances), with a retry action.
+// - A read that failed while the Nym tunnel was being replaced (failedByReconnect: its exit stopped forwarding and a
+//   new route is being set up in the page) isn't counted: the account is read again once the tunnel is back.
 import type { SubWallet } from "@snap/utils/mock";
 
 /** Failed reads in a row, with nothing known, before an account says "Unavailable" rather than "Reading…". */
@@ -40,16 +42,19 @@ export interface Settled {
 
 /**
  * One read's outcome against what was shown. `shownAt`: when the shown balances were read here (ms, 0 if never), used
- * as their `balancesAt` when they carry none. `failures`: failed reads in a row before this one.
+ * as their `balancesAt` when they carry none. `failures`: failed reads in a row before this one. `counted: false`: a
+ * failure that doesn't count (the tunnel was being replaced): the failures stay as they were, nothing known still
+ * reads "Reading…", and retryInMs is null (the caller reads again once the tunnel is back).
  */
-export function settleRead(shown: ReadView | null | undefined, read: ReadView, failures: number, shownAt = 0): Settled {
+export function settleRead(shown: ReadView | null | undefined, read: ReadView, failures: number, shownAt = 0, opts: { counted?: boolean } = {}): Settled {
   if (!read.balancesError) {
     const { pending: _p, ...view } = read;
     return { view, failures: 0, retryInMs: null };
   }
-  const n = failures + 1;
+  const counted = opts.counted !== false;
+  const n = counted ? failures + 1 : failures;
   // Read again soon a few times; after that the background refresh (45 to 90 s) and the retry action take over.
-  const retryInMs = n <= RETRY_AFTER_MS.length ? RETRY_AFTER_MS[n - 1]! : null;
+  const retryInMs = !counted ? null : n <= RETRY_AFTER_MS.length ? RETRY_AFTER_MS[n - 1]! : null;
   // The core kept an earlier read of this session (balancesAt): it is what is known.
   if (hasKnownBalances(read)) return { view: { ...read, pending: false }, failures: n, retryInMs };
   if (shown && hasKnownBalances(shown)) {
@@ -67,11 +72,29 @@ export function settleRead(shown: ReadView | null | undefined, read: ReadView, f
     };
     return { view, failures: n, retryInMs };
   }
-  if (n < UNAVAILABLE_AFTER) {
+  if (!counted || n < UNAVAILABLE_AFTER) {
     const { balancesError: _e, ...rest } = read;
     return { view: { ...rest, pending: true }, failures: n, retryInMs };
   }
   return { view: { ...read, pending: false }, failures: n, retryInMs: null };
+}
+
+/** The parts of the Nym tunnel's state (nym/tunnel.ts TunnelState) that say whether it was being replaced. */
+export interface TunnelView {
+  phase: string;
+  reconnecting?: boolean;
+  generation?: number;
+}
+
+/**
+ * Whether a read that failed did so because the tunnel was being replaced: a reconnect was under way when it started
+ * or when it ended, or the tunnel it started on was replaced meanwhile. Not once every attempt failed (`failed`):
+ * that counts, and the network bar asks the user.
+ */
+export function failedByReconnect(before: TunnelView, after: TunnelView): boolean {
+  if (after.phase === "failed") return false;
+  if (after.reconnecting || before.reconnecting) return true;
+  return (before.generation ?? 0) !== (after.generation ?? 0) && before.phase !== "idle";
 }
 
 /**

@@ -457,8 +457,8 @@ function AccountsCard({ hidden }: { hidden: boolean }) {
   const reading = accounts.some((a) => status.get(a.index) === "reading");
   // Only what is known counts: an account still reading, or unavailable, adds nothing (the line says so).
   const total = accounts.reduce((t, a) => t + (status.get(a.index) === "reading" || status.get(a.index) === "unavailable" ? 0 : a.totalUsd), 0);
-  // Retry: a tunnel known to be down can only come back with a reload (mix-fetch sets up once per page); otherwise
-  // every account is read again now.
+  // Retry: a tunnel known to be down reconnects in the page (a new Nym client; the accounts whose read failed are read
+  // again once it is back, accountStore.ts); otherwise every account is read again now.
   const retry = () => {
     if (coreMode() === "live" && nymAvailable() && getTunnelSnapshot().phase === "failed") return reloadToReconnect();
     setRetrying(true);

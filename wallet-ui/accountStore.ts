@@ -23,15 +23,20 @@
 //   on this device stay, marked as last known. The account is read again on its own 4, 12 and 30 s later (plus a
 //   random extra); with nothing known it says "Reading…" meanwhile, and "Unavailable" only after 3 failures in a row
 //   (Home's card then offers Retry). Each good read is sealed in the core's cache, so a reload shows it at once.
+// - The Nym tunnel reconnecting (in the page: its exit stopped forwarding): a read waits for it rather than fail
+//   through it; a read that failed while it was being replaced isn't counted and goes again once it is back
+//   (accountReads.ts failedByReconnect). When every attempt failed and the user's Try again brings the tunnel back,
+//   the accounts whose reads failed are read again at once.
 import { useEffect, useSyncExternalStore } from "react";
 import { ASSETS, type AssetSymbol, type Balance, type FeePlan, type SubWallet } from "@snap/utils/mock";
 
-import { hasKnownBalances, settleRead, statusOf, UNAVAILABLE_AFTER, type AccountStatus } from "./accountReads";
+import { failedByReconnect, hasKnownBalances, settleRead, statusOf, UNAVAILABLE_AFTER, type AccountStatus } from "./accountReads";
 import { quickList } from "./apps/fastOpen";
 import { tokens } from "./data";
 import { errorText } from "./errors";
 import { clearPlans, notePlan, planOf } from "./gas";
 import { networkMode } from "./nym/mode";
+import { getTunnelSnapshot, subscribeTunnel, tunnelReconnecting, whenTunnelSettled } from "./nym/tunnel";
 import { coreMode, getSnap } from "./snap";
 import { jitter, pollEvery, startPoll, whenBalanceSettled, type Poll } from "./apps/pacing";
 
@@ -83,6 +88,8 @@ interface Entry {
   recheck?: ReturnType<typeof setTimeout>;
   /** The read again after a failure (settleRead's retryInMs). */
   retry?: ReturnType<typeof setTimeout>;
+  /** Its last read failed while the tunnel was being replaced: read again once the tunnel is back. */
+  awaitingTunnel?: boolean;
 }
 
 let owner: string | undefined;
@@ -169,12 +176,14 @@ function put(w: SubWallet, readAt = Date.now()) {
 
 /**
  * One account's read (balancesOf, or its entry in a list()), against what was shown (settleRead): a good one is put in
- * place and sealed for the next reload; a failed one keeps what was known and schedules the next read.
+ * place and sealed for the next reload; a failed one keeps what was known and schedules the next read. `reconnect`: a
+ * failure while the tunnel was being replaced: not counted, read again once the tunnel is back.
  */
-function applyRead(w: SubWallet, at = Date.now()): AccountView {
+function applyRead(w: SubWallet, at = Date.now(), reconnect = false): AccountView {
   const e = entry(w.index);
   const shown = current(w.index);
-  const s = settleRead(shown, toView(w), e.failures, e.readAt);
+  const uncounted = reconnect && !!w.balancesError;
+  const s = settleRead(shown, toView(w), e.failures, e.readAt, { counted: !uncounted });
   e.failures = s.failures;
   clearTimeout(e.retry);
   e.retry = undefined;
@@ -182,9 +191,47 @@ function applyRead(w: SubWallet, at = Date.now()): AccountView {
   if (!w.balancesError) {
     e.readAt = at;
     remember(w, at);
-  } else if (s.retryInMs !== null) scheduleRetry(w.index, s.retryInMs);
+  } else if (uncounted) rereadAfterTunnel(w.index);
+  else if (s.retryInMs !== null) scheduleRetry(w.index, s.retryInMs);
   return e.account!;
 }
+
+/** The tunnel's state as accountReads.ts reads it. */
+const tunnelNow = () => getTunnelSnapshot();
+
+/** Reads account `index` again once the tunnel being replaced is back (or has given up), shown as "Updating…" till then. */
+function rereadAfterTunnel(index: number) {
+  const e = entry(index);
+  if (e.awaitingTunnel) return;
+  e.awaitingTunnel = true;
+  void whenTunnelSettled().then(() => {
+    e.awaitingTunnel = false;
+    // Another wallet opened meanwhile (the entries were cleared): nothing to read for this one.
+    if (entries.get(index) !== e) return;
+    void refreshAccount(index);
+  });
+}
+
+// The user's Try again brought the tunnel back after every attempt failed: the accounts whose reads failed meanwhile
+// are read again now, from a fresh count, rather than at the next background refresh.
+let tunnelWasDown = false;
+if (typeof window !== "undefined")
+  subscribeTunnel(() => {
+    const phase = getTunnelSnapshot().phase;
+    if (phase === "failed") tunnelWasDown = true;
+    else if (phase === "ready" && tunnelWasDown) {
+      tunnelWasDown = false;
+      const failed: number[] = [];
+      for (const [index, e] of entries) {
+        if (e.failures === 0 && !e.account?.balancesError) continue;
+        clearTimeout(e.retry);
+        e.retry = undefined;
+        e.failures = 0;
+        failed.push(index);
+      }
+      queueReads(failed);
+    }
+  });
 
 /** Reads account `index` again after a failure, `ms` plus up to half again later, once the page is in view. */
 function scheduleRetry(index: number, ms: number) {
@@ -232,15 +279,16 @@ function current(index: number): AccountView | null {
  * read for. `startedAt`: when that read started; an account read or changed since (an app's poll, applyDeltas) keeps
  * its newer value.
  */
-export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0): void {
+export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0, reconnect = false): void {
   ownedBy(main);
   const now = Date.now();
   listError = "";
   const views = seed.map((w) => {
     const e = entry(w.index);
     if (e.account && e.readAt > startedAt && startedAt > 0) return e.account;
-    // A failed entry keeps what was known (records, an earlier read) and is read again on its own (applyRead).
-    return applyRead(w, now);
+    // A failed entry keeps what was known (records, an earlier read) and is read again on its own (applyRead); one
+    // that failed while the tunnel was being replaced, once it is back.
+    return applyRead(w, now, reconnect);
   });
   // Accounts added here after this read started (created, or found by a restore's scan meanwhile) stay listed.
   const later = (list ?? []).filter((a) => startedAt > 0 && (addedAt.get(a.index) ?? 0) >= startedAt && !seed.some((w) => w.index === a.index));
@@ -414,9 +462,12 @@ export function reloadAccounts(): Promise<void> {
     try {
       const snap = await getSnap();
       ownedBy(snap.keys.address());
+      // A new route being set up: the reads wait for it rather than fail through it.
+      if (tunnelReconnecting()) await whenTunnelSettled();
       const startedAt = Date.now();
+      const before = tunnelNow();
       const read = await snap.subWallets.list();
-      seedAccounts(read, snap.keys.address(), startedAt);
+      seedAccounts(read, snap.keys.address(), startedAt, failedByReconnect(before, tunnelNow()));
     } catch (e) {
       listError = errorText(e, "Couldn't read your accounts.");
     } finally {
@@ -439,9 +490,12 @@ export function refreshAccount(index: number): Promise<void> {
     try {
       const snap = await getSnap();
       ownedBy(snap.keys.address());
+      // A new route being set up: wait for it rather than fail through it.
+      if (tunnelReconnecting()) await whenTunnelSettled();
+      const before = tunnelNow();
       const w = await snap.subWallets.balancesOf(index);
-      applyRead(w);
-      entry(index).error = w.balancesError ? "Couldn't refresh" : "";
+      applyRead(w, Date.now(), failedByReconnect(before, tunnelNow()));
+      entry(index).error = w.balancesError && !entry(index).awaitingTunnel ? "Couldn't refresh" : "";
     } catch (err) {
       // No read at all (locked, no such account): counted as a failed read, what was known stays.
       const was = current(index);
@@ -663,7 +717,7 @@ export function accountStatus(index: number): AccountStatus {
   // A background list() re-reading an account that reads fine isn't news: "Updating…" only for one not read yet here
   // or whose last read failed.
   const listing = !!listFlight && (!e?.readAt || (e?.failures ?? 0) > 0);
-  return statusOf(current(index), { updating: !!e?.updating || !!e?.retry || listing, failures: e?.failures ?? 0 });
+  return statusOf(current(index), { updating: !!e?.updating || !!e?.retry || !!e?.awaitingTunnel || listing, failures: e?.failures ?? 0 });
 }
 
 /**

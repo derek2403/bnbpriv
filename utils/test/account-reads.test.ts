@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { hasKnownBalances, isUnavailable, RETRY_AFTER_MS, settleRead, statusOf, UNAVAILABLE_AFTER, type ReadView } from '../../wallet-ui/accountReads.ts';
+import { failedByReconnect, hasKnownBalances, isUnavailable, RETRY_AFTER_MS, settleRead, statusOf, UNAVAILABLE_AFTER, type ReadView } from '../../wallet-ui/accountReads.ts';
 
 const ADDRESS = '0x00000000000000000000000000000000000000a1' as const;
 const usdc = (n: number) => ({ asset: 'USDC' as const, amount: BigInt(n * 1e6), usd: n });
@@ -84,5 +84,28 @@ void describe('an account after a balance read', () => {
     }
     assert.equal(shown.totalUsd, 30);
     assert.equal(statusOf(shown, { updating: false, failures }), 'last-known');
+  });
+
+  void it('a read that failed while the tunnel was being replaced is not counted, and is read again once it is back', () => {
+    // Nothing known, two failures already: a third counted one would say "Unavailable".
+    const s = settleRead(null, failed(), UNAVAILABLE_AFTER - 1, 0, { counted: false });
+    assert.equal(s.failures, UNAVAILABLE_AFTER - 1, 'the count stays');
+    assert.equal(s.retryInMs, null, 'no timer: the caller reads again when the tunnel is back');
+    assert.equal(s.view.pending, true, 'still "Reading…"');
+    assert.notEqual(statusOf(s.view, { updating: true, failures: s.failures }), 'unavailable');
+    // With a known value, it stays shown.
+    const kept = settleRead(read(40), failed(), 0, 1_000, { counted: false });
+    assert.equal(kept.view.totalUsd, 40);
+    assert.equal(kept.failures, 0);
+  });
+
+  void it('failedByReconnect: a reconnect under way, or a tunnel replaced during the read; never once every attempt failed', () => {
+    const ready1 = { phase: 'ready', generation: 1 };
+    assert.equal(failedByReconnect(ready1, { phase: 'connecting', reconnecting: true, generation: 1 }), true, 'the exit died during the read');
+    assert.equal(failedByReconnect(ready1, { phase: 'ready', generation: 2 }), true, 'replaced during the read');
+    assert.equal(failedByReconnect({ phase: 'probing', reconnecting: true, generation: 2 }, { phase: 'ready', generation: 2 }), true, 'started while reconnecting');
+    assert.equal(failedByReconnect(ready1, ready1), false, 'the same working tunnel: a real failure, counted');
+    assert.equal(failedByReconnect({ phase: 'idle' }, { phase: 'ready', generation: 1 }), false, 'the first connection is not a reconnect');
+    assert.equal(failedByReconnect(ready1, { phase: 'failed', generation: 3 }), false, 'every attempt failed: counted, the bar asks');
   });
 });

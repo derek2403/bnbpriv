@@ -13,7 +13,7 @@ import { useNetworkMode, useRouteCounts, useRouteLog, useSelfTest, useTunnel } f
 import { canSwitchNow, setNetworkMode, switchReloads } from "./nym/mode";
 import type { Via } from "./nym/routeLog";
 import { latencyByKind, routingReport, runSelfTest, type Verdict } from "./nym/selfTest";
-import { ensureTunnel, reloadToReconnect, type TunnelState } from "./nym/tunnel";
+import { ensureTunnel, MAX_ATTEMPTS, reconnectTunnel, type TunnelState } from "./nym/tunnel";
 import { errorText } from "./errors";
 import { transfersSending } from "./relayWatcher";
 import { coreMode } from "./snap";
@@ -156,17 +156,23 @@ function tunnelText(t: TunnelState, elapsed: number, mode: NetworkMode) {
         line: mode === "balanced" ? "Opens when an account is read (not needed for Home)" : "Starts when the wallet first needs the network",
       };
     case "connecting":
+      if (t.reconnecting)
+        return { word: "Reconnecting", tone: "busy", line: `Reconnecting to the mixnet: a new gateway and exit${t.attempt > 1 ? `, attempt ${t.attempt} of ${MAX_ATTEMPTS}` : ""} · ${elapsed} s` };
       return { word: "Connecting", tone: "busy", line: `Finding a gateway and an exit · ${elapsed} s` };
     case "probing":
-      return { word: "Connecting", tone: "busy", line: `Connected to a gateway; waiting for the first answer through the exit · ${elapsed} s` };
+      return {
+        word: t.reconnecting ? "Reconnecting" : "Connecting",
+        tone: "busy",
+        line: `Connected to a gateway; waiting for the first answer through the exit${t.reconnecting && t.attempt > 1 ? ` (attempt ${t.attempt} of ${MAX_ATTEMPTS})` : ""} · ${elapsed} s`,
+      };
     case "ready":
       return {
         word: "Connected",
         tone: "up",
-        line: `Ready in ${secs(t.totalMs)} (connect ${secs(t.setupMs)}, first answer ${secs(t.probeMs)}${t.firstHost ? ` from ${t.firstHost}` : ""})`,
+        line: `Ready in ${secs(t.totalMs)} (connect ${secs(t.setupMs)}, first answer ${secs(t.probeMs)}${t.firstHost ? ` from ${t.firstHost}` : ""})${(t.generation ?? 1) > 1 ? ` · reconnected ${(t.generation ?? 1) - 1}×` : ""}`,
       };
     case "failed":
-      return { word: "Not connected", tone: "down", line: t.error ?? "The mixnet connection failed" };
+      return { word: "Not connected", tone: "down", line: `${t.error ?? "Couldn't reach the mixnet."} ${t.attempt === 1 ? "1 attempt" : `${t.attempt} attempts`} failed${t.detail ? `; the last: ${t.detail}` : ""}.` };
   }
 }
 
@@ -298,7 +304,7 @@ export default function NetworkPanel() {
               Connect
             </button>
           ) : tunnel.phase === "failed" ? (
-            <button className="nymAction" onClick={reloadToReconnect}>
+            <button className="nymAction" onClick={reconnectTunnel}>
               Reconnect
             </button>
           ) : (

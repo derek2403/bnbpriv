@@ -58,6 +58,11 @@ export interface SendCallsOptions extends ActionOptions {
    * several transactions tells this way which groups were never tried when a later one fails or its answer is lost.
    */
   onChunk?: (groups: number[]) => Promise<unknown> | void;
+  /**
+   * Just before a signed sponsored batch is sent: its deadline (unix seconds). The batch can't run after it, so a lost
+   * answer is settled by then (a re-signed batch calls this again with its new deadline).
+   */
+  onSigned?: (deadline: bigint) => Promise<unknown> | void;
   /** As soon as a transaction's hash is known, before its receipt. */
   onSent?: (hash: Hex) => Promise<unknown> | void;
   /** Each transaction's receipt (one per chunk), e.g. to read events from it. */
@@ -126,8 +131,9 @@ export interface LiveModuleDeps {
   /** Route 'public': HTTP requests that name nobody (direct in Balanced and Fast, Nym in Maximum). */
   publicFetch: typeof fetch;
   /**
-   * Route 'account': every HTTP request that names one of the user's accounts, and every call to a third-party app
-   * server (Nym in Balanced and Maximum).
+   * Route 'account': every HTTP request that names one of the user's accounts, its login or its signatures, including
+   * an app server's (Nym in Balanced and Maximum). An app server's data that names nobody goes on publicFetch
+   * (protocols/types.ts AppRoute).
    */
   accountFetch: typeof fetch;
   /** The network mode now, and how a route goes in it (for flows and tests; createLive sets it). */

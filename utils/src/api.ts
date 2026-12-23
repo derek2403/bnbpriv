@@ -741,6 +741,14 @@ export interface RelayStatus {
    * Retry with subWallets.retryWithdrawals.
    */
   blocked?: { reason: string; action: 'top-up' | 'retry' };
+  /**
+   * The deposit's answer was lost (state 'depositing') and it hasn't been found on-chain yet. 'checking': SNAP! is
+   * still looking (say "Checking whether it went through", never "Sending" or "slower than usual"). 'unknown': past its
+   * deadline, and neither the relay's public data nor the account route could answer: the funds are either still where
+   * they came from or safe in the relay, locked to this wallet, and nothing is lost. It keeps looking on its own; Retry
+   * (subWallets.retryWithdrawals or relayStatus) looks again now.
+   */
+  unsure?: 'checking' | 'unknown';
 }
 
 /** subWallets.fundAndWait: fund through the relay, then follow the transfer until the funds have arrived. */

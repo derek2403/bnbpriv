@@ -5,7 +5,9 @@
 // the screen's own read waits for Nym (`route`), then whatever the screen is reading (the private balance, an app's
 // account...). The connection part follows the tunnel's real state (nym/hooks.ts); the step after it comes from the
 // caller. It counts the seconds and says so when the wait runs past the usual, rather than promising a time it can't
-// keep.
+// keep. When the tunnel is being replaced (its exit stopped forwarding: nym/tunnel.ts reconnects in the page), it says
+// "Reconnecting to the mixnet…"; only once every attempt failed does it say "Couldn't reach the mixnet" with Try again,
+// which reconnects in the page.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { LoaderCircle, ShieldCheck, TriangleAlert } from "lucide-react";
 import { DEFAULT_NETWORK_MODE, viaFor, type RouteClass } from "@snap/utils/mock";
@@ -13,7 +15,7 @@ import { DEFAULT_NETWORK_MODE, viaFor, type RouteClass } from "@snap/utils/mock"
 import { useNetworkMode, useTunnel } from "./nym/hooks";
 import { networkMode, subscribeNetworkMode } from "./nym/mode";
 import { coreMode, nymAvailable } from "./snap";
-import type { TunnelState } from "./nym/tunnel";
+import { MAX_ATTEMPTS, reconnectTunnel, type TunnelState } from "./nym/tunnel";
 
 /** What the screen is waiting for once the mixnet connection is up. */
 export type LoadingStep = "balance" | "positions" | "activity" | "app" | "send" | "custom";
@@ -74,7 +76,7 @@ export default function LoadingNote({
   hint?: string;
   /** Live mode only: in demo mode nothing goes through the mixnet, so the note shows just the step. */
   live?: boolean;
-  /** Shown as "Try again" when the connection failed. */
+  /** Shown as "Try again" when the connection failed (default: reconnect in the page, nym/tunnel.ts reconnectTunnel). */
   onRetry?: () => void;
   /** One line, no hint: for inside a card or a list. */
   compact?: boolean;
@@ -96,21 +98,27 @@ export default function LoadingNote({
   const mixnet = !!override || viaNym;
   const live = liveProp && mixnet;
   const forAccount = route === "account" && mode === "balanced";
-  // Reloading to reconnect (nym/tunnel.ts reloadToReconnect) is still connecting, as far as the user is concerned.
+  // Reloading to reconnect (only where a new client can't start in the page) is still connecting, to the user.
   const reloading = live && tunnel.phase === "failed" && !!tunnel.reloading;
-  // "probing" (connected, its first answer still on the way) is not: the screen's own read is already being sent.
-  const connecting = live && (tunnel.phase === "idle" || tunnel.phase === "connecting" || reloading);
+  // A new route being set up after the last one stopped forwarding: the screen's read waits for it.
+  const reconnecting = live && !!tunnel.reconnecting && (tunnel.phase === "connecting" || tunnel.phase === "probing");
+  // "probing" (connected, its first answer still on the way) is not connecting: the screen's own read is being sent.
+  const connecting = live && (tunnel.phase === "idle" || tunnel.phase === "connecting" || reloading || reconnecting);
   const failed = live && tunnel.phase === "failed" && !reloading;
   const seconds = useSecondsSince(tunnel.startedAt, connecting && tunnel.phase !== "idle");
+  const retry = onRetry ?? reconnectTunnel;
 
   let line: string;
   let sub: string | undefined;
   if (failed) {
-    line = "The private connection failed";
-    sub = tunnel.error ?? "Nothing was sent in the clear. Try again to pick a new route through the mixnet.";
-  } else if (reloading) {
-    line = "Reconnecting through a new route…";
-    sub = "The page reloads to pick another way through the mixnet. Nothing is sent in the clear meanwhile.";
+    line = "Couldn't reach the mixnet";
+    sub = "Nothing was sent in the clear. Try again to set up a new route through the mixnet.";
+  } else if (reloading || reconnecting) {
+    line = "Reconnecting to the mixnet…";
+    sub =
+      tunnel.attempt > 1
+        ? `Setting up a new route, attempt ${tunnel.attempt} of ${MAX_ATTEMPTS}. Nothing is sent in the clear meanwhile.`
+        : "The last route stopped forwarding, so a new one is being set up. Nothing is sent in the clear meanwhile.";
   } else if (connecting) {
     const slow = seconds > TYPICAL_CONNECT_S + 10;
     line = slow
@@ -158,8 +166,8 @@ export default function LoadingNote({
           </span>
         )}
       </span>
-      {failed && onRetry && (
-        <button type="button" className="lnRetry" onClick={onRetry}>
+      {failed && (
+        <button type="button" className="lnRetry" onClick={retry}>
           Try again
         </button>
       )}

@@ -13,14 +13,16 @@ In every mode no single request names two of the user's addresses, and anything 
 | File | What it does |
 |---|---|
 | `mode.ts` | The network mode: `networkMode()` (migrates the old `snap-nym` / `snap-fast-mode` keys once), `setNetworkMode()` (applies at once, or reloads when the page's policy can't take it), `canSwitchNow()`, `loadedPolicy()` / `notePolicy()` / `directAllowed()` (the policy this page installed), `onModeApplied()`, and the one-time "now Balanced" notice. No network, no heavy imports. |
-| `tunnel.ts` | `ensureTunnel()`: imports mix-fetch on first use, sets up the tunnel and resolves once a first answer has come back through it. `whenConnected()` resolves as soon as it connects: the wallet's own reads go out then, and the first answer to any of them makes the tunnel ready (the IP echo and the first RPC node are asked only if the wallet sends nothing, one of its requests fails, or nothing answers within 15 s). `unlessTunnelFails()` fails a read sent while connecting along with the tunnel. Also the tunnel state store, stall detection (`noteMixnetResult()`), `reloadToReconnect()` / `reconnectIfFailed()` / `autoReconnect()` / `canAutoReconnect()` / `autoReconnectAllowed()` (Maximum only), `warmOnConnect()`, `warmLater()` and `warmHosts()`. |
-| `routedFetch.ts` | `fetchFor(route)` (the core's `SnapConfig.fetchFor`: direct or Nym per request, from the current mode), `routedFetch` (= the account route, for old imports), `installGlobalFetch()` (the global fetch classifies its own requests: `globalRoute`), `setMainAddress()`, the quiet window (`noteMainAction()`), the leak guard, same-origin mirrors, and `mixnetWritesInFlight()`. A Nym request fails at once while the tunnel is marked failed. |
+| `tunnel.ts` | `ensureTunnel()`: imports mix-fetch on first use, sets up the tunnel and resolves once a first answer has come back through it. `whenConnected()` resolves as soon as it connects: the wallet's own reads go out then, and the first answer to any of them makes the tunnel ready (the IP echo and the first RPC node are asked only if the wallet sends nothing, one of its requests fails, or nothing answers within 15 s). `sendThroughTunnel()` sends one request (a read once more after a reconnect, a write never twice). Reconnects in the page (see Reconnecting). Also the tunnel state store, stall detection (`noteMixnetResult()`), `reconnectTunnel()` (the user's Try again; `reloadToReconnect` is its older name and no longer reloads), `whenTunnelSettled()`, `tunnelReconnecting()`, `warmOnConnect()`, `warmLater()` and `warmHosts()`. |
+| `reconnect.ts` | The reconnect rules, pure and unit-tested with a fake tunnel (utils/test/nym-reconnect.test.ts): attempts and backoff, generations, read retry, writes never resent, the final failure, and `networkBar()` (what the bar shows). |
+| `workerSwap.ts` | `captureWorker()` and `SwappableWorker`: how a new Nym client starts in the same page (see Reconnecting). |
+| `routedFetch.ts` | `fetchFor(route)` (the core's `SnapConfig.fetchFor`: direct or Nym per request, from the current mode), `routedFetch` (= the account route, for old imports), `installGlobalFetch()` (the global fetch classifies its own requests: `globalRoute`), `setMainAddress()`, the quiet window (`noteMainAction()`), the leak guard, same-origin mirrors, and `mixnetWritesInFlight()`. A Nym request waits while the tunnel reconnects, and fails at once once every attempt failed. |
 | `routeLog.ts` | Records each request's host, kind, route class, route taken, time and status, plus uncapped session counts by route taken and class (`getRouteCounts()`). Bodies and query strings are never stored. |
 | `selfTest.ts` | Compares IPs, checks that direct requests to a host outside the policy are blocked, gives latency per kind, and builds the Markdown routing report (mode, flows by class, counts). |
 | `hosts.ts` | The hosts the wallet uses, the kind of request each one carries, and `DIRECT_HOSTS` (what a Balanced page may reach directly). |
 | `hooks.ts` | React hooks over the stores (`useTunnel`, `useRouteLog`, `useSelfTest`, `useRouteCounts`, `useNetworkMode`, `useModeNotice`, `useNymNeeded`). |
 | `../NetworkPanel.tsx` | `NetworkModeSetting` (the Privacy card's Balanced / Maximum / Fast choice) and the Profile panel: the rule, the counts, the tunnel, the self-test, latency and the route log. Its CSS is at the end of `wallet.css`. |
-| `../NetworkBanner.tsx` | The reconnect bar on every screen while the tunnel is down (see Stall detection), and the one-time "now Balanced" notice. Its CSS is in `receive.css`. |
+| `../NetworkBanner.tsx` | The network bar: "Reconnecting to the mixnet…" while a reconnect the user may be waiting on runs, "Couldn't reach the mixnet." with Try again once every attempt failed (see Reconnecting), and the one-time "now Balanced" notice. Its CSS is in `receive.css`. |
 | `../ViaNym.tsx` | The "via Nym" marker for anything that names an account (nothing in Fast or demo mode). |
 | `../LoadingNote.tsx` | Says "connecting to Nym" only when the screen's own read is on a Nym route (`route` prop). |
 
@@ -39,7 +41,7 @@ if (mode !== "fast") {
   installPolicy(mode); // a meta CSP: this origin, Nym, and in Balanced nym.DIRECT_HOSTS (+ the own RPC host); then nym.notePolicy(mode, hosts)
   nym.installGlobalFetch(); // the Zama SDK's global fetch, classified per request (relayer: by the address in its body)
   nym.mirrorHost(nym.ZAMA_KEY_HOST, "/zama-keys"); // the key bucket from this origin (ARCHITECTURE §9)
-  if (mode === "maximum") nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3)); // the main account needs it at once
+  if (mode === "maximum") nym.ensureTunnel().catch(() => {}); // the main account needs it at once; it retries by itself
   else afterFirstBalance(() => setTimeout(() => nym.ensureTunnel().catch(() => {}), 1_000 + Math.random() * 3_000)); // Balanced: lazily
 }
 
@@ -73,7 +75,7 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 plus the `connect-src` that `snap.ts` adds as a meta tag for the mode (a meta CSP can only tighten the page's policy, never loosen it):
 
 - **Maximum:** `connect-src 'self' data: blob: https://validator.nymtech.net wss:`. Only the app's own origin, the Nym directory (used to find a gateway) and `wss:` (the entry gateway). Everything else is blocked, including `fetch`, XHR, `sendBeacon` and `EventSource`, from the page and from the Zama SDK's workers.
-- **Balanced:** the same plus `https://` each of `DIRECT_HOSTS` (the four public BNB testnet nodes, the Sepolia RPC, `relayer.testnet.zama.org`, Zama's key bucket, `api.snapwallet.xyz`, `snapwallet.xyz`) and the user's own RPC host when it is set at load. They carry public and main-account requests only; the third-party app servers are never listed. A host the policy doesn't list (an RPC URL saved later) is sent through Nym instead until the page reloads.
+- **Balanced:** the same plus `https://` each of `DIRECT_HOSTS` (the four public BNB testnet nodes, the Sepolia RPC, `relayer.testnet.zama.org`, Zama's key bucket, `api.snapwallet.xyz`, `snapwallet.xyz`, and `APP_PUBLIC_HOSTS`: the app servers that serve public market data) and the user's own RPC host when it is set at load. They carry public and main-account requests, and an app's market data, only; app hosts that only carry account requests (Aster's faucet and chain API, Flap's upload, the IP echo) are never listed. A host the policy doesn't list (an RPC URL saved later) is sent through Nym instead until the page reloads.
 - **Fast:** none.
 - `worker-src 'self' blob:`: mix-fetch and the Zama SDK start their workers from `blob:` URLs.
 - `script-src 'wasm-unsafe-eval'`: mix-fetch and Zama compile WebAssembly. Next.js needs `'unsafe-inline'` for its inline bootstrap scripts, and `next dev` also needs `'unsafe-eval'` (dev only).
@@ -96,7 +98,7 @@ The side panel (`apps/ext`, Chrome MV3) runs the same code: `nymAvailable()` is 
 
 Stored on the device in `localStorage["snap-network-mode"]` (`mode.ts`), chosen in Profile > Privacy > Network privacy. The first read migrates the old switches once: `snap-nym = "off"` (the only explicit opt-out) becomes Fast; everything else, including the old `snap-fast-mode`, becomes Balanced. Nobody lands in Maximum without choosing it. An existing wallet that moved to Balanced sees a one-time notice (NetworkBanner).
 
-- **Balanced** (default): Home's balance, the main account's transactions, the gas station, the faucet, prices and public chain data go direct, so Home loads in seconds and never waits for Nym. Anything naming one of the user's accounts goes through Nym: its balances, nonce, code, allowances, positions, sends, the sponsor, relay withdrawals and sweeps, its Zama proofs and decryption, and every app server. The tunnel opens in the background 1 to 4 s after the first balance, or as soon as an account needs it, and never reloads the page by itself.
+- **Balanced** (default): Home's balance, the main account's transactions, the gas station, the faucet, prices and public chain data go direct, so Home loads in seconds and never waits for Nym. Anything naming one of the user's accounts goes through Nym: its balances, nonce, code, allowances, positions, sends, the sponsor, relay withdrawals and sweeps, its Zama proofs and decryption, and every app server request that names it, carries its login or signature, or is made because of it. An app's market data (markets, books, prices, boards) names nobody and goes direct, so it loads even when the Nym exit is down (`utils/src/protocols/types.ts` AppRoute). The tunnel opens in the background 1 to 4 s after the first balance, or as soon as an account needs it, and never reloads the page by itself.
 - **Maximum**: everything through Nym, as before Balanced existed. The tunnel opens at load.
 - **Fast**: no Nym. The settings say plainly: "Your RPC provider can link your accounts to you."
 
@@ -107,12 +109,21 @@ The old fast mode (the main account's encryption proofs direct) is part of Balan
 Nym's client can keep reporting "ready" while its gateway or exit has stopped forwarding anything; every request then just waits for its timeout. `routedFetch` tells `tunnel.ts` how each mixnet request ended (`noteMixnetResult`):
 
 - After 3 failures in a row that each took at least 15 s, with nothing answered for 45 s, two check requests go out together: the IP echo and the BNB RPC's `eth_chainId`, 20 s each.
-- If neither answers (and no other request answered meanwhile), the tunnel is marked failed: "The mixnet connection stopped answering." From then on `routedFetch` fails every mixnet request at once with a `TunnelError` instead of letting it wait. Nothing falls back to the clearnet.
-- A very slow tunnel can look the same (everything queued behind a long upload), so if a request still in flight answers later, the tunnel counts as ready again.
-- `NetworkBanner.tsx` shows a bar on every screen while the tunnel is down, with Reconnect and Not now. In Balanced it shows only once an account's request needed the tunnel and failed ("Your accounts can't be refreshed privately right now. Your main account works as usual."), and never reloads by itself. In Maximum it reconnects by itself (a page reload) after a 10 s countdown, unless the user is typing in a field or a request that may change something (a transaction, a proof upload, a relay or faucet call; `mixnetWritesInFlight()`) is still waiting for its answer, for at most 2 minutes. Automatic reloads are capped at 3 per 15 minutes (`canAutoReconnect`, counted in `sessionStorage`), because a working tunnel resets the page-load count and tunnels that connect, stall and reload could otherwise loop. Not now hides the bar; Profile's Network panel keeps a Reconnect button.
+- If neither answers (and no other request answered meanwhile), the tunnel reconnects in the page (see Reconnecting). The Nym client itself saying it is no longer ready (checked every 30 s) does the same. Nothing falls back to the clearnet.
 - The core's routed RPC calls give each provider 25 s, counted from when the tunnel is ready (`SnapConfig.networkReady`), with no retry on the same provider, then move to the next one (utils/src/live/transport.ts): once connected a read answers in a few seconds, and a stalled tunnel is caught here, not by waiting.
 
 Tested by cutting the network on 22 December 2026: the bar showed after 94 s, requests then failed in 1 ms, and the wallet worked again 38 s after the network came back.
+
+## Reconnecting
+
+Reconnecting happens in the page; the page never reloads by itself, and nothing on screen is lost (`reconnect.ts` has the rules, `tunnel.ts` plugs in mix-fetch):
+
+- **When.** A connection attempt that fails (no gateway, the client stops while connecting, or an exit that forwards nothing: no answer within 45 s of connecting), or a working tunnel that stops answering (stall detection above, or the client reporting it is no longer ready).
+- **How.** Up to 3 attempts in a row, waiting about 2 s before the second and 6 s before the third. Each attempt after the first on the page starts a new Nym client: the old one is told to disconnect (at most 1 s), its worker is ended, and a new worker is started from the same script, then set up with a new client id, so a new gateway and exit. A working tunnel resets the count.
+- **Requests meanwhile.** They wait for the next connection instead of failing. A read in flight when its connection is torn down (or whose exit never answered) fails with a `TunnelResetError` and is sent once more on the new connection; if that one dies too, it fails with "Reconnecting to the mixnet…". A write only goes out on a connection whose exit has answered and is never sent twice: if none comes, it fails with "Couldn't reach the mixnet, so nothing was sent."; if its connection is torn down while it is in flight, it fails saying it may have gone through. A lost connection lets writes in flight finish (at most 30 s) before it is torn down.
+- **After 3 failures.** The state is `failed` ("Couldn't reach the mixnet."), requests fail at once (nothing is sent), and `NetworkBanner.tsx` shows "Couldn't reach the mixnet." with Try again (`reconnectTunnel()`: 3 more attempts, in the page) and Not now. In Maximum it shows whenever that happens and says "Reconnecting to the mixnet…" during any reconnect; in Balanced, where the main account goes direct and never waits for Nym, only once an account's request couldn't get through (and then while the user's Try again runs). Screens' loading lines say the same, with their own Try again. Profile's Network panel keeps a Reconnect button.
+- **Accounts.** `accountStore.ts` waits for a reconnect before reading an account, doesn't count a read that failed while the tunnel was being replaced (`accountReads.ts failedByReconnect`) and reads it again once the tunnel is back, and when the user's Try again brings the tunnel back, reads again every account whose read failed.
+- **What mix-fetch allows.** mix-fetch 3.1.2 keeps its tunnel in `@nymproject/mix-tunnel` 0.3.7: one Web Worker per page (a `blob:` script with smolmix-wasm inlined), held in a module-level singleton. `setupMixTunnel()` on that worker can't set up a second client, and after `disconnectMixTunnel()` the wasm is unusable; neither package exports a way to drop the singleton. The library creates its worker with the global `Worker`, synchronously inside the first `setupMixTunnel()` call, so for that call `Worker` is swapped for `SwappableWorker` (`workerSwap.ts`), which stands in for the real worker towards the library's Comlink. A restart ends the real worker and starts a new one from the same `blob:` URL (posts wait until it says "Loaded"); the library's handle and `mixFetch` then reach a fresh wasm. If a future version makes its worker some other way, nothing is captured and Try again reloads the page instead.
 
 ## Hosts to warm
 
@@ -126,7 +137,7 @@ In Balanced the wallet's first requests through the tunnel are an account's (the
 
 Zama's Sepolia key check is made by the encryption setup itself, after the first decryption, and kept on the device for a day (utils/src/live/zama.ts, zamaPublic.ts). The SNAP! backend is opened by Home's own reads.
 
-`warmOnConnect(target)` replaces `WARM_TARGETS` (snap.ts passes the user's own RPC when one is set, in Maximum; its path, where the API key is, shows as `/••••` in the route log). `warmHosts(targets)` sends each URL once per page: a host already warmed at connect is not asked again. On the web and mobile apps, quotes come from the app's own `/api/quotes` route, which is same origin.
+`warmOnConnect(target)` replaces `WARM_TARGETS` (snap.ts passes the user's own RPC when one is set, in Maximum; its path, where the API key is, shows as `/••••` in the route log). `warmHosts(targets)` sends each URL once per connection: a host already warmed at connect is not asked again. On the web and mobile apps, quotes come from the app's own `/api/quotes` route, which is same origin.
 
 ## Self-test and routing report
 
@@ -140,13 +151,13 @@ Latency per kind of request comes from the route log. Probe and warm-up requests
 Measured in headless Chrome with the CSP above, on 22 December 2026:
 
 - Tunnel ready in 11.7 to 24.2 s: 6 to 17 s to set up, plus 5 to 8 s for the probe.
-- One attempt in three got an exit that forwarded nothing. The probe caught it, and a reload fixed it.
+- One attempt in three got an exit that forwarded nothing. The probe caught it, and a new attempt fixed it (then by a reload; now in the page).
 - RPC median 0.5 to 0.7 s.
 - The page connected directly only to `validator.nymtech.net`, plus one `wss:` gateway.
 
 ## Limits
 
-- mix-fetch sets up the tunnel only once per page, and `disconnectMixTunnel()` leaves it unusable until a reload. To reconnect, the page has to reload. `reloadToReconnect()` counts attempts in `sessionStorage`.
+- mix-fetch sets up the tunnel only once per page and worker; a new client needs a new worker, which relies on how mix-tunnel 0.3.7 creates its worker (see Reconnecting). Pinned by the exact versions in package.json; check `workerSwap.ts` when upgrading.
 - A stall is noticed only after a few slow failures and a quiet period, so the requests made in the first minute or two of a stall still wait for their timeout.
 - All Nym requests leave through the same exit during a page's life. The core keeps two of a wallet's addresses out of one request (unbatched reads for sub-wallets, one-time addresses and websites), and the quiet window and the core's spacing make timing correlation harder, but the exit's IP could still link the accounts to one another (never to the user's IP).
 - In Balanced the RPC and SNAP!'s server see the user's IP address with the main account. That is the trade: the main account is public on-chain already and Zama encrypts its amounts.

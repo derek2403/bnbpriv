@@ -188,8 +188,9 @@ export function setCoreMode(mode: CoreMode) {
 // utils/src/routing.ts). Balanced: anything that names one of your accounts goes through the Nym mixnet; prices, public
 // chain data and the main account go direct, so Home loads in seconds. Maximum: everything through Nym. Fast: no Nym.
 // A Content-Security-Policy (a meta tag, which can only be tightened) lets the page reach only this origin, Nym and, in
-// Balanced, the fixed list of direct hosts (nym/hosts.ts DIRECT_HOSTS): nothing else can be reached directly, and the
-// third-party app servers never are. This works the same in the extension's side panel: Chrome lets an extension page
+// Balanced, the fixed list of direct hosts (nym/hosts.ts DIRECT_HOSTS): nothing else can be reached directly. An app
+// server is listed only for its public market data (APP_PUBLIC_HOSTS); its account requests still go through Nym, and
+// the hosts that only carry account requests are never listed. This works the same in the extension's side panel: Chrome lets an extension page
 // start blob: workers (mix-fetch's included) under its MV3 policy, and enforces the meta policy on the page and on
 // those workers (apps/ext).
 
@@ -288,11 +289,12 @@ function loadNym(): Promise<typeof import("./nym")> {
     if (mode === "maximum") {
       // The core asks it first: opened when the tunnel connects if the wallet asks nothing then (eth_chainId names no address).
       if (own) nym.warmOnConnect({ url: own, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) } });
-      // The wallet's own first reads (the private balance) are the first requests through it (nym/tunnel.ts).
-      void nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3));
+      // The wallet's own first reads (the private balance) are the first requests through it (nym/tunnel.ts). A failed
+      // attempt is tried again in the page by the tunnel itself (up to 3 times); after that the network bar asks.
+      void nym.ensureTunnel().catch(() => undefined);
     } else {
-      // Home's reads go direct: the tunnel isn't on their path. Opened a moment after the first balance, never by a
-      // reload of its own (nym/tunnel.ts autoReconnectAllowed).
+      // Home's reads go direct: the tunnel isn't on their path. Opened a moment after the first balance; if it drops,
+      // it reconnects in the page without touching them (nym/tunnel.ts).
       afterFirstBalance(() => setTimeout(() => void nym.ensureTunnel().catch(() => undefined), TUNNEL_AFTER_MS + Math.random() * TUNNEL_SPREAD_MS));
     }
     // The IP echo, once the tunnel is up (it never starts the tunnel itself).
