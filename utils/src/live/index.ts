@@ -765,6 +765,7 @@ export function createLive({ config, session, store: baseStore }: LiveDeps) {
     publicFetch,
     accountFetch,
     routes,
+    networkReady: config.networkReady ? (route: RouteClass) => config.networkReady!(route) : undefined,
     write,
     gate,
     autoGas,

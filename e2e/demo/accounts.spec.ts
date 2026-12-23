@@ -16,12 +16,12 @@ test.beforeEach(async ({ page }) => {
 const list = (page: Page) => page.getByRole("list", { name: "Your accounts" });
 const card = (page: Page, name: string) => list(page).getByRole("listitem").filter({ has: page.getByRole("heading", { level: 2, name, exact: true }) });
 
-/** Home's private USDC: the main account's USD Coin row. */
+/** Home's private USDC: the main account's USD Coin row marked Private (its public USDC has a row of its own). */
 async function privateUsdc(page: Page) {
   await nav(page, "Home").click();
-  const row = page.getByRole("region", { name: "Assets" }).getByRole("button", { name: /^USD Coin [\d,.]+ USDC$/ });
+  const row = page.getByRole("region", { name: "Assets" }).getByRole("button", { name: /^USD Coin [\d,.]+ USDC Private$/ });
   await expect(row).toBeVisible();
-  return amountIn((await row.innerText()).split("\n").find((l) => l.endsWith("USDC"))!);
+  return amountIn((await row.innerText()).split("\n").find((l) => /\bUSDC\b/.test(l) && /\d/.test(l))!);
 }
 
 async function openAccounts(page: Page) {
@@ -194,9 +194,9 @@ test("rename an account", async ({ page }) => {
 /** Home's private amount of the asset named `name` (e.g. "NVIDIA"), from its row in Assets. */
 async function privateOf(page: Page, name: string, symbol: string) {
   await nav(page, "Home").click();
-  const row = page.getByRole("region", { name: "Assets" }).getByRole("button", { name: new RegExp(`^${name}\\b.* [\\d,.]+ ${symbol}$`) });
+  const row = page.getByRole("region", { name: "Assets" }).getByRole("button", { name: new RegExp(`^${name}\\b.* [\\d,.]+ ${symbol} Private$`) });
   if (!(await row.count())) return 0;
-  return amountIn((await row.first().innerText()).split("\n").find((l) => l.endsWith(symbol))!);
+  return amountIn((await row.first().innerText()).split("\n").find((l) => l.includes(` ${symbol}`) && /\d/.test(l))!);
 }
 
 test("moving two tokens back is one sheet and one transaction, and the private balance shows both", async ({ page }) => {

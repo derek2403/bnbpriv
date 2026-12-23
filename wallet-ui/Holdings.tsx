@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, SlidersHorizontal, Star } from "lucide-react";
 import { openAccounts } from "./accountsNav";
+import type { Balance } from "@snap/utils/mock";
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
 import { TokenIcon } from "./Icons";
 import LoadingNote from "./LoadingNote";
 import { coreMode, sourceOf } from "./snap";
 import { mask, useHideBalances } from "./privacy";
+import { PUBLIC_ROW, publicHoldings } from "./publicBalances";
 
 // The same categories as the allocation chart, so "Tokens" means the same thing in both.
 const tokenGroups = ["Tokens", "Memecoins"];
@@ -23,13 +25,22 @@ export function Coin({ symbol, color }: (typeof tokens)[number]) {
 
 const amount = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 5 });
 
-/** The account's assets: one list, filtered by category, grouped only when showing everything. */
+/** Where a row's tokens are: the main account's private (encrypted) balance, or public at its address. */
+type Kind = "private" | "public";
+
+/**
+ * The account's assets: one list, filtered by category, grouped only when showing everything. For the main account,
+ * every holding both ways: each private token and each token public at its address (tBNB included), each row marked
+ * Private or Public; a token held both ways has a row for each. A public row offers Shield.
+ */
 export default function Holdings({
   starred,
   toggleStar,
   account,
   open,
   loading = false,
+  publicBalances,
+  shield,
 }: {
   starred: ReadonlySet<string>;
   toggleStar: (symbol: string) => void;
@@ -37,6 +48,10 @@ export default function Holdings({
   open: (name: string) => void;
   /** Live: the first read of the balances is still under way, so an empty list means "not read yet", not "none". */
   loading?: boolean;
+  /** The main account only: its public balances (null until read). Rows are then marked Private or Public. */
+  publicBalances?: readonly Balance[] | null;
+  /** Opens Shield, for a public row. */
+  shield?: () => void;
 }) {
   const [filter, setFilter] = useState("All");
   const [asc, setAsc] = useState(false);
@@ -61,7 +76,15 @@ export default function Holdings({
     return () => observer.disconnect();
   }, [filter, asc, hideSmall, account.address]);
 
-  const all = holdings(account);
+  // The main account: its private rows, marked, and its public ones. Any other account: its tokens as they are.
+  const split = publicBalances !== undefined;
+  const all: (ReturnType<typeof holdings>[number] & { kind?: Kind })[] = [
+    ...holdings(account).map((t) => (split ? { ...t, kind: "private" as const } : t)),
+    ...publicHoldings(publicBalances).flatMap((h) => {
+      const t = tokens.find((x) => x.symbol === h.symbol);
+      return t ? [{ ...t, value: h.value, amount: h.amount, kind: "public" as const }] : [];
+    }),
+  ];
   // Live on BNB testnet, the main account can claim test tokens (Buy opens the faucet); an account is funded from it,
   // on the Accounts page.
   const faucet = coreMode() === "live" && sourceOf(account)?.kind === "main";
@@ -127,14 +150,29 @@ export default function Holdings({
           {assets.map((t) => {
             const isStarred = starred.has(t.symbol);
             return (
-              <div className="assetRow" key={t.symbol}>
-                <button className="assetMain" onClick={() => open(t.name)}>
+              <div className="assetRow" key={`${t.symbol}:${t.kind ?? ""}`} data-kind={t.kind}>
+                <button className="assetMain" onClick={() => open(t.kind === "public" ? `${t.name}${PUBLIC_ROW}` : t.name)}>
                   <Coin {...t} />
                   <span className="assetText">
                     <strong>{t.name}</strong>
-                    <small>{t.group === "Positions" ? "Collateral" : `${mask(hidden, amount(t.amount))} ${t.symbol}`}</small>
+                    <small>
+                      {t.group === "Positions" ? "Collateral" : `${mask(hidden, amount(t.amount))} ${t.symbol}`}
+                      {t.kind && (
+                        <>
+                          {" "}
+                          <span className={`assetKind ${t.kind}`} title={t.kind === "public" ? "At your main address: anyone can see the amount" : "Encrypted: only you can see the amount"}>
+                            {t.kind === "public" ? "Public" : "Private"}
+                          </span>
+                        </>
+                      )}
+                    </small>
                   </span>
                 </button>
+                {t.kind === "public" && shield && (
+                  <button type="button" className="assetShield" aria-label={`Shield ${t.symbol}`} title={`Make your public ${t.symbol} private`} onClick={shield}>
+                    Shield
+                  </button>
+                )}
                 {t.group !== "Positions" && (
                   <button
                     className="assetStar"

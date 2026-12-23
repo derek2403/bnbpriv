@@ -26,18 +26,19 @@ import type { Position } from "@snap/utils/mock";
 import AccountSettingsDialog, { OwnRpcSetting } from "./AccountSettings";
 import AccountsPage from "./AccountsPage";
 import { onOpenAccounts, onOpenGasAccount, openAccounts, type AccountsRequest } from "./accountsNav";
-import { useAccountList } from "./accountStore";
+import { hasKnownBalances } from "./accountReads";
+import { accountStatus, retryAccounts, useAccountList, type AccountView } from "./accountStore";
 import { usedInText } from "./AccountPicker";
 import FirstRunChecklist, { FIRST_RUN_KEY, useFirstRunDismissed } from "./FirstRunChecklist";
 import LoadingNote from "./LoadingNote";
 import ProtocolPositions, { type HomePositionError } from "./ProtocolPositions";
 import type { AccountPosition } from "./Portfolio";
-import { reloadToReconnect } from "./nym/tunnel";
+import { getTunnelSnapshot, reloadToReconnect } from "./nym/tunnel";
 import Alerts from "./Alerts";
 import ActivityList from "./Activity";
 import { AppImage, hasAppImage } from "./Icons";
 import { apps, categoryOf, type AppEntry } from "./apps/catalog";
-import { holdings, livePerformance, performance, signedPct, usd, type Account } from "./data";
+import { holdings, livePerformance, performance, signedPct, tokens, total as totalOf, usd, type Account } from "./data";
 import Holdings from "./Holdings";
 import { clearBack, goBack, pushBack } from "./backStack";
 import CopyAddress from "./CopyAddress";
@@ -62,7 +63,7 @@ import { agoText, type QuickWallet } from "./apps/fastOpen";
 import { useAfterBalance } from "./apps/pacing";
 import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
-import PublicBalance from "./PublicBalance";
+import { publicPart, usePublicBalances } from "./publicBalances";
 import GasCard, { GasRow } from "./GasCard";
 import { isGasStation, loadGasInfo } from "./gas";
 import { ThemeToggle } from "./theme";
@@ -409,11 +410,33 @@ function NativePositions({
 }
 
 /**
+ * Home's accounts with each account's values as accountStore.ts has them (what the accounts card shows): its balances
+ * when known (read, or last known), else nothing, as the card leaves an account still reading or unavailable out of its
+ * sum. An account the store hasn't listed keeps the values Home has.
+ */
+function withStoredValues(accounts: Account[], stored: AccountView[] | null): Account[] {
+  if (!stored) return accounts;
+  return accounts.map((a) => {
+    const source = sourceOf(a);
+    const v = source?.kind === "sub-wallet" ? stored.find((w) => w.index === source.subWallet) : undefined;
+    if (!v) return a;
+    const values = tokens.map(() => 0);
+    if (hasKnownBalances(v))
+      for (const b of v.balances) {
+        const i = tokens.findIndex((t) => t.symbol === b.asset);
+        if (i >= 0 && b.usd) values[i] = (values[i] ?? 0) + b.usd;
+      }
+    return { ...a, values };
+  });
+}
+
+/**
  * Home's accounts card: each account's total, a row opening it on the Accounts page. From the one balance source
  * (accountStore.ts), seeded by the wallet's own read. Without accounts, a link to create one.
  */
 function AccountsCard({ hidden }: { hidden: boolean }) {
   const { accounts } = useAccountList();
+  const [retrying, setRetrying] = useState(false);
   if (!accounts) return null;
   if (!accounts.length)
     return (
@@ -429,7 +452,18 @@ function AccountsCard({ hidden }: { hidden: boolean }) {
         </div>
       </section>
     );
-  const total = accounts.reduce((t, a) => t + a.totalUsd, 0);
+  const status = new Map(accounts.map((a) => [a.index, accountStatus(a.index)]));
+  const unavailable = accounts.filter((a) => status.get(a.index) === "unavailable").length;
+  const reading = accounts.some((a) => status.get(a.index) === "reading");
+  // Only what is known counts: an account still reading, or unavailable, adds nothing (the line says so).
+  const total = accounts.reduce((t, a) => t + (status.get(a.index) === "reading" || status.get(a.index) === "unavailable" ? 0 : a.totalUsd), 0);
+  // Retry: a tunnel known to be down can only come back with a reload (mix-fetch sets up once per page); otherwise
+  // every account is read again now.
+  const retry = () => {
+    if (coreMode() === "live" && nymAvailable() && getTunnelSnapshot().phase === "failed") return reloadToReconnect();
+    setRetrying(true);
+    void retryAccounts().finally(() => setRetrying(false));
+  };
   return (
     <section className="dkCard dkAccountsCard" aria-label="Accounts">
       <div className="dkCardHead">
@@ -437,16 +471,26 @@ function AccountsCard({ hidden }: { hidden: boolean }) {
           <span className="dkLabel">Accounts</span>
           <small>
             {accounts.length} {accounts.length === 1 ? "account" : "accounts"} · {mask(hidden, usd(total))}
+            {reading ? " · reading…" : unavailable ? ` · ${unavailable === accounts.length ? "balances" : unavailable === 1 ? "1 balance" : `${unavailable} balances`} unavailable` : ""}
           </small>
         </div>
-        <button type="button" className="asSmallButton" onClick={() => openAccounts()}>
-          See all
-        </button>
+        <span className="dkAccountsButtons">
+          {unavailable > 0 && (
+            <button type="button" className="asSmallButton" disabled={retrying} onClick={retry}>
+              {retrying ? "Reading…" : "Retry"}
+            </button>
+          )}
+          <button type="button" className="asSmallButton" onClick={() => openAccounts()}>
+            See all
+          </button>
+        </span>
       </div>
       <ul className="dkAccountsList">
         {accounts.map((a) => {
           const used = usedInText(a);
-          const unknown = !!a.balancesError && a.balancesAt === undefined && a.balances.length === 0;
+          const s = status.get(a.index)!;
+          const value = s === "unavailable" ? "Unavailable" : s === "reading" ? "Reading…" : mask(hidden, usd(a.totalUsd));
+          const note = s === "updating" ? "Updating…" : s === "last-known" ? `Last known${a.balancesAt ? ` · ${agoText(a.balancesAt)}` : ""}` : "";
           return (
             <li key={a.index}>
               <button type="button" className="dkAccountRow" aria-label={`Open ${a.label}`} onClick={() => openAccounts({ account: a.index })}>
@@ -457,7 +501,14 @@ function AccountsCard({ hidden }: { hidden: boolean }) {
                   <strong>{a.label}</strong>
                   <small>{used || "Not used in an app yet"}</small>
                 </span>
-                <span className="dkAccValue">{unknown ? "Unavailable" : mask(hidden, usd(a.totalUsd))}</span>
+                <span
+                  className={`dkAccValue ${s === "reading" || s === "unavailable" ? "muted" : ""}`}
+                  data-status={s}
+                  title={s === "unavailable" ? "Its balance couldn't be read after several tries. Retry reads it again." : s === "last-known" ? "Its latest read failed: this is the balance last read. It is read again shortly." : undefined}
+                >
+                  {value}
+                  {note && <small>{note}</small>}
+                </span>
               </button>
             </li>
           );
@@ -507,17 +558,27 @@ function Home({
   const main = accounts.find((a) => sourceOf(a)?.kind === "main") ?? accounts[0]!;
   const mainAddress = sourceOf(main)?.address ?? "";
   const live = coreMode() === "live";
-  // Today's move: live, from the live quotes (the core sets prices, never a daily change); none until they answer.
-  // Demo: the sample data's own numbers.
-  const { quotes } = useQuotes();
-  const held = holdings(...accounts);
-  const today = live ? livePerformance(held, quotes) : performance(held);
-  const balance = held.reduce((sum, t) => sum + t.value, 0);
   // Live, the private balance is read first; the rest of Home follows once it has answered (apps/pacing.ts), a little
   // apart, so the mixnet carries the balance alone and then one thing at a time.
   const readPositions = useAfterBalance();
   const readPublic = useAfterBalance(1_500);
   const readFirstRun = useAfterBalance(4_000);
+  // The main account's public balances (tokens at its address, tBNB included): listed beside its private ones, in the
+  // chart and in the total (publicBalances.ts: the main account's own read, one request).
+  const publicBalances = usePublicBalances(mainAddress, refresh, readPublic);
+  const publicMain = publicBalances ? publicPart(main, publicBalances) : null;
+  // The accounts count as the accounts card shows them (accountStore.ts: read again on their own, kept after a failed
+  // read), not as Home's last full list had them: the main account's refresh doesn't list them again, so an account
+  // that came back after its first read failed would otherwise stay out of the total until the next full reload.
+  const { accounts: stored } = useAccountList();
+  const counted = withStoredValues(accounts, stored);
+  const withPublic = publicMain ? [...counted, publicMain] : counted;
+  // Today's move: live, from the live quotes (the core sets prices, never a daily change); none until they answer.
+  // Demo: the sample data's own numbers.
+  const { quotes } = useQuotes();
+  const held = holdings(...withPublic);
+  const today = live ? livePerformance(held, quotes) : performance(held);
+  const balance = held.reduce((sum, t) => sum + t.value, 0);
   const { positions: all, errors: platformErrors, loaded: positionsLoaded, sample } = usePositions(refresh, readPositions, mainAddress);
   // Live, the first read of the private balance (decrypted here, through the mixnet) takes a while. Until it answers,
   // Home shows the balances last read on this device, marked as updating, or says it is loading: never a bare $0.00.
@@ -562,7 +623,20 @@ function Home({
   // SNAP!'s own apps (swap, perps, markets) run from the private balance with no account: they count too.
   const hasUsedApp = hasPlatformWallet || positions.length > 0 || !!firstRun.swapped;
   const showFirstRun = useFirstRun(firstRunKey, !!mainAddress && !loading && hasSent !== undefined, hasTokens && !!hasSent && hasUsedApp);
-  const assets = holdings(account);
+  // "Your assets" for the main account lists both ways (private and public at its address), and its total adds both.
+  const mainActive = account === main;
+  const assetsUsd = totalOf(account) + (mainActive && publicMain ? totalOf(publicMain) : 0);
+  // What the total balance is made of, beside it: the main account's private and public parts, the accounts, positions.
+  const privateUsd = totalOf(main);
+  const publicUsd = publicMain ? totalOf(publicMain) : 0;
+  const accountsUsd = counted.filter((a) => a !== main).reduce((t, a) => t + totalOf(a), 0);
+  const onAppsUsd = positionsUsd + platformUsd;
+  const parts = [
+    { label: "Private", usd: privateUsd, show: true },
+    { label: "Public", usd: publicUsd, show: publicUsd > 0 },
+    { label: "Accounts", usd: accountsUsd, show: accountsUsd > 0 },
+    { label: "Positions", usd: onAppsUsd, show: onAppsUsd !== 0 },
+  ].filter((p) => p.show);
   return (
     <div className="dkHome">
       <section className="dkCard dkBalance">
@@ -587,6 +661,17 @@ function Home({
                       {hidden ? `${signedPct(today.percent)} today` : `${today.change > 0 ? "+" : ""}${usd(today.change)} (${signedPct(today.percent)}) today`}
                     </span>
                   )
+                )}
+                {parts.length > 1 && (
+                  // The total's parts. The gas account's credit isn't in it: it pays network fees (the Gas line below).
+                  <span className="dkBreakdown" data-testid="balance-breakdown">
+                    {parts.map((p, i) => (
+                      <span key={p.label}>
+                        {i > 0 && " · "}
+                        {p.label} {mask(hidden, usd(p.usd))}
+                      </span>
+                    ))}
+                  </span>
                 )}
               </>
             )}
@@ -614,7 +699,6 @@ function Home({
             Swap
           </button>
         </div>
-        {readPublic && <PublicBalance shield={() => open("Shield")} refresh={refresh} />}
         <GasRow refresh={refresh} changed={changed} ready={readPublic} />
       </section>
 
@@ -641,11 +725,19 @@ function Home({
               <div>
                 <span className="dkLabel">Your assets · {account.name}</span>
                 {/* Not "$0.00" while the first read runs: Holdings says what it is waiting for. */}
-                <strong>{loading ? "…" : mask(hidden, usd(assets.reduce((t, a) => t + a.value, 0)))}</strong>
+                <strong>{loading ? "…" : mask(hidden, usd(assetsUsd))}</strong>
               </div>
             </div>
             {isOpen("assets") && (
-              <Holdings key={account.address} account={account} open={open} starred={starred} toggleStar={toggleStar} loading={loading} />
+              <Holdings
+                key={account.address}
+                account={account}
+                open={open}
+                starred={starred}
+                toggleStar={toggleStar}
+                loading={loading}
+                {...(mainActive ? { publicBalances, shield: () => open("Shield") } : {})}
+              />
             )}
           </section>
         )}
@@ -656,7 +748,7 @@ function Home({
             {isOpen("allocation") ? (
               <Suspense fallback={<div className="pieArea" aria-label="Loading asset allocation" />}>
                 <Portfolio
-                  accounts={accounts}
+                  accounts={withPublic}
                   starred={starred}
                   eye={false}
                   loading={loading}

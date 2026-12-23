@@ -1835,6 +1835,41 @@ input[type="checkbox"] {
     opacity: 0.45;
   }
 }
+/* Private (encrypted) or Public (at the main address): a small tag after the amount. */
+.assetKind {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  vertical-align: 1px;
+}
+.assetKind.private {
+  background: var(--soft);
+  color: var(--muted);
+}
+.assetKind.public {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.assetShield {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.assetShield:hover {
+  background: var(--soft-hover);
+}
 .assetEmpty {
   color: var(--muted);
   font-size: 14px;
@@ -2528,6 +2563,14 @@ input[type="checkbox"] {
 .dkCardHead .dkChange {
   display: block;
   margin-top: 4px;
+}
+/* What the total balance is made of: "Private $1,007.62 · Public $17.31 · Accounts $40.00". */
+.dkBreakdown {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .dkRound {
   display: grid;

@@ -132,6 +132,12 @@ export interface LiveModuleDeps {
   accountFetch: typeof fetch;
   /** The network mode now, and how a route goes in it (for flows and tests; createLive sets it). */
   routes?: { mode(): NetworkMode; viaOf(route: RouteClass): Via };
+  /**
+   * Resolves once requests on `route` can leave (SnapConfig.networkReady: the Nym tunnel connected, for a route through
+   * it). A time limit around a read must start after it, as each RPC provider's timeout does (live/transport.ts), or a
+   * slow tunnel connect uses the limit up before anything was sent.
+   */
+  networkReady?: (route: RouteClass) => Promise<unknown>;
   write: Write;
   /** Clear signing: asks SnapConfig.confirm before signatures that don't go through `write` (typed data, authorizations). */
   gate: Gate;

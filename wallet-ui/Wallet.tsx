@@ -13,8 +13,16 @@ import { WalletConnectRequests } from "./walletconnect/WalletConnect";
 import ConfirmSheet from "./ConfirmSheet";
 
 import { onOpenTestTokens } from "./accountsNav";
-import { accounts as samples, holdings, usd, type Account } from "./data";
+import { accounts as samples, holdings, tokens, usd, type Account } from "./data";
+import { lastPublicHoldings, PUBLIC_ROW } from "./publicBalances";
 import { coreMode, emptyMainAccount, getFreshness, lastKnownAccounts, loadAccounts, resetFreshness, sourceOf } from "./snap";
+
+/** The asset named `name` as held publicly at `main` (the main account's address), as Home last read it. */
+function publicAsset(name: string, main: string) {
+  const t = tokens.find((x) => x.name === name);
+  const h = t && lastPublicHoldings(main).find((p) => p.symbol === t.symbol);
+  return t && h ? { ...t, value: h.value, amount: Number(h.amount.toFixed(8)) } : undefined;
+}
 
 /** Demo mode's Buy: what buying will be, and what testnet has instead (live opens the faucet itself, TestTokens). */
 const BUY_DEMO =
@@ -206,10 +214,18 @@ function WalletApp() {
   // A list read later can be shorter than the one shown before it (the last known one): fall back to the main account.
   const shown = active < accounts.length ? active : 0;
   const account = accounts[shown]!;
-  const asset = holdings(account).find((a) => a.name === modal);
+  // A public row of the main account (Holdings: "USD Coin · Public") shows its public amount, not the private one.
+  const publicName = modal.endsWith(PUBLIC_ROW) ? modal.slice(0, -PUBLIC_ROW.length) : "";
+  const asset = publicName ? publicAsset(publicName, sourceOf(account)?.address ?? "") : holdings(account).find((a) => a.name === modal);
   const live = coreMode() === "live";
   // Live, every asset is a token on BNB Smart Chain testnet; the main account's figures are its private balance.
-  const assetWhere = !live ? asset?.network : sourceOf(account)?.kind === "sub-wallet" ? "BNB Smart Chain testnet · Public, at this account" : "BNB Smart Chain testnet · Private balance";
+  const assetWhere = publicName
+    ? `${live ? "BNB Smart Chain testnet" : asset?.network} · Public, at your main address`
+    : !live
+      ? asset?.network
+      : sourceOf(account)?.kind === "sub-wallet"
+        ? "BNB Smart Chain testnet · Public, at this account"
+        : "BNB Smart Chain testnet · Private balance";
   const dialogs = (
     <>
       {modal && (

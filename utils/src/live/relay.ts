@@ -235,8 +235,13 @@ export interface StoredSubWallet {
  */
 export type ListedSubWallet = SubWallet;
 
-/** A sub-wallet's balance read in list() gives up after this long (the others don't wait on it beyond that). */
+/**
+ * A sub-wallet's balance read in list() gives up after this long (the others don't wait on it beyond that), counted
+ * from when the account route can carry it (RelayDeps.networkReady: the Nym tunnel connected, in Balanced and Maximum).
+ */
 const LIST_READ_TIMEOUT_MS = 60_000;
+/** How long a read waits for the account route to open (the tunnel's connect and first answer) before it fails. */
+const ROUTE_READY_TIMEOUT_MS = 180_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -790,6 +795,11 @@ export function createRelay(d: RelayDeps): Pick<
     const assets = Object.values(ASSETS);
     const tokens = [undefined, ...assets.map((a) => getAddress(a.underlying))];
     const multicall = d.soloClient.chain?.contracts?.multicall3?.address as Address | undefined;
+    // The time limit starts once the account route is open, as each provider's own timeout does (live/transport.ts).
+    // Started before it, a Nym tunnel that opens lazily for this very read (Balanced: Home's list goes out a moment
+    // after the main balance, when the tunnel starts connecting) spent most of the minute connecting, so every account
+    // came back "took too long" at once and showed "Unavailable".
+    if (d.networkReady) await withTimeout(d.networkReady('account'), ROUTE_READY_TIMEOUT_MS, "The private connection for your accounts took too long to open");
     const raw = await withTimeout(readBalancesOnce(d.soloClient, address, tokens, multicall), LIST_READ_TIMEOUT_MS, "This account's balances took too long to read");
     const out = accountBalances(raw, assets, { USDC: 1 });
     // The sponsor picks who pays an account's next fee from this read for a minute (no read of its own).

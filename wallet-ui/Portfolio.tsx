@@ -11,6 +11,7 @@ import { priceText, type Quotes } from "./quotes";
 import { STOCK_SYMBOLS } from "./stocks";
 import { useQuotes } from "./useQuotes";
 import { coreMode } from "./snap";
+import { isPublicPart } from "./publicBalances";
 
 // Each category runs from its base to a deeper tone of the same colour. Symbol-specific shades keep stars
 // recognizable across account and filter changes.
@@ -238,8 +239,10 @@ export default function Portfolio({
   const [pinned, setPinned] = useState("");
   const { hidden, toggle } = useHideBalances();
   const { quotes } = useQuotes();
+  // The main account's public part (publicBalances.ts) is no choice of its own: it counts with the main account.
+  const choices = accounts.filter((a) => !isPublicPart(a));
   const { included, all, view } = useMemo(() => {
-    const included = accounts.filter((a) => scope === "all" || scope === a.address);
+    const included = accounts.filter((a) => scope === "all" || scope === a.address || (isPublicPart(a) && scope === a.publicOf));
     const all = allocation(included, starred);
     const view = focus && focus in palette ? breakdown(included, focus as keyof typeof palette) : all;
     return { included, all, view };
@@ -311,7 +314,7 @@ export default function Portfolio({
             }}
             options={[
               { value: "all", label: "All accounts" },
-              ...accounts.map((a) => ({ value: a.address, label: a.name })),
+              ...choices.map((a) => ({ value: a.address, label: a.name })),
             ]}
           />
         </div>
@@ -462,7 +465,7 @@ export default function Portfolio({
         <ProtocolPositions
           positions={scoped}
           open={openPosition}
-          title={`On platforms · ${accounts.find((a) => a.address === scope)?.name ?? "this account"}`}
+          title={`On platforms · ${choices.find((a) => a.address === scope)?.name ?? "this account"}`}
           subWalletName={(p) => p.accountName ?? `Account ${Number(p.subWallet) + 1}`}
         />
       )}

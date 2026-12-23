@@ -541,8 +541,27 @@
   font-size: 12.5px;
 }
 .dkAccountRow .dkAccValue {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+/* "Reading…" and "Unavailable": no amount, so not in the amount's weight. */
+.dkAccountRow .dkAccValue.muted {
+  color: var(--muted);
+  font-weight: 500;
+}
+/* "Updating…" or "Last known · 3 min ago" under a known amount. */
+.dkAccountRow .dkAccValue small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.dkAccountsButtons {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
 @media (max-width: 520px) {

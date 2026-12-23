@@ -19,9 +19,14 @@
 //   started before an account was added here (created, or found) never drops it.
 // - Start-up: in Balanced the accounts' reads go through Nym and the main balance goes direct, so they don't compete
 //   and the accounts are read at once. In Maximum (everything through Nym) they wait for the first balance read.
+// - A read that fails (accountReads.ts settleRead) never wipes what was known: the last balances read here or cached
+//   on this device stay, marked as last known. The account is read again on its own 4, 12 and 30 s later (plus a
+//   random extra); with nothing known it says "Reading…" meanwhile, and "Unavailable" only after 3 failures in a row
+//   (Home's card then offers Retry). Each good read is sealed in the core's cache, so a reload shows it at once.
 import { useEffect, useSyncExternalStore } from "react";
 import { ASSETS, type AssetSymbol, type Balance, type FeePlan, type SubWallet } from "@snap/utils/mock";
 
+import { hasKnownBalances, settleRead, statusOf, UNAVAILABLE_AFTER, type AccountStatus } from "./accountReads";
 import { quickList } from "./apps/fastOpen";
 import { tokens } from "./data";
 import { errorText } from "./errors";
@@ -70,10 +75,14 @@ interface Entry {
   account: AccountView | null;
   updating: boolean;
   error: string;
-  /** When this account was last read (ms since epoch). */
+  /** When this account was last read successfully (ms since epoch; 0: not yet on this page). */
   readAt: number;
+  /** Failed reads in a row (0 after a good one). */
+  failures: number;
   flight?: Promise<void>;
   recheck?: ReturnType<typeof setTimeout>;
+  /** The read again after a failure (settleRead's retryInMs). */
+  retry?: ReturnType<typeof setTimeout>;
 }
 
 let owner: string | undefined;
@@ -123,7 +132,10 @@ function ownedBy(address: string | undefined) {
   listError = "";
   seededAt = 0;
   seedReadsQueued = false;
-  for (const e of entries.values()) clearTimeout(e.recheck);
+  for (const e of entries.values()) {
+    clearTimeout(e.recheck);
+    clearTimeout(e.retry);
+  }
   entries.clear();
   addedAt.clear();
   planFor.clear();
@@ -136,20 +148,78 @@ const toView = (w: SubWallet): AccountView => ({ ...w, apps: w.apps ?? (w.protoc
 
 function entry(index: number): Entry {
   let e = entries.get(index);
-  if (!e) entries.set(index, (e = { account: null, updating: false, error: "", readAt: 0 }));
+  if (!e) entries.set(index, (e = { account: null, updating: false, error: "", readAt: 0, failures: 0 }));
   return e;
 }
 
-/** Puts one account's read in place, in its entry and in the list. */
-function put(w: SubWallet, readAt = Date.now()) {
-  const view = toView(w);
-  const e = entry(w.index);
-  e.account = view;
-  e.readAt = readAt;
+/** Puts `view` in place for its account, in its entry and in the list. */
+function place(view: AccountView) {
+  entry(view.index).account = view;
   if (list) {
-    const i = list.findIndex((a) => a.index === w.index);
+    const i = list.findIndex((a) => a.index === view.index);
     list = i >= 0 ? list.map((a, j) => (j === i ? view : a)) : [...list, view].sort((a, b) => a.index - b.index);
   }
+}
+
+/** Puts one account's value in place as it is, read or not (created, renamed). */
+function put(w: SubWallet, readAt = Date.now()) {
+  place(toView(w));
+  entry(w.index).readAt = readAt;
+}
+
+/**
+ * One account's read (balancesOf, or its entry in a list()), against what was shown (settleRead): a good one is put in
+ * place and sealed for the next reload; a failed one keeps what was known and schedules the next read.
+ */
+function applyRead(w: SubWallet, at = Date.now()): AccountView {
+  const e = entry(w.index);
+  const shown = current(w.index);
+  const s = settleRead(shown, toView(w), e.failures, e.readAt);
+  e.failures = s.failures;
+  clearTimeout(e.retry);
+  e.retry = undefined;
+  place(s.view as AccountView);
+  if (!w.balancesError) {
+    e.readAt = at;
+    remember(w, at);
+  } else if (s.retryInMs !== null) scheduleRetry(w.index, s.retryInMs);
+  return e.account!;
+}
+
+/** Reads account `index` again after a failure, `ms` plus up to half again later, once the page is in view. */
+function scheduleRetry(index: number, ms: number) {
+  const e = entry(index);
+  clearTimeout(e.retry);
+  e.retry = setTimeout(() => {
+    e.retry = undefined;
+    // Another wallet opened meanwhile (the entries were cleared): nothing to read for this one.
+    if (entries.get(index) !== e) return;
+    const go = () => void refreshAccount(index);
+    if (typeof document === "undefined" || document.visibilityState === "visible") return go();
+    const shown = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", shown);
+      if (entries.get(index) === e) go();
+    };
+    document.addEventListener("visibilitychange", shown);
+  }, jitter(ms, ms / 2));
+}
+
+/** The core's sealed cache (live only): each good read is kept there, so a reload lists the account with it at once. */
+interface BalancesCache {
+  setBalances(b: { index: number; address: `0x${string}`; balances: Balance[]; gas: bigint; at: number }, owner?: `0x${string}`): Promise<void>;
+}
+function remember(w: SubWallet, at: number) {
+  if (coreMode() !== "live") return;
+  const main = owner;
+  void getSnap()
+    .then((snap) => {
+      const cache = (snap as unknown as { cache?: Partial<BalancesCache> }).cache;
+      // Saved for the wallet it was read for: if another was opened meanwhile, nothing is saved.
+      if (!cache?.setBalances || !main || owner !== main) return;
+      return cache.setBalances({ index: w.index, address: w.address, balances: w.balances, gas: w.gas, at }, snap.keys.address());
+    })
+    .catch(() => undefined);
 }
 
 /** The account as last read (the poller's read, else the list's). */
@@ -169,9 +239,8 @@ export function seedAccounts(seed: SubWallet[], main?: string, startedAt = 0): v
   const views = seed.map((w) => {
     const e = entry(w.index);
     if (e.account && e.readAt > startedAt && startedAt > 0) return e.account;
-    e.account = toView(w);
-    e.readAt = now;
-    return e.account;
+    // A failed entry keeps what was known (records, an earlier read) and is read again on its own (applyRead).
+    return applyRead(w, now);
   });
   // Accounts added here after this read started (created, or found by a restore's scan meanwhile) stay listed.
   const later = (list ?? []).filter((a) => startedAt > 0 && (addedAt.get(a.index) ?? 0) >= startedAt && !seed.some((w) => w.index === a.index));
@@ -201,6 +270,14 @@ export function mergeAccounts(records: (SubWallet & { balancesAt?: number })[], 
   for (const w of records) {
     const at = next.findIndex((a) => a.index === w.index);
     if (at >= 0) {
+      // Listed with nothing known yet (still reading, or its read failed): the balances cached on this device show.
+      if (!hasKnownBalances(next[at]) && w.balancesAt !== undefined) {
+        const view: AccountView = { ...toView(w), pending: false, ...(next[at]!.balancesError ? { balancesError: next[at]!.balancesError } : {}) };
+        next[at] = view;
+        entry(w.index).account = view;
+        touched = true;
+        continue;
+      }
       if (next[at]!.label !== w.label) {
         next[at] = { ...next[at]!, label: w.label };
         const e = entries.get(w.index);
@@ -363,9 +440,12 @@ export function refreshAccount(index: number): Promise<void> {
       const snap = await getSnap();
       ownedBy(snap.keys.address());
       const w = await snap.subWallets.balancesOf(index);
-      put(w);
+      applyRead(w);
       entry(index).error = w.balancesError ? "Couldn't refresh" : "";
-    } catch {
+    } catch (err) {
+      // No read at all (locked, no such account): counted as a failed read, what was known stays.
+      const was = current(index);
+      if (was) applyRead({ ...was, balancesError: errorText(err, "Couldn't read this account's balances") });
       entry(index).error = "Couldn't refresh";
     } finally {
       const now = entry(index);
@@ -569,9 +649,34 @@ export function useAccountList(opts?: { read?: boolean }): {
     // Nothing listed yet: the local records at once, then (read) the reads.
     void firstList(read).catch(() => undefined);
   }, [read]);
-  // From the records, and some account not read yet on this page.
-  const stale = !!list && seededAt > 0 && list.some((a) => !entries.get(a.index)?.readAt);
+  // From the records, and some account not read yet on this page (and not given up on: "Unavailable").
+  const stale = !!list && seededAt > 0 && list.some((a) => !entries.get(a.index)?.readAt && (entries.get(a.index)?.failures ?? 0) < UNAVAILABLE_AFTER);
   return { accounts: list, loading: !!listFlight, error: list ? "" : listError, recovering, stale, reload: reloadAccounts };
+}
+
+/**
+ * What Home's accounts card says about account `index`'s balance (accountReads.ts statusOf): read from the store, so
+ * call it while subscribed (useAccountList).
+ */
+export function accountStatus(index: number): AccountStatus {
+  const e = entries.get(index);
+  // A background list() re-reading an account that reads fine isn't news: "Updating…" only for one not read yet here
+  // or whose last read failed.
+  const listing = !!listFlight && (!e?.readAt || (e?.failures ?? 0) > 0);
+  return statusOf(current(index), { updating: !!e?.updating || !!e?.retry || listing, failures: e?.failures ?? 0 });
+}
+
+/**
+ * Home's Retry, after accounts said "Unavailable": every account read again now (one list(), each account on its own
+ * request), from a fresh count of failures.
+ */
+export function retryAccounts(): Promise<void> {
+  for (const e of entries.values()) {
+    clearTimeout(e.retry);
+    e.retry = undefined;
+    e.failures = 0;
+  }
+  return reloadAccounts();
 }
 
 /**
