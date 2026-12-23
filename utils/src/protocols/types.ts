@@ -13,8 +13,9 @@ import type { VenusActions } from './venus.ts';
  * In-app protocol integrations: a public protocol (PancakeSwap, Aster, Venus, Predict.fun, Flap) used from SNAP!'s
  * own screen by one of the user's sub-wallets. The sub-wallet is funded through the relay, so the protocol sees a
  * position with no on-chain link to the user. Every signature goes through the confirmation hook (SnapConfig.confirm)
- * and every request that names the sub-wallet, or goes to the protocol's servers, on the account route (routing.ts:
- * through Nym outside Fast) and the unbatched client; reads that name nobody may use the shared, direct client.
+ * and every request that names the sub-wallet on the account route (routing.ts: through Nym outside Fast) and the
+ * unbatched client; reads that name nobody (market lists, order books, prices, pool state) go on the public route
+ * (direct in Balanced), so one dead Nym exit never hides an app's markets. Each call site names its route (AppRoute).
  *
  * One adapter per protocol, in utils/src/protocols/<key>.ts (live) and <key>.mock.ts (demo mode). Adapters never
  * touch keys, clients or fetch directly: they get a ProtocolContext (live) or MockProtocolContext (demo) that does
@@ -202,7 +203,19 @@ export type SendCallsOpts = ActionOptions & {
   nativeIn?: bigint;
 };
 
-/** JSON over the account route's fetch. */
+/**
+ * The route of a request to an app's server (routing.ts), named at each call site, never guessed from the URL:
+ * - `public`: names nobody. No account address, login, signature, API key or session anywhere in it (market lists and
+ *   details, order books, prices, pool and market stats, token lists). Direct in Balanced and Fast, Nym in Maximum.
+ * - `account`: anything else: an account's address in the path, query or body, a login or JWT, a signed request, a
+ *   faucet claim, and reads the wallet makes only because an account holds something (the names of its positions'
+ *   markets) or inside an account's action (the book a market order is checked against). Nym in Balanced and Maximum.
+ * The live context checks public requests: one that names an address it handed out, or carries an auth header or a
+ * body it can't read, goes on the account route instead (fail-closed).
+ */
+export type AppRoute = 'public' | 'account';
+
+/** JSON over the fetch of a route (AppRoute). */
 export interface JsonRequest {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   /** Sent as JSON unless it is already a string or URLSearchParams. */
@@ -234,9 +247,9 @@ export class NotBuiltYetError extends Error {
 }
 
 /**
- * What a live adapter gets (protocols/context.ts). Every read and send here is private by construction: `client`,
- * `fetch` and `json` are on the account route (routing.ts: through Nym in Balanced and Maximum, never the user's own RPC
- * outside Fast), `client` never batches, signatures pass the confirmation gate.
+ * What a live adapter gets (protocols/context.ts). Every read and send here is private by construction: `client` is on
+ * the account route (routing.ts: through Nym in Balanced and Maximum, never the user's own RPC outside Fast) and never
+ * batches; `fetch` and `json` take their route (AppRoute) at each call; signatures pass the confirmation gate.
  */
 export interface ProtocolContext {
   /** SnapConfig.autoGas ("Cover network fees automatically"). Prefer gasless(i): accounts' fees are sponsored either way. */
@@ -289,12 +302,13 @@ export interface ProtocolContext {
   /** Asks the confirmation hook about something that isn't a plain call or typed data (e.g. an API-only action). */
   confirm(subWallet: number, draft: Draft, opts?: ActionOptions): Promise<void>;
   /**
-   * The account route's fetch (through Nym in Balanced and Maximum): every call to the app's servers. Never put two of
-   * the user's addresses in one request.
+   * A call to the app's servers on `route` (AppRoute): 'public' (direct in Balanced) only when it names nobody,
+   * 'account' (Nym in Balanced and Maximum) for everything else. Never put two of the user's addresses in one request.
+   * No cookies, no referrer.
    */
-  fetch: typeof fetch;
-  /** fetch + JSON with a timeout, on the account route; throws ProtocolHttpError on a non-2xx answer. */
-  json<T = unknown>(url: string, request?: JsonRequest): Promise<T>;
+  fetch(route: AppRoute, url: string, init?: RequestInit): Promise<Response>;
+  /** fetch + JSON with a timeout, on `route`; throws ProtocolHttpError on a non-2xx answer. */
+  json<T = unknown>(route: AppRoute, url: string, request?: JsonRequest): Promise<T>;
   /** On-demand funding before an action that needs more than the sub-wallet holds (see EnsureFunds). */
   ensureFunds: EnsureFunds;
   planFunding: PlanFunding;

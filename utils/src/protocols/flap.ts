@@ -41,7 +41,10 @@ export const FLAP_TAX_IMPL: Address = getAddress('0xE6Ff967a887084c16D0fD71548CF
 export const FLAP_POOL_TOKEN_IMPLS: readonly Address[] = [getAddress('0x77770ef9c99a84b42cbf43344de96c6692ec2222'), getAddress('0x7777c57ff7dc441c1715b2e36fa581c48B782222')];
 /** PancakeSwap v2 factory on testnet (the router's). */
 export const PANCAKE_FACTORY: Address = getAddress('0x6725F303b657a9451d8BA641348b6761A6CC7a17');
-/** Flap's own backend for testnet (from its app config): boards, token details, trade history. Read through the routed fetch. */
+/**
+ * Flap's own backend for testnet (from its app config): boards, token details, trade history. Every read names a token
+ * or nothing, never an account: the public route (direct in Balanced). The image upload of a launch is the account's.
+ */
 export const FLAP_TESTNET_API = 'https://j38mmv936j.execute-api.eu-west-3.amazonaws.com/v1';
 /** Flap's upload API: pins the image and a metadata JSON on IPFS and returns the metadata CID (the launch's `meta`). */
 export const FLAP_UPLOAD = 'https://funcs.flap.sh/api/upload';
@@ -1236,9 +1239,9 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
       }),
     );
 
-  /** One page of a Flap board, through the routed fetch. */
+  /** One page of a Flap board (names nobody: the public route). */
   async function boardPage(path: string, signal?: AbortSignal): Promise<{ items: Map<Address, number | undefined>; next?: string }> {
-    const b = await ctx.json<{ items?: ApiBoardItem[]; nextCursor?: string | null }>(`${FLAP_TESTNET_API}${path}`, { signal, timeoutMs: 45_000 });
+    const b = await ctx.json<{ items?: ApiBoardItem[]; nextCursor?: string | null }>('public', `${FLAP_TESTNET_API}${path}`, { signal, timeoutMs: 45_000 });
     return { items: boardItems(b.items), next: b.nextCursor ?? undefined };
   }
 
@@ -1395,9 +1398,9 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     return undefined;
   }
 
-  /** Flap's API details for a token (no user address in the request). */
+  /** Flap's API details for a token (no user address in the request: the public route). */
   async function apiCoin(token: Address, signal?: AbortSignal): Promise<ApiCoin> {
-    return ctx.json<ApiCoin>(`${FLAP_TESTNET_API}/v3/coin/${token.toLowerCase()}`, { signal, timeoutMs: 45_000 });
+    return ctx.json<ApiCoin>('public', `${FLAP_TESTNET_API}/v3/coin/${token.toLowerCase()}`, { signal, timeoutMs: 45_000 });
   }
 
   async function taxInfo(client: PublicClient, token: Address): Promise<FlapTaxInfo | undefined> {
@@ -1590,7 +1593,8 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     async history(token, opts) {
       const t = getAddress(token);
       try {
-        const orders = await ctx.json<ApiOrder[]>(`${FLAP_TESTNET_API}/v2/coin/${t.toLowerCase()}/orders`, { signal: opts?.signal, timeoutMs: 45_000 });
+        // A token's trades, everyone's: the public route.
+        const orders = await ctx.json<ApiOrder[]>('public', `${FLAP_TESTNET_API}/v2/coin/${t.toLowerCase()}/orders`, { signal: opts?.signal, timeoutMs: 45_000 });
         const trades = (Array.isArray(orders) ? orders : []).flatMap((o): FlapTrade[] =>
           o.tx && o.address && isAddress(o.address, { strict: false })
             ? [{ tx: o.tx as Hex, block: o.block, time: Number(o.timestamp ?? 0), side: o.action === 1 ? 'sell' : 'buy', trader: getAddress(o.address.toLowerCase()), bnb: String(o.eth ?? ''), amount: String(o.amount ?? '') }]
@@ -1606,7 +1610,8 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
 
     async image(cid, opts) {
       if (!/^[A-Za-z0-9]{20,100}$/.test(cid)) throw new Error('Not an IPFS CID');
-      const res = await ctx.fetch(`${FLAP_IPFS}${cid}`, { signal: opts?.signal ?? AbortSignal.timeout(60_000), credentials: 'omit', referrerPolicy: 'no-referrer', headers: { accept: 'image/*' } });
+      // A token's picture, names nobody: the public route.
+      const res = await ctx.fetch('public', `${FLAP_IPFS}${cid}`, { signal: opts?.signal ?? AbortSignal.timeout(60_000), headers: { accept: 'image/*' } });
       if (!res.ok) throw new Error(`Flap's IPFS gateway answered ${res.status}`);
       const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
       if (!IMAGE_TYPES.includes(type) && type !== 'image/svg+xml') throw new Error('Not an image');
@@ -1791,12 +1796,11 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         const { body, contentType } = uploadBody(p);
         let res: Response;
         try {
-          res = await ctx.fetch(FLAP_UPLOAD, {
+          // The account's launch, seconds before its transaction: the account route.
+          res = await ctx.fetch('account', FLAP_UPLOAD, {
             method: 'POST',
             headers: { 'content-type': contentType, accept: 'application/json' },
             body: body as unknown as BodyInit,
-            credentials: 'omit',
-            referrerPolicy: 'no-referrer',
             signal: opts?.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
           });
         } catch (e) {

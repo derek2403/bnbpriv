@@ -27,7 +27,7 @@ import {
   type AsterSpotMarket,
 } from '../src/protocols/aster.ts';
 import { createAsterMock } from '../src/protocols/aster.mock.ts';
-import { ProtocolHttpError, type MockProtocolContext, type ProtocolContext } from '../src/protocols/types.ts';
+import { ProtocolHttpError, type AppRoute, type MockProtocolContext, type ProtocolContext } from '../src/protocols/types.ts';
 
 setAsterWait(0);
 
@@ -87,7 +87,7 @@ test('faucet info: open now, or the time the next claim opens', () => {
 function fakeAster() {
   const sub = privateKeyToAccount(generatePrivateKey());
   const agent = privateKeyToAccount(generatePrivateKey());
-  const requests: { method: string; url: URL; body?: unknown }[] = [];
+  const requests: { method: string; url: URL; body?: unknown; route: AppRoute }[] = [];
   const sheets: SignRequest[] = [];
   let approved = false;
   let claimed = false;
@@ -103,14 +103,14 @@ function fakeAster() {
     success: true,
     data: { enable: true, intervalSecond: 3600, totalValue: 0, maxValue: 10000, claimInfoList: ['USDT', 'ASTER'].map((asset) => ({ asset, maxAvailable: open ? 1000 : 0, claimAmount: 1000, lastClaimTime: open ? null : Date.now() })) },
   });
-  async function json<T>(href: string, r: { method?: string; body?: unknown } = {}): Promise<T> {
+  async function json<T>(route: AppRoute, href: string, r: { method?: string; body?: unknown } = {}): Promise<T> {
     const url = new URL(href);
     if (url.host === 'api.ipify.org') {
-      requests.push({ method: 'GET', url });
+      requests.push({ method: 'GET', url, route });
       return { ip: '198.51.100.23' } as T;
     }
     const method = r.method ?? (r.body === undefined ? 'GET' : 'POST');
-    requests.push({ method, url, body: r.body });
+    requests.push({ method, url, body: r.body, route });
     const p = url.pathname;
     if (p === '/fapi/v3/time') return { serverTime: Date.now() } as T;
     if (p.endsWith('/faucet/info')) return (approved ? faucet(!claimed) : { code: '099050', success: false, data: null }) as T;
@@ -248,6 +248,9 @@ test('live: an order is asked about once, then signed by the trading key with us
   const seen = await aster.actions.seen(0);
   assert.ok(seen.requests.every((x) => !('signature' in x.params)), 'the log leaves signatures out');
   assert.ok(seen.requests.some((x) => x.path === '/fapi/v3/order'));
+  // The claim, the order and the reads inside them (clock, market, book) all went on the account route.
+  assert.ok(f.requests.some((x) => x.url.pathname === '/fapi/v3/depth') && f.requests.some((x) => x.url.pathname === '/fapi/v3/time'));
+  assert.deepEqual([...new Set(f.requests.map((x) => x.route))], ['account']);
 });
 
 test('live: closing sends a reduce-only market order on the opposite side', async () => {

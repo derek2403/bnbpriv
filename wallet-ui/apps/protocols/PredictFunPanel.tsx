@@ -2,7 +2,10 @@
 // Predict.fun inside SNAP!: bet on Predict.fun's testnet markets from the selected account. The account logs in
 // with a signed message, mints Predict's free test USDT, signs EIP-712 orders that Predict's book matches, splits,
 // merges and converts shares, and redeems resolved positions. Reads and sends go through
-// snap.protocols.get("predictfun"): Nym in live mode, the demo otherwise. Every action shows one confirmation sheet.
+// snap.protocols.get("predictfun") (the demo outside live mode). Live: the markets, a market's details, book and chart
+// name nobody and load direct in Balanced, on their own; the account's balances, positions, orders, login and history go
+// through Nym, and a failure there shows in "Your bets" with a Retry, never blanking the markets. Every action shows one
+// confirmation sheet.
 //
 // The page is the "Weekly forecasts" strip and the market cards (PredictMarkets.tsx). A card's buttons open the bet
 // ticket in a dialog, with the market's chart, book and share actions folded below it; "Your bets" is a dialog too.
@@ -23,6 +26,7 @@ import {
   Notice,
   Positions,
   ProgressSteps,
+  ReadError,
   Reload,
   Rows,
   Segmented,
@@ -600,7 +604,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
         )}
         {searchFallback && <p className="prHint">Predict.fun&apos;s search is down on testnet, so these are its most traded markets that match.</p>}
         <ErrorText text={linkError} />
-        <ErrorText text={listError} />
+        <ReadError text={listError} onRetry={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />
         {!markets && !listError && <CardSkeletons />}
         {markets && cards.length === 0 && <p className="prHint">{onlyStarred ? "No starred market is trading. Star a market to keep it here." : "No open market with a price right now."}</p>}
         {cards.length > 0 && (
@@ -726,7 +730,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             <details>
               <summary>Chart and order book</summary>
           <Card title="Market" extra={<Reload onClick={() => void loadDetails()} />}>
-            <ErrorText text={detailError} />
+            <ReadError text={detailError} onRetry={() => void loadDetails()} />
             {!info && !detailError && <Loading />}
             {info && (
               <>
@@ -833,11 +837,11 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
           <div className="pfDialog">
             {feedback}
       <Card title="Your bets" extra={<><Freshness stale={stale} loading={stateLoading} savedAt={savedAt} /><Reload onClick={() => void reload()} loading={stateLoading} /></>}>
-        <ErrorText text={stateError} />
+        <ReadError text={stateError} onRetry={() => void reload()} loading={stateLoading} />
         {!state && !stateError && <Loading />}
         {state && (
           <>
-            <Alerts alerts={state.alerts} />
+            <Alerts alerts={state.alerts} onRetry={() => void reload()} loading={stateLoading} />
             <Balances balances={holdingsOf(wallet, state.balances)} hidden={hidden} wallet={wallet} />
             {profile && (
               <p className="prHint">
@@ -939,7 +943,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             { value: "pnl", label: "Profit and loss" },
           ]}
         />
-        <ErrorText text={logError} />
+        <ReadError text={logError} onRetry={() => log && void openLog(log)} />
         {log === "trades" &&
           (!trades ? (
             <Loading />

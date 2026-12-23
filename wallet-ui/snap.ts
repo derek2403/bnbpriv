@@ -188,8 +188,9 @@ export function setCoreMode(mode: CoreMode) {
 // utils/src/routing.ts). Balanced: anything that names one of your accounts goes through the Nym mixnet; prices, public
 // chain data and the main account go direct, so Home loads in seconds. Maximum: everything through Nym. Fast: no Nym.
 // A Content-Security-Policy (a meta tag, which can only be tightened) lets the page reach only this origin, Nym and, in
-// Balanced, the fixed list of direct hosts (nym/hosts.ts DIRECT_HOSTS): nothing else can be reached directly, and the
-// third-party app servers never are. This works the same in the extension's side panel: Chrome lets an extension page
+// Balanced, the fixed list of direct hosts (nym/hosts.ts DIRECT_HOSTS): nothing else can be reached directly. An app
+// server is listed only for its public market data (APP_PUBLIC_HOSTS); its account requests still go through Nym, and
+// the hosts that only carry account requests are never listed. This works the same in the extension's side panel: Chrome lets an extension page
 // start blob: workers (mix-fetch's included) under its MV3 policy, and enforces the meta policy on the page and on
 // those workers (apps/ext).
 
@@ -265,16 +266,28 @@ function firstBalanceSettled() {
   }
 }
 
-/** Balanced: the tunnel opens in the background this long after the first balance (plus up to TUNNEL_SPREAD_MS). */
-const TUNNEL_AFTER_MS = 1_000;
-const TUNNEL_SPREAD_MS = 3_000;
+/**
+ * The tunnel connects early, in the background: this long after the page's first paint (then when the browser is idle,
+ * within TUNNEL_IDLE_MAX_MS), so Home's own requests (direct, in Balanced) leave first and the tunnel is usually ready
+ * before any account is read. Where every tab shares one tunnel (nym/hub.worker.ts), a page opened while another tab
+ * is open finds it already connected.
+ */
+const TUNNEL_AFTER_PAINT_MS = 300;
+const TUNNEL_IDLE_MAX_MS = 2_000;
+/** Runs `task` after the page's first paint and a moment of idle. */
+function afterPaint(task: () => void) {
+  const idle = (fn: () => void) =>
+    typeof requestIdleCallback === "function" ? requestIdleCallback(() => fn(), { timeout: TUNNEL_IDLE_MAX_MS }) : setTimeout(fn, 0);
+  requestAnimationFrame(() => setTimeout(() => idle(task), TUNNEL_AFTER_PAINT_MS));
+}
 
 let nymSetup: Promise<typeof import("./nym")> | undefined;
 /**
  * Loads the Nym module and sets the page up for the current mode (not in Fast): the connection policy, the routed
  * global fetch (the Zama SDK uses it), the hosts' names for the panel and Zama's key mirror. Maximum opens the tunnel
- * at once (the main account's reads need it); Balanced opens it in the background a few seconds after the first
- * balance, or sooner if an account's request needs it (nym/tunnel.ts whenConnected). Once per page.
+ * at once (the main account's reads need it); Balanced opens it in the background right after the first paint, so it
+ * is ready before an account is read (or sooner, if an account's request needs it: nym/tunnel.ts whenConnected). Once
+ * per page.
  */
 function loadNym(): Promise<typeof import("./nym")> {
   nymSetup ??= (async () => {
@@ -288,12 +301,13 @@ function loadNym(): Promise<typeof import("./nym")> {
     if (mode === "maximum") {
       // The core asks it first: opened when the tunnel connects if the wallet asks nothing then (eth_chainId names no address).
       if (own) nym.warmOnConnect({ url: own, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }) } });
-      // The wallet's own first reads (the private balance) are the first requests through it (nym/tunnel.ts).
-      void nym.ensureTunnel().catch(() => nym.reconnectIfFailed(3));
+      // The wallet's own first reads (the private balance) are the first requests through it (nym/tunnel.ts). The
+      // tunnel's keeper retries a failed attempt by itself; after 3 the network bar asks.
+      nym.startTunnel();
     } else {
-      // Home's reads go direct: the tunnel isn't on their path. Opened a moment after the first balance, never by a
-      // reload of its own (nym/tunnel.ts autoReconnectAllowed).
-      afterFirstBalance(() => setTimeout(() => void nym.ensureTunnel().catch(() => undefined), TUNNEL_AFTER_MS + Math.random() * TUNNEL_SPREAD_MS));
+      // Home's reads go direct: the tunnel isn't on their path. It connects in the background once the page has
+      // painted, so it is ready before any account is read; if its exit dies, a new one is set up beside it.
+      afterPaint(() => nym.startTunnel());
     }
     // The IP echo, once the tunnel is up (it never starts the tunnel itself).
     afterFirstBalance(() => setTimeout(() => nym.warmLater(), LATER_WARM_DELAY_MS));
@@ -341,16 +355,21 @@ export function fetchVia(route: RouteClass): typeof fetch {
 }
 
 // A switch that applies without a reload (nym/mode.ts): Fast → Balanced or Maximum loads Nym and installs its policy;
-// Balanced → Maximum installs the tighter one. Maximum opens the tunnel at once.
+// Balanced → Maximum installs the tighter one. Either opens the tunnel at once.
 if (typeof window !== "undefined")
   onModeApplied((next) => {
     if (coreMode() !== "live" || next === "fast") return;
     const fresh = !nymSetup;
     void loadNym().then((nym) => {
       if (!fresh) installPolicy(nym, next);
-      if (next === "maximum") void nym.ensureTunnel().catch(() => undefined);
+      nym.startTunnel();
     });
   });
+
+// Connect early: in live mode outside Fast the Nym module loads with the page, and the tunnel connects in the
+// background once the page has painted (loadNym), before the wallet is even unlocked, so it is ready by the time an
+// account is read. Where every tab shares one tunnel, a new tab or a reload finds it already connected.
+if (typeof window !== "undefined" && coreMode() === "live" && networkMode() !== "fast") void loadNym().catch(() => undefined);
 
 /**
  * SnapConfig.autoGas: this device's "Cover network fees automatically" switch (Profile > Gas account, gas.ts), read by

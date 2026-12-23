@@ -22,10 +22,25 @@ export const WEB_HOST = "snapwallet.xyz";
 /**
  * The hosts a Balanced page may reach directly (its connection policy lists them, and nothing else but this origin
  * and Nym): the public BNB testnet nodes, the Sepolia RPC (Zama's key check), Zama's relayer and key bucket, and the
- * SNAP! backend and web app. They carry public and main-account requests only: what names one of the user's accounts
- * goes through Nym, whatever its host. Third-party app servers (Aster, Predict.fun, Flap, Venus) are never listed, so
- * nothing reaches them direct by mistake. snap.ts adds the user's own RPC host when one is set at load.
+ * SNAP! backend and web app, and the app servers that serve public market data (APP_PUBLIC_HOSTS). They carry public
+ * and main-account requests only: what names one of the user's accounts goes through Nym, whatever its host (the
+ * adapters name each app request's route, utils/src/protocols/types.ts AppRoute). snap.ts adds the user's own RPC host
+ * when one is set at load.
  */
+/**
+ * App servers whose market data (markets, books, prices, boards, token pages) names nobody: listed so that data loads
+ * direct in Balanced. Their account requests (logins, positions, signed calls) still go through Nym. Hosts that only
+ * ever carry account requests (Aster's faucet and chain API, Flap's upload, the IP echo) stay off the list, so nothing
+ * reaches them direct. Pinned by utils/test/protocol-routes.test.ts.
+ */
+export const APP_PUBLIC_HOSTS: readonly string[] = [
+  "api-testnet.predict.fun",
+  "fapi.asterdex-testnet.com",
+  "sapi.asterdex-testnet.com",
+  "j38mmv936j.execute-api.eu-west-3.amazonaws.com",
+  "flap.mypinata.cloud",
+  "testnetapi.venus.io",
+];
 export const DIRECT_HOSTS: readonly string[] = [
   ...PUBLIC_RPC_URLS.map((u) => new URL(u).host),
   new URL(SEPOLIA_RPC_URL).host,
@@ -33,6 +48,7 @@ export const DIRECT_HOSTS: readonly string[] = [
   ZAMA_KEY_HOST,
   BACKEND_HOST,
   WEB_HOST,
+  ...APP_PUBLIC_HOSTS,
 ];
 
 export type RouteKind = "rpc" | "keycheck" | "proof" | "decrypt" | "relayer" | "zamakeys" | "prices" | "backend" | "ipecho" | "app" | "other";

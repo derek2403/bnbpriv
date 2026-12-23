@@ -1,7 +1,10 @@
 "use client";
 // Shared pieces for the in-app protocol panels (wallet-ui/apps/protocols/<Name>Panel.tsx). ProtocolApp hosts each
 // panel under the account picker and passes PanelProps; a panel reads and acts through snap.protocols.get(key), so
-// every signature goes through the confirmation sheet and every request through Nym (live) or the demo (mock).
+// every signature goes through the confirmation sheet, and in live mode an app's public data (markets, prices, books)
+// goes direct in Balanced while everything naming the account goes through Nym (utils/src/protocols/types.ts AppRoute).
+// A panel reads the two apart: its markets show as soon as the direct read answers, and an account read that fails
+// shows only in the account's own section, with a Retry (ReadError, Alerts onRetry), never blanking the markets.
 //
 // SNAP!'s own tokens (USDC, BNB, the stocks) come from the account's ONE shared balance read (accountStore.ts, passed
 // in as `wallet`); a platform's own tokens (CAKE, VAI, meme coins) come from its state. Panels never top an account
@@ -458,9 +461,16 @@ export function Positions({
   );
 }
 
-/** Alerts from the state (e.g. "Health 1.12: add collateral or repay"). */
-export function Alerts({ alerts }: { alerts?: string[] }) {
+/** An adapter's alert for a read that failed ("Couldn't read positions from Predict.fun: …"): it gets a Retry. */
+const READ_FAILED = /^Couldn't read /;
+
+/**
+ * Alerts from the state (e.g. "Health 1.12: add collateral or repay"). With `onRetry`, an alert for a failed read
+ * (an account's positions or orders) gets a Retry button.
+ */
+export function Alerts({ alerts, onRetry, loading }: { alerts?: string[]; onRetry?: () => void; loading?: boolean }) {
   if (!alerts?.length) return null;
+  const retry = !!onRetry && alerts.some((a) => READ_FAILED.test(a));
   return (
     <div className="ppAlerts" role="alert">
       {alerts.map((a) => (
@@ -468,6 +478,31 @@ export function Alerts({ alerts }: { alerts?: string[] }) {
           <CircleAlert size={14} /> {a}
         </p>
       ))}
+      {retry && <RetryButton onRetry={onRetry!} loading={loading} />}
+    </div>
+  );
+}
+
+function RetryButton({ onRetry, loading }: { onRetry: () => void; loading?: boolean }) {
+  return (
+    <button type="button" className="prGhost" onClick={onRetry} disabled={loading} style={{ marginTop: 6 }}>
+      {loading ? <LoaderCircle size={14} className="prSpin" aria-hidden /> : <RefreshCw size={14} aria-hidden />} {loading ? "Retrying…" : "Retry"}
+    </button>
+  );
+}
+
+/**
+ * A read that failed, where its data would be, with a Retry: an account's (positions, orders, its account at the app)
+ * in the account's section, or the markets' in the markets card. Each section fails on its own: the other stays.
+ */
+export function ReadError({ text, onRetry, loading }: { text?: string; onRetry: () => void; loading?: boolean }) {
+  if (!text) return null;
+  return (
+    <div className="ppAlerts" role="alert">
+      <p>
+        <CircleAlert size={14} /> {text}
+      </p>
+      <RetryButton onRetry={onRetry} loading={loading} />
     </div>
   );
 }
@@ -500,6 +535,7 @@ export function Card({ title, extra, children, className = "" }: { title: string
  */
 export function StatePanel({ protocol, subWallet, hidden }: { protocol: ProtocolKey; subWallet: number; hidden: boolean }) {
   const { state, error, loading, reload, stale, savedAt } = useProtocolState(protocol, subWallet);
+  const retry = () => void reload();
   return (
     <Card
       title="Your position"
@@ -510,11 +546,11 @@ export function StatePanel({ protocol, subWallet, hidden }: { protocol: Protocol
         </>
       }
     >
-      <ErrorText text={error} />
+      <ReadError text={error} onRetry={retry} loading={loading} />
       {!state && !error && <Loading />}
       {state && (
         <>
-          <Alerts alerts={state.alerts} />
+          <Alerts alerts={state.alerts} onRetry={retry} loading={loading} />
           <Balances balances={state.balances} hidden={hidden} />
           <Positions positions={state.positions} hidden={hidden} />
         </>

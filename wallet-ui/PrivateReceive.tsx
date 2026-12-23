@@ -162,7 +162,12 @@ function RelayProgress({
       text = "Checking the relay…";
       break;
     case "depositing":
-      text = "Going into the relay…";
+      // Its answer was lost (RelayStatus.unsure): looked for on-chain, never an endless "Going into the relay".
+      text = status.unsure === "unknown"
+        ? "Not confirmed yet: it is either still at the receive address or safe in the relay. SNAP! keeps checking."
+        : status.unsure === "checking"
+          ? "Checking whether it went through…"
+          : "Going into the relay…";
       break;
     case "waiting-bucket":
       text = crowd

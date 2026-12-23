@@ -147,7 +147,11 @@ function lineText(l: Line, now: number): string {
   const s = l.status;
   switch (s?.state) {
     case undefined:
+      return "Sending to the relay…";
     case "depositing":
+      // Its answer was lost (RelayStatus.unsure): it is being looked for, never "Sending" or "slower than usual".
+      if (s.unsure === "unknown") return "Not confirmed yet";
+      if (s.unsure === "checking") return "Checking whether it went through…";
       return "Sending to the relay…";
     case "waiting-bucket":
       return s.bucketFill ? `In the relay · batch ${s.bucketFill.have} of ${s.bucketFill.need}` : "In the relay";
@@ -636,8 +640,30 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
   const block = held.find((l) => l.status?.blocked?.action === "top-up")?.status?.blocked ?? held[0]?.status?.blocked;
   // A withdrawal that keeps failing says its last error once it is slow (the core retries it meanwhile).
   const lastError = batch.lines.map((l) => l.status?.detail).find((d) => !!d && /^Not withdrawn yet/.test(d));
+  // Deposits whose answer was lost (RelayStatus.unsure): looked for on every check; past their deadline with no answer,
+  // the funds are either still where they came from or safe in the relay, and Retry looks again now.
+  const unsure = batch.lines.filter((l) => l.ticket && l.status?.unsure && !lineFinal(l));
+  const unconfirmed = unsure.filter((l) => l.status?.unsure === "unknown");
   const [retrying, setRetrying] = useState("");
   const [retryError, setRetryError] = useState("");
+  const [checking, setChecking] = useState(false);
+  async function checkAgain() {
+    setChecking(true);
+    try {
+      const snap = await getSnap();
+      const list = unconfirmed.map((l) => l.ticket!);
+      // No sheet: these have no withdrawal yet, so retryWithdrawals only looks for the deposits again (Retry skips the pacing).
+      const out = snap.subWallets.retryWithdrawals ? await snap.subWallets.retryWithdrawals(list) : await Promise.all(list.map((t) => pollRelay(t)));
+      patchBatch(batch.key, (b) => ({ ...b, lines: b.lines.map((l) => {
+        const i = list.findIndex((t) => t.id === l.ticket?.id);
+        return i >= 0 && out[i] ? { ...l, status: out[i] } : l;
+      }) }));
+    } catch {
+      // The next check tries again on its own.
+    } finally {
+      setChecking(false);
+    }
+  }
   async function retry() {
     setRetryError("");
     setRetrying("Checking the network fee…");
@@ -714,6 +740,19 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
           {retryError && <span className="acctRetryError">{retryError}</span>}
         </div>
       )}
+      {unconfirmed.length > 0 && (
+        <div className="acctError acctOnHold" role="alert" aria-label="Not confirmed yet">
+          <span>
+            Couldn&apos;t confirm yet whether {itemList(unconfirmed.map((l) => ({ asset: l.asset, amount: shown(l.amount, l.asset) })))} reached the relay. {unconfirmed.length === 1 ? "It is" : "They are"} either still{" "}
+            {fund ? "in your private balance" : `in ${name}`} or safe in the relay, locked to your wallet: nothing is lost. SNAP! keeps checking.
+          </span>
+          <span className="acctNoticeButtons">
+            <button type="button" className="asSmallButton dark" disabled={checking} onClick={() => void checkAgain()}>
+              {checking ? "Checking…" : "Retry"}
+            </button>
+          </span>
+        </div>
+      )}
       {notSent.map((l) => (
         <p key={l.asset} className="acctError" role="alert">
           {l.asset}: not sent ({l.error}). The rest is on its way.
@@ -724,7 +763,7 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
           <p className="acctMuted">
             {minutes < 1 ? "Less than 1 min" : `${minutes} min`} so far · {usually(batch.direction)}
             {/* Never an endless "slower than usual": a held withdrawal says why above; a failing one, its last error. */}
-            {!block && elapsed > SLOW_MS[batch.direction] ? (lastError ? `. Slower than usual: ${lastError.replace(/^Not withdrawn yet[^:]*: /, "")}` : ". Slower than usual.") : ""}
+            {!block && !unsure.length && elapsed > SLOW_MS[batch.direction] ? (lastError ? `. Slower than usual: ${lastError.replace(/^Not withdrawn yet[^:]*: /, "")}` : ". Slower than usual.") : ""}
           </p>
           <p className="acctMuted">You can leave this page. SNAP! keeps moving it while the wallet is open.</p>
           {back && (

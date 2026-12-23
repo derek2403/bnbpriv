@@ -204,7 +204,7 @@ const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length 
 export function latencyByKind(entries: readonly RouteEntry[] = getRouteLog()): KindStats[] {
   const groups = new Map<string, RouteEntry[]>();
   for (const e of entries) {
-    if (e.via === "local" || e.via === "blocked" || e.tag === "probe" || e.tag === "warm-up") continue;
+    if (e.via === "local" || e.via === "blocked" || e.tag === "probe" || e.tag === "warm-up" || e.tag === "keepalive") continue;
     const key = `${e.kind}|${e.via}`;
     groups.set(key, [...(groups.get(key) ?? []), e]);
   }
@@ -300,8 +300,11 @@ export function routingReport(): string {
     "",
     "## Tunnel",
     "",
-    `- State: ${t.phase}${t.error ? ` (${t.error})` : ""}, page load ${t.attempt}`,
-    `- Setup: module ${secs(t.importMs)}, gateway and exit ${secs(t.setupMs)}, first answer ${secs(t.probeMs)}${t.firstHost ? ` (${t.firstHost})` : ""}, total ${secs(t.totalMs)}`,
+    `- State: ${t.phase}${t.error ? ` (${t.error})` : ""}, attempt ${t.attempt}, ${t.host === "shared" ? `shared by the site's tabs (${t.tabs ?? 1} now)` : "this tab's own"}`,
+    `- Setup: keeper ${secs(t.importMs)}, gateway and exit ${secs(t.setupMs)}${t.reused ? " (known identity)" : ""}, first answer ${secs(t.probeMs)}${t.firstHost ? ` (${t.firstHost})` : ""}, total ${secs(t.totalMs)}`,
+    `- Connected since ${t.connectedSince ? new Date(t.connectedSince).toISOString() : "–"}; exits switched in the background: ${t.reconnects ?? 0}`,
+    `- Gateway ${t.gateway ?? "–"}, exit ${t.exit ?? "–"} (Nym node keys)`,
+    `- Last health check: ${t.lastCheck ? `${t.lastCheck.ok ? "answered" : "no answer"} in ${secs(t.lastCheck.ms)} (${t.lastCheck.host}) at ${new Date(t.lastCheck.at).toISOString()}` : "–"}`,
     `- Exit IP seen by the echo service: ${t.exitIp ?? "–"}`,
     ...(t.detail ? [`- Detail: ${t.detail}`] : []),
     "",

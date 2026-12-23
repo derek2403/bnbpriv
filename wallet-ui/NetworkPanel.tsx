@@ -13,7 +13,7 @@ import { useNetworkMode, useRouteCounts, useRouteLog, useSelfTest, useTunnel } f
 import { canSwitchNow, setNetworkMode, switchReloads } from "./nym/mode";
 import type { Via } from "./nym/routeLog";
 import { latencyByKind, routingReport, runSelfTest, type Verdict } from "./nym/selfTest";
-import { ensureTunnel, reloadToReconnect, type TunnelState } from "./nym/tunnel";
+import { ensureTunnel, MAX_ATTEMPTS, reconnectTunnel, switchExit, type TunnelState } from "./nym/tunnel";
 import { errorText } from "./errors";
 import { transfersSending } from "./relayWatcher";
 import { coreMode } from "./snap";
@@ -23,6 +23,14 @@ const time = (ms?: number) => (ms === undefined ? "–" : ms < 1000 ? `${ms} ms`
 const VIA_LABEL: Record<Via, string> = { mixnet: "Nym", local: "This app", direct: "Direct", blocked: "Blocked" };
 const CLASS_LABEL: Record<RouteClass, string> = { public: "Public", main: "Main", account: "Account" };
 const RECENT = 12;
+/** A Nym node identity, shortened (it is a public key, not an IP address). */
+const nodeId = (id?: string) => {
+  if (!id) return "–";
+  // An exit's Nym address is <identity>.<encryption key>@<gateway>: its identity names it.
+  const key = id.split(".")[0] ?? id;
+  return key.length <= 12 ? key : `${key.slice(0, 6)}…${key.slice(-4)}`;
+};
+const clock = (at?: number) => (at === undefined ? "–" : new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 
 // ---- The three modes (copy shared by the setting, the panel and the e2e test) ---------------------------------------
 
@@ -153,21 +161,66 @@ function tunnelText(t: TunnelState, elapsed: number, mode: NetworkMode) {
       return {
         word: "Not connected",
         tone: "",
-        line: mode === "balanced" ? "Opens when an account is read (not needed for Home)" : "Starts when the wallet first needs the network",
+        line: mode === "balanced" ? "Connects in the background once the page has loaded (Home doesn't wait for it)" : "Starts when the wallet first needs the network",
       };
     case "connecting":
+      if (t.reconnecting)
+        return { word: "Reconnecting", tone: "busy", line: `Reconnecting to the mixnet: a new gateway and exit${t.attempt > 1 ? `, attempt ${t.attempt} of ${MAX_ATTEMPTS}` : ""} · ${elapsed} s` };
       return { word: "Connecting", tone: "busy", line: `Finding a gateway and an exit · ${elapsed} s` };
     case "probing":
-      return { word: "Connecting", tone: "busy", line: `Connected to a gateway; waiting for the first answer through the exit · ${elapsed} s` };
+      return {
+        word: t.reconnecting ? "Reconnecting" : "Connecting",
+        tone: "busy",
+        line: `Connected to a gateway; waiting for the first answer through the exit${t.reconnecting && t.attempt > 1 ? ` (attempt ${t.attempt} of ${MAX_ATTEMPTS})` : ""} · ${elapsed} s`,
+      };
     case "ready":
       return {
         word: "Connected",
         tone: "up",
-        line: `Ready in ${secs(t.totalMs)} (connect ${secs(t.setupMs)}, first answer ${secs(t.probeMs)}${t.firstHost ? ` from ${t.firstHost}` : ""})`,
+        line: `${t.switching ? "Moving to a new exit in the background · " : ""}Ready in ${secs(t.totalMs)} (connect ${secs(t.setupMs)}${t.reused ? ", known identity" : ""}, first answer ${secs(t.probeMs)}${t.firstHost ? ` from ${t.firstHost}` : ""})`,
       };
     case "failed":
-      return { word: "Not connected", tone: "down", line: t.error ?? "The mixnet connection failed" };
+      return { word: "Not connected", tone: "down", line: `${t.error ?? "Couldn't reach the mixnet."} ${t.attempt === 1 ? "1 attempt" : `${t.attempt} attempts`} failed${t.detail ? `; the last: ${t.detail}` : ""}.` };
   }
+}
+
+/** The connection the tunnel uses now: since when, through which gateway and exit, its last check, and switches. */
+function Connection({ tunnel: t }: { tunnel: TunnelState }) {
+  const check = t.lastCheck;
+  const shared = t.host === "shared";
+  return (
+    <>
+      <div className="nymRow">
+        <span className="nymText">
+          Connection
+          <small>
+            {`Connected since ${clock(t.connectedSince)}`}
+            {shared ? ` · shared by ${t.tabs && t.tabs > 1 ? `${t.tabs} tabs` : "this site's tabs"}` : " · this tab's own"}
+            {` · ${t.reconnects ? `switched exit ${t.reconnects}× in the background` : "no switch yet"}`}
+          </small>
+        </span>
+        <button className="nymAction" disabled={!!t.switching} onClick={() => switchExit()}>
+          {t.switching ? "Switching…" : "New exit"}
+        </button>
+      </div>
+      <div className="nymRow">
+        <span className="nymText">
+          Route
+          <small>{`Gateway ${nodeId(t.gateway)} · exit ${nodeId(t.exit)} (Nym node keys, not addresses)`}</small>
+        </span>
+      </div>
+      <div className="nymRow">
+        <span className="nymText">
+          Health check
+          <small>
+            {check
+              ? `${check.ok ? "Answered" : "No answer"} at ${clock(check.at)}${check.ok ? ` in ${time(check.ms)}` : ""} (${check.host}) · checked about every 50 s while idle`
+              : "A small request that names nobody goes through the tunnel about every 50 s while it is idle"}
+          </small>
+        </span>
+      </div>
+    </>
+  );
 }
 
 function VerdictBadge({ verdict }: { verdict: Verdict }) {
@@ -298,7 +351,7 @@ export default function NetworkPanel() {
               Connect
             </button>
           ) : tunnel.phase === "failed" ? (
-            <button className="nymAction" onClick={reloadToReconnect}>
+            <button className="nymAction" onClick={reconnectTunnel}>
               Reconnect
             </button>
           ) : (
@@ -316,6 +369,8 @@ export default function NetworkPanel() {
           </span>
         </div>
       )}
+
+      {usesNym && tunnel.phase === "ready" && <Connection tunnel={tunnel} />}
 
       {usesNym && (
         <div className="nymRow">

@@ -3,7 +3,9 @@
 // selected account. Get Venus's test tokens, supply (also BNB, and WBNB wrapped from BNB), use as collateral, borrow,
 // repay, withdraw, supply or repay for another address. Health factor, liquidation prices and the 1.1 floor stay in
 // view. E-mode, rewards, VAI, vaults, Prime, governance and interest history live in VenusMore.tsx.
-// Reads and sends go through snap.protocols.get("venus"): Nym and the confirmation sheet in live mode, the demo otherwise.
+// Reads and sends go through snap.protocols.get("venus"): the confirmation sheet in live mode, the demo otherwise. Live:
+// the pool's markets (prices, rates, factors) name nobody and load direct in Balanced, on their own, so they show while
+// the account's position (through Nym) is on its way or after it failed (with a Retry).
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Droplets, LoaderCircle, ShieldAlert } from "lucide-react";
 import type { ProtocolAdapters, ProtocolPosition } from "@snap/utils/mock";
@@ -23,6 +25,7 @@ import {
   Notice,
   Positions,
   ProgressSteps,
+  ReadError,
   Reload,
   Rows,
   Segmented,
@@ -167,8 +170,9 @@ export default function VenusPanel({ subWallet, wallet, changed, hidden, mode: h
         options={(["core", "defi", "gamefi", "lsbnb"] as const).map((p) => ({ value: p, label: POOL_LABEL[p] }))}
         disabled={action.busy !== null}
       />
-      <ErrorText text={loadError} />
+      <ReadError text={loadError} onRetry={() => void load()} loading={loading} />
       {!account && !loadError && <Loading text="Reading your Venus position…" />}
+      {(!account || account.pool !== pool) && <PoolMarkets pool={pool} />}
       {account && account.pool === pool && (
         <div className="ppCols">
           <div>
@@ -193,6 +197,30 @@ export default function VenusPanel({ subWallet, wallet, changed, hidden, mode: h
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The pool's markets as anyone sees them (VenusActions.markets: public, direct in Balanced), shown until the account's
+ * position has been read, so the rates never wait on (or vanish with) the account's read through Nym.
+ */
+function PoolMarkets({ pool }: { pool: PoolId }) {
+  const read = useCallback(async () => (await adapterOf("venus")).actions.markets(pool), [pool]);
+  const { value, error, loading, reload } = useStaleWhileRevalidate<Awaited<ReturnType<Venus["actions"]["markets"]>>>("panel", `venus-markets:${pool}`, read);
+  return (
+    <Card title="Markets" extra={<Reload onClick={() => void reload()} loading={loading} />}>
+      {value ? (
+        <Rows
+          rows={value.map((m) => ({
+            label: m.symbol,
+            value: `${m.priceUsd > 0 ? priceText(m.priceUsd) : "No price"} · supply ${m.canSupply ? pct(m.supplyApy) : "closed"} · borrow ${m.borrowOpen ? pct(m.borrowApy) : "closed"}`,
+          }))}
+        />
+      ) : (
+        !error && <Loading text="Reading Venus's markets…" />
+      )}
+      <ReadError text={value ? "" : error} onRetry={() => void reload()} loading={loading} />
+    </Card>
   );
 }
 

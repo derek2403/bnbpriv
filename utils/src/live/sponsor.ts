@@ -878,6 +878,9 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
         const sig = await main.signTypedData({ domain: GAS_DOMAIN, types: GAS_SPONSOR_TYPES, primaryType: 'GasSponsor', message });
         payment = { main: main.address, maxCost: cap, nonce: message.nonce, deadline, signature: sig };
       }
+      // Recorded before it goes: after this deadline a batch whose answer is lost can no longer run (relay.ts settles
+      // an unsure move back against it).
+      await opts.onSigned?.(deadline);
       opts.onProgress?.({ step: 'sending', detail: 'SNAP! is sending it and paying the BNB' });
       let answer: Record<string, unknown>;
       try {

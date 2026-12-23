@@ -53,6 +53,9 @@ export default defineConfig({
         process.env.WXT_WALLETCONNECT_PROJECT_ID ?? process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? '',
       ),
     },
+    // The side panel keeps its own Nym tunnel (in the page, wallet-ui/nym/hostClient.ts): the web app's shared
+    // SharedWorker hub isn't built into the extension.
+    resolve: { alias: [{ find: /^\.\/hubOpener$/, replacement: path.join(appDir, '..', '..', 'wallet-ui', 'nym', 'hubOpener.none.ts') }] },
   }),
   manifest: {
     name: WALLET_NAME,
