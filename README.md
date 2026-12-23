@@ -266,7 +266,7 @@ As of 22 December 2026.
 | Sponsored account transactions | Every account transaction is one `SnapSubAccount.executeSigned` batch sent by the backend (`POST /sponsor/quote`, `/sponsor/execute`); the fee is paid back in the account's USDC or WBNB, else by the gas account, else self-paid in BNB as one transaction. A move back of several tokens is one transaction. Batches up to 6M gas and 16 calls, split between tokens above that |
 | Protocol connectors beyond PancakeSwap (Aster, Venus, …) | Mainnet only; on the roadmap |
 
-- **End-to-end tests:** `npm run test:e2e` builds the web and mobile apps and runs 114 browser tests in demo mode, at a phone and a desktop size, plus the mobile offline page: onboarding, Send with the confirmation sheet, Receive and Pay, Shield, the apps (including the private or main-account choice and on-demand funding), the gas account, Profile and Security, and the reconnect bar (about 4 min). `npm run test:e2e:live` runs one wallet on BNB testnet through Nym (opt-in; it spends faucet funds). See [e2e/README.md](e2e/README.md).
+- **End-to-end tests:** `npm run test:e2e` builds the web and mobile apps and runs 164 browser tests in demo mode, at a phone and a desktop size, plus the mobile offline page: onboarding, Send with the confirmation sheet, Receive and Pay, Shield, the apps (including the private or main-account choice and on-demand funding), the gas account (including a main account with no BNB, paid through a top-up and an advance), Profile and Security, and the reconnect bar (about 5 min). `npm run test:e2e:live` runs one wallet on BNB testnet through Nym (opt-in; it spends faucet funds). See [e2e/README.md](e2e/README.md).
 
 ### Live on BNB testnet
 
