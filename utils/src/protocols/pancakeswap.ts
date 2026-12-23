@@ -40,7 +40,7 @@ import {
 } from './pancakeswap-data.ts';
 import { relayOf } from '../chain.ts';
 import { MULTICALL3 } from '../live/quickList.ts';
-import { approveCall, approveStep, balancesAt, feeReserve, fmt, gasless, passThrough, plainError, sendAll, SELF_PAID_BNB_KEEP, type TokenSpend } from './shared.ts';
+import { approveCall, approveStep, balancesAt, feeReserve, fmt, gasless, lowGasAlert, passThrough, plainError, sendAll, SELF_PAID_BNB_KEEP, type TokenSpend } from './shared.ts';
 import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 
 /**
@@ -57,7 +57,8 @@ import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolMeta, Prot
  * No PancakeSwap server is involved (its routing API refuses chain 97): every read and send is RPC through ctx. Reads
  * that name nobody (pool reserves, the v3 quoter, pair addresses, token metadata) go on ctx.sharedClient (the public
  * route: direct in Balanced); anything naming the account (its balances, allowances, positions, sends) on ctx.client
- * (the account route: through Nym in Balanced). Testnet prices mean nothing, so the panel calls them test prices.
+ * (the account route: through Nym in Balanced). SNAP!'s tokens trade near the oracle (the backend re-pegs their pools);
+ * PancakeSwap's own test tokens have no real price, so the panel calls theirs test prices.
  */
 
 export { PANCAKE_TESTNET_TOKENS, PANCAKE_V2_FEE_BPS, PCS, type PcsToken } from './pancakeswap-data.ts';
@@ -381,7 +382,7 @@ export const PANCAKE_META: ProtocolMeta = {
   network: 'BNB testnet',
   summary: 'Swap, provide liquidity and farm on PancakeSwap from this account',
   notes: [
-    'Testnet tokens and prices mean nothing: prices here are test prices from thin testnet pools.',
+    "USDC, BNB and the SNAP! stocks trade near the SNAP! oracle price: SNAP! keeps their thin testnet pools in line. PancakeSwap's own test tokens (CAKE, BUSD…) and pasted tokens have no real price.",
     "SNAP!'s USDC trades through one shallow USDC/WBNB pool (about 1,000 USDC): swaps above about 30 USDC are refused for price impact.",
     'PancakeSwap tokens (CAKE, BUSD, USDT, DAI, BTCB, ETH) are free testnet tokens. A pasted token can be anything: check its address.',
     'Testnet farm rewards are tiny: the mechanics are real, the yield is not.',
@@ -597,7 +598,8 @@ export function pancakeState(
       kind: 'swap' as const,
       rows: [
         { label: 'Amount', value: `${fmt(h.amount, h.token.decimals, 6)} ${h.token.symbol}` },
-        ...(h.price != null && h.token.id !== 'USDC' ? [{ label: 'Test price', value: `${priceText(h.price)} USDC` }] : []),
+        // SNAP!'s tokens: their pools are kept near the oracle (backend jobs/pools.ts). Others: whatever a testnet pool says.
+        ...(h.price != null && h.token.id !== 'USDC' ? [{ label: h.token.source === 'snap' ? 'Price' : 'Test price', value: `${priceText(h.price)} USDC` }] : []),
       ],
       valueUsd: usdOf(h.token, h.amount, h.price),
       note: h.token.source === 'custom' ? 'A pasted token: no price shown. No relay for this token: swap it to USDC to move it back' : !hasRelay(h.token) ? `${h.token.testOnly ? 'A test token with no real value. ' : ''}No relay for this token: swap it to USDC to move it back` : h.token.testOnly ? 'A test token with no real value' : undefined,
@@ -643,7 +645,7 @@ export function pancakeState(
   }
   const alerts: string[] = [];
   const gas = held.find((h) => h.token.id === 'BNB')?.amount ?? 0n;
-  if (!feesCovered && gas < LOW_GAS_WEI) alerts.push(`Low on BNB for network fees (${fmt(gas, 18, 6)} BNB). Add USDC to this account so SNAP! can pay its fees.`);
+  if (!feesCovered && gas < LOW_GAS_WEI) alerts.push(lowGasAlert(subWallet, gas));
   const stuck = held.filter((h) => h.amount > 0n && !hasRelay(h.token)).map((h) => h.token.symbol);
   if (stuck.length) alerts.push(`${stuck.join(', ')} can't move back privately: swap to USDC or another SNAP! token first.`);
   if (o.lp.length || o.v3.length) alerts.push('Liquidity and staked tokens stay at PancakeSwap: remove them before returning funds.');

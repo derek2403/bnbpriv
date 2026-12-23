@@ -309,8 +309,13 @@ export interface MainGasInputs {
   autoGas: boolean;
   /** GET /gas/info; undefined when the station couldn't be reached. */
   info?: Pick<GasInfo, 'enabled' | 'feeBps' | 'minTopUp' | 'bnbUsd'> & { maxAdvanceWei?: bigint };
-  /** The gas account (micro-USD), and what it owes for an advance; undefined when it couldn't be read. */
-  gasAccount?: { balance: bigint; debt: bigint };
+  /**
+   * The gas account (micro-USD), what it owes for an advance, and when the station last advanced BNB to this wallet
+   * (ms, from its history: one advance per wallet per 24 hours); undefined when it couldn't be read.
+   */
+  gasAccount?: { balance: bigint; debt: bigint; lastAdvanceAt?: number };
+  /** Now (ms), for the advance's daily limit; Date.now() when absent. */
+  now?: number;
   /** The private USDC balance; undefined when it couldn't be read. */
   privateUsdc?: bigint;
   /** Private USDC the action itself spends (a top-up must leave it). */
@@ -320,6 +325,15 @@ export interface MainGasInputs {
 }
 
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+/** The gas station advances BNB to a wallet at most once per 24 hours (backend gasBook admitAdvance). */
+export const ADVANCE_EVERY_MS = 24 * 60 * 60_000;
+/** "about 5 hours" / "about 40 minutes" until `at` (ms). */
+export function waitText(at: number, now = Date.now()): string {
+  const mins = Math.max(1, Math.ceil((at - now) / 60_000));
+  if (mins < 90) return `about ${mins} minute${mins === 1 ? '' : 's'}`;
+  const hours = Math.round(mins / 60);
+  return `about ${hours} hours`;
+}
 /** wei at the station's price in micro-USD, rounded up. */
 export function weiToMicroUsd(wei: bigint, bnbUsd: number): bigint {
   const price8 = BigInt(Math.round(bnbUsd * 1e8));
@@ -347,6 +361,11 @@ export function planMainGasFrom(x: MainGasInputs): MainGasPlan {
   if (!info.bnbUsd) return fallback(`${NOTHING_PAYS} to your main account (the SNAP! gas station has no BNB price right now: try again in a minute)`);
   const priced = { bnbUsd: info.bnbUsd, feeBps: info.feeBps };
   const ga = x.gasAccount ?? { balance: 0n, debt: 0n };
+  // The station refuses a second advance to the same wallet within a day (429): never offered then.
+  const now = x.now ?? Date.now();
+  const advancedAt = ga.lastAdvanceAt !== undefined && now - ga.lastAdvanceAt < ADVANCE_EVERY_MS ? ga.lastAdvanceAt : undefined;
+  const advancedToday = () =>
+    fallback(`${NOTHING_PAYS} to your main account: the gas station already advanced BNB to this wallet in the last day (again in ${waitText(advancedAt! + ADVANCE_EVERY_MS, now)})`);
   const free = ga.balance > ga.debt ? ga.balance - ga.debt : 0n;
   // A drip brings the main account to DRIP_TARGET times the fee (as the write path asks), so that is the cost.
   const dripTo = dripTarget(feeWei, minWei - feeWei);
@@ -357,6 +376,7 @@ export function planMainGasFrom(x: MainGasInputs): MainGasPlan {
     // The top-up itself: only an advance can pay for it (the gas account is what it fills).
     const max = info.maxAdvanceWei ?? DEFAULT_MAX_ADVANCE_WEI;
     if (ga.debt > 0n) return fallback(`${NOTHING_PAYS} to your main account: the gas station's last advance isn't repaid yet`);
+    if (advancedAt !== undefined) return advancedToday();
     if (minWei > max) return fallback(`${NOTHING_PAYS} to your main account: network fees are too high right now for the gas station to advance them`);
     const advanceWei = dripTo > max ? max : dripTo;
     return { kind: 'topup-first', usdc: 0n, advance: true, advanceWei, wantWei, feeWei, costUsd: Number(weiToMicroUsd(advanceWei, info.bnbUsd)) / 1e6 };
@@ -371,6 +391,7 @@ export function planMainGasFrom(x: MainGasInputs): MainGasPlan {
   const advanceWant = dripTarget(topUpFee) + (dripTo > balance ? dripTo - balance : 0n);
   const advanceWei = advance ? (advanceWant > max ? max : advanceWant) : 0n;
   if (advance && ga.debt > 0n) return fallback(`${NOTHING_PAYS} to your main account: the gas station's last advance isn't repaid yet`);
+  if (advance && advancedAt !== undefined) return advancedToday();
   if (advance && topUpFee > max) return fallback(`${NOTHING_PAYS} to your main account: network fees are too high right now for the gas station to advance them`);
   // After the top-up the main account holds what it had plus the advance, less the top-up's fee; a drip tops up the rest.
   const after = balance + advanceWei > topUpFee ? balance + advanceWei - topUpFee : 0n;
@@ -566,7 +587,10 @@ export function parseGasInfo(body: unknown): GasInfo {
  * GasHistoryItem). Everything but a top-up is a debit: a drip, a sponsored batch the gas account paid, an advance (its
  * cost, from the balance and past it as debt). A top-up that repaid an advance first says how much (`repaid`).
  */
-export function parseGasAccount(body: unknown, accountOf: (to: Address) => GasHistoryItem['account']): { balance: bigint; debt: bigint; history: GasHistoryItem[] } {
+export function parseGasAccount(
+  body: unknown,
+  accountOf: (to: Address) => GasHistoryItem['account'],
+): { balance: bigint; debt: bigint; history: GasHistoryItem[]; lastAdvanceAt?: number } {
   const b = (body ?? {}) as Record<string, unknown>;
   const history = (Array.isArray(b.history) ? b.history : []).map((x): GasHistoryItem => {
     const h = x as Record<string, unknown>;
@@ -585,7 +609,10 @@ export function parseGasAccount(body: unknown, accountOf: (to: Address) => GasHi
       hash: String(h.hash) as Hex,
     };
   });
-  return { balance: big(b.balance ?? 0, 'balance'), debt: big(b.debt ?? 0, 'debt'), history: history.sort((a, c) => c.at - a.at) };
+  history.sort((a, c) => c.at - a.at);
+  // The station's one advance per wallet per day (planMainGasFrom doesn't offer another).
+  const lastAdvanceAt = history.find((h) => h.kind === 'advance')?.at;
+  return { balance: big(b.balance ?? 0, 'balance'), debt: big(b.debt ?? 0, 'debt'), history, ...(lastAdvanceAt !== undefined ? { lastAdvanceAt } : {}) };
 }
 
 /** JSON with bigints as decimal strings. */

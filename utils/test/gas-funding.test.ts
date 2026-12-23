@@ -311,13 +311,14 @@ void describe('on-demand funding', () => {
     const snap = createMockSnap({ mockSpeed: 0, confirm: async (r) => (asked.push(r), true) });
     await snap.keys.create('correct horse');
     const plan = await snap.protocols.planFunding(2, 'USDC', 200_000_000n);
-    assert.deepEqual([plan.have, plan.shortfall, plan.deposit], [150_000_000n, 50_000_000n, 51_000_000n]);
+    assert.deepEqual([plan.have, plan.shortfall, plan.deposit], [150_000_000n, 50_000_000n, 52_000_000n]);
+    // 50 short + 1 (2%) + the relay's 1 USDC fee: 51 arrives.
     const states: string[] = [];
     const res = await snap.protocols.ensureFunds(2, 'USDC', 200_000_000n, { onStatus: (s) => states.push(s.state) });
     assert.equal(res.funded, true);
     assert.equal(states.at(-1), 'done');
     assert.equal(asked.length, 1, 'one sheet: the relay deposit');
-    assert.match(asked[0]!.intent!.title, /^Top up account 3 privately with 51 USDC/);
+    assert.match(asked[0]!.intent!.title, /^Top up account 3 privately with 52 USDC/);
     const sub = (await snap.subWallets.list()).find((w) => w.index === 2)!;
     assert.equal(sub.balances.find((b) => b.asset === 'USDC')!.amount, 201_000_000n);
     assert.equal((await snap.protocols.ensureFunds(2, 'USDC', 200_000_000n)).funded, false, 'enough now: nothing moves');

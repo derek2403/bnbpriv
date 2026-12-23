@@ -446,7 +446,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       // Simulate a payer paying after a while, then the money moving through the relay.
       setTimeout(() => ((addr.status = 'paid'), (addr.received = [{ asset: 'USDC', amount: unit(25), usd: 25 }])), 20_000 * speed);
       setTimeout(() => (addr.status = 'moving'), 30_000 * speed);
-      setTimeout(() => ((addr.status = 'arrived'), (privateBal.USDC += unit(24.9))), 60_000 * speed);
+      setTimeout(() => ((addr.status = 'arrived'), (privateBal.USDC += unit(24.7))), 60_000 * speed);
       return { ...addr };
     },
     async receiveAddresses() {
@@ -578,13 +578,21 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     setTimeout(() => void withdraw().then((paid) => paid && setTimeout(once, 20_000 * speed * scale)), 35_000 * speed * scale);
   }
   /**
-   * A payout into account `w`: the amount alone (BNB as native BNB), as live: the relays' first-payout gas gift is off
-   * (gasAllowance 0 on every relay since 2026-12-23). Demo accounts hold BNB only when BNB is what they were sent, or
-   * the BNB they were seeded with (the demo sponsor pays their network fees).
+   * A payout into account `w`: the amount less the relay's fee (BNB as native BNB), as live: the relays' first-payout
+   * gas gift is off (gasAllowance 0 on every relay since 2026-12-23). Demo accounts hold BNB only when BNB is what they
+   * were sent, or the BNB they were seeded with (the demo sponsor pays their network fees).
    */
   function payout(w: SubWallet, asset: AssetSymbol, amount: bigint) {
-    credit(w, asset, amount);
+    const fee = relayFee(asset);
+    credit(w, asset, amount > fee ? amount - fee : 0n);
   }
+  /** The demo relay's fee for `asset`: the deployed one (relays-97.json, about $1), as live reads relayFee. */
+  const relayFee = (asset: AssetSymbol) => relayOf(asset)?.fee ?? 0n;
+  /** As live (relay.ts relayTerms with the gas gift off): the fee plus one unit. */
+  const relayLeast = (asset: AssetSymbol) => relayFee(asset) + 1n;
+  /** As live fundProblem: an amount the relay would keep whole. */
+  const tooLittle = (asset: AssetSymbol, amount: bigint) =>
+    amount < relayLeast(asset) ? `More than ${plainAmount(asset, relayFee(asset))} ${asset}: the relay takes a ${plainAmount(asset, relayFee(asset))} ${asset} fee` : undefined;
 
   // ---------------------------------------------------------------- the demo sponsor (live: live/sponsor.ts)
   /**
@@ -648,6 +656,8 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
   }
   async function fundWith(index: number, asset: AssetSymbol, amount: bigint, scale: number, opts?: ActionOptions): Promise<RelayTicket> {
     const w = sub(index);
+    const little = tooLittle(asset, amount);
+    if (little) throw new Error(little);
     checkSpend(asset, amount);
     const g = await mainGasFor(['setOperator', 'relayDeposit'], opts, {
       title: `Add ${fmt(amount)} ${asset}`,
@@ -655,7 +665,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       spendUsdc: asset === 'USDC' ? amount : 0n,
       nothing: 'Nothing was sent to the relay.',
     });
-    await ask(main(), [{ address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], g.opts, relayLater('to-sub-wallet'), g.extra);
+    await ask(main(), [{ address: relayFor(asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] }], g.opts, relayLater('to-sub-wallet', { assets: [asset] }), g.extra);
     await g.prepare();
     await payMainFee('relayDeposit', g.plan, g.opts);
     spend(asset, amount);
@@ -666,14 +676,15 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
     log({ kind: 'relay', asset, amount, description: `Funding "${w.label}" through the relay` }, r.hash);
     return ticket;
   }
-  /** The demo relay takes no fee and pays the whole amount out. */
+  /** The demo relay takes the deployed relay fee and pays the rest out, as live. */
   async function planFunding(index: number, asset: AssetSymbol, need: bigint): Promise<FundingPlan> {
     await sleep(150);
     const have = heldOf(sub(index), asset);
     const shortfall = need > have ? need - have : 0n;
-    return { asset, have, need, shortfall, deposit: fundingDeposit(asset, shortfall, 0n, 0n), fee: 0n };
+    const fee = relayFee(asset);
+    return { asset, have, need, shortfall, deposit: fundingDeposit(asset, shortfall, fee, relayLeast(asset)), fee };
   }
-  /** The demo's quote: no relay fee, any amount above zero, the private balance as it is now. */
+  /** The demo's quote: the deployed relay fee, at least the fee plus one unit (as live), the private balance as it is now. */
   function quote(index: number, items: readonly FundItem[]): FundQuote[] {
     sub(index);
     const spent = new Map<AssetSymbol, bigint>();
@@ -681,14 +692,15 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       const available = privateBal[asset] ?? 0n;
       const total = (spent.get(asset) ?? 0n) + (amount > 0n ? amount : 0n);
       spent.set(asset, total);
-      const q: FundQuote = { asset, amount, fee: 0n, receive: amount > 0n ? amount : 0n, least: 1n, bringsGas: false, available, at: Date.now() };
+      const fee = relayFee(asset);
+      const q: FundQuote = { asset, amount, fee, receive: amount > fee ? amount - fee : 0n, least: relayLeast(asset), bringsGas: false, available, at: Date.now() };
       const problem = !relayOf(asset)
         ? `${asset} can't move privately yet`
         : amount <= 0n
           ? 'Enter an amount above zero'
-          : total > available
+          : tooLittle(asset, amount) ?? (total > available
             ? `More than your private ${asset} (${plainAmount(asset, available)})`
-            : undefined;
+            : undefined);
       return problem ? { ...q, problem } : q;
     });
   }
@@ -842,7 +854,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       });
       const o = { ...g.opts, intent: g.opts?.intent ?? intent };
       // ONE sheet: the first deposit asks with the whole plan, the others are planned steps of it.
-      await ask(main(), items.map((x) => ({ address: relayFor(x.asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] })), o, relayLater('to-sub-wallet'), g.extra);
+      await ask(main(), items.map((x) => ({ address: relayFor(x.asset), abi: snapRelayAbi, functionName: 'deposit', args: [PH, PH, '0x'] })), o, relayLater('to-sub-wallet', { assets: items.map((x) => x.asset) }), g.extra);
       await g.prepare({
         ...o,
         onProgress: (p) => {
@@ -877,7 +889,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
       const spends = items.map((x, i) => ({ asset: x.asset, amount: amounts[i]! }));
       // The main account's later withdrawals (one per token), planned for the same sheet as live (MainGas.later).
       const laterPlan = planMain(items.map(() => 'relayWithdraw' as const));
-      const later = [...relayLater('to-main'), ...laterGasLines(laterPlan, items.length, BNB_USD)];
+      const later = [...relayLater('to-main', { gasSaid: true }), ...laterGasLines(laterPlan, items.length, BNB_USD)];
       const r = await accountBatch(index, calls, spends, o, { later, canLeave: true }, DEPOSIT_STEPS);
       const batch = newBatch();
       laterOf.set(batch, { confirmed: laterGasOf(laterPlan, items.length), claimed: false });
@@ -1180,7 +1192,7 @@ export function createMock({ session, speed, confirm, autoGas, scenario: scenari
   // ---------------------------------------------------------------- the gas station
   const STATION = fakeAddress('snap-gas-station');
   const BNB_USD = PRICES.BNB ?? 620.4;
-  const GAS_INFO = { enabled: true, station: STATION, feeBps: 500, minTopUp: unit(1), maxDripWei: 5_000_000_000_000_000n, bnbUsd: BNB_USD, maxAdvanceWei: DEFAULT_MAX_ADVANCE_WEI, gasPriceWei: MOCK_GAS_PRICE };
+  const GAS_INFO = { enabled: true, station: STATION, feeBps: 200, minTopUp: unit(1), maxDripWei: 10_000_000_000_000_000n, bnbUsd: BNB_USD, maxAdvanceWei: DEFAULT_MAX_ADVANCE_WEI, gasPriceWei: MOCK_GAS_PRICE };
   /** The station's own transfer: 21,000 gas at 2 gwei. */
   const DRIP_GAS_WEI = 21_000n * 2_000_000_000n;
   let gasBalance = scenario === 'default' ? unit(2.4) : 0n;

@@ -20,6 +20,7 @@ import { dripNonce, GAS_DOMAIN } from '../gas.ts';
 import { snapSubAccountAbi } from '../generated/abis.ts';
 import {
   authorizationNote,
+  selfAuthorizationNote,
   BATCH_TYPES,
   batchDomain,
   batchGas,
@@ -638,8 +639,12 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
         : new NoFeePayerError(label, `${label} can't pay the network fee: SNAP! can't send for it right now and it holds too little BNB. Try again in a minute.`);
     }
     const sponsored = p.choice.payer === 'account' || p.choice.payer === 'gas-account';
+    // Self-paid, several calls (or one to itself) go out as execute() from the account (selfExecute), which turns on
+    // the account code when it doesn't run it yet: the sheet says so too.
+    const selfAuth = p.choice.payer === 'account-bnb' && !(p.calls.length === 1 && getAddress(p.calls[0]!.address) !== address);
     const notes = [
       ...(sponsored && delegated.get(address) !== true ? [authorizationNote(label)] : []),
+      ...(selfAuth && delegated.get(address) !== true ? [selfAuthorizationNote(label)] : []),
       ...(p.choice.payer === 'gas-account' ? [gasAccountNote(label)] : []),
     ];
     // The quote runs while the sheet is open (through the mixnet each answer takes a second or more).

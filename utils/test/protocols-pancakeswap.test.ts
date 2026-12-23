@@ -9,7 +9,7 @@ import { UserRejectedError, type SignRequest } from '../src/api.ts';
 import { ASSETS } from '../src/chain.ts';
 import { createMockSnap } from '../src/mock-entry.ts';
 import { PANCAKE_TESTNET_TOKENS, PANCAKE_V2_FEE_BPS, PCS, USDC, V2_FARMS, WBNB, fullRange, lpMinted, rangeAround, snapTokens, v2Out, v3Amounts, v3Pair } from '../src/protocols/pancakeswap-data.ts';
-import { GAS_RESERVE_WEI, candidatePaths, checkSettings, createPancakeSwap, rewardText, swapError } from '../src/protocols/pancakeswap.ts';
+import { GAS_RESERVE_WEI, candidatePaths, checkSettings, createPancakeSwap, pancakeState, rewardText, swapError } from '../src/protocols/pancakeswap.ts';
 import type { ProtocolContext, SubWalletCall } from '../src/protocols/types.ts';
 
 const ME = getAddress('0x00000000000000000000000000000000000000a1');
@@ -479,13 +479,17 @@ describe('PancakeSwap live adapter', () => {
     const s = await createPancakeSwap(f.ctx).state(0);
     assert.ok(s.balances.some((b) => b.symbol === 'CAKE' && b.usd == null), 'no USD for PancakeSwap test tokens');
     assert.ok(s.positions.find((p) => p.id === 'token:CAKE')!.rows.some((r) => r.label === 'Test price'));
+    assert.ok(!s.positions.find((p) => p.id === 'token:NVDA')!.rows.some((r) => r.label === 'Test price'), "SNAP!'s tokens trade near the oracle: no 'Test price'");
     assert.ok(s.alerts!.some((a) => /^CAKE can't move back privately: swap to USDC or another SNAP! token first/.test(a)), 'CAKE has no relay');
     assert.ok(!s.alerts!.some((a) => /NVDA/.test(a)), 'NVDA goes back through its relay');
     assert.ok(!s.alerts!.some((a) => /Low on BNB/.test(a)), 'no BNB warning when SNAP! pays the fees');
     assert.equal(s.positions.find((p) => p.id === 'token:CAKE')!.note, 'A test token with no real value. No relay for this token: swap it to USDC to move it back');
     assert.equal(s.positions.find((p) => p.id === 'token:NVDA')!.note, 'A test token with no real value');
     const low = await createPancakeSwap(fake({ gasless: false, balances: { native: 10n ** 12n } }).ctx).state(0);
-    assert.ok(low.alerts!.some((a) => /^Low on BNB for network fees \(0\.000001 BNB\)\. Add USDC to this account so SNAP! can pay its fees\.$/.test(a)), low.alerts!.join(' | '));
+    assert.ok(low.alerts!.some((a) => /^Low on BNB for network fees \(0\.000001 BNB\), and SNAP! can't send for this account right now: try again in a minute, or add BNB to it\.$/.test(a)), low.alerts!.join(' | '));
+    // The main account never pays in USDC: BNB, or the gas account with the switch on.
+    const mainLow = pancakeState(-1, zeroAddress, [], { lp: [], farms: [], v3: [] } as never, false);
+    assert.deepEqual(mainLow.alerts, ['Low on BNB for network fees (0 BNB): add BNB to your main address, or turn on Cover network fees automatically in Profile.']);
   });
 
   it('reads every token balance in one multicall naming only this sub-wallet', async () => {

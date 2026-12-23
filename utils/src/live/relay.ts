@@ -61,17 +61,31 @@ import { isFeeRose, isUnsure, type AccountBalances } from './sponsor.ts';
  * wallet's own sub-wallet or main account), so confirming the deposit is confirming the whole transfer. The relay
  * watcher then finishes it in the background without asking each time.
  */
-export function relayLater(direction: RelayTicket['direction']): string[] {
-  return direction === 'to-sub-wallet'
-    ? [
-        "Once the relay batch is full and a random wait has passed, the account signs its withdrawal and the SNAP! server sends it. You won't be asked again.",
-        'The amount the account receives becomes public at its address. The relay keeps its fee.',
-        "BNB arrives as WBNB and turns into BNB right away; that network fee comes out of what arrived, or out of the account's USDC.",
-      ]
-    : [
-        "Once the relay batch is full and a random wait has passed, your main account takes it out of the relay into your private balance. You won't be asked again.",
-        'That withdrawal is a transaction from your main account: it pays a small network fee in BNB, and the amount stays hidden.',
-      ];
+export function relayLater(
+  direction: RelayTicket['direction'],
+  o: {
+    /** What is moving (to an account): the BNB line only when BNB is among them. */
+    assets?: readonly AssetSymbol[];
+    /** The sheet's own lines say what pays the main account's withdrawal (laterGasLines): no payer here then. */
+    gasSaid?: boolean;
+  } = {},
+): string[] {
+  if (direction === 'to-sub-wallet') {
+    return [
+      "Once the relay batch is full and a random wait has passed, the account signs its withdrawal and the SNAP! server sends it. You won't be asked again.",
+      'The amount the account receives becomes public at its address. The relay keeps its fee.',
+      // Only BNB payouts are unwrapped (toNative): from the account's USDC, else out of the WBNB, else it stays WBNB.
+      ...(o.assets?.includes('BNB')
+        ? ["BNB arrives as WBNB and turns into BNB right away: that small network fee is paid from the account's USDC, else out of the BNB that arrived (with neither, it stays WBNB)."]
+        : []),
+    ];
+  }
+  return [
+    "Once the relay batch is full and a random wait has passed, your main account takes it out of the relay into your private balance. You won't be asked again.",
+    o.gasSaid
+      ? 'That withdrawal is a transaction from your main account, and the amount stays hidden.'
+      : 'That withdrawal is a transaction from your main account: its small network fee is paid in BNB, or by your gas account if the BNB runs low (with Cover network fees automatically on). The amount stays hidden.',
+  ];
 }
 
 /**
@@ -413,11 +427,11 @@ export function createRelay(d: RelayDeps): Pick<
    * Asks the deposit's sheet (unless asked ahead already), with what the transfer sets going and, from the main
    * account, the network fee's plan (`extra`: MainGas.plan).
    */
-  async function askDeposit(from: HDAccount, asset: AssetSymbol, direction: RelayTicket['direction'], opts?: ActionOptions, extra?: Partial<Draft>) {
+  async function askDeposit(from: HDAccount, asset: AssetSymbol, direction: RelayTicket['direction'], opts?: ActionOptions, extra?: Partial<Draft>, assets: readonly AssetSymbol[] = [asset]) {
     const relay = relayInfo(asset);
     const placeholder = { address: relay.address, abi: snapRelayAbi, functionName: 'deposit', args: [PLACEHOLDER_HANDLE, PLACEHOLDER_HANDLE, '0x'] };
     if (d.gate.isAhead(opts, from, placeholder)) return opts;
-    const lines = { ...extra, later: relayLater(direction) };
+    const lines = { ...extra, later: relayLater(direction, { assets }) };
     return d.mainGas ? d.mainGas.ahead(from, placeholder, opts, lines) : d.gate.ahead(from, placeholder, opts, lines);
   }
 
@@ -839,8 +853,9 @@ export function createRelay(d: RelayDeps): Pick<
     if (!relayOf(asset)) return `${asset} can't move privately yet`;
     if (amount <= 0n) return 'Enter an amount above zero';
     if (terms && amount < terms.least) {
-      const gasPart = terms.gift && !terms.hasGas ? `, and an account's first payout from this relay must be at least ${u(terms.minGas)}` : '';
-      return `At least ${u(terms.least)}: the relay takes a ${u(terms.fee)} fee${gasPart}`;
+      // No gas gift: anything above the fee goes ("At least 1.00 USDC" would read as if 1 were enough).
+      if (!(terms.gift && !terms.hasGas)) return `More than ${u(terms.fee)}: the relay takes a ${u(terms.fee)} fee`;
+      return `At least ${u(terms.least)}: the relay takes a ${u(terms.fee)} fee, and an account's first payout from this relay must be at least ${u(terms.minGas)}`;
     }
     if (q.available !== null && spent > q.available) return `More than your private ${asset} (${plainAmount(asset, q.available)})`;
     return undefined;
@@ -1191,7 +1206,7 @@ export function createRelay(d: RelayDeps): Pick<
     // 1.2× of it. A self-paid fee has no sponsor quote.
     const live = fee.payer === 'account-bnb' ? undefined : quoteLiveOf(sub, items, planned, returnSpends(items, first));
     const lg = await laterGas;
-    await d.gate.batch(sub, planned, o, { networkFee: fee, ...(live ? { networkFeeLater: live.catch(() => undefined) } : {}), later: [...relayLater('to-main'), ...(lg?.lines ?? [])] });
+    await d.gate.batch(sub, planned, o, { networkFee: fee, ...(live ? { networkFeeLater: live.catch(() => undefined) } : {}), later: [...relayLater('to-main', { gasSaid: !!lg?.lines.length }), ...(lg?.lines ?? [])] });
     if (cached) {
       // Now the exact state: allowances and operators already given are dropped from the batch.
       st = await readReturnState(sub, items);
@@ -1435,7 +1450,7 @@ export function createRelay(d: RelayDeps): Pick<
       // steps (a gas top-up first, an advance) join the same sheet.
       const g = await planDeposits(items, { ...rest, intent }, intent.title, intent.steps ?? fundManySteps(items));
       // The one sheet first (the first deposit's, asked ahead); the others find their planned slot in the same intent.
-      const o = (await askDeposit(m, items[0]!.asset, 'to-sub-wallet', g.opts, g.extra)) ?? g.opts ?? { ...rest, intent };
+      const o = (await askDeposit(m, items[0]!.asset, 'to-sub-wallet', g.opts, g.extra, items.map((x) => x.asset))) ?? g.opts ?? { ...rest, intent };
       // A top-up first, when planned: every row shows its progress; a failure rejects with nothing sent to the relay.
       await g.prepare({
         ...o,
@@ -1517,8 +1532,9 @@ export function createRelay(d: RelayDeps): Pick<
       ]);
       if (amount < least) {
         throw new Error(
-          `Send at least ${fmt(asset, least)} ${asset}: the relay takes a ${fmt(asset, fee)} ${asset} fee` +
-            (gift && !hasGas ? `, and an account's first payout from this relay must be at least ${fmt(asset, minGas)} ${asset}` : ''),
+          gift && !hasGas
+            ? `Send at least ${fmt(asset, least)} ${asset}: the relay takes a ${fmt(asset, fee)} ${asset} fee, and an account's first payout from this relay must be at least ${fmt(asset, minGas)} ${asset}`
+            : `Send more than ${fmt(asset, fee)} ${asset}: the relay takes a ${fmt(asset, fee)} ${asset} fee`,
         );
       }
       opts?.onProgress?.({ step: 'decrypting', detail: 'Checking your private balance' });

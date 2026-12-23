@@ -164,7 +164,7 @@ void describe('sponsored batches: the pure parts', () => {
     const f = (x: Partial<NetworkFee>) => feeText({ payer: 'account', token: 'USDC', amount: 30_000n, max: 60_000n, estimate: false, transactions: 1, ...x }, 'Trading');
     assert.deepEqual(f({}), { value: 'About 0.03 USDC from Trading', detail: 'SNAP! sends this and pays the BNB; Trading pays it back in USDC. Nothing links Trading to you.' });
     assert.equal(f({ amount: 1n }).value, 'About 0.01 USDC from Trading', 'at least a cent');
-    assert.equal(f({ token: 'WBNB', amount: 61_234_567_000_000n }).value, 'About 0.0000612346 BNB from Trading');
+    assert.equal(f({ token: 'WBNB', amount: 61_234_567_000_000n }).value, 'About 0.0000612346 WBNB from Trading');
     assert.match(f({ token: 'WBNB' }).detail, /pays it back in WBNB/);
     assert.deepEqual(f({ payer: 'gas-account', token: undefined }), { value: 'About $0.03 from your gas account', detail: 'The SNAP! server learns that Trading is yours. Nothing on-chain shows it.' });
     assert.deepEqual(f({ payer: 'account-bnb', token: undefined, amount: 4n * 10n ** 14n }), { value: "About 0.0004 BNB from Trading's BNB", detail: 'Trading sends this itself.' });
@@ -694,6 +694,19 @@ void describe('sponsored batches: the adversarial review', () => {
     const w = await world({ usdc: 10_000_000n, routed: true });
     await w.sponsor.sendCalls(w.account, [approve], {});
     assert.deepEqual(w.routes, ['public:/sponsor/info', 'account:/sponsor/quote', 'account:/sponsor/execute']);
+  });
+
+  void it('a self-paid batch says it turns on the account code (EIP-7702); one plain call to another address does not', async () => {
+    const w = await world({ native: 10n ** 17n, info: { enabled: false } });
+    await w.sponsor.sendCalls(w.account, [approve, swap], {}).catch(() => undefined);
+    assert.equal(w.shown[0]!.networkFee?.payer, 'account-bnb');
+    assert.ok(
+      w.shown[0]!.notes!.includes("If Trading doesn't run SNAP!'s account code yet, it also turns it on (EIP-7702) so it can send these calls as one transaction. This stays on."),
+      w.shown[0]!.notes!.join(' | '),
+    );
+    const one = await world({ native: 10n ** 17n, info: { enabled: false } });
+    await one.sponsor.sendCalls(one.account, [approve], {}).catch(() => undefined);
+    assert.ok(!(one.shown[0]!.notes ?? []).some((n) => /EIP-7702|account code/.test(n)), 'a plain transaction: no account code');
   });
 
   void it("a self-paid transaction offers the network's price (at least 0.2 gwei), never twice it", async () => {

@@ -6,7 +6,7 @@ import type { Draft } from '../confirm.ts';
 import { pancakeRouterAbi } from './abis.ts';
 import { ROUTER, WBNB, quote as routerQuote, swapCall, swapSteps, type RouterQuote } from './pancake-router.ts';
 import { SWAP_TOKENS } from './pancake-router.ts';
-import { approvalIfShort, approveStep, balancesAt, deadline, fmt, minOut, passThrough, plainError, readTokens, sendAll, spendsOf } from './shared.ts';
+import { approvalIfShort, approveStep, balancesAt, deadline, fmt, lowGasAlert, minOut, passThrough, plainError, readTokens, sendAll, spendsOf } from './shared.ts';
 import type { ActionResult, ProtocolAdapter, ProtocolContext, ProtocolPosition, ProtocolState, SubWalletCall, TokenAmount } from './types.ts';
 
 /**
@@ -1005,7 +1005,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
     network: 'BNB testnet' as const,
     summary: 'Trade, launch and track meme coins on Flap from this account',
     notes: [
-      'Testnet meme coins: worthless, and only BNB comes back out (sell to USDC to return funds through the relay).',
+      'Testnet meme coins are worthless. Selling pays BNB (or USDC if you choose), and both go back to your private balance from the Accounts page.',
       'On the curve Flap takes 1% of every trade; graduated tokens trade on PancakeSwap (0.2% on testnet). Some tokens add their own tax. The default slippage is 5%, and SNAP! refuses a trade that moves the price 20% or more.',
       "The token list comes from the last 75 minutes of on-chain activity (page further back as far as the RPC keeps logs) and Flap's own boards; paste any Flap token address to trade it.",
     ],
@@ -2019,7 +2019,7 @@ export function createFlap(ctx: ProtocolContext): ProtocolAdapter<FlapActions> {
         } catch {}
       }
       const bnb = base.find((b) => b.symbol === 'BNB')?.amount ?? 0n;
-      const alerts = !ctx.gasless(i) && bnb < GAS_RESERVE / 3n ? [`Low on BNB for network fees (${fmt(bnb, 18, 6)} BNB). Add USDC to this account so SNAP! can pay its fees.`] : undefined;
+      const alerts = !ctx.gasless(i) && bnb < GAS_RESERVE / 3n ? [lowGasAlert(i, bnb)] : undefined;
       return { subWallet: i, address: me, balances: [...base, ...extra], positions, alerts, at: Date.now() };
     },
     actions,

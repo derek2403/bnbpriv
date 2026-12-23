@@ -137,6 +137,22 @@ void describe('planMainGasFrom', () => {
     assert.equal(a.kind === 'topup-first' && a.advance, true);
     assert.match((planMainGasFrom(base({ ...t, gasAccount: { balance: 0n, debt: 1n } })) as { reason: string }).reason, /advance isn't repaid/);
   });
+
+  void it('one advance per wallet per day: never offered again within 24 hours of the last', () => {
+    const now = 1_800_000_000_000;
+    const t = { wantWei: (MAIN_GAS_UNITS.confidentialTransfer * 3n * GWEI) / 1n, minWei: MAIN_GAS_UNITS.confidentialTransfer * 2n * GWEI, feeWei: MAIN_GAS_UNITS.confidentialTransfer * 2n * GWEI, forTopUp: true };
+    const recent = { balance: 0n, debt: 0n, lastAdvanceAt: now - 3 * 3_600_000 };
+    for (const p of [planMainGasFrom(base({ now, gasAccount: recent })), planMainGasFrom(base({ ...t, now, gasAccount: recent }))]) {
+      assert.equal(p.kind, 'none');
+      assert.match((p as { reason: string }).reason, /already advanced BNB to this wallet in the last day \(again in about 21 hours\)/);
+    }
+    // A day later it is offered again; with BNB for the top-up's own fee no advance is needed at all.
+    const old = { balance: 0n, debt: 0n, lastAdvanceAt: now - 25 * 3_600_000 };
+    assert.equal((planMainGasFrom(base({ now, gasAccount: old })) as { advance?: boolean }).advance, true);
+    const topUpFee = MAIN_GAS_UNITS.confidentialTransfer * 2n * GWEI;
+    const own = planMainGasFrom(base({ now, gasAccount: recent, balance: topUpFee * 2n, wantWei: topUpFee * 10n, minWei: topUpFee * 7n }));
+    assert.equal(own.kind === 'topup-first' && own.advance, false);
+  });
 });
 
 void describe('drip and advance sizing: never more than the transactions need', () => {
@@ -395,6 +411,12 @@ void describe('the advance (live)', () => {
       [409, { error: 'owed', code: 'advance-outstanding' }, /isn't repaid yet/],
       [402, { error: 'The gas station advances at most 3000 wei', code: 'not-eligible', reason: 'over-max' }, /can't advance BNB to this wallet: The gas station advances at most/],
       [429, { error: 'busy', code: 'rate-limited', retryAt: Date.now() + 120_000 }, /busy: try again in about 2 minutes/],
+      // The usual 429: this wallet's one advance of the day. Not "busy", and in hours.
+      [
+        429,
+        { error: 'This account had an advance in the last 24 hours; try again later', code: 'rate-limited', retryAt: Date.now() + 5 * 3_600_000 },
+        /already advanced BNB to this wallet in the last day: add BNB to your main account, or try again in about 5 hours/,
+      ],
       [503, { error: 'low', code: 'off' }, /can't advance BNB right now/],
     ] as const) {
       const net = fakeNetwork({ balance: 0n, advance: { status, body } });

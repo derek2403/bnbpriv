@@ -84,8 +84,9 @@ void describe('accounts (demo)', () => {
     const items = [{ asset: 'USDC', amount: unit(50) }, { asset: 'BNB', amount: unit(0.1) }];
     const quotes = await snap.subWallets.quoteFund(w.index, items);
     assert.deepEqual(quotes.map((q) => [q.asset, q.fee, q.receive, q.least, q.bringsGas, q.problem]), [
-      ['USDC', 0n, unit(50), 1n, false, undefined],
-      ['BNB', 0n, unit(0.1), 1n, false, undefined],
+      // The demo relay takes the deployed fee (about $1), as live; the least is that fee plus one unit.
+      ['USDC', unit(1), unit(49), unit(1) + 1n, false, undefined],
+      ['BNB', unit(0.0023), unit(0.0977), unit(0.0023) + 1n, false, undefined],
     ]);
     assert.equal(quotes[0]!.available, usdcBefore);
     assert.ok(quotes.every((q) => typeof q.at === 'number' && Date.now() - q.at < 5_000));
@@ -107,10 +108,10 @@ void describe('accounts (demo)', () => {
     await untilDone(snap, r.tickets);
     const after = await snap.subWallets.balancesOf(w.index);
     const of = (a: string) => after.balances.find((b) => b.asset === a)?.amount;
-    assert.equal(of('USDC'), unit(50));
-    // Exactly what was sent: demo accounts get no first-payout BNB (the demo sponsor pays their fees).
-    assert.equal(of('BNB'), unit(0.1));
-    assert.equal(after.gas, 100_000_000_000_000_000n);
+    assert.equal(of('USDC'), unit(49));
+    // What was sent less the relay fee: demo accounts get no first-payout BNB (the demo sponsor pays their fees).
+    assert.equal(of('BNB'), unit(0.0977));
+    assert.equal(after.gas, 97_700_000_000_000_000n);
   });
 
   void it('a cancelled sheet sends nothing', async () => {
@@ -129,11 +130,12 @@ void describe('accounts (demo)', () => {
   void it('an item with a problem throws before any sheet', async () => {
     const s = sheets();
     const snap = await demo(s.confirm);
-    const q = await snap.subWallets.quoteFund(2, [{ asset: 'USDC', amount: unit(1) }, { asset: 'NVDA', amount: unit(1_000) }, { asset: 'BNB', amount: 0n }]);
+    const q = await snap.subWallets.quoteFund(2, [{ asset: 'USDC', amount: unit(2) }, { asset: 'NVDA', amount: unit(1_000) }, { asset: 'BNB', amount: 0n }, { asset: 'USDC', amount: unit(1) }]);
     assert.equal(q[0]!.problem, undefined);
+    assert.equal(q[3]!.problem, 'More than 1 USDC: the relay takes a 1 USDC fee');
     assert.match(q[1]!.problem!, /More than your private NVDA \(3\.2/);
     assert.match(q[2]!.problem!, /Enter an amount/);
-    await assert.rejects(snap.subWallets.fundMany(2, [{ asset: 'USDC', amount: unit(1) }, { asset: 'NVDA', amount: unit(1_000) }]), /More than your private NVDA/);
+    await assert.rejects(snap.subWallets.fundMany(2, [{ asset: 'USDC', amount: unit(2) }, { asset: 'NVDA', amount: unit(1_000) }]), /More than your private NVDA/);
     await assert.rejects(snap.subWallets.fundMany(99, [{ asset: 'USDC', amount: unit(1) }]), /No account (100|99)/);
     assert.equal(s.shown.length, 0);
   });
@@ -168,7 +170,8 @@ void describe('accounts (demo)', () => {
     await snap.subWallets.fundMany(1, [{ asset: 'USDC', amount: unit(20) }]).then((x) => untilDone(snap, x.tickets));
     const part = await snap.subWallets.returnMany(1, [{ asset: 'USDC', amount: unit(5) }]);
     assert.equal(part.tickets[0]!.amount, unit(5));
-    assert.equal((await snap.subWallets.balancesOf(1)).balances.find((b) => b.asset === 'USDC')!.amount, unit(14.98));
+    // 20 sent, 19 arrived (the relay's 1 USDC fee), 5 moved back, 0.02 network fee.
+    assert.equal((await snap.subWallets.balancesOf(1)).balances.find((b) => b.asset === 'USDC')!.amount, unit(13.98));
     await assert.rejects(snap.subWallets.returnMany(1, [{ asset: 'NVDA' }]), /holds no NVDA/);
   });
 
@@ -185,7 +188,8 @@ void describe('accounts (demo)', () => {
     await assert.rejects(snap.subWallets.returnMany(w.index, [{ asset: 'NVDA' }]), (e: Error) => e.name === 'NoFeePayerError' && /Stocks can't pay the network fee: add USDC to Stocks, or top up your gas account/.test(e.message));
     assert.equal(s.shown.length, shown, 'no sheet');
     const q = await snap.subWallets.quoteReturn(w.index, [{ asset: 'NVDA' }]);
-    assert.deepEqual([q.items[0]!.amount, q.networkFee], [unit(1), null]);
+    // 1 NVDA sent, less the relay's 0.0074 NVDA fee.
+    assert.deepEqual([q.items[0]!.amount, q.networkFee], [unit(0.9926), null]);
     auto = true;
     assert.match((await snap.sponsor.plan(w.index)).text, /^Network fees: paid by your gas account \(\$\d+\.\d\d credit\)$/);
     const gasBefore = (await snap.gas.account()).balance;

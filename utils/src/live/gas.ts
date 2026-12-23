@@ -7,6 +7,7 @@ import { registerContracts, type ContractCall, type Draft } from '../confirm.ts'
 import { confidentialAssetAbi } from '../generated/abis.ts';
 import {
   advanceOptions,
+  ADVANCE_EVERY_MS,
   DEFAULT_MAX_ADVANCE_WEI,
   dripNonce,
   dripOptions,
@@ -24,6 +25,7 @@ import {
   parseGasInfo,
   planMainGasFrom,
   topUpIntent,
+  waitText,
   type LaterGas,
   type MainGasCall,
   type MainGasPlan,
@@ -177,7 +179,7 @@ export interface LiveGas extends GasApi {
 
 export function createGas(d: GasDeps): LiveGas {
   /** The last balance seen, per main account. */
-  let known: { main: Address; balance: bigint; debt?: bigint } | undefined;
+  let known: { main: Address; balance: bigint; debt?: bigint; lastAdvanceAt?: number } | undefined;
   const mainNow = () => {
     try {
       return d.session().main.address;
@@ -185,9 +187,17 @@ export function createGas(d: GasDeps): LiveGas {
       return undefined;
     }
   };
-  const remember = (balance: bigint | undefined, debt?: bigint) => {
+  const remember = (balance: bigint | undefined, debt?: bigint, lastAdvanceAt?: number) => {
     const m = mainNow();
-    if (m && balance !== undefined) known = { main: m, balance, ...(debt !== undefined ? { debt } : known?.main === m && known.debt !== undefined ? { debt: known.debt } : {}) };
+    if (!m || balance === undefined) return;
+    const was = known?.main === m ? known : undefined;
+    const advancedAt = lastAdvanceAt ?? was?.lastAdvanceAt;
+    known = {
+      main: m,
+      balance,
+      ...(debt !== undefined ? { debt } : was?.debt !== undefined ? { debt: was.debt } : {}),
+      ...(advancedAt !== undefined ? { lastAdvanceAt: advancedAt } : {}),
+    };
   };
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const main = () => d.session().main;
@@ -340,8 +350,8 @@ export function createGas(d: GasDeps): LiveGas {
   }
   const forgetMainRead = () => void (mainCache = undefined);
 
-  /** The gas account's balance and debt alone (POST /gas/account): no pending credits, no names. */
-  async function balanceAndDebt(): Promise<{ balance: bigint; debt: bigint }> {
+  /** The gas account's balance, debt and last advance alone (POST /gas/account): no pending credits, no names. */
+  async function balanceAndDebt(): Promise<{ balance: bigint; debt: bigint; lastAdvanceAt?: number }> {
     // A top-up sent earlier but not credited yet (the station was still reading it) is asked for first, so a plan
     // never puts a second top-up first for money already on its way. Usually none: a local read only.
     for (const hash of await pendingList().catch(() => [] as Hex[])) {
@@ -349,9 +359,9 @@ export function createGas(d: GasDeps): LiveGas {
     }
     const r = await call('/gas/account', await accountAuth());
     if (r.status !== 200) throw new Error(failure(r));
-    const { balance, debt } = parseGasAccount(r.body, () => undefined);
-    remember(balance, debt);
-    return { balance, debt };
+    const { balance, debt, lastAdvanceAt } = parseGasAccount(r.body, () => undefined);
+    remember(balance, debt, lastAdvanceAt);
+    return { balance, debt, ...(lastAdvanceAt !== undefined ? { lastAdvanceAt } : {}) };
   }
 
   async function planMainGas(wantWei: bigint, o: PlanOptions & { minWei?: bigint; feeWei?: bigint; read?: MainRead } = {}): Promise<MainGasPlan> {
@@ -364,7 +374,10 @@ export function createGas(d: GasDeps): LiveGas {
     if (read.balance >= wantWei) return planMainGasFrom(base);
     if (!base.autoGas) return planMainGasFrom(base);
     // Short: the station's terms, the gas account and the private USDC, at once. A read that fails counts as unknown.
-    const kept = o.knownAccount && known && known.main === mainNow() ? { balance: known.balance, debt: known.debt ?? 0n } : undefined;
+    const kept =
+      o.knownAccount && known && known.main === mainNow()
+        ? { balance: known.balance, debt: known.debt ?? 0n, ...(known.lastAdvanceAt !== undefined ? { lastAdvanceAt: known.lastAdvanceAt } : {}) }
+        : undefined;
     const [i, ga, usdc] = await Promise.all([
       info().catch(() => undefined),
       kept ? Promise.resolve(kept) : balanceAndDebt().catch(() => undefined),
@@ -381,6 +394,23 @@ export function createGas(d: GasDeps): LiveGas {
     return planMainGas(value + (feeWei * MAIN_GAS_MARGIN.num) / MAIN_GAS_MARGIN.den, { ...o, minWei: value + feeWei, feeWei, read });
   }
 
+  /** A refusal's retryAt in ms (the station sends ms; seconds are accepted too). */
+  const retryAtOf = (r: { body: Record<string, unknown> }) => {
+    const at = typeof r.body.retryAt === 'number' ? r.body.retryAt : undefined;
+    return at === undefined ? undefined : at < 1e12 ? at * 1000 : at;
+  };
+  /**
+   * When a 429 is the one-advance-per-day limit (backend gasBook admitAdvance: "had an advance in the last 24
+   * hours"), the time it ends (ms); undefined for the short waits (one in flight, the hourly cap).
+   */
+  function dailyRetryAt(r: { status: number; body: Record<string, unknown> }): number | undefined {
+    if (r.body.code !== 'rate-limited' && r.status !== 429) return undefined;
+    const at = retryAtOf(r);
+    const said = typeof r.body.error === 'string' ? r.body.error : '';
+    if (/24 hours|last day/i.test(said)) return at ?? Date.now() + ADVANCE_EVERY_MS;
+    return at !== undefined && at - Date.now() > 60 * 60_000 ? at : undefined;
+  }
+
   /** The station's answer to an advance it refused, in plain words. */
   function advanceFailure(r: { status: number; body: Record<string, unknown> }): string {
     const code = r.body.code;
@@ -389,9 +419,11 @@ export function createGas(d: GasDeps): LiveGas {
     if (code === 'advance-outstanding' || (r.status === 409 && !code)) return "The gas station's last advance to this wallet isn't repaid yet: add BNB to your main account";
     if (code === 'not-eligible' || r.status === 402) return `The gas station can't advance BNB to this wallet${said ? `: ${said}` : ''}`;
     if (code === 'rate-limited' || r.status === 429) {
-      const at = typeof r.body.retryAt === 'number' ? r.body.retryAt : undefined;
-      const mins = at ? Math.max(1, Math.ceil(((at < 1e12 ? at * 1000 : at) - Date.now()) / 60_000)) : undefined;
-      return `The gas station is busy: try again ${mins ? `in about ${mins} minute${mins === 1 ? '' : 's'}` : 'later'}, or add BNB to your main account`;
+      // Its usual reason: this wallet had its one advance of the day. Not "busy" then, and not minutes.
+      const daily = dailyRetryAt(r);
+      if (daily !== undefined) return `The gas station already advanced BNB to this wallet in the last day: add BNB to your main account, or try again in ${waitText(daily)}`;
+      const at = retryAtOf(r);
+      return `The gas station is busy: try again ${at ? `in ${waitText(at)}` : 'later'}, or add BNB to your main account`;
     }
     if (code === 'off' || r.status === 503) return `The gas station can't advance BNB right now${said ? ` (${said})` : ''}: add BNB to your main account, or try again later`;
     return failure(r);
@@ -410,6 +442,9 @@ export function createGas(d: GasDeps): LiveGas {
     const signature = await m.signTypedData(typed);
     const r = await call('/gas/advance', { ...message, deadline: Number(message.deadline), signature });
     if (r.status !== 200 || typeof r.body.hash !== 'string') {
+      // Refused for the daily limit: the next plan doesn't offer an advance again before it ends.
+      const again = dailyRetryAt(r);
+      if (again !== undefined && known && known.main === m.address) known = { ...known, lastAdvanceAt: again - ADVANCE_EVERY_MS };
       // The code and reason stay on the error: the write path drips instead on 'gas-account-covers' (live/index.ts).
       throw Object.assign(new Error(advanceFailure(r)), {
         ...(typeof r.body.code === 'string' ? { code: r.body.code } : {}),
@@ -421,7 +456,7 @@ export function createGas(d: GasDeps): LiveGas {
     await d.publicClient.waitForTransactionReceipt({ hash });
     forgetMainRead();
     const debt = uint(r.body.debt);
-    if (debt !== undefined && known) known = { ...known, debt };
+    if (known && known.main === m.address) known = { ...known, ...(debt !== undefined ? { debt } : {}), lastAdvanceAt: Date.now() };
     return { hash, amount: uint(r.body.amount) ?? want, ...(debt !== undefined ? { debt } : {}) };
   }
 
@@ -442,8 +477,8 @@ export function createGas(d: GasDeps): LiveGas {
       const read = (async () => {
         const r = await call('/gas/account', await accountAuth());
         if (r.status !== 200) return undefined;
-        const { balance, debt } = parseGasAccount(r.body, () => undefined);
-        remember(balance, debt);
+        const { balance, debt, lastAdvanceAt } = parseGasAccount(r.body, () => undefined);
+        remember(balance, debt, lastAdvanceAt);
         return free({ balance, debt });
       })().catch(() => undefined);
       try {
@@ -462,8 +497,8 @@ export function createGas(d: GasDeps): LiveGas {
       const r = await call('/gas/account', await accountAuth());
       if (r.status !== 200) throw new Error(failure(r));
       const accounts = await accountsByAddress();
-      const { balance, debt, history } = parseGasAccount(r.body, (to) => accounts.get(getAddress(to)));
-      remember(balance, debt);
+      const { balance, debt, history, lastAdvanceAt } = parseGasAccount(r.body, (to) => accounts.get(getAddress(to)));
+      remember(balance, debt, lastAdvanceAt);
       return { balance, balanceUsd: Number(balance) / 1e6, history, pending: (await pendingList()).length, ...(debt > 0n ? { debt } : {}) };
     },
     async topUp(amount, opts) {

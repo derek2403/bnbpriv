@@ -3,7 +3,7 @@ import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAdd
 import type { ActionOptions, Address, PlannedSignature, SignIntent } from '../api.ts';
 import { readBalancesOnce } from '../live/quickList.ts';
 import { testTokenAbi } from './abis.ts';
-import type { ActionResult, CallSpend, ProtocolContext, SendCallsOpts, SubWalletCall, TokenAmount } from './types.ts';
+import { MAIN_ACCOUNT, type ActionResult, type CallSpend, type ProtocolContext, type SendCallsOpts, type SubWalletCall, type TokenAmount } from './types.ts';
 
 /** Helpers every live adapter can use. All reads go through ctx.client (unbatched): they name a sub-wallet. */
 
@@ -34,6 +34,18 @@ export async function sendAll(ctx: ProtocolContext, subWallet: number, calls: Su
 
 /** True when this account's network fees need none of its BNB (SNAP! pays them, or the gas account does). */
 export const gasless = (ctx: ProtocolContext, subWallet: number): boolean => ctx.gasless(subWallet);
+
+/**
+ * The "Low on BNB" alert for an account SNAP! can't pay fees for right now (ctx.gasless false). The main account
+ * never uses the sponsor: it pays in BNB, or from the gas account with "Cover network fees automatically" on (that
+ * is what gasless means for it). For another account it means the sponsor didn't answer, so USDC can't pay either:
+ * only its own BNB can.
+ */
+export function lowGasAlert(subWallet: number, bnb: bigint): string {
+  return subWallet === MAIN_ACCOUNT
+    ? `Low on BNB for network fees (${fmt(bnb, 18, 6)} BNB): add BNB to your main address, or turn on Cover network fees automatically in Profile.`
+    : `Low on BNB for network fees (${fmt(bnb, 18, 6)} BNB), and SNAP! can't send for this account right now: try again in a minute, or add BNB to it.`;
+}
 
 /** How much of `token` a "Max" should leave for the network fee: 0 unless it is the only way this account can pay. */
 export const feeReserve = (ctx: ProtocolContext, subWallet: number, token: Address | 'native' = 'native'): Promise<bigint> => ctx.feeReserve(subWallet, token);

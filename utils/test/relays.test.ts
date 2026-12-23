@@ -15,7 +15,7 @@ import { snapRelayAbi } from '../src/generated/abis.ts';
 import { createKeys, memoryStore } from '../src/keys.ts';
 import type { LiveModuleDeps } from '../src/live/deps.ts';
 import { SWEEP_FEE, sweepFeeOf } from '../src/live/receive.ts';
-import { createRelay, relayInfo, ticketRelay, wrapRate, type StoredTicket } from '../src/live/relay.ts';
+import { createRelay, relayInfo, relayLater, ticketRelay, wrapRate, type StoredTicket } from '../src/live/relay.ts';
 import { createFunding, fundingIntent } from '../src/protocols/funding.ts';
 
 const PHRASE = 'test test test test test test test test test test test junk';
@@ -91,6 +91,19 @@ void describe('the relay list', () => {
     assert.equal(ticketRelay({ relay: A, asset: 'NVDA' }).address, getAddress(relaysFile.relay.NVDA.address));
     assert.equal(relayAt(relaysFile.relay.MSTR.address.toLowerCase())?.symbol, 'MSTR');
     assert.equal(relayAt(A), undefined);
+  });
+});
+
+void describe("the sheet's follow-up lines (relayLater)", () => {
+  void it('names the BNB unwrap only when BNB is added, and its payer as toNative picks it', () => {
+    assert.ok(!relayLater('to-sub-wallet', { assets: ['USDC', 'NVDA'] }).some((l) => /WBNB/.test(l)));
+    assert.ok(!relayLater('to-sub-wallet').some((l) => /WBNB/.test(l)));
+    const bnb = relayLater('to-sub-wallet', { assets: ['USDC', 'BNB'] });
+    assert.ok(bnb.includes("BNB arrives as WBNB and turns into BNB right away: that small network fee is paid from the account's USDC, else out of the BNB that arrived (with neither, it stays WBNB)."));
+  });
+  void it("says what pays the main account's withdrawal, unless the sheet's own gas lines do", () => {
+    assert.match(relayLater('to-main')[1]!, /paid in BNB, or by your gas account if the BNB runs low \(with Cover network fees automatically on\)\. The amount stays hidden\.$/);
+    assert.equal(relayLater('to-main', { gasSaid: true })[1], 'That withdrawal is a transaction from your main account, and the amount stays hidden.');
   });
 });
 
@@ -337,7 +350,7 @@ void describe('the live core moves any token through its own relay', () => {
     const { relay } = await liveRelay({ privateBnb: 1_000_000n });
     const t = await relay.fund(0, 'BNB', 10_000n);
     assert.equal(t.amount, 10_000n);
-    await assert.rejects(relay.fund(0, 'BNB', 2_300n), /^Error: Send at least 0\.002301 BNB: the relay takes a 0\.0023 BNB fee$/);
+    await assert.rejects(relay.fund(0, 'BNB', 2_300n), /^Error: Send more than 0\.0023 BNB: the relay takes a 0\.0023 BNB fee$/);
     const old = await liveRelay({ privateBnb: 1_000_000n, gasAllowance: 10n ** 15n });
     await assert.rejects(old.relay.fund(0, 'BNB', 10_000n), /Send at least 0\.0133 BNB: the relay takes a 0\.0023 BNB fee, and an account's first payout from this relay must be at least 0\.011 BNB/);
     assert.ok(old.reads.includes(`solo:gasSent@${bnbRelay}`), 'with a gift, the read naming the sub-wallet goes alone');
@@ -437,7 +450,7 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     const q = await relay.quoteFund(0, [{ asset: 'BNB', amount: 20_000n }, { asset: 'BNB', amount: 2_000n }, { asset: 'USDC', amount: 200_000_000n }]);
     // No gas gift (gasAllowance 0): the least is the fee + 1, nothing brings gas, no "first payout" text.
     assert.deepEqual([q[0]!.fee, q[0]!.receive, q[0]!.least, q[0]!.bringsGas, q[0]!.available, q[0]!.problem], [2_300n, 17_700n, 2_301n, false, 1_000_000n, undefined]);
-    assert.equal(q[1]!.problem, 'At least 0.002301 BNB: the relay takes a 0.0023 BNB fee');
+    assert.equal(q[1]!.problem, 'More than 0.0023 BNB: the relay takes a 0.0023 BNB fee');
     assert.equal(q[2]!.problem, 'More than your private USDC (100)');
     assert.equal(reads.filter((r) => r.includes('gasSent')).length, 0, 'nothing read about the account');
     // A relay that still has a gift: its minimum and its gas, as before.
@@ -463,7 +476,7 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     assert.ok((await relay.transfers()).every((t) => t.batch === r.batch));
     // A problem anywhere stops everything before any deposit.
     const again = await liveRelay({ privateBalances: enough, gasSent: true });
-    await assert.rejects(again.relay.fundMany(0, [{ asset: 'USDC', amount: 1_000_000n }, { asset: 'USDC', amount: 500n }]), /At least 1(\.00)? USDC/);
+    await assert.rejects(again.relay.fundMany(0, [{ asset: 'USDC', amount: 1_000_000n }, { asset: 'USDC', amount: 500n }]), /More than 1 USDC/);
     assert.equal(again.writes.length, 0);
   });
 

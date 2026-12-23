@@ -191,6 +191,8 @@ export const usdText = (micro: bigint) => `$${usdcText(micro)}`;
 function amountText(payer: FeePayerKind, token: 'USDC' | 'WBNB' | undefined, amount: bigint): string {
   if (payer === 'gas-account') return usdText(amount);
   if (payer === 'account' && token === 'USDC') return `${usdcText(amount)} USDC`;
+  // Sponsored and paid in WBNB: an ERC-20 fee taken from the account's WBNB, not its BNB.
+  if (payer === 'account' && token === 'WBNB') return `${bnbText(amount)} WBNB`;
   return `${bnbText(amount)} BNB`;
 }
 
@@ -239,12 +241,12 @@ export function networkFee(f: Omit<NetworkFee, 'text' | 'detail'>, accountLabel:
 export function planText(payer: FeePlan['payer'], token: FeePlan['token'], name: string, o: { creditUsd?: number; uncertain?: boolean } = {}): string {
   switch (payer) {
     case 'account':
-      return token === 'WBNB' ? `Network fees: paid in BNB by ${name}. SNAP! sends its transactions.` : `Network fees: paid in USDC by ${name}. SNAP! sends its transactions.`;
+      return token === 'WBNB' ? `Network fees: paid in WBNB by ${name}. SNAP! sends its transactions.` : `Network fees: paid in USDC by ${name}. SNAP! sends its transactions.`;
     case 'gas-account':
       if (o.uncertain) return "Network fees: your gas account, if it has credit (couldn't check it just now)";
       return o.creditUsd === undefined ? 'Network fees: paid by your gas account' : `Network fees: paid by your gas account (${dollarText(o.creditUsd)} credit)`;
     case 'account-bnb':
-      return `Network fees: paid in BNB by ${name}`;
+      return `Network fees: paid in BNB by ${name}, which sends its own transactions`;
     case 'main':
       return 'Network fees: paid in BNB by your main account';
     default:
@@ -261,5 +263,11 @@ const dollarText = (usd: number) => (usd > 0 && usd < 0.01 ? '<$0.01' : `$${usd.
  */
 export const authorizationNote = (name: string) =>
   `If this is ${name}'s first transaction, it also turns on SNAP!'s account code (EIP-7702) so SNAP! can pay its network fees. This stays on.`;
+/**
+ * The note a self-paid sheet gets (payer 'account-bnb') when the account sends several calls as one transaction and
+ * may not run its code yet: selfExecute signs an EIP-7702 authorization to SnapSubAccount then.
+ */
+export const selfAuthorizationNote = (name: string) =>
+  `If ${name} doesn't run SNAP!'s account code yet, it also turns it on (EIP-7702) so it can send these calls as one transaction. This stays on.`;
 /** The note a sheet gets when the gas account pays an account's fee. */
 export const gasAccountNote = (name: string) => `The SNAP! server learns that ${name} is yours (nothing on-chain shows it).`;

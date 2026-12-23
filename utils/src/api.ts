@@ -658,7 +658,7 @@ export interface FundQuote {
   /** Private balance of the asset as read for the check; null when it couldn't be read. */
   available: bigint | null;
   /**
-   * Plain words when the item can't go as is ("At least 6 USDC: the relay takes a 1 USDC fee", "More than your private
+   * Plain words when the item can't go as is ("More than 1 USDC: the relay takes a 1 USDC fee", "More than your private
    * USDC (4.20)", "NVDA can't move privately yet"). fundMany refuses (before any sheet) while any item has one.
    */
   problem?: string;
