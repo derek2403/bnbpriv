@@ -15,13 +15,13 @@ import { toMixRequest, toResponse } from "@nymproject/mix-fetch/dist/request.js"
 import type { HealthCheck, HostConfig, HostMemory, HostState, WireRequest } from "./hostCore";
 import { openTunnelHost, type HostKind } from "./hostClient";
 import { BACKEND_HOST, classify, IP_ECHO_URL, loggedPath, RPC_URL, rpcMethod, withoutPath, ZAMA_RELAYER_URL } from "./hosts";
-import { MAX_ATTEMPTS, READ_UNREACHABLE_TEXT, TunnelError, TunnelResetError, UNREACHABLE_TEXT } from "./reconnect";
+import { CONNECT_TIMEOUT_TEXT, TunnelError, TunnelResetError, tunnelProgress, UNREACHABLE_TEXT, untilTunnel } from "./reconnect";
 import type { OwnRequestEntry, PortClient } from "./relay";
 import { forgetIdentity } from "./smolmix";
 import { errorText, recordRoute, type RouteTag } from "./routeLog";
 import { createStore } from "./store";
 
-export { MAX_ATTEMPTS, RECONNECTING_TEXT, TunnelError, TunnelResetError, UNREACHABLE_TEXT } from "./reconnect";
+export { CONNECT_TIMEOUT_TEXT, MAX_ATTEMPTS, RECONNECTING_TEXT, TunnelError, TunnelResetError, UNREACHABLE_TEXT } from "./reconnect";
 
 export type MixFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -38,6 +38,13 @@ export interface TunnelState {
   reconnecting?: boolean;
   /** A new connection is being set up beside a working one (nothing waits; nothing to show). */
   switching?: boolean;
+  /**
+   * Requests through the current connection are going unanswered (the keeper counts them, and replaces the exit after
+   * a few), or it is being replaced for that: the Network panel says "Slow, finding a better route…", not "Connected".
+   */
+  slow?: boolean;
+  /** Why it is slow, short and plain (hostCore.ts SLOW_REQUESTS_TEXT, SLOW_KEEPALIVE_TEXT). */
+  slowWhy?: string;
   /** The user's Try again (after every attempt failed) is under way. */
   retrying?: boolean;
   /** The keeper's own retry after every attempt failed is under way (the failure stays on screen until it works). */
@@ -205,6 +212,8 @@ function fromHost(h: HostState, tabs: number): TunnelState {
     attempt: Math.max(1, h.attempt),
     reconnecting: h.reconnecting,
     switching: h.switching,
+    slow: h.slow,
+    slowWhy: h.slowWhy,
     retrying: h.retrying,
     autoRetry: h.autoRetry,
     generation: h.generation || undefined,
@@ -330,41 +339,52 @@ const tunnelFetch: MixFetch = (input, init) => {
   return viaKeeper(input, init, method !== "GET" && method !== "HEAD");
 };
 
-/** Resolves once the state passes `ok`; rejects with a TunnelError once every attempt failed. */
-function until(ok: (s: TunnelState) => boolean): Promise<void> {
-  const check = (resolve: () => void, reject: (e: unknown) => void) => {
-    const s = store.get();
-    if (ok(s)) return resolve(), true;
-    if (s.phase === "failed" && !s.retrying) return reject(new TunnelError(READ_UNREACHABLE_TEXT)), true;
-    return false;
-  };
-  return new Promise<void>((resolve, reject) => {
-    if (check(resolve, reject)) return;
-    const stop = store.subscribe(() => {
-      if (check(resolve, reject)) stop();
-    });
-  });
+/**
+ * How long a caller waits for the tunnel with nothing happening before its request fails with a TunnelError
+ * (CONNECT_TIMEOUT_TEXT), so a stuck connect never leaves a screen spinning: whenConnected (the core's account reads,
+ * snap.ts networkReady) and ensureTunnel (a proven connection: the self-test, Maximum's account list). A new phase or
+ * attempt restarts the limit (the keeper's attempt may take setupTimeoutMs 75 s, plus its probe), so they are sized
+ * above one attempt's longest step plus opening the keeper (up to 10 s for the shared one's welcome). The keeper keeps
+ * trying meanwhile, and gives up by itself after its attempts (the wait then rejects at once).
+ */
+export const CONNECT_WAIT_MS = 90_000;
+export const READY_WAIT_MS = 90_000;
+
+/**
+ * Resolves once the state passes `ok`; rejects with a TunnelError once every attempt failed, or after `timeoutMs`
+ * with no progress. Opening the keeper counts toward the first window.
+ */
+async function until(ok: (s: TunnelState) => boolean, timeoutMs: number): Promise<void> {
+  const t0 = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new TunnelError(CONNECT_TIMEOUT_TEXT)), timeoutMs)));
+  late.catch(() => undefined);
+  try {
+    await Promise.race([begin().catch((e: unknown) => Promise.reject(new TunnelError(errorText(e)))), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+  await untilTunnel(store.get, store.subscribe, ok, timeoutMs, { progress: tunnelProgress, firstMs: timeoutMs - (Date.now() - t0) });
 }
 
 /**
  * Starts the tunnel on the first call and resolves with a fetch through it once a request has come back through it.
- * Rejects with a TunnelError once every attempt has failed.
+ * Rejects with a TunnelError once every attempt has failed, or after READY_WAIT_MS with no progress.
  */
-export async function ensureTunnel(): Promise<MixFetch> {
-  const opened = begin();
-  await opened.catch((e: unknown) => Promise.reject(new TunnelError(errorText(e))));
-  await until((s) => s.phase === "ready");
+export async function ensureTunnel(timeoutMs = READY_WAIT_MS): Promise<MixFetch> {
+  await until((s) => s.phase === "ready", timeoutMs);
   return tunnelFetch;
 }
 
 /**
  * Starts the tunnel on the first call and resolves with a fetch through it as soon as it has connected, before
  * anything has come back through it: for the wallet's own reads, which then go out first, and whose first answer
- * makes it ready. Rejects with a TunnelError once every attempt has failed.
+ * makes it ready. Rejects with a TunnelError once every attempt has failed, or after CONNECT_WAIT_MS with no progress
+ * (the read then shows its error and Try again rather than waiting for ever; the core's RPC timeout only starts once
+ * this resolves).
  */
-export async function whenConnected(): Promise<MixFetch> {
-  await begin().catch((e: unknown) => Promise.reject(new TunnelError(errorText(e))));
-  await until((s) => s.phase === "ready" || s.phase === "probing");
+export async function whenConnected(timeoutMs = CONNECT_WAIT_MS): Promise<MixFetch> {
+  await until((s) => s.phase === "ready" || s.phase === "probing", timeoutMs);
   return tunnelFetch;
 }
 
@@ -378,18 +398,13 @@ export function sendThroughTunnel(run: (mixFetch: MixFetch) => Promise<Response>
   return run((input, init) => viaKeeper(input, init, opts.write));
 }
 
-/** Resolves once the tunnel is ready or has given up (never rejects): for reads that wait out a reconnect. */
+/**
+ * Resolves once the tunnel is ready or has given up (never rejects), or after CONNECT_WAIT_MS at most: for reads that
+ * wait out a reconnect (the read then goes ahead, and its own wait, whenConnected, is bounded too).
+ */
 export function whenTunnelSettled(): Promise<void> {
-  const s = store.get();
-  if (s.phase === "ready" || s.phase === "failed" || s.phase === "idle") return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const stop = store.subscribe(() => {
-      const p = store.get().phase;
-      if (p !== "ready" && p !== "failed") return;
-      stop();
-      resolve();
-    });
-  });
+  const settled = (p: TunnelPhase) => p === "ready" || p === "failed" || p === "idle";
+  return untilTunnel(store.get, store.subscribe, (s) => settled(s.phase), CONNECT_WAIT_MS).catch(() => undefined);
 }
 
 /** Whether a new route is being set up right now and requests wait for it. */

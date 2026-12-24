@@ -403,6 +403,8 @@ export function getSnap(): Promise<Snap> {
             networkMode,
             // RPC timeouts count from when the request can leave: at once on a direct route, else once the tunnel has
             // connected (not while it connects; its first answer is the wallet's own read, nym/tunnel.ts whenConnected).
+            // That wait is bounded (CONNECT_WAIT_MS, 90 s with no progress): past it the read fails with a TunnelError
+            // ("The mixnet took too long to connect. Try again.") and the screen shows its error and retry, not a spinner.
             networkReady: async (route: RouteClass) => {
               if (!nymAvailable() || viaFor(networkMode(), route) !== "nym") return;
               await (await loadNym()).whenConnected();

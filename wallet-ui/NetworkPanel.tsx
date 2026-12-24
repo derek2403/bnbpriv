@@ -174,6 +174,15 @@ function tunnelText(t: TunnelState, elapsed: number, mode: NetworkMode) {
         line: `Connected to a gateway; waiting for the first answer through the exit${t.reconnecting && t.attempt > 1 ? ` (attempt ${t.attempt} of ${MAX_ATTEMPTS})` : ""} · ${elapsed} s`,
       };
     case "ready":
+      // Up, but its requests are going unanswered: the keeper counts them, or is replacing the exit. Not "Connected".
+      if (t.slow) {
+        const why = t.slowWhy ?? "requests through this exit went unanswered";
+        return {
+          word: "Slow",
+          tone: "busy",
+          line: t.switching ? `Slow, finding a better route… Setting up a new exit beside this one: ${why}` : `Slow: ${why}`,
+        };
+      }
       return {
         word: "Connected",
         tone: "up",
@@ -194,7 +203,7 @@ function Connection({ tunnel: t }: { tunnel: TunnelState }) {
         <span className="nymText">
           Connection
           <small>
-            {`Connected since ${clock(t.connectedSince)}`}
+            {t.slow ? `Up since ${clock(t.connectedSince)} (slow)` : `Connected since ${clock(t.connectedSince)}`}
             {shared ? ` · shared by ${t.tabs && t.tabs > 1 ? `${t.tabs} tabs` : "this site's tabs"}` : " · this tab's own"}
             {` · ${t.reconnects ? `switched exit ${t.reconnects}× in the background` : "no switch yet"}`}
           </small>

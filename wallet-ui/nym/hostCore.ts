@@ -11,6 +11,17 @@
 // - Keepalive: while nothing has answered for keepaliveMs, a small request that names nobody goes through the tunnel
 //   (the RPC's eth_chainId, the backend's /health). Two that both get no answer mean the exit (or gateway) is dead.
 //   Several slow failures in a row, or the client reporting itself failed, trigger the same check at once.
+// - Requests that go unanswered: every request goes through the keeper, so it sees each answer and each transport error
+//   itself; the page tells it when it gave up waiting (its timeout: cancel with gaveUp), and a read still unanswered
+//   after requestStallMs counts too. An HTTP error status is an answer, not a failure, and a failure counts only while
+//   the link shows no sign of life (nothing answered through it quickly since that request went out): one host that is
+//   down or slow, while others answer, never replaces the exit. requestFails such failures in a row on the current
+//   link (from two hosts or more; from one host only, a keepalive to another host must fail too), or a keepalive that
+//   got no answer while nothing else answered quickly, mark its exit bad and start a switch at once (make before
+//   break); a quick answer, the keeper's own included, resets the count. After such a switch, another one waits
+//   failSwitchCooldownMs (growing) unless the link is dead. Meanwhile the state says `slow` (the panel: "Slow"), and
+//   once the new link has connected, reads go out on both it and the old one (the first answer wins); writes stay on
+//   the old one until the new one is proven.
 // - Make before break: when the link is dead (or keeps answering very slowly), a new client starts beside it. Reads
 //   still waiting on the old link are sent once more on the new one as soon as it connects; the first answer wins.
 //   The old link stays up until its writes have answered (at most writeHoldMs), then closes; a write it never
@@ -94,6 +105,13 @@ export interface HostState {
   reconnecting: boolean;
   /** A new link is being set up beside a working one (nothing to show the user). */
   switching: boolean;
+  /**
+   * Requests through the current link are going unanswered (being counted toward a switch), or a switch for that reason
+   * is under way: the Network panel says "Slow" (with "finding a better route…" while switching), not "Connected".
+   */
+  slow: boolean;
+  /** Why it is slow, short and plain for the panel (SLOW_REQUESTS_TEXT, SLOW_KEEPALIVE_TEXT). */
+  slowWhy?: string;
   /** The user's Try again after every attempt failed is under way (the bar says "Reconnecting…"). */
   retrying: boolean;
   /** The keeper's own retry after every attempt failed is under way (the bar keeps saying it couldn't reach it). */
@@ -151,6 +169,17 @@ export interface HostTimings {
   stallFails: number;
   stallQuietMs: number;
   writeHoldMs: number;
+  /** Requests through the current link that failed in a row (no answer in time, a transport error) before a switch. */
+  requestFails: number;
+  /** A read still unanswered after this long counts as one failure (it keeps waiting for its answer). */
+  requestStallMs: number;
+  /**
+   * After a switch for unanswered requests, the next one waits this long (index: switches in a row, the last repeats);
+   * meanwhile the link shows slow and only a dead link is replaced.
+   */
+  failSwitchCooldownMs: number[];
+  /** A request the page gave up on (its own timeout) counts as one failure once it had been on its way this long. */
+  gaveUpMs: number;
   /**
    * A link replaced while it still answers keeps serving what was already on it for up to this long (a write there
    * must be allowed to finish rather than be cut off and reported as "may have gone through").
@@ -180,6 +209,12 @@ export const DEFAULT_TIMINGS: HostTimings = {
   stallFails: 3,
   stallQuietMs: 45_000,
   writeHoldMs: 30_000,
+  requestFails: 3,
+  // The core gives an RPC request through Nym 25 s (utils/src/live/index.ts RPC_TIMEOUT_MS): the page gives up first.
+  requestStallMs: 30_000,
+  // Below that 25 s: a read the page aborted sooner (a screen closed) doesn't count.
+  gaveUpMs: 20_000,
+  failSwitchCooldownMs: [120_000, 300_000, 600_000],
   // The page gives a mixnet request 120 s (nym/routedFetch.ts DEFAULT_TIMEOUT_MS).
   retireHoldMs: 120_000,
   maxAttempts: 3,
@@ -220,6 +255,9 @@ export const READ_UNREACHABLE_TEXT = "Couldn't reach the mixnet. Try again.";
 export const WRITE_NOT_SENT_TEXT = "Couldn't reach the mixnet, so nothing was sent. Try again.";
 export const WRITE_MAYBE_SENT_TEXT = "The mixnet connection dropped while this was being sent, so it may have gone through. Check before sending it again.";
 export const RECONNECTING_TEXT = "Reconnecting to the mixnet…";
+/** Why the link shows slow (HostState.slowWhy). */
+export const SLOW_REQUESTS_TEXT = "requests through this exit went unanswered";
+export const SLOW_KEEPALIVE_TEXT = "a health check got no answer through this exit";
 
 /** Why a request failed, as it crosses back to the page. */
 export interface WireError {
@@ -253,6 +291,10 @@ interface Link {
   dead: boolean;
   /** Replaced while it still answered: it closes once everything on it has answered (at most writeHoldMs). */
   retiring: boolean;
+  /** Its requests went unanswered (or a keepalive did): it is being replaced; reads also go to a new one once that connects. */
+  suspect: boolean;
+  /** When something last answered through it quickly (under slowCheckMs): a sign of life. */
+  quickAt: number;
   closed: boolean;
   inflight: Set<Pending>;
   writes: number;
@@ -273,8 +315,16 @@ interface Pending {
   done: boolean;
   cancelled: boolean;
   links: Set<Link>;
+  /** Each time it went out, by link: when, and whether it already counted as a failure there. */
+  trips: Map<Link, Trip>;
   resolve(r: WireResponse): void;
   reject(e: HostError): void;
+}
+
+interface Trip {
+  t0: number;
+  counted: boolean;
+  stopStall: () => void;
 }
 
 const hostOf = (url: string) => {
@@ -299,8 +349,12 @@ export interface TunnelHost {
   start(): void;
   /** One request through the tunnel. `id` lets cancel() drop it before it is sent. */
   send(req: WireRequest, opts: { write: boolean; id?: string }): Promise<WireResponse>;
-  /** Drops a request that hasn't been sent yet (its promise rejects); a sent read runs on but is never sent again. */
-  cancel(id: string): void;
+  /**
+   * Drops a request that hasn't been sent yet (its promise rejects); a sent read runs on but is never sent again.
+   * `gaveUp`: the page stopped waiting for it (its timeout), so a sent request counts as unanswered (once it had been on
+   * its way gaveUpMs). Without it (a tab leaving), or sooner, it never counts, not even later as a stalled read.
+   */
+  cancel(id: string, opts?: { gaveUp?: boolean }): void;
   /** Try again: a new series at once if failed (or idle); otherwise nothing. */
   retry(): void;
   /**
@@ -336,7 +390,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
   let config: HostConfig = { ...initialConfig };
   let memory: HostMemory = { identities: [], exits: [] };
 
-  let state: HostState = { phase: "idle", attempt: 0, reconnecting: false, switching: false, retrying: false, autoRetry: false, generation: 0, reconnects: 0, connected: false };
+  let state: HostState = { phase: "idle", attempt: 0, reconnecting: false, switching: false, slow: false, retrying: false, autoRetry: false, generation: 0, reconnects: 0, connected: false };
   const set = (p: Partial<HostState>) => {
     state = { ...state, ...p };
     deps.onState?.(state);
@@ -359,6 +413,15 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
   let lastAnswerAt = 0;
   let slowFails = 0;
   let slowChecks = 0;
+  /** Requests through the current link that failed in a row (requestFails start a switch), and their hosts. */
+  let reqFails = 0;
+  const failHosts = new Set<string>();
+  /** A switch for unanswered requests was due but waits out the cooldown: the link shows slow meanwhile. */
+  let slowHeld = false;
+  /** The series started (or taken over) for unanswered requests; when it ends, the cooldown starts. */
+  let failSeries = -1;
+  let failStreak = 0;
+  let failQuietUntil = -Infinity;
   let checking = false;
   let checkTurn = 0;
   let failedSeries = 0;
@@ -452,6 +515,8 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       proven: false,
       dead: false,
       retiring: false,
+      suspect: false,
+      quickAt: 0,
       closed: false,
       inflight: new Set(),
       writes: 0,
@@ -479,6 +544,8 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     for (const p of [...link.inflight]) {
       link.inflight.delete(p);
       p.links.delete(link);
+      p.trips.get(link)?.stopStall();
+      p.trips.delete(link);
       if (p.done || p.links.size > 0) continue;
       if (p.write) fail(p, { name: "TunnelResetError", message: WRITE_MAYBE_SENT_TEXT, sent: true });
       else if (!p.resent) {
@@ -488,18 +555,114 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     }
   }
 
-  /** The link a read can go out on now: the current one unless dead, else a candidate that has connected. */
-  function readLink(): Link | undefined {
-    if (cur && !cur.dead && !cur.closed) return cur;
-    if (candidate && candidate.client && candidate.connectedAt !== undefined && !candidate.closed) return candidate;
-    return undefined;
+  /** A candidate that has connected (proven or not). */
+  const connectedCandidate = (): Link | undefined => (candidate && candidate.client && candidate.connectedAt !== undefined && !candidate.closed ? candidate : undefined);
+
+  /**
+   * The links a read goes out on now: the current one unless dead, else a candidate that has connected. While the
+   * current one is suspect (its requests went unanswered) and a candidate has connected, both: the first answer wins.
+   */
+  function readLinks(): Link[] {
+    const next = connectedCandidate();
+    if (cur && !cur.dead && !cur.closed) return cur.suspect && next ? [cur, next] : [cur];
+    return next ? [next] : [];
   }
+  /** Writes only on a proven link (a suspect one too: it may still carry them; never twice). */
   const writeLink = (): Link | undefined => (cur && cur.proven && !cur.dead && !cur.closed ? cur : undefined);
+
+  // ---- Requests that go unanswered --------------------------------------------------------------------------------
+
+  /** Whether the panel should say the link is slow: failures are adding up, or it is being replaced (or would be) for them. */
+  function showSlow(why = SLOW_REQUESTS_TEXT) {
+    const slow = !!cur && !cur.dead && !cur.closed && (reqFails >= Math.max(1, T.requestFails - 1) || cur.suspect || slowHeld);
+    if (slow !== state.slow) set({ slow, slowWhy: slow ? (state.slowWhy ?? why) : undefined });
+  }
+
+  function clearFails() {
+    reqFails = 0;
+    failHosts.clear();
+  }
+
+  /** Something answered quickly through the current link: it is alive, the count starts again. */
+  function answeredQuick() {
+    if (reqFails === 0 && !slowHeld) return;
+    clearFails();
+    slowHeld = false;
+    showSlow();
+  }
+
+  /**
+   * A request through `link` that went out at `t0` got no answer in time, or failed in transit: one more failure in a
+   * row, unless something answered through the link quickly since then (then it is that host, not the exit).
+   */
+  function requestFailed(link: Link, t0: number, host: string, why: string) {
+    if (link !== cur || link.closed || link.dead || link.suspect) return;
+    if (link.quickAt > t0) return;
+    reqFails++;
+    failHosts.add(host);
+    if (reqFails >= T.requestFails) {
+      const detail = `${reqFails} requests in a row got no answer through this exit (the last: ${why})`;
+      // From one host only: it may be that host. A keepalive to another host decides (no sign of life there either:
+      // the exit is replaced).
+      if (failHosts.size >= 2 || !config.keepaliveTargets.length) leaveLink(link, detail, SLOW_REQUESTS_TEXT);
+      else {
+        showSlow();
+        void checkLink(link, "confirm", host, detail);
+      }
+    } else showSlow();
+  }
+
+  /** One trip of a request counts as a failure, once. */
+  function countTrip(link: Link, p: Pending, trip: Trip, why: string) {
+    if (trip.counted) return;
+    trip.counted = true;
+    trip.stopStall();
+    requestFailed(link, trip.t0, p.host, why);
+  }
+
+  /** A trip that must never count (the page left, or stopped waiting early). */
+  function dropTrip(trip: Trip) {
+    trip.counted = true;
+    trip.stopStall();
+  }
+
+  const cooldownMs = () => T.failSwitchCooldownMs[Math.min(Math.max(0, failStreak - 1), T.failSwitchCooldownMs.length - 1)] ?? 0;
+
+  /**
+   * The link answers too little to use: its exit is skipped for a while and a new link is set up beside it now (make
+   * before break). Once that one has connected, reads go to both; writes stay here until it is proven. Never twice at
+   * once, and within failSwitchCooldownMs of the last such switch only the slow state shows (a dead link is still
+   * replaced: markDead).
+   */
+  function leaveLink(link: Link, detail: string, why: string) {
+    clearFails();
+    if (link !== cur || link.closed || link.dead || link.suspect) return showSlow(why);
+    const t = now();
+    if (t < failQuietUntil) {
+      slowHeld = true;
+      if (!state.slow) set({ slowWhy: why });
+      return showSlow(why);
+    }
+    const last = T.failSwitchCooldownMs[T.failSwitchCooldownMs.length - 1] ?? 0;
+    failStreak = failStreak > 0 && t - failQuietUntil < last ? failStreak + 1 : 1;
+    slowHeld = false;
+    link.suspect = true;
+    if (link.exit) failExit(link.exit);
+    set({ detail, slowWhy: why });
+    // A switch already under way (the user's New exit, a slow keepalive) carries on: no second one.
+    if (!seriesRunning) startSeries(false);
+    failSeries = series;
+    showSlow(why);
+  }
 
   function noteResult(link: Link, answered: boolean, ms: number, host: string) {
     if (answered) {
       lastAnswerAt = now();
       slowFails = 0;
+      if (ms < T.slowCheckMs) {
+        link.quickAt = now();
+        if (link === cur) answeredQuick();
+      }
       link.answered(host);
       return;
     }
@@ -515,14 +678,21 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     link.inflight.add(p);
     if (p.write) link.writes++;
     const t0 = now();
+    const trip: Trip = { t0, counted: false, stopStall: () => {} };
+    p.trips.set(link, trip);
+    // Reads only: a write (a backend POST waiting for its receipt, a Zama proof) can take long and still work.
+    if (!p.write) trip.stopStall = timer(() => countTrip(link, p, trip, `no answer within ${Math.round(T.requestStallMs / 1000)} s`), T.requestStallMs);
     // Only what is still on the link counts down its writes (closeLink may have taken it off already).
     const settle = () => {
+      trip.stopStall();
+      p.trips.delete(link);
       p.links.delete(link);
       if (link.inflight.delete(p) && p.write) link.writes--;
     };
     link.client!.fetch(p.req).then(
       (res) => {
         settle();
+        // Any HTTP answer, whatever its status, came back through the exit: the tunnel works.
         noteResult(link, true, now() - t0, p.host);
         if (!p.done) {
           p.done = true;
@@ -534,6 +704,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       (e: unknown) => {
         settle();
         noteResult(link, false, now() - t0, p.host);
+        countTrip(link, p, trip, errText(e));
         drained(link);
         if (p.done || link.closed) return;
         // Another copy (a read sent again on a new link) may still answer.
@@ -557,8 +728,8 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
   }
 
   function queueRead(p: Pending) {
-    const link = readLink();
-    if (link) return dispatch(p, link);
+    const ls = readLinks();
+    if (ls.length > 0) return ls.forEach((l) => dispatch(p, l));
     if (state.phase === "failed") return fail(p, { name: "TunnelError", message: READ_UNREACHABLE_TEXT });
     waitingReads.push(p);
     start();
@@ -574,8 +745,8 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
 
   /** Sends what waits for a link that can now take it. */
   function flush() {
-    const r = readLink();
-    if (r) for (const p of waitingReads.splice(0)) if (!p.done && !p.cancelled) dispatch(p, r);
+    const rs = readLinks();
+    if (rs.length > 0) for (const p of waitingReads.splice(0)) if (!p.done && !p.cancelled) rs.forEach((l) => dispatch(p, l));
     const w = writeLink();
     if (w) for (const p of waitingWrites.splice(0)) if (!p.done && !p.cancelled) dispatch(p, w);
   }
@@ -710,6 +881,12 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
         releasing = waitingReads.length > 0 || (!!old && [...old.inflight].some((p) => !p.write && !p.resent && !p.done));
         if (old) resendFrom(old, link);
         flush();
+      } else if (cur?.suspect) {
+        // The current link still counts as up, but its requests go unanswered: reads go here too from now on, and those
+        // waiting on it go once more here (the first answer wins), without waiting for this link to be proven.
+        releasing = waitingReads.length > 0 || [...cur.inflight].some((p) => !p.write && !p.resent && !p.done);
+        resendFrom(cur, link);
+        flush();
       }
       const firstHost = await probe(link, releasing);
       if (my !== series || stopped) throw new Error(SUPERSEDED);
@@ -743,12 +920,16 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     if (candidate === link) candidate = undefined;
     slowFails = 0;
     slowChecks = 0;
+    clearFails();
+    slowHeld = false;
     failedSeries = 0;
     lastAnswerAt = now();
     set({
       phase: "ready",
       reconnecting: false,
       switching: false,
+      slow: false,
+      slowWhy: undefined,
       retrying: false,
       autoRetry: false,
       generation: link.id,
@@ -818,12 +999,18 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       if (my !== series || stopped) return;
       // Every attempt failed. A link that still answers (it was only slow) stays in use.
       if (cur && !cur.dead && !cur.closed) {
-        set({ switching: false, phase: "ready" });
+        // Its requests may have gone unanswered: counted afresh from here. Its exit isn't failed again within the
+        // cooldown; meanwhile only a dead link is replaced.
+        cur.suspect = false;
+        clearFails();
+        slowHeld = false;
+        set({ switching: false, phase: "ready", slow: false, slowWhy: undefined });
+        flush();
         return;
       }
       failedSeries++;
       if (cur) closeLink(cur);
-      set({ phase: "failed", reconnecting: false, switching: false, retrying: false, autoRetry: false, error: UNREACHABLE_TEXT, detail: errText(cause) });
+      set({ phase: "failed", reconnecting: false, switching: false, slow: false, slowWhy: undefined, retrying: false, autoRetry: false, error: UNREACHABLE_TEXT, detail: errText(cause) });
       failWaiting();
       // It keeps trying by itself, less and less often, while the app shows Try again.
       const wait = T.autoRetryMs[Math.min(failedSeries - 1, T.autoRetryMs.length - 1)] ?? 60_000;
@@ -833,6 +1020,11 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       }, wait);
     } finally {
       if (my === series) seriesRunning = false;
+      // A switch for unanswered requests is over (worked or not): the next one waits out the cooldown.
+      if (my === failSeries) {
+        failSeries = -1;
+        failQuietUntil = now() + cooldownMs();
+      }
     }
   }
 
@@ -878,31 +1070,50 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     }
   }
 
-  /** Asks a keepalive target through `link`; if no answer, another; if neither answers (and nothing else did), it's dead. */
-  async function checkLink(link: Link, why: "keepalive" | "stalled"): Promise<void> {
+  /**
+   * Asks a keepalive target through `link`; if no answer, another; if neither answers (and nothing else did), it's dead.
+   * A target missed while another answered quickly is that host, not the exit (the backend being redeployed); missed
+   * with no quick answer through the link meanwhile (or both on one host), the exit is replaced beside it.
+   * `confirm`: requests to `avoid` went unanswered; only targets on other hosts are asked (all, if none): no quick
+   * answer there either, and the exit is replaced (`detail` says why).
+   */
+  async function checkLink(link: Link, why: "keepalive" | "stalled" | "confirm", avoid?: string, detail?: string): Promise<void> {
     if (checking || link.closed || link.dead) return;
-    const targets = config.keepaliveTargets;
+    const all = config.keepaliveTargets;
+    const others = avoid ? all.filter((t) => hostOf(t.url) !== avoid) : all;
+    const targets = others.length > 0 ? others : all;
     if (targets.length === 0) return;
     checking = true;
     const startedAt = now();
+    const leave = () =>
+      why === "confirm" ? leaveLink(link, detail ?? SLOW_REQUESTS_TEXT, SLOW_REQUESTS_TEXT) : leaveLink(link, "a keepalive got no answer through this exit", SLOW_KEEPALIVE_TEXT);
+    /** The host of a target that got no answer. */
+    let missed: string | undefined;
     try {
       for (let i = 0; i < Math.min(2, targets.length); i++) {
-        const target = targets[checkTurn++ % targets.length]!;
+        const target = targets[(why === "confirm" ? i : checkTurn++) % targets.length]!;
+        const host = hostOf(target.url);
         const r = await ownRequest(link, target, T.checkTimeoutMs, "keepalive");
-        set({ lastCheck: { at: now(), ok: r.ok, ms: r.ms, host: hostOf(target.url) } });
+        set({ lastCheck: { at: now(), ok: r.ok, ms: r.ms, host } });
+        if (link.closed || link !== cur) return;
         if (r.ok) {
-          if (r.ms >= T.slowCheckMs) {
+          const quick = r.ms < T.slowCheckMs;
+          if (!quick) {
             slowChecks++;
             // Answering, but very slowly, again and again: a new link is set up beside it.
-            if (slowChecks >= T.slowChecks && link === cur && !seriesRunning) startSeries(false);
+            if (slowChecks >= T.slowChecks && !seriesRunning) startSeries(false);
           } else slowChecks = 0;
+          // Unanswered requests, and only a slow answer here; or a miss on the same host as this answer: replaced.
+          if ((why === "confirm" && !quick) || (missed !== undefined && (!quick || missed === host))) leave();
           return;
         }
-        if (link.closed || link !== cur) return;
+        missed = host;
       }
-      // Something else answered meanwhile: slow, not dead.
-      if (lastAnswerAt >= startedAt) return;
-      markDead(link, why === "stalled" ? "the mixnet connection stopped answering" : "the exit stopped answering its keepalive");
+      if (link.closed || link !== cur) return;
+      // Something answered quickly meanwhile: the exit works (it is these hosts). Only slowly: it is replaced beside it.
+      if (link.quickAt >= startedAt) return;
+      if (lastAnswerAt >= startedAt) return leave();
+      markDead(link, why === "keepalive" ? "the exit stopped answering its keepalive" : "the mixnet connection stopped answering");
     } finally {
       checking = false;
     }
@@ -912,8 +1123,10 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     if (link.dead || link.closed) return;
     link.dead = true;
     if (link.exit) failExit(link.exit);
-    set({ detail: why });
+    set({ detail: why, ...(link === cur ? { slow: false, slowWhy: undefined } : {}) });
     if (link !== cur) return;
+    clearFails();
+    slowHeld = false;
     // A new link may already be on its way (it was only slow until now): requests now wait for it.
     if (seriesRunning) set({ phase: "connecting", reconnecting: true, switching: false });
     else startSeries(false);
@@ -930,18 +1143,24 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     start,
     send(req, opts) {
       return new Promise<WireResponse>((resolve, reject) => {
-        const p: Pending = { req, write: opts.write, host: hostOf(req.url), sent: false, resent: false, done: false, cancelled: false, links: new Set(), resolve, reject };
+        const p: Pending = { req, write: opts.write, host: hostOf(req.url), sent: false, resent: false, done: false, cancelled: false, links: new Set(), trips: new Map(), resolve, reject };
         if (opts.id) byId.set(opts.id, p);
         if (stopped) return fail(p, { name: "TunnelError", message: UNREACHABLE_TEXT });
         if (p.write) queueWrite(p);
         else queueRead(p);
       });
     },
-    cancel(id) {
+    cancel(id, opts) {
       const p = byId.get(id);
       byId.delete(id);
       if (!p || p.done) return;
       if (p.sent) {
+        // The page stopped waiting (its timeout): each link it has been on long enough failed to answer it in time. A tab
+        // leaving, or a page that stopped waiting sooner (a screen closed), never counts, not even later as a stall.
+        for (const [link, trip] of [...p.trips]) {
+          if (opts?.gaveUp && now() - trip.t0 >= T.gaveUpMs) countTrip(link, p, trip, `no answer within ${Math.round((now() - trip.t0) / 1000)} s`);
+          else dropTrip(trip);
+        }
         // A read on its way runs on, but the page has given up on it (timed out, or the tab left): it is never sent
         // again on a new connection. A write keeps counting until it answers (its connection waits for it).
         if (!p.write) {
@@ -1000,7 +1219,12 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       failedSeries = 0;
       slowFails = 0;
       slowChecks = 0;
-      state = { phase: "idle", attempt: 0, reconnecting: false, switching: false, retrying: false, autoRetry: false, generation: 0, reconnects: state.reconnects, connected: false };
+      clearFails();
+      slowHeld = false;
+      failSeries = -1;
+      failStreak = 0;
+      failQuietUntil = -Infinity;
+      state = { phase: "idle", attempt: 0, reconnecting: false, switching: false, slow: false, retrying: false, autoRetry: false, generation: 0, reconnects: state.reconnects, connected: false };
       deps.onState?.(state);
       startSeries(false);
     },
@@ -1011,7 +1235,9 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       cancelAutoRetry?.();
       for (const l of [...links]) closeLink(l);
       failWaiting();
-      set({ phase: "idle", switching: false, reconnecting: false, retrying: false, autoRetry: false });
+      clearFails();
+      slowHeld = false;
+      set({ phase: "idle", switching: false, slow: false, slowWhy: undefined, reconnecting: false, retrying: false, autoRetry: false });
     },
   };
 }
