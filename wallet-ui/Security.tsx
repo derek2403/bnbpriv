@@ -1,13 +1,14 @@
 "use client";
 // Profile > Security: lock the wallet, show the recovery phrase (passcode first), or remove the wallet from this
 // device. Locking and removing hand back to the gate in Onboarding.tsx.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
 import Dialog from "./Dialog";
 import { AUTOLOCK_CHOICES, autoLockMinutes, forgetLocalData, getSnap, lockWallet, setAutoLock } from "./snap";
 import { errorText } from "./errors";
 import { AUTOLOCK_DEFER_CAP_MS } from "./Onboarding";
+import { currentAdvice, HOME_SCREEN_TEXT, WONT_KEEP_TEXT, type StorageAdvice } from "./storagePersist";
 
 const autoLockLabel = (m: number) =>
   m === 0 ? "Every time" : m < 60 ? `After ${m} minutes` : m === 60 ? "After 1 hour" : m < 1440 ? `After ${m / 60} hours` : "After 1 day";
@@ -84,6 +85,27 @@ function RemoveWallet({ close }: { close: () => void }) {
   );
 }
 
+/** Whether this browser keeps the wallet (storagePersist.ts): a quiet line only when it may not. */
+function KeptOnDevice() {
+  const [advice, setAdvice] = useState<StorageAdvice>("ok");
+  useEffect(() => {
+    let live = true;
+    void currentAdvice().then((a) => live && setAdvice(a));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (advice === "ok") return null;
+  return (
+    <div className="secStore">
+      <span>
+        {advice === "wont-keep" ? "Not kept on this device" : "Add SNAP! to your Home Screen"}
+        <small>{advice === "wont-keep" ? WONT_KEEP_TEXT : HOME_SCREEN_TEXT}</small>
+      </span>
+    </div>
+  );
+}
+
 export default function SecurityCard() {
   const [open, setOpen] = useState<"" | "phrase" | "remove">("");
   const [minutes, setMinutes] = useState(autoLockMinutes);
@@ -123,6 +145,7 @@ export default function SecurityCard() {
         Recovery phrase
         <span className="dkMuted">Show · restores your main account and every account you used (names stay on this device)</span>
       </button>
+      <KeptOnDevice />
       <button className="secDangerRow" onClick={() => setOpen("remove")}>
         Remove wallet from this device
       </button>

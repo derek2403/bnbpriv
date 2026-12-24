@@ -4328,6 +4328,61 @@ dialog .asPair select {
   color: var(--down);
   font-size: 14px;
 }
+/* This browser won't keep the wallet, or the Home Screen tip (Onboarding.tsx StorageNotice), above the tab bar */
+.storeNotice {
+  position: fixed;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(640px, calc(100% - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: 16px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.12);
+  translate: -50% 0;
+}
+.storeNotice > svg {
+  flex: none;
+}
+.storeNotice button {
+  flex: none;
+  height: 34px;
+  margin-left: auto;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--warn);
+  color: var(--card);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.storeNotice.soft {
+  border-color: var(--border);
+  background: var(--card);
+  color: var(--ink);
+}
+.storeNotice.soft button {
+  background: var(--accent);
+}
+/* Profile > Security: this browser may not keep the wallet */
+.secStore > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.secStore small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
 /* Profile > Security */
 dialog .secWords {
   margin-top: 12px;

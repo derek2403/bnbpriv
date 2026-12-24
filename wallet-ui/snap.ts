@@ -33,16 +33,32 @@ import { fetchFor as routedFetchFor, setMainAddress } from "./nym/routedFetch";
 
 /** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
 const browserStore: KeyValueStore = {
+  // Where the browser refuses storage (Safari with Block All Cookies, some private windows), the wallet is kept in this
+  // page only, and the UI says it won't be remembered (storagePersist.ts).
   async get(key) {
-    return localStorage.getItem(`snap-wallet:${key}`);
+    if (pageOnly.has(key)) return pageOnly.get(key)!;
+    try {
+      return localStorage.getItem(`snap-wallet:${key}`);
+    } catch {
+      return null;
+    }
   },
   async set(key, value) {
-    localStorage.setItem(`snap-wallet:${key}`, value);
+    try {
+      localStorage.setItem(`snap-wallet:${key}`, value);
+      pageOnly.delete(key);
+    } catch {
+      pageOnly.set(key, value);
+    }
   },
   async delete(key) {
-    localStorage.removeItem(`snap-wallet:${key}`);
+    pageOnly.delete(key);
+    try {
+      localStorage.removeItem(`snap-wallet:${key}`);
+    } catch {}
   },
 };
+const pageOnly = new Map<string, string>();
 
 /** BNB testnet, and the SNAP! backend (activity index, relay withdrawals, sponsored sweeps, test tokens). */
 export const BACKEND_URL = "https://api.snapwallet.xyz";
