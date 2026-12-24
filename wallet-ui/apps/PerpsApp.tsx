@@ -11,6 +11,7 @@ import { usd } from "../data";
 import { mask, useHideBalances } from "../privacy";
 import { TokenIcon } from "../Icons";
 import { getSnap } from "../snap";
+import TxLink from "../TxLink";
 import { pollEvery, usePoll } from "./pacing";
 import type { AppViewProps } from "./catalog";
 import { errorText } from "../errors";
@@ -226,6 +227,8 @@ interface Run {
   plan: Plan;
   step?: Step;
   detail?: string;
+  /** Sent, not confirmed yet: its transaction. */
+  hash?: string;
 }
 
 /** One action at a time: its progress, its error and what it did. */
@@ -233,23 +236,29 @@ function useAction() {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  /** The transactions of what it did (an operator approval may come before the first open), for the BscScan links. */
+  const [doneHashes, setDoneHashes] = useState<string[]>([]);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [note, setNote] = useState<string | null>(null);
 
   async function start(plan: Plan, action: (onProgress: (p: Progress) => void) => Promise<unknown>, success: string) {
     setError(null);
     setDone(null);
+    setDoneHashes([]);
     setNote(null);
     setRun({ plan });
+    const sent: string[] = [];
     try {
-      await action(({ step, detail }) =>
+      const result = await action(({ step, detail, hash }) => {
+        if (hash) sent.push(hash);
         setRun((r) => {
           if (!r) return r;
           const known = r.plan.some((s) => s.step === step);
-          return { plan: known ? r.plan : [...r.plan, { step, label: step }], step, detail };
-        }),
-      );
+          return { plan: known ? r.plan : [...r.plan, { step, label: step }], step, detail, hash: hash ?? r.hash };
+        });
+      });
       setDone(success);
+      setDoneHashes([...sent, ...(hashOf(result) ? [hashOf(result)!] : [])]);
       return true;
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
@@ -265,7 +274,7 @@ function useAction() {
     setDone(null);
     setNote(null);
   };
-  return { run, busy: run !== null, error, done, note, start, clear };
+  return { run, busy: run !== null, error, done, doneHashes, note, start, clear };
 }
 
 function Steps({ run }: { run: Run }) {
@@ -286,11 +295,18 @@ function Steps({ run }: { run: Run }) {
         })}
       </ol>
       <p>{run.detail ?? (at < 0 ? "Getting ready…" : " ")}</p>
+      <TxLink hash={run.hash} label="Sent: view it on BscScan" />
     </div>
   );
 }
 
-function Notice({ error, done, note }: { error: string | null; done: string | null; note?: string | null }) {
+/** The transaction hash an action resolved with (TxResult), if any. */
+function hashOf(result: unknown): string | undefined {
+  const hash = result && typeof result === "object" && "hash" in result ? result.hash : undefined;
+  return typeof hash === "string" ? hash : undefined;
+}
+
+function Notice({ error, done, note, hashes }: { error: string | null; done: string | null; note?: string | null; hashes?: string[] }) {
   if (error)
     return (
       <p className="ppNotice ppNoticeError" role="alert">
@@ -301,6 +317,7 @@ function Notice({ error, done, note }: { error: string | null; done: string | nu
     return (
       <p className="ppNotice ppNoticeDone" role="status">
         <Check size={15} /> {done}
+        <TxLink hashes={hashes} before=" " />
       </p>
     );
   if (note)
@@ -763,7 +780,7 @@ function Ticket({
             )}
           </button>
           {action.run && <Steps run={action.run} />}
-          <Notice error={action.error} done={action.done} note={action.note} />
+          <Notice error={action.error} done={action.done} note={action.note} hashes={action.doneHashes} />
           <p className="ppFoot">Estimated at opening: maintenance margin and both trading fees included; borrowing moves it closer over time.</p>
         </div>
       </div>
@@ -835,7 +852,7 @@ function Positions({
           <Lock size={12} /> Only you can see these
         </span>
       </header>
-      <Notice error={action.error} done={action.done} note={action.note} />
+      <Notice error={action.error} done={action.done} note={action.note} hashes={action.doneHashes} />
 
       {!positions ? (
         <p className="ppMuted ppPad">Loading positions…</p>

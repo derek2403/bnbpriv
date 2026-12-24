@@ -603,7 +603,8 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     };
     store.set('relay', [t]);
     const ticket = { id: t.id, direction: t.direction, asset: t.asset, amount: 20_000n, createdAt: 1 } as RelayTicket;
-    assert.deepEqual(await relay.relayStatus(ticket), { state: 'unwrapping', detail: 'Turning WBNB into BNB' });
+    // The status names the withdrawal it follows, for the UI's BscScan link.
+    assert.deepEqual(await relay.relayStatus(ticket), { state: 'unwrapping', detail: 'Turning WBNB into BNB', withdrawHash: HASH });
     for (let i = 0; i < 50 && !(store.get('relay') as StoredTicket[])[0]!.nativeHash; i++) await new Promise((r) => setTimeout(r, 5));
     assert.equal(writes.length, 0);
     const b = batches.at(-1)!;
@@ -613,7 +614,8 @@ void describe('accounts, live: several tokens at once, back again, BNB as BNB', 
     assert.match((b.opts.intent as { title: string }).title, /WBNB that arrived into BNB/);
     assert.equal((b.opts.intent as { preConfirmed?: boolean }).preConfirmed, true, 'no sheet');
     assert.deepEqual(b.opts.spends, [{ token: getAddress(ASSETS.BNB!.underlying), amount: payout }]);
-    assert.deepEqual(await relay.relayStatus(ticket), { state: 'done' });
+    // Done, naming the unwrap it sent too (the batch's hash, here the stub's).
+    assert.deepEqual(await relay.relayStatus(ticket), { state: 'done', withdrawHash: HASH, nativeHash: (store.get('relay') as StoredTicket[])[0]!.nativeHash });
   });
 
   void it('creates and renames accounts by name, and records the apps an account acts in', async () => {

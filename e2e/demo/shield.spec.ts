@@ -37,6 +37,8 @@ test("shield 10 USDC from the public balance", async ({ page }) => {
   const done = statusIn(page).filter({ has: page.getByRole("heading", { name: "Shielded 10 USDC" }) });
   await expect(done).toBeVisible();
   await expect(done.getByText("This is the demo wallet, so no real funds moved.")).toBeVisible();
+  // Demo hashes are made up: no BscScan link (live only), which would open a page that doesn't exist.
+  await expect(page.locator('a[href*="bscscan.com"]')).toHaveCount(0);
   expect(await sheetsShown(page)).toEqual(["Shield 10 USDC"]);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await done.getByRole("button", { name: "Done" }).click();

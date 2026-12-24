@@ -6,6 +6,7 @@ import { X } from "lucide-react";
 import { useEffect } from "react";
 
 import { dismissAlert, requestAlertPermission, startProtection, useProtection } from "./protection";
+import TxLink from "./TxLink";
 
 const when = (ms: number) => {
   const minutes = Math.round((Date.now() - ms) / 60_000);
@@ -35,7 +36,10 @@ export default function Alerts() {
             <span className="alDot" aria-hidden />
             <span className="alText">
               <span>{a.message}</span>
-              <small>{when(a.at)}</small>
+              <small>
+                {when(a.at)}
+                <TxLink hash={a.hash} before=" · " />
+              </small>
             </span>
             <button className="alDismiss" aria-label="Dismiss alert" title="Dismiss" onClick={() => dismissAlert(a.id)}>
               <X size={16} />

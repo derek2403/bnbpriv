@@ -986,7 +986,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     cap: bigint | undefined,
   ): Promise<{ hash: Hex; paid: PaidFee; confirmed: NetworkFee }> {
     await opts.onSent?.(r.hash);
-    opts.onProgress?.({ step: 'confirming' });
+    opts.onProgress?.({ step: 'confirming', hash: r.hash });
     const receipt = await waitReceipt(r.hash);
     if (receipt.status !== 'success') throw Object.assign(new Error(`The transaction failed: ${r.hash}`), { hash: r.hash, reverted: true });
     delegated.set(address, true);
@@ -1129,7 +1129,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     opts.onProgress?.({ step: 'sending' });
     const hash = await broadcast(() => wallet.sendTransaction({ to: address, data, value: 0n, gas, nonce, maxFeePerGas, maxPriorityFeePerGas: MIN_TIP, ...(authorizationList ? { authorizationList } : {}) } as never));
     await opts.onSent?.(hash);
-    opts.onProgress?.({ step: 'confirming' });
+    opts.onProgress?.({ step: 'confirming', hash });
     const receipt: TransactionReceipt = await waitReceipt(hash);
     if (receipt.status !== 'success') throw Object.assign(new Error(`The transaction failed: ${hash}`), { hash, reverted: true });
     delegated.set(address, true);
@@ -1154,7 +1154,7 @@ export function createSponsor(d: SponsorDeps): LiveSponsor {
     opts.onProgress?.({ step: 'sending' });
     const hash = await broadcast(() => wallet.sendTransaction({ to: c.target, data: c.data, value: c.value, gas, nonce, maxFeePerGas, maxPriorityFeePerGas: MIN_TIP } as never));
     await opts.onSent?.(hash);
-    opts.onProgress?.({ step: 'confirming' });
+    opts.onProgress?.({ step: 'confirming', hash });
     const receipt: TransactionReceipt = await waitReceipt(hash);
     if (receipt.status !== 'success') throw Object.assign(new Error(`The transaction failed: ${hash}`), { hash, reverted: true });
     cached.delete(address);

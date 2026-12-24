@@ -94,8 +94,10 @@ export interface HostState {
   reconnecting: boolean;
   /** A new link is being set up beside a working one (nothing to show the user). */
   switching: boolean;
-  /** The user's Try again (or the keeper's own retry) after every attempt failed is under way. */
+  /** The user's Try again after every attempt failed is under way (the bar says "Reconnecting…"). */
   retrying: boolean;
+  /** The keeper's own retry after every attempt failed is under way (the bar keeps saying it couldn't reach it). */
+  autoRetry: boolean;
   /** The current link's number (1, 2, ...). */
   generation: number;
   /** When the current link was proven (epoch ms). */
@@ -149,6 +151,11 @@ export interface HostTimings {
   stallFails: number;
   stallQuietMs: number;
   writeHoldMs: number;
+  /**
+   * A link replaced while it still answers keeps serving what was already on it for up to this long (a write there
+   * must be allowed to finish rather than be cut off and reported as "may have gone through").
+   */
+  retireHoldMs: number;
   maxAttempts: number;
   /** The wait before attempt n (index n-1) of a series. */
   backoffMs: number[];
@@ -173,6 +180,8 @@ export const DEFAULT_TIMINGS: HostTimings = {
   stallFails: 3,
   stallQuietMs: 45_000,
   writeHoldMs: 30_000,
+  // The page gives a mixnet request 120 s (nym/routedFetch.ts DEFAULT_TIMEOUT_MS).
+  retireHoldMs: 120_000,
   maxAttempts: 3,
   backoffMs: [0, 2_000, 6_000],
   autoRetryMs: [30_000, 60_000, 120_000, 300_000],
@@ -290,7 +299,7 @@ export interface TunnelHost {
   start(): void;
   /** One request through the tunnel. `id` lets cancel() drop it before it is sent. */
   send(req: WireRequest, opts: { write: boolean; id?: string }): Promise<WireResponse>;
-  /** Drops a request that hasn't been sent yet (its promise rejects); a sent one runs on. */
+  /** Drops a request that hasn't been sent yet (its promise rejects); a sent read runs on but is never sent again. */
   cancel(id: string): void;
   /** Try again: a new series at once if failed (or idle); otherwise nothing. */
   retry(): void;
@@ -305,6 +314,12 @@ export interface TunnelHost {
   setMemory(m: HostMemory): void;
   getMemory(): HostMemory;
   getState(): HostState;
+  /**
+   * The wallet was removed from this device: its Nym identities are dropped (their keys and gateway registration
+   * deleted), every link is closed with what it carried (a read fails saying the connection was replaced, a write that
+   * it may have gone through), and a fresh identity connects. Nothing of the old wallet's session rides into the next.
+   */
+  reset(): void;
   stop(): void;
 }
 
@@ -321,7 +336,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
   let config: HostConfig = { ...initialConfig };
   let memory: HostMemory = { identities: [], exits: [] };
 
-  let state: HostState = { phase: "idle", attempt: 0, reconnecting: false, switching: false, retrying: false, generation: 0, reconnects: 0, connected: false };
+  let state: HostState = { phase: "idle", attempt: 0, reconnecting: false, switching: false, retrying: false, autoRetry: false, generation: 0, reconnects: 0, connected: false };
   const set = (p: Partial<HostState>) => {
     state = { ...state, ...p };
     deps.onState?.(state);
@@ -460,6 +475,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     link.release?.();
     if (!memory.identities.some((i) => i.id === link.identity)) deps.forget?.(link.identity);
     // What it still carried: reads go once more on the next link; writes may have gone through.
+    link.writes = 0;
     for (const p of [...link.inflight]) {
       link.inflight.delete(p);
       p.links.delete(link);
@@ -499,11 +515,14 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     link.inflight.add(p);
     if (p.write) link.writes++;
     const t0 = now();
+    // Only what is still on the link counts down its writes (closeLink may have taken it off already).
+    const settle = () => {
+      p.links.delete(link);
+      if (link.inflight.delete(p) && p.write) link.writes--;
+    };
     link.client!.fetch(p.req).then(
       (res) => {
-        link.inflight.delete(p);
-        p.links.delete(link);
-        if (p.write) link.writes--;
+        settle();
         noteResult(link, true, now() - t0, p.host);
         if (!p.done) {
           p.done = true;
@@ -513,9 +532,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
         drained(link);
       },
       (e: unknown) => {
-        link.inflight.delete(p);
-        p.links.delete(link);
-        if (p.write) link.writes--;
+        settle();
         noteResult(link, false, now() - t0, p.host);
         drained(link);
         if (p.done || link.closed) return;
@@ -646,13 +663,29 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     const old = cur;
     const beside = !!old && !old.dead;
     const { id, release, reused, gateway } = await pickIdentity();
+    // A newer series (or reset, or stop) began while the identity was being claimed: this attempt must not take the
+    // candidate slot from it.
+    if (my !== series || stopped) {
+      release?.();
+      if (!memory.identities.some((i) => i.id === id)) deps.forget?.(id);
+      throw new Error(SUPERSEDED);
+    }
     const exit = pickExit(old?.exit);
     const link = newLink(id, release, exit, gateway, reused);
     candidate = link;
     set({ attempt: n, startedAt: t0, ...(beside ? {} : { phase: "connecting" as const }) });
     let stage: ClientStage = "start";
     try {
-      link.client = await deps.createClient();
+      const client = await deps.createClient();
+      link.client = client;
+      // Closed while the client was being made (a newer series, reset, stop): closeLink ran before there was a client
+      // to close, so it is closed here, or its worker and Nym connection would live on.
+      if (link.closed) {
+        try {
+          client.close();
+        } catch {}
+        throw new Error(SUPERSEDED);
+      }
       if (my !== series || stopped) throw new Error(SUPERSEDED);
       let cancel = () => {};
       const limit = new Promise<never>((_, reject) => (cancel = timer(() => reject(new Error(`the client didn't connect within ${Math.round(T.setupTimeoutMs / 1000)} s`)), T.setupTimeoutMs)));
@@ -717,6 +750,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       reconnecting: false,
       switching: false,
       retrying: false,
+      autoRetry: false,
       generation: link.id,
       connectedSince: now(),
       gateway: link.gateway,
@@ -741,7 +775,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
         old.dead = true;
         old.retiring = true;
         if (old.inflight.size === 0) closeLink(old);
-        else timer(() => closeLink(old), T.writeHoldMs);
+        else timer(() => closeLink(old), T.retireHoldMs);
       }
     }
     flush();
@@ -789,21 +823,24 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       }
       failedSeries++;
       if (cur) closeLink(cur);
-      set({ phase: "failed", reconnecting: false, switching: false, retrying: false, error: UNREACHABLE_TEXT, detail: errText(cause) });
+      set({ phase: "failed", reconnecting: false, switching: false, retrying: false, autoRetry: false, error: UNREACHABLE_TEXT, detail: errText(cause) });
       failWaiting();
       // It keeps trying by itself, less and less often, while the app shows Try again.
       const wait = T.autoRetryMs[Math.min(failedSeries - 1, T.autoRetryMs.length - 1)] ?? 60_000;
       cancelAutoRetry?.();
       cancelAutoRetry = timer(() => {
-        if (state.phase === "failed" && !stopped) startSeries(false);
+        if (state.phase === "failed" && !stopped) startSeries(false, true);
       }, wait);
     } finally {
       if (my === series) seriesRunning = false;
     }
   }
 
-  /** A new series of attempts. `byUser`: the user's Try again (the network bar says "Reconnecting…" meanwhile). */
-  function startSeries(byUser: boolean) {
+  /**
+   * A new series of attempts. `byUser`: the user's Try again (the network bar says "Reconnecting…" meanwhile). `auto`:
+   * the keeper's own retry after a failure (the bar keeps saying it couldn't reach the mixnet until one works).
+   */
+  function startSeries(byUser: boolean, auto = false) {
     if (stopped) return;
     cancelAutoRetry?.();
     const my = ++series;
@@ -814,7 +851,8 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       reconnecting: noLink && state.connected,
       switching: !noLink,
       retrying: byUser,
-      ...(noLink ? { phase: "connecting" as const, error: undefined } : {}),
+      autoRetry: auto,
+      ...(noLink ? { phase: "connecting" as const, error: auto ? state.error : undefined } : {}),
     });
     void runSeries(my);
   }
@@ -902,7 +940,16 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     cancel(id) {
       const p = byId.get(id);
       byId.delete(id);
-      if (!p || p.done || p.sent) return;
+      if (!p || p.done) return;
+      if (p.sent) {
+        // A read on its way runs on, but the page has given up on it (timed out, or the tab left): it is never sent
+        // again on a new connection. A write keeps counting until it answers (its connection waits for it).
+        if (!p.write) {
+          p.cancelled = true;
+          fail(p, { name: "Error", message: "cancelled" });
+        }
+        return;
+      }
       p.cancelled = true;
       const i = waitingReads.indexOf(p);
       if (i >= 0) waitingReads.splice(i, 1);
@@ -912,6 +959,8 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     },
     retry() {
       if (state.phase === "failed" || state.phase === "idle") startSeries(state.phase === "failed");
+      // The keeper is already trying again by itself: the user's Try again just says so.
+      else if (state.autoRetry && !state.retrying) set({ retrying: true });
     },
     replace(reason, hard = false) {
       if (!cur) {
@@ -933,6 +982,28 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
     },
     getMemory: () => ({ identities: memory.identities.map((i) => ({ ...i })), exits: memory.exits.map((e) => ({ ...e })) }),
     getState: () => state,
+    reset() {
+      if (stopped) return;
+      const ids = memory.identities.map((i) => i.id);
+      memory = { identities: [], exits: memory.exits };
+      saveMemory();
+      for (const id of ids) if (!usedByLink(id)) deps.forget?.(id);
+      // Supersede any attempt under way, then close every link: a read on it is not sent again on the new identity.
+      series++;
+      cancelKeepalive?.();
+      cancelAutoRetry?.();
+      for (const l of [...links]) {
+        for (const p of l.inflight) if (!p.write) p.resent = true;
+        closeLink(l);
+      }
+      failWaiting();
+      failedSeries = 0;
+      slowFails = 0;
+      slowChecks = 0;
+      state = { phase: "idle", attempt: 0, reconnecting: false, switching: false, retrying: false, autoRetry: false, generation: 0, reconnects: state.reconnects, connected: false };
+      deps.onState?.(state);
+      startSeries(false);
+    },
     stop() {
       stopped = true;
       series++;
@@ -940,7 +1011,7 @@ export function createTunnelHost(deps: HostDeps, initialConfig: HostConfig, timi
       cancelAutoRetry?.();
       for (const l of [...links]) closeLink(l);
       failWaiting();
-      set({ phase: "idle", switching: false, reconnecting: false, retrying: false });
+      set({ phase: "idle", switching: false, reconnecting: false, retrying: false, autoRetry: false });
     },
   };
 }

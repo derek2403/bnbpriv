@@ -13,6 +13,7 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
 import { isCancel } from "./ConfirmSheet";
+import TxLink from "./TxLink";
 import { ASSET_SYMBOLS } from "./stocks";
 import { errorText } from "./errors";
 import { autoGasEnabled, isNoMainGas, mainBnbReserve, mainFeePayer, usdcMaxKeep } from "./gas";
@@ -213,12 +214,14 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   const [chosen, setChosen] = useState<AssetSymbol>();
   const [text, setText] = useState("");
   const [progress, setProgress] = useState("");
+  // Sent, not confirmed yet: the transaction, for its BscScan link (live).
+  const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
   /** The error was that nothing can pay the network fee: the ways out, as buttons. */
   const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
-  const [done, setDone] = useState<{ mode: Mode; symbol: AssetSymbol; amount: string; demo: boolean } | null>(null);
+  const [done, setDone] = useState<{ mode: Mode; symbol: AssetSymbol; amount: string; demo: boolean; hashes: string[] } | null>(null);
 
   const source = mode === "shield" ? pub : priv;
   const loaded = Array.isArray(source);
@@ -278,13 +281,20 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
     setGasHelp(false);
     setNotice("");
     setProgress("Waiting for you to confirm…");
-    const onProgress = (p: Progress) => setProgress(p.detail ?? STEP_TEXT[p.step]);
+    // Every transaction it sends (a WBNB deposit and an approval may come before the wrap), each linked when done.
+    const sent: string[] = [];
+    const onProgress = (p: Progress) => {
+      setProgress(p.detail ?? STEP_TEXT[p.step]);
+      if (p.hash) {
+        sent.push(p.hash);
+        setPending(p.hash);
+      }
+    };
     const intent = shieldIntent(mode, symbol, fmt(symbol, amount));
     try {
       const snap = await getSnap();
-      if (mode === "shield") await snap.payments.shield(symbol, amount, { onProgress, intent });
-      else await snap.payments.unshield(symbol, amount, { onProgress, intent });
-      setDone({ mode, symbol, amount: fmt(symbol, amount), demo: snap.config.mode === "mock" });
+      const r = mode === "shield" ? await snap.payments.shield(symbol, amount, { onProgress, intent }) : await snap.payments.unshield(symbol, amount, { onProgress, intent });
+      setDone({ mode, symbol, amount: fmt(symbol, amount), demo: snap.config.mode === "mock", hashes: [...sent, r.hash] });
       changed();
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
@@ -300,6 +310,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
       }
     }
     setProgress("");
+    setPending(undefined);
   }
 
   if (done)
@@ -326,6 +337,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
             </p>
           )}
           {done.demo && <p className="sndNote">This is the demo wallet, so no real funds moved.</p>}
+          <TxLink hashes={done.hashes} showHash className="txBlock" />
           <footer className="sndFoot">
             <button type="button" className="primary" onClick={back}>
               Done
@@ -514,6 +526,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
         )}
         {demo && <p className="sndNote">This is the demo wallet: no real funds move.</p>}
 
+        {progress && <TxLink hash={pending} label="Sent: view it on BscScan" className="txBlock" />}
         <footer className="sndFoot">
           <button className="primary" disabled={!ready} aria-live="polite">
             {progress || verb}

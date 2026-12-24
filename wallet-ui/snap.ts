@@ -494,6 +494,10 @@ export function forgetLocalData() {
   try {
     for (const key of Object.keys(localStorage)) if (/^snap-(contacts:|account-|protection-)/.test(key)) localStorage.removeItem(key);
   } catch {}
+  // The Nym tunnel (shared by the site's tabs) carried this wallet's account requests: it moves to a fresh Nym
+  // identity, so the next wallet on this device never shares a Nym client or gateway registration with this one.
+  if (nymModule) nymModule.resetTunnel();
+  else if (typeof window !== "undefined") void import("./nym").then((nym) => nym.resetTunnel(), () => undefined);
 }
 
 const LOCK_EVENT = "snap-wallet-locked";

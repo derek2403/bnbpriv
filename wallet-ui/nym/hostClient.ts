@@ -6,14 +6,21 @@
 import { createTunnelHost, type HostMemory } from "./hostCore";
 import { openHub } from "./hubOpener";
 import { canShare, createPortClient, createRelay, type HelloConfig, type PortClient, type PortClientEvents } from "./relay";
+import { claimIdentity, forgetIdentity, workerClient, type BaseSetup } from "./smolmix";
 
 export { canShare };
-import { claimIdentity, forgetIdentity, workerClient, type BaseSetup } from "./smolmix";
 
 export type HostKind = "shared" | "page";
 
 /** How long a SharedWorker hub gets to answer the page's hello before the page runs its own keeper. */
 export const HUB_WELCOME_MS = 10_000;
+/**
+ * A SharedWorker that dies (its process killed) says nothing to its tabs: each tab pings it this often, and treats it
+ * as gone once a ping has gone unanswered for HUB_LOST_MS (nym/relay.ts createPortClient). The tab then opens the
+ * tunnel again (a fresh hub, or its own), sending its cut-off reads once more there (nym/tunnel.ts).
+ */
+export const HUB_PING_MS = 10_000;
+export const HUB_LOST_MS = 40_000;
 
 function defaultEnv() {
   let forcePage = false;
@@ -64,6 +71,7 @@ export async function openTunnelHost(hello: { memory: HostMemory; config: HelloC
       if (hub) {
         let failed!: (e: unknown) => void;
         const refused = new Promise<never>((_, reject) => (failed = reject));
+        refused.catch(() => {});
         hub.worker.addEventListener("error", (e) => failed(new Error(`The shared Nym tunnel didn't start: ${(e as ErrorEvent).message ?? "error"}`)));
         // Its events count only once it has answered in time (a late hub is ignored: this page runs its own then).
         let live = true;
@@ -71,8 +79,9 @@ export async function openTunnelHost(hello: { memory: HostMemory; config: HelloC
           state: (st, n) => live && on.state?.(st, n),
           memory: (m) => live && on.memory?.(m),
           own: (e) => live && on.own?.(e),
+          lost: () => live && on.lost?.(),
         };
-        const client = createPortClient(hub.port, hello, gated);
+        const client = createPortClient(hub.port, hello, gated, { heartbeatMs: HUB_PING_MS, lostMs: HUB_LOST_MS });
         let timer: ReturnType<typeof setTimeout> | undefined;
         const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("The shared Nym tunnel didn't answer.")), HUB_WELCOME_MS)));
         try {

@@ -44,6 +44,7 @@ import { checkIncoming, checkOutgoing, recordSpend, worthOf } from "./limits";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { nextRelayCheck, noteTransfers, pollRelay } from "./relayWatcher";
+import TxLink, { RelayTxLinks } from "./TxLink";
 import ViaNym from "./ViaNym";
 import SmallCrowdStep, { ON_TESTNET } from "./SmallCrowd";
 import { AccountFeeActions, MainGasActions, mainGasHelp } from "./GasActions";
@@ -88,6 +89,8 @@ interface Line {
   status?: RelayStatus;
   /** Before the ticket exists: the deposit's own progress. */
   progress?: string;
+  /** Before the ticket exists: the transactions sent for it so far (a network-fee top-up's included), for their links. */
+  sentHashes?: string[];
   /** Not sent (a later item of the call failed). */
   error?: string;
   /** Done at the relay, and the account's holdings are being read again: "Arriving…" until they have been. */
@@ -139,6 +142,19 @@ function progressText(p: Progress): string {
   if (p.step === "sending") return "Sending…";
   return "Getting the network fee ready…";
 }
+
+/** A line before its ticket: the progress words, and the transaction just sent (if any) added to its links. */
+const withProgress = (l: Line, p: Progress): Line => ({
+  ...l,
+  progress: progressText(p),
+  ...(p.hash && !l.sentHashes?.includes(p.hash) ? { sentHashes: [...(l.sentHashes ?? []), p.hash] } : {}),
+});
+
+/** The transactions a line's move sent besides its deposit and withdrawal (a network-fee top-up, an approval). */
+const otherSent = (l: Line): string[] => {
+  const known = [l.status?.hash, l.ticket?.hash, l.status?.withdrawHash, l.status?.nativeHash].filter(Boolean).map((h) => h!.toLowerCase());
+  return (l.sentHashes ?? []).filter((h) => !known.includes(h.toLowerCase()));
+};
 
 function lineText(l: Line, now: number): string {
   if (l.error) return `Not sent: ${l.error}`;
@@ -431,7 +447,7 @@ function MoveForm({
     };
     const onItemProgress = (i: number, p: Progress) => {
       open();
-      patchBatch(key, (b) => ({ ...b, lines: b.lines.map((l, j) => (j === i && !l.ticket ? { ...l, progress: progressText(p) } : l)) }));
+      patchBatch(key, (b) => ({ ...b, lines: b.lines.map((l, j) => (j === i && !l.ticket ? withProgress(l, p) : l)) }));
     };
     try {
       const snap = await getSnap();
@@ -703,6 +719,16 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
                 {/* "Arrived · via Nym": the account's side of the transfer was read and sent through the mixnet. */}
                 {fund && (done || l.arriving) && <ViaNym before=" · " />}
               </span>
+              {/* Before the ticket: what has been sent so far ("Sent", not "Deposit": it may be a network-fee top-up or an
+                  approval). After it: the deposit and withdrawal, and any other transaction the move sent first. */}
+              {l.ticket ? (
+                <>
+                  <RelayTxLinks ticket={l.ticket} status={l.status} className="" />
+                  <TxLink hashes={otherSent(l)} label="Also sent" />
+                </>
+              ) : (
+                <TxLink hashes={l.sentHashes} label="Sent" />
+              )}
               {failed && !l.error && (
                 <button type="button" className="asSmallButton" onClick={() => reopen(l.asset, l.amount)}>
                   Try {l.asset} again
@@ -888,7 +914,7 @@ function AccountCard({
         intent: returnManyIntent(account, words),
         onItemProgress: (_i, p) => {
           open();
-          patchBatch(key, (x) => ({ ...x, lines: x.lines.map((l) => (l.ticket ? l : { ...l, progress: progressText(p) })) }));
+          patchBatch(key, (x) => ({ ...x, lines: x.lines.map((l) => (l.ticket ? l : withProgress(l, p))) }));
         },
       });
       open();

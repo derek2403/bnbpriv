@@ -287,6 +287,8 @@ export interface AsterHistoryRow {
   asset?: string;
   /** An on-chain hash (BNB testnet deposits and withdrawals; Aster Chain order records). */
   hash?: string;
+  /** The chain `hash` is on, when Aster says (deposits and withdrawals): only BNB testnet's get a BscScan link. */
+  chainId?: number;
 }
 
 export interface AsterChainBalance extends AsterChainToken {
@@ -1109,6 +1111,7 @@ export function historyRows(kind: AsterHistoryKind, raw: unknown[]): AsterHistor
         amount: num(r.amount) * (out ? -1 : 1),
         asset: s('asset'),
         hash: s('txHash') || undefined,
+        ...(num(r.chainId) ? { chainId: num(r.chainId) } : {}),
       };
     }
     if (kind === 'margin') {

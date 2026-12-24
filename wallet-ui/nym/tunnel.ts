@@ -17,6 +17,7 @@ import { openTunnelHost, type HostKind } from "./hostClient";
 import { BACKEND_HOST, classify, IP_ECHO_URL, loggedPath, RPC_URL, rpcMethod, withoutPath, ZAMA_RELAYER_URL } from "./hosts";
 import { MAX_ATTEMPTS, READ_UNREACHABLE_TEXT, TunnelError, TunnelResetError, UNREACHABLE_TEXT } from "./reconnect";
 import type { OwnRequestEntry, PortClient } from "./relay";
+import { forgetIdentity } from "./smolmix";
 import { errorText, recordRoute, type RouteTag } from "./routeLog";
 import { createStore } from "./store";
 
@@ -39,6 +40,8 @@ export interface TunnelState {
   switching?: boolean;
   /** The user's Try again (after every attempt failed) is under way. */
   retrying?: boolean;
+  /** The keeper's own retry after every attempt failed is under way (the failure stays on screen until it works). */
+  autoRetry?: boolean;
   /** Which connection this is: 1, then 2 after the first switch, and so on. */
   generation?: number;
   /** When the current attempt started (epoch ms). */
@@ -86,6 +89,9 @@ export interface TunnelState {
 export const SETUP_OPTIONS = {
   connectTimeoutMs: 60_000,
   iprMaxAttempts: 10,
+  // An exit's handshake answers in 1 to 5 s when it works (measured); smolmix waits 12 s by default before trying the
+  // next one, and exits that never answer are common, so a dead one cost 12 s of every slow setup.
+  iprAttemptTimeoutMs: 8_000,
   // Quad9 (the first default) timed out through every exit tried in the spike; Cloudflare first.
   dohEndpoints: ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://9.9.9.9/dns-query"],
 };
@@ -200,6 +206,7 @@ function fromHost(h: HostState, tabs: number): TunnelState {
     reconnecting: h.reconnecting,
     switching: h.switching,
     retrying: h.retrying,
+    autoRetry: h.autoRetry,
     generation: h.generation || undefined,
     startedAt: h.startedAt,
     importMs,
@@ -243,14 +250,28 @@ function begin(): Promise<PortClient> {
   if (opening) return opening;
   const t0 = performance.now();
   if (store.get().phase === "idle") patch({ phase: "connecting", startedAt: Date.now() });
-  opening = (async () => {
+  // This page's keeper from now on (the callbacks below run only after it is assigned: messages arrive later).
+  const mine: Promise<PortClient> = (async () => {
     if (typeof window === "undefined") throw new TunnelError("The Nym mixnet tunnel only runs in a browser.");
     const opened = await openTunnelHost(
       { memory: loadMemory(), config: { ...hostConfig(echoWanted), setup: SETUP_OPTIONS, debug: debugOn() } },
       {
-        state: (s, tabs) => store.set(fromHost(s, tabs)),
+        state: (s, tabs) => {
+          // Only the keeper this page uses now (after a lost hub, a late message from the old one is ignored).
+          if (opening === mine) store.set(fromHost(s, tabs));
+        },
         memory: saveMemory,
         own: logOwn,
+        lost: () => {
+          // The shared tunnel's worker died. Open it again (a fresh hub, or this page's own); requests cut off on the
+          // old one were ended there and are sent again on the new one (viaKeeper).
+          if (opening !== mine) return;
+          opening = undefined;
+          kind = undefined;
+          const was = store.get();
+          store.set({ ...IDLE, phase: "connecting", attempt: 1, reconnecting: !!was.connected, connected: was.connected, reconnects: was.reconnects, startedAt: Date.now(), detail: "The shared tunnel stopped answering." });
+          startTunnel();
+        },
       },
     );
     kind = opened.kind;
@@ -259,8 +280,9 @@ function begin(): Promise<PortClient> {
     opened.client.post({ t: "start" });
     return opened.client;
   })();
-  opening.catch((e: unknown) => patch({ phase: "failed", error: UNREACHABLE_TEXT, detail: errorText(e) }));
-  return opening;
+  opening = mine;
+  mine.catch((e: unknown) => opening === mine && patch({ phase: "failed", error: UNREACHABLE_TEXT, detail: errorText(e) }));
+  return mine;
 }
 
 /**
@@ -282,13 +304,22 @@ function asError(e: unknown): unknown {
 
 /** One request through the keeper. A read may be sent again once on a new connection; a write never. */
 async function viaKeeper(input: RequestInfo | URL, init: RequestInit | undefined, write: boolean): Promise<Response> {
-  const client = await begin();
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const { url, init: mixInit } = await toMixRequest(input, init);
+  const req: WireRequest = { url, ...mixInit, redirect: mixInit.redirect as WireRequest["redirect"] };
   try {
-    const res = await client.send({ url, ...mixInit, redirect: mixInit.redirect as WireRequest["redirect"] }, write, signal);
-    return toResponse(res);
+    return toResponse(await (await begin()).send(req, write, signal));
   } catch (e) {
+    // The shared tunnel's worker died under it: a read (or a write it never received) goes once more on the tunnel
+    // opened in its place. A write it had received may have gone through: never sent twice.
+    const wire = (e as { wire?: { lost?: boolean; sent?: boolean } }).wire;
+    if (wire?.lost && (!write || !wire.sent)) {
+      try {
+        return toResponse(await (await begin()).send(req, write, signal));
+      } catch (again) {
+        throw asError(again);
+      }
+    }
     throw asError(e);
   }
 }
@@ -393,6 +424,25 @@ export function switchExit(hard = false): void {
     (c) => c.post({ t: "replace", reason: hard ? "The exit was dropped, as asked." : "Another exit, as asked.", hard }),
     () => undefined,
   );
+}
+
+/**
+ * The wallet was removed from this device: the tunnel drops its Nym identities (keys and gateway registration deleted)
+ * and connects afresh with a new one, so the next wallet never shares a Nym client, a gateway registration or an
+ * exit session with the removed one. Requests still on the old connection end there (a read isn't sent again on the
+ * new identity). Before the tunnel started, only the remembered identities are dropped.
+ */
+export function resetTunnel(): void {
+  if (opening) {
+    void opening.then((c) => c.post({ t: "reset" }), () => undefined);
+    return;
+  }
+  const m = loadMemory();
+  for (const i of m.identities) forgetIdentity(i.id);
+  saveMemory({ identities: [], exits: m.exits });
+  try {
+    localStorage.removeItem(OLD_CLIENT_KEY);
+  } catch {}
 }
 
 // With localStorage["snap-nym-debug"] set (e.g. "hook"): the tunnel's state and a forced switch from the console (and

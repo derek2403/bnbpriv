@@ -17,6 +17,7 @@ import { useNetworkMode } from "./nym/hooks";
 import { mask, useHideBalances } from "./privacy";
 import { coreMode, fetchVia, getSnap, isOwnAccount, RPC_URL } from "./snap";
 import { pollEvery, startPoll } from "./apps/pacing";
+import TxLink from "./TxLink";
 import ViaNym from "./ViaNym";
 
 const icons: Record<ActivityItem["kind"], typeof ArrowUpRight> = {
@@ -187,6 +188,7 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
                       {when(a.at)}
                       {gift ? " · into your private balance" : counterparty && ` · ${counterparty.slice(0, 6)}…${counterparty.slice(-4)}`}
                       {counterparty && isOwnAccount(counterparty) && <ViaNym before=" · " />}
+                      <TxLink hash={a.hash} before=" · " />
                     </small>
                   </span>
                   {a.amount !== null && a.asset && (

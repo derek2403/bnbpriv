@@ -31,7 +31,23 @@ export {
   type TokenAmount,
 } from './protocols/types.ts';
 export { formatAmount, parseAmount } from './amounts.ts';
-export { ASSETS, RELAY_ASSETS, RELAY_LIST, STOCKS, STOCK_LIST, isAssetSymbol, relayAt, relayOf, type RelayDeployment, type StockDeployment } from './chain.ts';
+export {
+  ASSETS,
+  CHAIN_ID,
+  EXPLORER_URL,
+  RELAY_ASSETS,
+  RELAY_LIST,
+  STOCKS,
+  STOCK_LIST,
+  explorerAddressUrl,
+  explorerTxUrl,
+  isAssetSymbol,
+  isTxHash,
+  relayAt,
+  relayOf,
+  type RelayDeployment,
+  type StockDeployment,
+} from './chain.ts';
 export { contractName } from './confirm.ts';
 export { fundManySteps, fundingAmountText, relayDetail, returnManySteps, type FundingPlan } from './funding.ts';
 export { DRIP_STEP, SPONSOR_STEP } from './gas.ts';

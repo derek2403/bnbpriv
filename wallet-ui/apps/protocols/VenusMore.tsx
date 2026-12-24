@@ -10,6 +10,7 @@ import { AmountInput, Cancelled, Card, ErrorText, Loading, Notice, ProgressSteps
 import type { Account, PoolId, Venus } from "./VenusPanel";
 import { mask } from "../../privacy";
 import { routeVia } from "../../snap";
+import TxLink from "../../TxLink";
 
 type Vai = Awaited<ReturnType<Venus["actions"]["vai"]>>;
 type Vaults = Awaited<ReturnType<Venus["actions"]["vaults"]>>;
@@ -83,7 +84,7 @@ function Feedback({ action, prefix }: { action: ReturnType<typeof useAction>; pr
       {action.busy && (!prefix || action.busy.startsWith(prefix)) ? <ProgressSteps progress={action.progress} /> : null}
       <Cancelled show={action.cancelled} />
       <ErrorText text={action.error} />
-      <Notice text={action.notice} />
+      <Notice text={action.notice} hashes={action.hashes} />
     </>
   );
 }
@@ -654,7 +655,19 @@ export function HistoryCard({ pool, subWallet, hidden, tick }: { pool: PoolId; s
           rows={data.flatMap((r) => [
             { label: `${r.symbol} interest earned`, value: r.earned === null ? "Opened before SNAP! recorded it" : mask(hidden, `${small(r.earned, r.decimals)} ${r.symbol}`) },
             ...(r.paid !== null && r.paid > 0n ? [{ label: `${r.symbol} interest paid`, value: mask(hidden, `${small(r.paid, r.decimals)} ${r.symbol}`) }] : []),
-            ...(r.events.length ? [{ label: `${r.symbol} last action`, value: mask(hidden, `${r.events.at(-1)!.kind} ${fmtUnits(BigInt(r.events.at(-1)!.amount), r.decimals)} ${r.symbol}${r.events.at(-1)!.for ? " for another address" : ""}, ${new Date(r.events.at(-1)!.at).toLocaleString()}`) }] : []),
+            ...(r.events.length
+              ? [
+                  {
+                    label: `${r.symbol} last action`,
+                    value: (
+                      <>
+                        {mask(hidden, `${r.events.at(-1)!.kind} ${fmtUnits(BigInt(r.events.at(-1)!.amount), r.decimals)} ${r.symbol}${r.events.at(-1)!.for ? " for another address" : ""}, ${new Date(r.events.at(-1)!.at).toLocaleString()}`)}
+                        <TxLink hash={r.events.at(-1)!.hash} before=" · " />
+                      </>
+                    ),
+                  },
+                ]
+              : []),
           ])}
         />
       )}

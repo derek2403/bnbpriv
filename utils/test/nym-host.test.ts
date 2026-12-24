@@ -31,7 +31,7 @@ import {
   WRITE_MAYBE_SENT_TEXT,
   WRITE_NOT_SENT_TEXT,
 } from '../../wallet-ui/nym/reconnect.ts';
-import { canShare, createPortClient, createRelay, type FromHost } from '../../wallet-ui/nym/relay.ts';
+import { canShare, createPortClient, createRelay, LOST_READ_TEXT, LOST_WRITE_TEXT, type FromHost } from '../../wallet-ui/nym/relay.ts';
 import { readLogLine, transformWorkerSource } from '../../wallet-ui/nym/smolmix.ts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -53,6 +53,8 @@ interface FakeSpec {
   fails?: 'gateway' | 'exit';
   /** Setup takes this long. */
   setupMs?: number;
+  /** A request whose URL contains "slow" takes this long to answer. */
+  slowMs?: number;
 }
 
 interface FakeClient extends TunnelClient {
@@ -91,7 +93,7 @@ function fakeClient(n: number, spec: FakeSpec): FakeClient {
       c.calls.push(`${req.method} ${req.url}`);
       if (c.closed) throw new Error('closed');
       if (!c.spec.forwards) return never();
-      await sleep(1);
+      await sleep(req.url.includes('slow') ? (c.spec.slowMs ?? 1) : 1);
       if (!c.spec.forwards) return never();
       return { status: 200, statusText: 'OK', headers: [['content-type', 'application/json']], body: body({ client: n, url: req.url }) };
     },
@@ -124,7 +126,7 @@ const FAST: Partial<HostTimings> = {
 };
 
 /** A keeper over fake clients: the n-th client made gets plan[n - 1] (default: its exit forwards). */
-function harness(plan: Partial<FakeSpec>[] = [], timings: Partial<HostTimings> = {}, memory?: HostMemory) {
+function harness(plan: Partial<FakeSpec>[] = [], timings: Partial<HostTimings> = {}, memory?: HostMemory, createDelayMs = 0) {
   const clients: FakeClient[] = [];
   const states: HostState[] = [];
   const saved: HostMemory[] = [];
@@ -133,6 +135,7 @@ function harness(plan: Partial<FakeSpec>[] = [], timings: Partial<HostTimings> =
   const host = createTunnelHost(
     {
       createClient: async () => {
+        if (createDelayMs) await sleep(createDelayMs);
         const c = fakeClient(clients.length + 1, { forwards: true, ...plan[clients.length] });
         clients.push(c);
         return c;
@@ -394,6 +397,22 @@ void describe('Nym tunnel keeper: when every attempt fails', () => {
     assert.equal(networkBar(h.host.getState(), { live: true, mode: 'maximum', needed: false }), 'none');
   });
 
+  void it('after a failure the keeper tries again by itself; the failure stays on screen until one works', async () => {
+    const h = harness([{ forwards: false }, { forwards: false }, { forwards: false }, { forwards: false, setupMs: 40 }, { forwards: true }], { probeTimeoutMs: 20, autoRetryMs: [30] });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'failed', 3_000, 'failed');
+    await until(() => h.host.getState().autoRetry, 1_000, 'the automatic retry');
+    const s = h.host.getState();
+    assert.equal(s.phase, 'connecting');
+    assert.equal(networkBar(s, { live: true, mode: 'maximum', needed: false }), 'down');
+    // Try again while it is already retrying: no second series, the bar just says it is reconnecting.
+    h.host.retry();
+    assert.equal(networkBar(h.host.getState(), { live: true, mode: 'maximum', needed: false }), 'reconnecting');
+    await until(() => h.host.getState().phase === 'ready', 3_000, 'ready');
+    assert.equal(h.clients.length, 5);
+    assert.equal(networkBar(h.host.getState(), { live: true, mode: 'maximum', needed: false }), 'none');
+  });
+
   void it('an automatic reconnect never shows the bar; only a failure, or the user\'s Try again after one, does', () => {
     const auto = { phase: 'connecting' as const, reconnecting: true, retrying: false };
     assert.equal(networkBar(auto, { live: true, mode: 'maximum', needed: false }), 'none');
@@ -410,6 +429,8 @@ void describe('Nym tunnel keeper: when every attempt fails', () => {
     assert.equal(HOST_WRITE_NOT_SENT, WRITE_NOT_SENT_TEXT);
     assert.equal(HOST_WRITE_MAYBE_SENT, WRITE_MAYBE_SENT_TEXT);
     assert.equal(HOST_RECONNECTING, RECONNECTING_TEXT);
+    assert.equal(LOST_READ_TEXT, RECONNECTING_TEXT);
+    assert.equal(LOST_WRITE_TEXT, WRITE_MAYBE_SENT_TEXT);
   });
 });
 
@@ -497,6 +518,203 @@ void describe('Nym tunnel: one keeper for every tab', () => {
     assert.equal(w.shared, false);
     const r = await c.send({ url: 'https://rpc.example/1', method: 'GET', headers: {} }, false);
     assert.equal(h.json(r).client, 1);
+    h.host.stop();
+    ch.port1.close();
+  });
+});
+
+void describe('Nym tunnel keeper: review fixes (no leaks, no cut-off writes, no carry-over between wallets)', () => {
+  void it('a client still being made when its attempt is superseded is closed, not leaked', async () => {
+    const h = harness([], {}, undefined, 30);
+    h.host.start();
+    await sleep(5);
+    // Stopped (or reset, or a newer series) while createClient is still under way: closeLink had no client to close.
+    h.host.stop();
+    await until(() => h.clients.length === 1, 1_000, 'the client to be made');
+    await until(() => h.clients[0]!.closed, 1_000, 'the late client to be closed');
+    assert.deepEqual(h.clients[0]!.setups, [], 'it was never set up');
+  });
+
+  void it('a read the page gave up on (timeout, tab closed) is not sent again when its connection dies', async () => {
+    const h = harness();
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    h.clients[0]!.spec.forwards = false;
+    const r = h.host.send({ url: 'https://rpc.example/given-up', method: 'GET', headers: {} }, { write: false, id: 'r1' });
+    await sleep(5);
+    h.host.cancel('r1');
+    await assert.rejects(r);
+    h.host.replace('dead', true);
+    await until(() => h.host.getState().generation === 2 && h.host.getState().phase === 'ready', 2_000, 'the new connection');
+    await sleep(10);
+    assert.ok(!h.clients[1]!.calls.some((c) => c.includes('given-up')), 'not sent again');
+  });
+
+  void it('a slow write on a connection replaced while it still works finishes there, even past writeHoldMs', async () => {
+    const h = harness([{ forwards: true, slowMs: 200 }]);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    const w = h.write('https://relay.example/slow-tx');
+    await sleep(2);
+    h.host.replace('test', false);
+    await until(() => h.host.getState().generation === 2, 2_000, 'the switch');
+    // writeHoldMs is 60 ms here: the old connection must not be closed under the write.
+    const r = await w;
+    assert.equal(h.json(r).client, 1);
+    assert.equal(h.clients.flatMap((c) => c.calls.filter((x) => x.includes('slow-tx'))).length, 1);
+    await until(() => h.clients[0]!.closed, 1_000, 'the old client to close once its write answered');
+  });
+
+  void it('reset (the wallet was removed): identities dropped, a fresh one connects, nothing on the old connection is sent again', async () => {
+    const memory: HostMemory = { identities: [{ id: 'old-a', okAt: Date.now() - 1_000 }, { id: 'old-b', okAt: Date.now() - 2_000 }], exits: [{ ipr: 'good.key@gw', okAt: Date.now() - 1_000 }] };
+    const h = harness([], {}, memory);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    assert.equal(h.clients[0]!.setups[0]!.clientId, 'old-a');
+    h.clients[0]!.spec.forwards = false;
+    const r = h.read('https://rpc.example/old-wallet-read');
+    const w = h.write('https://relay.example/old-wallet-tx');
+    await sleep(5);
+    h.host.reset();
+    await assert.rejects(r, (e: Error & { wire?: { name: string } }) => e.wire?.name === 'TunnelResetError');
+    await assert.rejects(w, (e: Error) => e.message === WRITE_MAYBE_SENT_TEXT);
+    assert.ok(h.clients[0]!.closed);
+    await until(() => h.host.getState().phase === 'ready', 2_000, 'the fresh connection');
+    // A brand-new identity: neither remembered one is used again, and both are deleted.
+    assert.equal(h.clients[1]!.setups[0]!.clientId, 'id-1');
+    assert.ok(h.forgotten.includes('old-a') && h.forgotten.includes('old-b'));
+    assert.ok(!h.host.getMemory().identities.some((i) => i.id.startsWith('old-')));
+    // The new connection never carried the old wallet's requests.
+    assert.ok(!h.clients[1]!.calls.some((c) => c.includes('old-wallet')));
+    // Public exits are kept (they name nobody).
+    assert.ok(h.host.getMemory().exits.some((e) => e.ipr === 'good.key@gw'));
+    assert.equal(h.host.getState().connected, true);
+  });
+});
+
+void describe('Nym tunnel: the shared hub across tabs (review)', () => {
+  const hello = { memory: { identities: [], exits: [] }, config: CONFIG };
+
+  void it('each answer reaches only the tab that asked, even when two tabs use the same request ids', async () => {
+    const h = harness();
+    const relay = createRelay(() => h.host, true);
+    const t1 = new MessageChannel();
+    const t2 = new MessageChannel();
+    relay.connect(t1.port2);
+    relay.connect(t2.port2);
+    const c1 = createPortClient(t1.port1, hello);
+    const c2 = createPortClient(t2.port1, hello);
+    await Promise.all([c1.welcome, c2.welcome]);
+    const seen2: FromHost[] = [];
+    t2.port1.addEventListener('message', (ev) => seen2.push(ev.data as FromHost));
+    // Both tabs' first request is id 1.
+    const [a, b] = await Promise.all([
+      c1.send({ url: 'https://rpc.example/tab1-account', method: 'GET', headers: {} }, false),
+      c2.send({ url: 'https://rpc.example/tab2-account', method: 'GET', headers: {} }, false),
+    ]);
+    assert.equal(h.json(a).url, 'https://rpc.example/tab1-account');
+    assert.equal(h.json(b).url, 'https://rpc.example/tab2-account');
+    const leaked = seen2.filter((m) => m.t === 'res' && new TextDecoder().decode(m.res.body).includes('tab1'));
+    assert.deepEqual(leaked, [], 'tab 2 never saw tab 1\'s answer');
+    h.host.stop();
+    t1.port1.close();
+    t2.port1.close();
+  });
+
+  void it('with no tab left the hub can stop its keeper; the next tab makes a new one', async () => {
+    let made = 0;
+    const counts: number[] = [];
+    const hosts: ReturnType<typeof harness>[] = [];
+    const relay = createRelay(
+      () => {
+        made++;
+        const h = harness();
+        hosts.push(h);
+        return h.host;
+      },
+      true,
+      { onClients: (n) => counts.push(n) },
+    );
+    const t1 = new MessageChannel();
+    relay.connect(t1.port2);
+    const c1 = createPortClient(t1.port1, hello);
+    await c1.welcome;
+    c1.post({ t: 'start' });
+    await until(() => hosts[0]!.host.getState().phase === 'ready');
+    c1.bye();
+    await until(() => counts.at(-1) === 0, 1_000, 'no tab left');
+    relay.drop();
+    await until(() => hosts[0]!.clients[0]!.closed, 1_000, 'the keeper\'s client to close');
+    const t2 = new MessageChannel();
+    relay.connect(t2.port2);
+    const c2 = createPortClient(t2.port1, hello);
+    await c2.welcome;
+    assert.equal(made, 2);
+    assert.deepEqual(counts, [1, 0, 1]);
+    hosts[1]!.host.stop();
+    t1.port1.close();
+    t2.port1.close();
+  });
+});
+
+void describe('Nym tunnel: a shared worker that dies says nothing (heartbeat)', () => {
+  const hello = { memory: { identities: [], exits: [] }, config: CONFIG };
+
+  void it('a keeper that stops answering pings is declared lost: reads may go again, writes may have gone through', async () => {
+    const ch = new MessageChannel();
+    // A hub that welcomes the page, then dies: it answers nothing more (no pong, no answers).
+    let dead = false;
+    ch.port2.addEventListener('message', (ev) => {
+      const m = ev.data as { t: string; n?: number };
+      if (dead) return;
+      if (m.t === 'hello') ch.port2.postMessage({ t: 'welcome', state: { phase: 'ready' }, shared: true, clients: 1 });
+      if (m.t === 'ping') ch.port2.postMessage({ t: 'pong', n: m.n });
+    });
+    ch.port2.start();
+    let lost = 0;
+    // Generous margins: the suite runs its files in parallel, and a pong can lag under load.
+    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 10, lostMs: 100 });
+    await c.welcome;
+    await sleep(30);
+    assert.equal(lost, 0, 'alive while it answers');
+    dead = true;
+    const r = c.send({ url: 'https://rpc.example/a', method: 'GET', headers: {} }, false);
+    const w = c.send({ url: 'https://relay.example/tx', method: 'POST', headers: {}, body: '{}' }, true);
+    await assert.rejects(r, (e: Error & { wire?: { name: string; lost?: boolean; sent?: boolean } }) => e.wire?.lost === true && e.wire.name === 'TunnelResetError' && e.message === RECONNECTING_TEXT);
+    await assert.rejects(w, (e: Error & { wire?: { lost?: boolean; sent?: boolean } }) => e.wire?.lost === true && e.wire.sent === true && e.message === WRITE_MAYBE_SENT_TEXT);
+    assert.equal(lost, 1);
+    // Anything asked afterwards was never handed over: safe to send on the next keeper.
+    await assert.rejects(c.send({ url: 'https://relay.example/tx2', method: 'POST', headers: {}, body: '{}' }, true), (e: Error & { wire?: { lost?: boolean; sent?: boolean } }) => e.wire?.lost === true && e.wire.sent === false);
+    ch.port1.close();
+  });
+
+  void it('a keeper that never answered a ping (an older hub) is never declared lost', async () => {
+    const ch = new MessageChannel();
+    ch.port2.addEventListener('message', (ev) => {
+      if ((ev.data as { t: string }).t === 'hello') ch.port2.postMessage({ t: 'welcome', state: { phase: 'ready' }, shared: true, clients: 1 });
+    });
+    ch.port2.start();
+    let lost = 0;
+    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 5, lostMs: 20 });
+    await c.welcome;
+    await sleep(100);
+    assert.equal(lost, 0);
+    c.bye();
+    ch.port1.close();
+  });
+
+  void it('a keeper that answers its pings is never declared lost', async () => {
+    const h = harness();
+    const relay = createRelay(() => h.host, true);
+    const ch = new MessageChannel();
+    relay.connect(ch.port2);
+    let lost = 0;
+    const c = createPortClient(ch.port1, hello, { lost: () => lost++ }, { heartbeatMs: 5, lostMs: 100 });
+    await c.welcome;
+    await sleep(250);
+    assert.equal(lost, 0);
+    assert.equal(h.json(await c.send({ url: 'https://rpc.example/x', method: 'GET', headers: {} }, false)).client, 1);
+    c.bye();
     h.host.stop();
     ch.port1.close();
   });

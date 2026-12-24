@@ -342,6 +342,8 @@ export default function SendPage({
   const [to, setTo] = useState("");
   const [chosen, setChosen] = useState<AssetSymbol>();
   const [text, setText] = useState("");
+  // The finished send's transaction, for its BscScan link (kept apart from `done` to keep this change small).
+  const [sentHash, setSentHash] = useState<string>();
   const [inDollars, setInDollars] = useState(false);
   const [progress, setProgress] = useState("");
   /** The core's step while a send runs, and when it started (for the seconds on the slow one). */
@@ -383,7 +385,7 @@ export default function SendPage({
     setProgress("Waiting for you to confirm…");
     const text = formatAmount(amount);
     try {
-      await sendPrivately(
+      const r = await sendPrivately(
         token.symbol,
         to,
         text,
@@ -393,6 +395,7 @@ export default function SendPage({
         },
         sendIntent(token.symbol, to, text, contact?.name),
       );
+      setSentHash(r.hash);
       rememberToken(token.symbol);
       const demo = (await getSnap()).config.mode === "mock";
       const at = Date.now();
@@ -417,7 +420,7 @@ export default function SendPage({
   if (done)
     return (
       <section className="dkCard snd">
-        <SentTicket {...done} name={book.find(done.to)?.name} close={back} />
+        <SentTicket {...done} hash={sentHash} name={book.find(done.to)?.name} close={back} />
       </section>
     );
 

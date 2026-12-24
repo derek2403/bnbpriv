@@ -27,6 +27,7 @@ import { mask, useHideBalances } from "./privacy";
 import { arrivalHandled, nextRelayCheck, onRelayArrival, pollRelay } from "./relayWatcher";
 import { pollEvery, startPoll } from "./apps/pacing";
 import { coreMode, getSnap } from "./snap";
+import { RelayTxLinks } from "./TxLink";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { MainGasActions } from "./GasActions";
@@ -209,6 +210,7 @@ function RelayProgress({
         </span>
       )}
       {status?.state === "withdrawing" && status.detail && <p className="prvSmall">{status.detail}</p>}
+      <RelayTxLinks ticket={ticket} status={status} />
       {crowd && <SmallCrowdStep have={crowd.have} need={crowd.need} who="this payment" onContinue={() => accept(ticket)} />}
     </div>
   );

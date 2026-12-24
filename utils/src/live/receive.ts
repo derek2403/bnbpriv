@@ -207,7 +207,7 @@ export function createReceive(d: LiveModuleDeps) {
     }
     await tickets.patch(t.id, { hash: body.hash });
 
-    opts?.onProgress?.({ step: 'confirming' });
+    opts?.onProgress?.({ step: 'confirming', hash: body.hash });
     const receipt = await d.soloClient.waitForTransactionReceipt({ hash: body.hash });
     if (receipt.status !== 'success') throw new Error(`The sweep failed: ${body.hash}`);
     const ev = depositIn(receipt.logs, t);

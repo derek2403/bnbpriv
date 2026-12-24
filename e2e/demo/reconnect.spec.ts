@@ -1,8 +1,10 @@
 // Reconnecting to the mixnet, in the page. There is no test hook for the tunnel's state, so this runs the real live
 // core with the Nym mixnet made unreachable: every request to another host is aborted and every WebSocket (the Nym
-// gateway) closed. The tunnel tries 3 times without reloading the page, each time with a new Nym client in a new worker
-// (nym/workerSwap.ts), then the bar says it couldn't reach the mixnet, with Try again, which tries 3 more times, still
-// in the page. Nothing reaches the network.
+// gateway) closed. Playwright's routing doesn't reach a SharedWorker, so this tab runs its own tunnel keeper
+// (localStorage "snap-nym-host" = "page", the same keeper the site's shared one runs: nym/hostCore.ts, unit-tested in
+// utils/test/nym-host.test.ts). The keeper tries 3 times without reloading the page, each time with a new Nym client
+// in a new worker, then the bar says it couldn't reach the mixnet, with Try again, which tries 3 more times, still in
+// the page. Nothing reaches the network.
 import { expect, nav, PASSCODE, test } from "../support/fixtures";
 
 test.use({ coreMode: "keep", guardHosts: false });
@@ -19,6 +21,7 @@ test("the mixnet unreachable: 3 tries in the page, then Couldn't reach the mixne
   // Live mode (the stored demo wallet's keys work in either core), in Maximum, where everything waits for the tunnel.
   await page.addInitScript(() => localStorage.setItem("snap-core-mode", "live"));
   await page.addInitScript(() => localStorage.setItem("snap-network-mode", "maximum"));
+  await page.addInitScript(() => localStorage.setItem("snap-nym-host", "page"));
   let loads = 0;
   page.on("load", () => loads++);
   let workers = 0;

@@ -7,6 +7,7 @@ import { ArrowRight, Check, LoaderCircle } from "lucide-react";
 
 import { tokens } from "./data";
 import { TokenIcon } from "./Icons";
+import TxLink from "./TxLink";
 
 /** The end of an address, as the terminal and the ticket show it. */
 export const lastSix = (address: string) => address.slice(-6);
@@ -100,6 +101,7 @@ export function SentTicket({
   to,
   name,
   at,
+  hash,
   demo,
   close,
 }: {
@@ -109,6 +111,8 @@ export function SentTicket({
   name?: string;
   /** When it went through (ms). */
   at: number;
+  /** The transaction, for its BscScan link (live only). */
+  hash?: string;
   demo: boolean;
   close: () => void;
 }) {
@@ -134,6 +138,7 @@ export function SentTicket({
           <span>{new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
         </div>
       </div>
+      <TxLink hash={hash} showHash className="txBlock" />
       {demo && <p className="sndNote">This is the demo wallet, so no real funds moved.</p>}
       <footer className="sndFoot">
         <button type="button" className="primary" onClick={close}>

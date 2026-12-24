@@ -34,6 +34,8 @@ export interface Ask {
   tx?: DappTransaction;
   status: "waiting" | "working" | "failed";
   progress?: string;
+  /** send: the transaction once sent (live), for its BscScan link while it confirms or if it then fails. */
+  hash?: string;
   error?: string;
 }
 
@@ -211,7 +213,7 @@ function siteIntent(a: Ask): ActionOptions {
 export async function approve(id: string, account?: number | "new") {
   const a = state.asks.find((x) => x.id === id);
   if (!a || a.status === "working") return;
-  patchAsk(id, { status: "working", error: undefined, progress: undefined });
+  patchAsk(id, { status: "working", error: undefined, progress: undefined, hash: undefined });
   try {
     const dapps = (await getSnap()).dapps!;
     let result: unknown;
@@ -229,7 +231,7 @@ export async function approve(id: string, account?: number | "new") {
       const opts = siteIntent(a);
       if (a.kind === "sign") result = await signer.signMessage(a.message!, opts);
       else if (a.kind === "typed") result = await signer.signTypedData(a.message!, opts);
-      else result = (await signer.sendTransaction(a.tx!, { ...opts, onProgress: (p) => patchAsk(id, { progress: stepText(p.step) ?? p.detail }) })).hash;
+      else result = (await signer.sendTransaction(a.tx!, { ...opts, onProgress: (p) => patchAsk(id, { progress: stepText(p.step) ?? p.detail, ...(p.hash ? { hash: p.hash } : {}) }) })).hash;
     }
     respond(id, result);
     dropAsk(id);
