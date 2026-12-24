@@ -40,6 +40,7 @@ import { usedInText } from "./AccountPicker";
 import { startPoll } from "./apps/pacing";
 import { usd } from "./data";
 import { errorText } from "./errors";
+import Explain from "./Explain";
 import { checkIncoming, checkOutgoing, recordSpend, worthOf } from "./limits";
 import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
@@ -1435,11 +1436,17 @@ export default function AccountsPage({
           </button>
         )}
       </div>
-      <p className="acctIntro">
-        Separate addresses for using apps. Add funds from your private balance through the relay: the chain shows no direct transfer from you.
-        {ON_TESTNET && " On testnet few people use the relay, so an account can still be linked to you."} Using one account in several apps links that
-        activity together.
-      </p>
+      {/* The short version, with the limit that matters on testnet; the rest is one tap away. */}
+      <div className="acctIntro">
+        <p>
+          Separate addresses for using apps, funded privately through the relay.{ON_TESTNET && " On testnet an account can still be linked to you."}
+        </p>
+        <Explain summary="What stays private, and its limits">
+          <p>Add funds from your private balance through the relay: the chain shows no direct transfer from you.</p>
+          {ON_TESTNET && <p>On testnet few people use the relay, so an account can still be linked to you.</p>}
+          <p>Using one account in several apps links that activity together.</p>
+        </Explain>
+      </div>
 
       {creating && (
         <CreateForm

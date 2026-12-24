@@ -2,12 +2,13 @@
 // The gas account (wallet-ui/gas.ts): a prepaid balance at the SNAP! gas station that pays network fees for the main
 // account when it runs low on BNB, and for an account when it holds no USDC, WBNB or BNB to pay with. Profile shows the whole card (balance, top-up, the automatic switch, history); Home
 // shows one row in the balance card that opens the top-up.
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Fuel, Info, LoaderCircle, Plus } from "lucide-react";
 import { ASSETS, formatAmount, parseAmount, type GasAccountView, type GasHistoryItem, type GasInfo, type GasTopUpResult, type Progress } from "@snap/utils/mock";
 
 import { isCancel } from "./ConfirmSheet";
 import Dialog from "./Dialog";
+import Explain from "./Explain";
 import { usd } from "./data";
 import { errorText } from "./errors";
 import { autoGasEnabled, LOW_GAS_WEI, noteGasCredit, noteGasInfo, noteMainGas, setAutoGas } from "./gas";
@@ -240,7 +241,10 @@ function useMainGas(refresh = 0, ready = true): { amount: bigint | undefined; er
   return { amount, error };
 }
 
-/** The two things that pay network fees, side by side: what each is and how much there is. */
+/**
+ * The two things that pay network fees, as two values side by side, each with one line on what it does (and a warning
+ * when it is low, off or unused). How each one works is one tap away.
+ */
 function GasSources({ bnb, bnbError, credit, available }: { bnb: bigint | undefined; bnbError?: boolean; credit: string; available: boolean }) {
   const { hidden } = useHideBalances();
   const auto = autoGasEnabled();
@@ -248,23 +252,40 @@ function GasSources({ bnb, bnbError, credit, available }: { bnb: bigint | undefi
   // Always a value: the amount, "reading…" while it is read, or "couldn't be read just now" (never a blank line).
   const bnbShown = bnb !== undefined ? mask(hidden, bnbText(bnb)) : bnbError ? "couldn't be read just now" : "reading…";
   return (
-    // A column (Profile's card lays its rows out side by side), in the hint's own style.
-    <div className="gasSources" style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-      <p className="gasHint">
-        <Info size={13} aria-hidden />
-        <span>
-          <b>BNB at your address: {bnbShown}.</b> Public tBNB in your main account (the free test tokens
-          include some). Your main account pays its own fees with it first{low ? ", but it is running low" : ""}.
-        </span>
-      </p>
-      <p className="gasHint">
-        <Info size={13} aria-hidden />
-        <span>
-          <b>Gas account credit: {available ? credit : "off right now"}.</b> Prepaid with private USDC. With Cover network fees automatically on,
-          it pays network fees for your main account when it is short on BNB, and for your accounts when they hold no USDC, WBNB or BNB to pay with,
-          after asking you (then the SNAP! server learns the account is yours).{auto ? "" : " That switch is off, so your credit isn't used."}
-        </span>
-      </p>
+    <div className="gasSources">
+      <dl className="gasStats">
+        <div>
+          <dt>
+            BNB at your address<span className="gasSaid">: </span>
+          </dt>
+          <dd>
+            <strong>{bnbShown}</strong>
+            <small className={low ? "gasWarn" : undefined}>{low ? "Running low" : "Pays your main account's fees first"}</small>
+          </dd>
+        </div>
+        <div>
+          <dt>
+            Gas account credit<span className="gasSaid">: </span>
+          </dt>
+          <dd>
+            <strong>{available ? credit : "off right now"}</strong>
+            <small className={available && auto ? undefined : "gasWarn"}>
+              {!available ? "The SNAP! gas station is off" : auto ? "Pays when BNB is short, after asking you" : "Not used: Cover network fees automatically is off"}
+            </small>
+          </dd>
+        </div>
+      </dl>
+      <Explain summary="How these pay network fees">
+        <p>
+          <b>BNB at your address.</b> Public tBNB in your main account (the free test tokens include some). Your main account pays its own fees with it
+          first{low ? ", but it is running low" : ""}.
+        </p>
+        <p>
+          <b>Gas account credit.</b> Prepaid with private USDC. With Cover network fees automatically on, it pays network fees for your main account when it
+          is short on BNB, and for your accounts when they hold no USDC, WBNB or BNB to pay with, after asking you (then the SNAP! server learns the account
+          is yours).{auto ? "" : " That switch is off, so your credit isn't used."}
+        </p>
+      </Explain>
     </div>
   );
 }
@@ -333,7 +354,10 @@ function addedText(value: bigint, r: GasTopUpResult, beforeUsd: number | undefin
   return `Added ${fmt(amount)} USDC to your gas account`;
 }
 
-/** The top-up form: an amount of private USDC sent to the station. */
+/**
+ * The top-up form: an amount of private USDC sent to the station. The amount, its unit and the quick amounts come first,
+ * then one line each on what matters before the sheet, and one button that opens the sheet to review.
+ */
 function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
   const { hidden } = useHideBalances();
   const [amount, setAmount] = useState("");
@@ -347,6 +371,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
   // Sent, not confirmed yet: the top-up's transaction (live).
   const [pending, setPending] = useState<string>();
   const min = info?.minTopUp ?? 0n;
+  const amountId = useId();
 
   const [read, setRead] = useState(0);
   useEffect(() => {
@@ -417,34 +442,67 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
         void submit();
       }}
     >
-      <label className="gasField">
-        <span>
-          Amount
-          {available !== null && <em>Private balance {mask(hidden, `${formatAmount(available, USDC.decimals, 2)} USDC`)}</em>}
-        </span>
-        <span className="gasInput">
-          <input inputMode="decimal" placeholder="5.00" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={busy} aria-label="Amount of USDC for the gas account" />
-          {available !== null && available > 0n && (
-            <button type="button" className="gasMax" onClick={() => setAmount(formatAmount(available, USDC.decimals, 6).replace(/,/g, ""))} disabled={busy}>
-              Max
-            </button>
-          )}
-          <b>USDC</b>
-        </span>
-      </label>
+      <div className="gasField">
+        <label htmlFor={amountId}>Top up with private USDC</label>
+        <div className="gasBox">
+          <div>
+            <input
+              id={amountId}
+              className="gasAmount"
+              inputMode="decimal"
+              placeholder="0"
+              autoComplete="off"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              disabled={busy}
+              aria-label="Amount of USDC for the gas account"
+            />
+            <b>USDC</b>
+          </div>
+          <div className="gasUnder">
+            <span>Private balance {available !== null ? mask(hidden, `${formatAmount(available, USDC.decimals, 2)} USDC`) : "…"}</span>
+            {available !== null && available > 0n && (
+              <button type="button" className="gasMax" onClick={() => setAmount(formatAmount(available, USDC.decimals, 6).replace(/,/g, ""))} disabled={busy}>
+                Max
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
       <div className="gasQuick" role="group" aria-label="Quick amounts">
         {["2", "5", "10"].map((v) => (
-          <button key={v} type="button" className="asSmallButton" onClick={() => setAmount(v)} disabled={busy}>
+          <button key={v} type="button" className="asSmallButton" aria-pressed={amount.trim() === v} onClick={() => setAmount(v)} disabled={busy}>
             {v} USDC
           </button>
         ))}
       </div>
-      <p className="gasHint">
-        <Info size={13} aria-hidden /> Sent privately from your USDC: the amount is encrypted. With Cover network fees automatically on, the station then
-        pays network fees for your main account and, when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}.
-        No BNB at your address? With that switch on, the station can advance a little BNB (up to {advanceText(info)}, once a day) for this top-up&apos;s
-        own fee and takes it back from the top-up.
-      </p>
+      {/* What matters before the sheet, one line each; the sheet then says the exact fee and who pays it. */}
+      <dl className="gasFacts">
+        <div>
+          <dt>Privacy</dt>
+          <dd>Sent privately: the amount is encrypted</dd>
+        </div>
+        {info && (
+          <div>
+            <dt>Station price</dt>
+            <dd>BNB price plus {info.feeBps / 100}% on fees it pays</dd>
+          </div>
+        )}
+        <div>
+          <dt>If you have no BNB</dt>
+          <dd>The station can advance up to {advanceText(info)} for this fee, repaid from this top-up</dd>
+        </div>
+      </dl>
+      <Explain summary="What a top-up pays for">
+        <p>
+          Sent privately from your USDC: the amount is encrypted. With Cover network fees automatically on, the station then pays network fees for your main
+          account and, when they can&apos;t pay themselves, your accounts{info ? `, at the BNB price plus ${info.feeBps / 100}%` : ""}.
+        </p>
+        <p>
+          No BNB at your address? With that switch on, the station can advance a little BNB (up to {advanceText(info)}, once a day) for this top-up&apos;s
+          own fee and takes it back from the top-up.
+        </p>
+      </Explain>
       {error && <p className="asError" role="alert">{error}</p>}
       {cancelled && (
         <p className="gasHint" role="status">
@@ -464,7 +522,7 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
             <LoaderCircle size={14} className="prSpin" /> {step || "Topping up…"}
           </>
         ) : (
-          "Top up"
+          "Review top-up"
         )}
       </button>
     </form>

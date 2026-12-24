@@ -117,7 +117,7 @@ test("an account with only NVDA: the gas account pays, and the sheet says the se
   await row.getByRole("button", { name: "Top up" }).click();
   const dialog = page.getByRole("dialog", { name: "Gas for network fees" });
   await dialog.getByRole("textbox", { name: "Amount of USDC for the gas account" }).fill("5");
-  await dialog.getByRole("button", { name: "Top up", exact: true }).click();
+  await dialog.getByRole("button", { name: "Review top-up", exact: true }).click();
   await confirmSheet(page, "Top up your gas account with 5 USDC");
   await dialog.getByRole("button", { name: "Close" }).click();
 

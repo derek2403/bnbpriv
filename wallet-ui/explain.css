@@ -1,0 +1,57 @@
+/* ---- A longer explanation behind one line (Explain.tsx): the summary is a quiet row to tap, the rest opens under
+   it. Used wherever a screen says the short version first. ---- */
+.explain {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.explain > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 2px 0;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.explain > summary::-webkit-details-marker {
+  display: none;
+}
+.explain > summary:hover {
+  color: var(--ink);
+}
+.explain > summary:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.explain > summary svg {
+  transition: transform 0.15s ease;
+}
+.explain[open] > summary svg {
+  transform: rotate(180deg);
+}
+.explain .explainBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 6px;
+  color: var(--muted);
+}
+.explain .explainBody p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+.explain .explainBody b {
+  color: var(--ink);
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+  .explain > summary svg {
+    transition: none;
+  }
+}

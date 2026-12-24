@@ -4,7 +4,10 @@
    until the wall is gone. Every state is the same five shadows in the same order, so the browser can move between them
    smoothly: bevel, wall, inner shade, contact shadow, soft shadow.
    Sizes, corners and colours stay with each screen. Text links, list rows and content cards stay flat; so do disabled
-   buttons, so depth always means "press me". A new button style joins by adding its class to the lists below. */
+   buttons, so depth always means "press me". A new button style joins by adding its class to the lists below.
+   Home and the shell around it (the sidebar, a phone's top bar and tab bar) are left out: they keep the flat look they
+   have on snapwallet.xyz. Each list of keys is limited to what is outside them, or inside a dialog (the gas top-up and
+   a token's details open from Home and keep their keys). */
 :root {
   --btn-ink: 74 20 58;
   --btn-face: #fdf5fa;
@@ -32,7 +35,7 @@
 }
 
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .acctCopy,
     .acctAction,
     .acctMax,
@@ -53,6 +56,7 @@
     .cnSecondary,
     .cnChip,
     .gasMax,
+    .cfGasCopy,
     .lnRetry,
     .frHide,
     .scGhost,
@@ -113,14 +117,12 @@
     .rcvTabs,
     .shdSwitch,
     .paneToggle,
-    .dkViewToggle,
     .ppMiniSegment,
     .ppSeg,
     .swSide,
     .ppSegment
   )
-  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
-:root .dkNav button[aria-current="page"] {
+  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
   --lit: var(--btn-bevel);
   --side: var(--btn-side);
   --wall: 2px;
@@ -138,7 +140,7 @@
 }
 /* Light faces. Screens paint them with --soft or --card, which mean the button's face in here. */
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .acctCopy,
     .acctAction,
     .acctMax,
@@ -159,6 +161,7 @@
     .cnSecondary,
     .cnChip,
     .gasMax,
+    .cfGasCopy,
     .lnRetry,
     .frHide,
     .scGhost,
@@ -203,7 +206,7 @@
 }
 /* Filled ones, and the chosen chip, page or side: the same key in a colour. */
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .primary,
     .prPrimary,
     .pmPrimary,
@@ -234,14 +237,13 @@
     .assetChips > button,
     .wsFilters > button
   ):is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
-:root .ppSegment > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
-:root .dkNav button[aria-current="page"] {
+:root .ppSegment > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
   --lit: var(--btn-solid-bevel);
   --side: var(--btn-solid-side);
 }
 /* Big keys are thicker. */
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .dkActions > button,
     .actions > button,
     .asWide,
@@ -264,13 +266,12 @@
     .prvMove,
     .sndTo,
     .obPrimary
-  ),
-:root .dkNav button[aria-current="page"] {
+  ) {
   --wall: 4px;
 }
 /* Labels sit in the middle of the face, not of the face and its wall. */
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .primary,
     .prPrimary,
     .pmPrimary,
@@ -294,7 +295,7 @@
 
 /* Held down: the key sinks by its wall. */
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .acctCopy,
     .acctAction,
     .acctMax,
@@ -315,6 +316,7 @@
     .cnSecondary,
     .cnChip,
     .gasMax,
+    .cfGasCopy,
     .lnRetry,
     .frHide,
     .scGhost,
@@ -385,7 +387,7 @@
 }
 /* A light toggle that is on (balances hidden, a starred market, an open menu) stays down. */
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .acctCopy,
     .acctAction,
     .acctMax,
@@ -406,6 +408,7 @@
     .cnSecondary,
     .cnChip,
     .gasMax,
+    .cfGasCopy,
     .lnRetry,
     .frHide,
     .scGhost,
@@ -449,7 +452,7 @@
     0 0 0 0 transparent;
 }
 :root
-  :is(button, a):is(
+  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
     .acctCopy,
     .acctAction,
     .acctMax,
@@ -470,6 +473,7 @@
     .cnSecondary,
     .cnChip,
     .gasMax,
+    .cfGasCopy,
     .lnRetry,
     .frHide,
     .scGhost,
@@ -534,7 +538,6 @@
     .rcvTabs,
     .shdSwitch,
     .paneToggle,
-    .dkViewToggle,
     .ppMiniSegment,
     .ppSeg,
     .swSide,
@@ -562,7 +565,6 @@
 .rcvTabs,
 .shdSwitch,
 .paneToggle,
-.dkViewToggle,
 .ppMiniSegment,
 .ppSeg,
 .swSide,
@@ -571,7 +573,7 @@
 }
 
 /* Rows that scroll sideways cut off what sticks out: room for the shadow, without moving what is below. */
-:root :is(.wsFilters.wsFilters, .assetChips.assetChips) {
+:root .wsFilters.wsFilters {
   margin-bottom: -4px;
   padding-bottom: 10px;
 }
