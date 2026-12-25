@@ -1,5 +1,5 @@
 "use client";
-// Pay a payment request, as a full page: opened from a link (snapwallet.xyz/#snap:pay?r=…) or one pasted into
+// Pay a payment request, as a full page: opened from a link (https://<site domain>/#snap:pay?r=…) or one pasted into
 // Send. Shows what the request asks for, who gets it and what is public, then pays it from the main account's
 // private balance with the same spending limits as a private send.
 import { useEffect, useState } from "react";

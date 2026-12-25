@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SNAP! redesign: current UI vs three directions</title>
+<style>
+@font-face{font-family:"Inter";src:url("a-tactile/assets/inter.woff2") format("woff2");font-weight:100 900;font-display:swap}
+:root{
+  --bg:#f6edf3;--card:#ffffff;--ink:#1e1220;--muted:#6a5063;--line:#e7d7e1;--soft:#f9f2f7;
+  --accent:#a1135f;--accent-soft:#f8deed;--good:#0a7550;--good-soft:#e2f4ec;--warn:#7d5000;--warn-soft:#fbf0d6;
+  --a:#b0186d;--b:#5a4fc4;--c:#1f8a64;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:500 15px/1.5 "Inter",system-ui,sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+a{color:var(--accent)}
+.wrap{max-width:1360px;margin:0 auto;padding:40px 32px 64px}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:28px}
+header h1{font-size:40px;line-height:1.05;letter-spacing:-.025em;margin:6px 0 10px;font-weight:780}
+header p{margin:0;color:var(--muted);max-width:760px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:750;font-size:18px}
+.brand img{width:36px;height:36px}
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+nav.toc{display:flex;gap:8px;flex-wrap:wrap}
+nav.toc a{display:inline-block;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);text-decoration:none;color:var(--ink);font-weight:650;font-size:13px}
+section{background:var(--card);border-radius:24px;padding:28px 30px 30px;margin-bottom:22px;box-shadow:0 1px 2px rgb(60 10 40 / .05),0 10px 30px -18px rgb(60 10 40 / .25)}
+h2{font-size:26px;letter-spacing:-.02em;margin:0 0 4px;font-weight:760;display:flex;align-items:center;gap:12px}
+h3{font-size:15px;margin:18px 0 6px;font-weight:720}
+.tag{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;color:#fff;font-weight:800;font-size:16px}
+.tag.cur{background:#7a6672}.tag.a{background:var(--a)}.tag.b{background:var(--b)}.tag.c{background:var(--c)}
+.sub{color:var(--muted);margin:0 0 18px}
+.strip{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
+figure{margin:0;flex:none}
+figure img{display:block;border-radius:14px;border:1px solid var(--line);background:var(--soft)}
+figure.desk img{height:330px;width:auto}
+figure.ph img{height:330px;width:auto}
+figcaption{font-size:12px;color:var(--muted);margin-top:6px;font-weight:600}
+.cols{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:26px;margin-top:20px}
+.cols ul{margin:0;padding-left:18px}
+.cols li{margin:4px 0}
+.open{display:inline-flex;align-items:center;gap:8px;margin-top:6px;padding:9px 16px;border-radius:12px;background:var(--accent);color:#fff;text-decoration:none;font-weight:700;font-size:14px;box-shadow:0 2px 0 #6d0b40}
+.open.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line);box-shadow:0 2px 0 var(--line)}
+.scores{display:grid;grid-template-columns:auto 1fr auto;gap:6px 12px;align-items:center;font-size:13px;margin-top:4px}
+.bar{height:8px;border-radius:99px;background:#efe3eb;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;background:var(--accent)}
+.scores b{font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line)}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700}
+td.n{font-variant-numeric:tabular-nums;font-weight:700;text-align:center}
+th.n{text-align:center}
+tr.total td{border-bottom:0;font-weight:800}
+.hi{background:var(--accent-soft)}
+.note{font-size:13px;color:var(--muted)}
+.rec{border:2px solid var(--accent)}
+.rec .lead{font-size:18px;font-weight:650;margin:6px 0 14px}
+.take{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:16px 0 6px}
+.take div{background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.take h4{margin:0 0 6px;font-size:14px}
+.take ul{margin:0;padding-left:18px;font-size:13.5px}
+.phases{counter-reset:p;list-style:none;padding:0;margin:10px 0 0;display:grid;gap:10px}
+.phases li{counter-increment:p;display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:start;background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.phases li::before{content:counter(p);display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--accent);color:#fff;font-weight:800}
+.phases li b{display:block;margin-bottom:2px}
+.phases li span.d{font-size:13px;color:var(--muted);white-space:nowrap;font-weight:650}
+.phases li p{margin:0;font-size:13.5px}
+code{font:600 12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);border:1px solid var(--line);padding:1px 5px;border-radius:6px}
+.legend{font-size:12.5px;color:var(--muted);margin-top:8px}
+@media (max-width:980px){.cols,.take{grid-template-columns:1fr}header{flex-direction:column;align-items:flex-start}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div>
+    <div class="brand"><img src="a-tactile/assets/snap-logo.png" alt="">Snap!</div>
+    <h1>Redesign review: current UI and three directions</h1>
+    <p>The current wallet (main @ 1ee319d, demo mode) next to three directions built as offline samples. Each one has screenshots, a link to the live sample, strengths, risks and scores. The recommendation and a phased rollout plan are at the bottom. Every sample is a fixed-width board, so open it in a window at least 1320 px wide.</p>
+  </div>
+  <nav class="toc">
+    <a href="#current">Current</a><a href="#a">A · Tactile keys</a><a href="#b">B · Glass</a><a href="#c">C · Toy objects</a><a href="#scores">Scores</a><a href="#rec">Recommendation</a>
+  </nav>
+</header>
+
+<!-- CURRENT -->
+<section id="current">
+  <h2><span class="tag cur">0</span>Current UI ("Plum Smoke")</h2>
+  <p class="sub">Clean and readable, but flat. Home and the shell opt out of Hansen's 3D key, every card has the same weight, privacy shows only as small Private/Public pills and one grey text line, and the terminal's 3D style appears only in the send animation.</p>
+  <div class="strip">
+    <figure class="desk"><img src="current/desktop-light-01-home.png" alt="Current desktop Home, light"><figcaption>Desktop Home, light</figcaption></figure>
+    <figure class="ph"><img src="current/phone-dark-01-home.png" alt="Current phone Home, dark"><figcaption>Phone Home, dark</figcaption></figure>
+    <figure class="ph"><img src="current/phone-light-03-confirm-sheet.png" alt="Current confirmation sheet"><figcaption>Confirmation sheet</figcaption></figure>
+    <figure class="ph"><img src="current/phone-dark-04-send-anim-5-3200ms.png" alt="Current send animation"><figcaption>Hansen's terminal, 3.2 s</figcaption></figure>
+    <figure class="ph"><img src="current/phone-light-05-sent-ticket-2-settled.png" alt="Current sent ticket"><figcaption>Sent ticket</figcaption></figure>
+  </div>
+  <p class="note" style="margin-top:12px">All 98 captures and the token inventory: <a href="current/INVENTORY.md">current/INVENTORY.md</a>. Known bug: in Profile › Network privacy, the "Fast" warning is set in heading-size text. Note that the samples all say the fee is paid "from gas credit", but today's sheet says the main account pays in BNB. Check that the copy matches what the wallet really does before shipping.</p>
+</section>
+
+<!-- A -->
+<section id="a">
+  <h2><span class="tag a">A</span>Tactile keys</h2>
+  <p class="sub">Hansen's physical key extended to every surface. Everything is one of three objects: plates (cards, sheets, sidebar), keys (anything you can press) and wells (inputs and balance displays). All three use the same five-shadow stack, named depth-0 to depth-3 plus pressed.</p>
+  <div class="strip">
+    <figure class="desk"><img src="a-tactile/shot-desktop-light-home.png" alt="A desktop Home, light"><figcaption>Desktop Home, light</figcaption></figure>
+    <figure class="ph"><img src="a-tactile/shot-phone-dark-home.png" alt="A phone Home, dark"><figcaption>Phone Home, dark</figcaption></figure>
+    <figure class="ph"><img src="a-tactile/shot-phone-light-send.png" alt="A Send form"><figcaption>Send: wells and "down = on" amounts</figcaption></figure>
+    <figure class="ph"><img src="a-tactile/shot-phone-light-confirm.png" alt="A confirmation sheet"><figcaption>Confirmation sheet</figcaption></figure>
+    <figure class="ph"><img src="a-tactile/shot-anim-3-nym.png" alt="A send animation, Nym step"><figcaption>Terminal: Nym LEDs + key rail</figcaption></figure>
+    <figure class="ph"><img src="a-tactile/shot-anim-5-ticket.png" alt="A ticket"><figcaption>Ticket</figcaption></figure>
+  </div>
+  <div class="cols">
+    <div>
+      <h3>What it is</h3>
+      <ul>
+        <li>"Down = on": tabs, filters, quick amounts, the nav and the tab bar are rows of keys, and the chosen key stays held down with a small LED. Disabled keys go flat and badges look printed, so raised always means "press me".</li>
+        <li>Warm plum with a stronger berry. Private uses the brand colour, public is amber and Nym is violet. Home shows the private/public split as a physical meter.</li>
+        <li>Keys press in 70 ms and spring back in 380 ms. Numbers roll like an odometer and cards settle with a 4% overshoot.</li>
+      </ul>
+      <a class="open" href="a-tactile/index.html">Open live sample</a>
+      <a class="open ghost" href="a-tactile/shot-full-light.png">Full board (light)</a>
+    </div>
+    <div>
+      <h3>Strengths</h3>
+      <ul>
+        <li>The closest fit to what already exists: Hansen's key and terminal become the whole design language instead of a one-off.</li>
+        <li>Surfaces are opaque. Every colour pair passes AA in both themes (lowest 4.82:1).</li>
+        <li>Clear hierarchy: the hero card is the only big well, and the Send key is the only filled key on Home.</li>
+        <li>The terminal upgrade (keypad presses, the "sealed" scramble, three Nym LEDs, the Seal/Mix/Sign/Sent rail) tells the privacy story during a send without new 3D engineering.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Risks</h3>
+      <ul>
+        <li>Soft shadows on every surface can feel heavy on dense screens such as Activity and lists. Lists need a flat plate variant.</li>
+        <li>The berry accent is used for private, primary buttons and selection, so it could be overloaded. Badges must stay flat.</li>
+        <li>Privacy is shown mostly with colour and copy, with no single memorable image for "your money is hidden".</li>
+        <li>Lifting the "Home stays flat" rule touches every screen, so screenshot and e2e baselines will change.</li>
+      </ul>
+      <h3>Scores</h3>
+      <div class="scores">
+        <span>Readability</span><span class="bar"><i style="width:100%"></i></span><b>5</b>
+        <span>Motion comfort</span><span class="bar"><i style="width:80%"></i></span><b>4</b>
+        <span>Privacy brand fit</span><span class="bar"><i style="width:80%"></i></span><b>4</b>
+        <span>Hansen consistency</span><span class="bar"><i style="width:100%"></i></span><b>5</b>
+        <span>Ease of build</span><span class="bar"><i style="width:80%"></i></span><b>4</b>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- B -->
+<section id="b">
+  <h2><span class="tag b">B</span>Glass and depth</h2>
+  <p class="sub">Every surface is a frosted pane at one of five depths, over a slowly drifting plum gradient. Dark is the default. The private balance sits behind real frosted glass that clears on hover, hold or focus.</p>
+  <div class="strip">
+    <figure class="desk"><img src="b-glass/shot-desktop-dark-home.png" alt="B desktop Home, dark"><figcaption>Desktop Home, dark</figcaption></figure>
+    <figure class="desk"><img src="b-glass/shot-desktop-light-home.png" alt="B desktop Home, light"><figcaption>Desktop Home, light (pastel glass)</figcaption></figure>
+    <figure class="ph"><img src="b-glass/shot-phone-dark-home.png" alt="B phone Home"><figcaption>Phone Home: frosted private balance</figcaption></figure>
+    <figure class="ph"><img src="b-glass/shot-phone-dark-confirm.png" alt="B confirmation sheet"><figcaption>Confirm: You → Nym ×3 → recipient</figcaption></figure>
+    <figure class="ph"><img src="b-glass/shot-anim-3-nym.png" alt="B send animation"><figcaption>Glass terminal, hop 2 of 3</figcaption></figure>
+    <figure class="ph"><img src="b-glass/shot-phone-light-accounts.png" alt="B accounts"><figcaption>Accounts, light</figcaption></figure>
+  </div>
+  <div class="cols">
+    <div>
+      <h3>What it is</h3>
+      <ul>
+        <li>Five named glass depths (well, depth-0 to depth-3), each with its own blur and shadow. Mint means private, amber public and periwinkle Nym.</li>
+        <li>Buttons keep Hansen's five shadows in order, with a translucent face, a rim and a pink glow on filled keys.</li>
+        <li>Panes tilt up to 6° toward the cursor, arrive from 110 px behind on a damped spring, and the background shifts on scroll.</li>
+      </ul>
+      <a class="open" href="b-glass/index.html">Open live sample</a>
+      <a class="open ghost" href="b-glass/shot-full-dark.png">Full board (dark)</a>
+    </div>
+    <div>
+      <h3>Strengths</h3>
+      <ul>
+        <li>"Frosted = private" is the most literal privacy image of the three: the hidden balance really is behind glass.</li>
+        <li>Looks premium and modern in dark mode. The route strip on the confirmation sheet (You → three Nym hops → recipient) is excellent and worth keeping whichever direction wins.</li>
+        <li>It builds on the glass tab bar the phone already has.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Risks</h3>
+      <ul>
+        <li>Contrast depends on what is behind each pane. A drifting gradient means contrast changes over time, and the 12 px meta text on glass is the weakest. AA can't be guaranteed statically.</li>
+        <li>The most motion: a drifting background, scroll parallax, 6° tilt and 110 px fly-ins are classic vestibular triggers. Reduced motion has to switch off a lot.</li>
+        <li>Stacked <code>backdrop-filter</code> is expensive on low-end Android, and in the extension popup and wallet webviews.</li>
+        <li>The see-through terminal loses the solid, toy-like weight of Hansen's object. Glassmorphism is also a common crypto look, so it's less distinctive.</li>
+        <li>Hold-to-reveal on touch adds friction every time you check your main number.</li>
+      </ul>
+      <h3>Scores</h3>
+      <div class="scores">
+        <span>Readability</span><span class="bar"><i style="width:60%"></i></span><b>3</b>
+        <span>Motion comfort</span><span class="bar"><i style="width:40%"></i></span><b>2</b>
+        <span>Privacy brand fit</span><span class="bar"><i style="width:80%"></i></span><b>4</b>
+        <span>Hansen consistency</span><span class="bar"><i style="width:60%"></i></span><b>3</b>
+        <span>Ease of build</span><span class="bar"><i style="width:60%"></i></span><b>3</b>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- C -->
+<section id="c">
+  <h2><span class="tag c">C</span>Toy-like 3D objects</h2>
+  <p class="sub">Money as small, solid things built from the same CSS 3D plates as Hansen's terminal: a vault for the private balance, coins for public, cards in a wallet for accounts, a fuel gauge for gas and a printed receipt for the confirmation.</p>
+  <div class="strip">
+    <figure class="desk"><img src="c-objects/shot-hero.png" alt="C hero objects" style="height:260px"><figcaption>Hero objects</figcaption></figure>
+    <figure class="desk"><img src="c-objects/shot-desktop-light-home.png" alt="C desktop Home"><figcaption>Desktop Home, light</figcaption></figure>
+    <figure class="ph"><img src="c-objects/shot-phone-dark-home.png" alt="C phone Home"><figcaption>Phone Home, dark</figcaption></figure>
+    <figure class="ph"><img src="c-objects/shot-phone-light-confirm.png" alt="C receipt"><figcaption>Confirm as a printed receipt</figcaption></figure>
+    <figure class="ph"><img src="c-objects/shot-phone-light-accounts.png" alt="C accounts"><figcaption>Accounts as cards</figcaption></figure>
+    <figure class="ph"><img src="c-objects/shot-anim-3-2500ms.png" alt="C send animation"><figcaption>Terminal: Encrypt / Nym / BNB Chain</figcaption></figure>
+  </div>
+  <div class="cols">
+    <div>
+      <h3>What it is</h3>
+      <ul>
+        <li>One hero object per screen. Every number is also plain AA text, and the object's own display is hidden from screen readers.</li>
+        <li>Depth means you can press it: paper, plates (a 4 px slab), keys (Hansen's five shadows) and objects. Home's action keys get coloured caps.</li>
+        <li>Plates assemble one after another, cards hop and flip, the needle sweeps, and the receipt prints line by line, gets a stamp and arms Confirm after 0.8 s.</li>
+      </ul>
+      <a class="open" href="c-objects/index.html">Open live sample</a>
+      <a class="open ghost" href="c-objects/shot-full-light.png">Full board (light)</a>
+    </div>
+    <div>
+      <h3>Strengths</h3>
+      <ul>
+        <li>The most memorable and most "SNAP!" of the three. It turns Hansen's terminal from a one-off into a family of objects built the same way.</li>
+        <li>The receipt confirmation is the best confirm screen in the set. It makes "check, then confirm" feel deliberate, and the 0.8 s arming protects against double taps.</li>
+        <li>The vault shows ciphertext when balances are hidden, a strong privacy moment. One colour per meaning makes Private/Public instantly readable.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Risks</h3>
+      <ul>
+        <li>"Toy" can undercut trust in a wallet that holds real money, especially next to a security message.</li>
+        <li>Objects take vertical space: on the phone, the assets list drops below the fold on Home.</li>
+        <li>The most build and maintenance work. Each object is a hand-built CSS 3D model that must work in both themes, hidden mode, reduced motion and the extension, and many layered 3D DOM nodes cost performance on low-end phones.</li>
+        <li>Several sequences per screen (assemble, hop, sweep, print). They are short, but there is more going on than in A.</li>
+        <li>Small gaps in the sample: the gauge still reads $2.40 with balances hidden, and the Done key is live while the send is still running.</li>
+      </ul>
+      <h3>Scores</h3>
+      <div class="scores">
+        <span>Readability</span><span class="bar"><i style="width:80%"></i></span><b>4</b>
+        <span>Motion comfort</span><span class="bar"><i style="width:60%"></i></span><b>3</b>
+        <span>Privacy brand fit</span><span class="bar"><i style="width:60%"></i></span><b>3</b>
+        <span>Hansen consistency</span><span class="bar"><i style="width:100%"></i></span><b>5</b>
+        <span>Ease of build</span><span class="bar"><i style="width:40%"></i></span><b>2</b>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SCORES -->
+<section id="scores">
+  <h2>Scores side by side</h2>
+  <p class="sub">1 to 5, higher is better on every row. "Ease of build" means how cheaply the direction fits into the existing <code>wallet-ui</code> CSS (wallet.css tokens, buttons.css, SendMotion.tsx), so 5 is the cheapest.</p>
+  <table>
+    <thead><tr><th>Criterion</th><th class="n">A · Tactile keys</th><th class="n">B · Glass</th><th class="n">C · Toy objects</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Readability</td><td class="n hi">5</td><td class="n">3</td><td class="n">4</td><td class="note">A: opaque surfaces with AA checked (4.82:1 minimum). B: contrast moves with the gradient behind the glass. C: AA text, but busy screens.</td></tr>
+      <tr><td>Motion comfort (incl. reduced motion)</td><td class="n hi">4</td><td class="n">2</td><td class="n">3</td><td class="note">All three go static under reduced motion. With full motion, A is short presses and a small overshoot, B has drift, parallax and tilt, and C runs several sequences per screen.</td></tr>
+      <tr><td>Fit for a privacy wallet brand</td><td class="n hi">4</td><td class="n hi">4</td><td class="n">3</td><td class="note">A: private = brand colour and a physical meter. B: frosted = hidden. C: the vault is strong, but the toy look can undercut trust.</td></tr>
+      <tr><td>Consistency with Hansen's send animation</td><td class="n hi">5</td><td class="n">3</td><td class="n hi">5</td><td class="note">A reuses his shadow stack everywhere, C reuses his plate construction, and B makes the terminal see-through.</td></tr>
+      <tr><td>Ease of build into wallet-ui CSS</td><td class="n hi">4</td><td class="n">3</td><td class="n">2</td><td class="note">Estimates: A about 10 days, B 10–11 days plus blur performance work, C about 17 days.</td></tr>
+      <tr class="total"><td>Total (of 25)</td><td class="n hi">22</td><td class="n">15</td><td class="n">19</td><td></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- RECOMMENDATION -->
+<section id="rec" class="rec">
+  <div class="eyebrow">Recommendation</div>
+  <h2>Build A as the system, and add C's hero objects at three moments</h2>
+  <p class="lead">Direction A becomes the design language: tokens, the plate/key/well primitives, "down = on" selection, the odometer and the private/public meter. On top of it, borrow exactly three things from C: the receipt confirmation, the vault on Home's private balance, and the fuel gauge in the gas sheet. Take one idea from B, the route strip, and leave out its glass and ambient motion.</p>
+  <div class="take">
+    <div><h4>From A (base)</h4><ul>
+      <li>Depth tokens depth-0…3 and pressed, all using Hansen's five-shadow order</li>
+      <li>Shared <code>tk</code> plate, key and well classes, replacing the opt-in lists in buttons.css</li>
+      <li>"Down = on" for tabs, filters, quick amounts, nav and the tab bar</li>
+      <li>Private/public meter, odometer numbers and the berry palette (private = brand, public amber, Nym violet)</li>
+      <li>Terminal upgrade: keypad presses, "sealed" scramble, Nym LEDs, Seal/Mix/Sign/Sent rail</li>
+    </ul></div>
+    <div><h4>From C (hero moments only)</h4><ul>
+      <li>Receipt ConfirmSheet with the print-in, the stamp and Confirm arming after 0.8 s</li>
+      <li>Vault on Home's private card, showing ciphertext when balances are hidden</li>
+      <li>Fuel gauge in the gas top-up sheet (fix: hide its reading in hidden mode)</li>
+      <li>One <code>&lt;Plates&gt;</code> helper based on SendMotion's PLATES, so all objects share Hansen's construction</li>
+      <li>Not taken: coins, the cards-in-wallet carousel and per-screen assembly. Revisit after launch.</li>
+    </ul></div>
+    <div><h4>From B (one idea)</h4><ul>
+      <li>The You → Nym ×3 → recipient route strip, at the top of the receipt</li>
+      <li>Keep the existing glass tab bar as the only glass surface</li>
+      <li>Not taken: the drifting background, tilt, parallax, frosted panes and hold-to-reveal</li>
+    </ul></div>
+  </div>
+  <p class="note">Why: A scores best on readability, motion comfort and cost, and it matches Hansen's work exactly. C's objects add the memorable privacy images A lacks, and using them on just three screens keeps C's build cost and "toy" risk small. Rule to hold: one hero object per screen at most, and never on list screens (Activity, Apps, account lists).</p>
+
+  <h3 style="margin-top:22px">Rollout plan</h3>
+  <ol class="phases">
+    <li><div><b>Tokens and fixes</b><p>Add A's palette and depth tokens to <code>wallet.css</code>, with the old names kept as aliases so nothing breaks. Add one global reduced-motion rule. Fix the Network privacy warning size and check the fee copy (gas credit or main account).</p></div><span class="d">2 days</span></li>
+    <li><div><b>Primitives</b><p>Add the <code>tk</code> plate, key and well classes to <code>buttons.css</code> and remove the long opt-in lists. Add a flat plate variant for lists. Lift the "Home, sidebar, top bar and tab bar stay flat" exclusion. Switch tabs, filters, nav and the tab bar to "down = on". Update the e2e screenshot baselines.</p></div><span class="d">3 days</span></li>
+    <li><div><b>Home</b><p>Hero balance well with the odometer, the private/public meter, Send as the only filled key, and Gas and Nym cards. Push once offline checks pass, so it can be tested on the site.</p></div><span class="d">2–3 days</span></li>
+    <li><div><b>Send flow</b><p>Send form wells and quick-amount keys. ConfirmSheet (<code>cf*</code>) becomes the receipt with the route strip and Confirm arming after 0.8 s. SendMotion upgrade (keypad, scramble, LEDs, step rail), keeping its structure and done together with Hansen, since it is his component.</p></div><span class="d">3 days</span></li>
+    <li><div><b>Hero objects (Hansen in parallel with phase 3–4)</b><p>Add <code>objects.css</code> and <code>Objects.tsx</code> with <code>&lt;Plates&gt;</code>. Build the vault on Home's private card (ciphertext when hidden) and the fuel gauge in the gas sheet. Each object is aria-hidden next to plain text, and static under reduced motion.</p></div><span class="d">3–4 days</span></li>
+    <li><div><b>Sweep and QA</b><p>Accounts, Apps, Activity, Profile and the extension popup get the primitives with flat list plates. Then a dark theme pass, an AA contrast audit, a reduced-motion audit and a check on a low-end Android phone.</p></div><span class="d">2–3 days</span></li>
+  </ol>
+  <p class="legend">About 3 weeks for one developer, or about 2 weeks with Hansen building the objects in parallel. Each phase can ship on its own, and the app stays usable between phases because the old token names stay as aliases until phase 6.</p>
+</section>
+
+<p class="note">Samples: <a href="a-tactile/index.html">a-tactile/index.html</a> · <a href="b-glass/index.html">b-glass/index.html</a> · <a href="c-objects/index.html">c-objects/index.html</a>. Critic checks: <code>scripts/critic-check.cjs</code> (console errors, network requests, broken images and overflow at 1400, 1024 and 390 px, with and without reduced motion). All three load with no errors and no network requests. Below about 1320 px they scroll sideways, because they are fixed-width boards.</p>
+
+</div>
+</body>
+</html>

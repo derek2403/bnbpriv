@@ -1,7 +1,8 @@
 // End-to-end browser tests for SNAP! (see e2e/README.md).
 //
 //   npm run test:e2e        demo-mode journeys (phone 390x844 and desktop 1400x900) + the mobile offline page
-//   npm run test:e2e:live   one wallet live on BNB testnet through Nym (spends faucet funds; opt-in)
+//   npm run test:e2e:live   one wallet live on BNB testnet through Nym (spends faucet funds; opt-in), against BASE_URL
+//                           or the web app (wallet-ui/site.ts WEB_ORIGIN, from SNAP_DOMAIN)
 //
 // The demo suite builds the web and mobile apps and serves them itself with `next start` on ports 3200 and 3201
 // (never 3000/3001, where the dev servers run). Set E2E_SKIP_BUILD=1 to reuse the last builds, E2E_WEB_PORT and
@@ -9,6 +10,7 @@
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
+import { WEB_ORIGIN } from "../wallet-ui/site";
 import { DEMO_STATE } from "./support/paths";
 
 const root = path.join(__dirname, "..");
@@ -44,7 +46,7 @@ export default defineConfig({
         {
           name: "live",
           testMatch: /live\/.*\.spec\.ts/,
-          use: { ...desktop, baseURL: process.env.BASE_URL ?? "https://snapwallet.xyz", actionTimeout: 10 * 60_000, navigationTimeout: 2 * 60_000 },
+          use: { ...desktop, baseURL: process.env.BASE_URL ?? WEB_ORIGIN, actionTimeout: 10 * 60_000, navigationTimeout: 2 * 60_000 },
         },
       ]
     : [

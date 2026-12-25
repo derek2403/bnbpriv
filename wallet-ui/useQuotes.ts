@@ -5,6 +5,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { balanceSettled, whenBalanceSettled } from "./apps/pacing";
 import { loadQuotes, setQuotesFetch, type Quotes } from "./quotes";
 import { networkMode } from "./nym/mode";
+import { WEB_ORIGIN } from "./site.ts";
 import { coreMode, fetchVia } from "./snap";
 
 /**
@@ -17,7 +18,7 @@ const EVERY_MS = { local: 10_000, extension: 30_000, mixnet: 60_000, fast: 10_00
 /** A price request that hasn't answered by then is given up (the poll must never stop on a lost request). */
 const REQUEST_TIMEOUT_MS = 45_000;
 /** The web app's quotes route (apps/web), for the extension when its requests go through the mixnet. */
-const WEB_QUOTES_URL = "https://snapwallet.xyz/api/quotes";
+const WEB_QUOTES_URL = `${WEB_ORIGIN}/api/quotes`;
 
 interface LiveQuotes {
   /** `null` until the first answer. After a failed poll the last prices stay, with `live` off. */

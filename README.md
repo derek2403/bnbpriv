@@ -249,6 +249,8 @@ npm run build
 npm test
 ```
 
+The apps live on one domain (`snapwallet.xyz` by default; `SNAP_DOMAIN` at build time, `WEB_DOMAIN` on the server). Moving them to another: [docs/SWITCH-DOMAIN.md](docs/SWITCH-DOMAIN.md).
+
 ## Status
 
 As of 22 December 2026.

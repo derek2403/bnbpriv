@@ -2,11 +2,11 @@
 // fragment, after the #: browsers never send the fragment to the server, so the site never sees who asks whom for
 // what. Opening such a URL unlocks the wallet and goes straight to paying the request.
 
-const WEB = "https://snapwallet.xyz";
+import { WEB_ORIGIN } from "./site.ts";
 
-/** The web page for a core payment link: this site's address, or snapwallet.xyz from the extension. */
+/** The web page for a core payment link: this site's address, or the web app's (site.ts) from the extension. */
 export function payUrl(link: string): string {
-  const origin = typeof location !== "undefined" && /^https?:$/.test(location.protocol) ? location.origin : WEB;
+  const origin = typeof location !== "undefined" && /^https?:$/.test(location.protocol) ? location.origin : WEB_ORIGIN;
   return `${origin}/#${link}`;
 }
 

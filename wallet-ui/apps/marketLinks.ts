@@ -2,11 +2,12 @@
 // Shared Predict.fun markets as web addresses: /#predict=<category slug>. Predict.fun has no public testnet site to
 // link to, so the link opens the market in SNAP!. The slug sits in the URL fragment, which browsers never send.
 
-const WEB = "https://snapwallet.xyz";
+import { WEB_ORIGIN } from "../site.ts";
+
 const SLUG = /^#predict=([\w.-]{1,200})$/;
 
 export function marketUrl(slug: string): string {
-  const origin = typeof location !== "undefined" && /^https?:$/.test(location.protocol) ? location.origin : WEB;
+  const origin = typeof location !== "undefined" && /^https?:$/.test(location.protocol) ? location.origin : WEB_ORIGIN;
   return `${origin}/#predict=${slug}`;
 }
 

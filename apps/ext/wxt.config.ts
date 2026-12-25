@@ -5,6 +5,7 @@ import path from 'node:path';
 import { defineConfig } from 'wxt';
 
 import { WALLET_NAME } from '../../wallet-ui/connect/identity';
+import { siteDomain } from '../../wallet-ui/site';
 import { syncSharedPublic } from '../shared/sync-public.mjs';
 
 const appDir = import.meta.dirname;
@@ -44,6 +45,9 @@ function mirrorZamaKeys() {
   }
 }
 
+/** The domain the web app and backend live on (wallet-ui/site.ts): SNAP_DOMAIN=example.com npm run zip -w @snap/ext. */
+const SNAP_DOMAIN = siteDomain(process.env.SNAP_DOMAIN);
+
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
   // Match Next's public build-time substitution without exposing the rest of process.env.
@@ -52,6 +56,7 @@ export default defineConfig({
       'process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID': JSON.stringify(
         process.env.WXT_WALLETCONNECT_PROJECT_ID ?? process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? '',
       ),
+      'process.env.SNAP_DOMAIN': JSON.stringify(SNAP_DOMAIN),
     },
     // The side panel keeps its own Nym tunnel (in the page, wallet-ui/nym/hostClient.ts): the web app's shared
     // SharedWorker hub isn't built into the extension.

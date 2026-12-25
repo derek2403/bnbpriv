@@ -1,0 +1,1681 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SNAP! · Direction A · Tactile keys</title>
+<script>
+  // Theme before first paint (same idea as wallet-ui/themeScript.ts). ?theme=dark for screenshots.
+  (function () {
+    var q = new URLSearchParams(location.search).get("theme");
+    var t = q || (function () { try { return localStorage.getItem("snap-theme"); } catch (e) { return null; } })() || "light";
+    document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
+  })();
+</script>
+<style>
+@font-face { font-family: "InterV"; src: url("assets/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+/* =====================================================================================================
+   TOKENS
+   ===================================================================================================== */
+:root {
+  color-scheme: light;
+  --font: "InterV", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Surfaces: the page is the table, plates sit on it, keys sit on plates, wells are cut into plates. */
+  --bg: #f5e8f0;
+  --bg-deep: #ecd9e5;
+  --face: #fcf4f9;
+  --face-top: #fffafd;
+  --key-face: #fdf6fa;          /* = Hansen's --btn-face */
+  --key-hover: #fffafd;         /* = --btn-face-hover */
+  --sheen: rgb(255 255 255 / 0.7);
+  --bevel: #ffffff;             /* = --btn-bevel */
+  --wall: #e5ccdb;              /* = --btn-side, a touch deeper for plates */
+  --well: #f0dfea;              /* = --btn-well */
+  --well-deep: #e9d4e1;
+  --line: #ead8e3;
+
+  --ink: #1e1220;
+  --muted: #6a5063;
+  --faint: #9a8393;
+
+  --ink-rgb: 74 20 58;          /* = --btn-ink */
+  --near: rgb(var(--ink-rgb) / 0.14);
+  --far: rgb(var(--ink-rgb) / 0.2);
+  --sunk: rgb(var(--ink-rgb) / 0.2);
+  --lip: rgb(255 255 255 / 0.9);
+
+  /* Accent: "Snap berry", deeper and more saturated than today's mulberry, so filled keys read as the one thing to press. */
+  --accent: #b0186d;
+  --accent-hover: #bf1f7a;
+  --accent-press: #96115c;
+  --accent-wall: #6d0a43;
+  --accent-bevel: rgb(255 255 255 / 0.4);
+  --accent-ink: #ffffff;
+  --accent-text: #a1135f;
+  --accent-soft: #f8deed;
+
+  /* Meaning. Private is the brand colour: privacy is the product. */
+  --private: #a1135f;   --private-soft: #f8deed;
+  --public: #7d5000;    --public-soft: #fbeecb;
+  --nym: #5234b4;       --nym-soft: #e8e1fb;
+  --up: #0a7550;        --up-soft: #daf1e6;
+  --down: #c02331;      --down-soft: #fbe2e4;
+  --gas: #a2480a;       --gas-soft: #fde4d0;
+  --seg-private: #b0186d; --seg-public: #e2a92c; --seg-accounts: #2f8f84; --seg-positions: #e07a3d;
+
+  /* The terminal in the send animation. */
+  --dev-body: #c8b1c0;
+  --dev-face-a: #fbf4f8;
+  --dev-face-b: #e3d1dc;
+  --lcd: #1f1420;
+  --lcd-ring: #3a273b;
+
+  /* Depth: one five-slot shadow stack (bevel, wall, inner shade, contact, drop), the same order everywhere, so any
+     level can animate into any other. */
+  --depth-0: inset 0 1.5px 0.5px transparent, inset 0 0 0 transparent, inset 0 2px 6px var(--sunk), 0 1px 0 var(--lip), 0 0 0 transparent;
+  --depth-1: inset 0 1.5px 0.5px var(--bevel), inset 0 -3px 0.5px var(--wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 12px 24px -12px var(--far);
+  --depth-2: inset 0 1.5px 0.5px var(--bevel), inset 0 -4px 0.5px var(--wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 8px 16px -2px var(--far);
+  --depth-3: inset 0 1.5px 0.5px var(--bevel), inset 0 -4px 0.5px var(--wall), inset 0 0 0 transparent, 0 2px 4px var(--near), 0 26px 48px -14px var(--far);
+  --depth-press: inset 0 1.5px 0.5px transparent, inset 0 -1px 0.5px var(--wall), inset 0 2px 5px var(--sunk), 0 1px 1px var(--near), 0 0 0 transparent;
+  --depth-2-solid: inset 0 1.5px 0.5px var(--accent-bevel), inset 0 -4px 0.5px var(--accent-wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 8px 16px -2px rgb(176 24 109 / 0.32);
+  --depth-press-solid: inset 0 1.5px 0.5px transparent, inset 0 -1px 0.5px var(--accent-wall), inset 0 2px 6px rgb(60 0 34 / 0.45), 0 1px 1px var(--near), 0 0 0 transparent;
+  --depth-flat: inset 0 0 0 transparent, inset 0 0 0 transparent, inset 0 0 0 transparent, 0 0 0 transparent, 0 0 0 transparent;
+
+  /* Motion */
+  --t-press: 70ms;
+  --t-release: 380ms;
+  --t-ui: 220ms;
+  --t-settle: 900ms;
+  --t-roll: 1100ms;
+  --t-sheet: 560ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+  /* Damped springs sampled into linear(): zeta 0.5 (16% overshoot) for keys and pops, zeta 0.72 (4%) for plates. */
+  --spring: linear(0, 0.0516, 0.1809, 0.3529, 0.5383, 0.7153, 0.8689, 0.9909, 1.0785, 1.1331, 1.159, 1.1618, 1.148, 1.1238, 1.0944, 1.0644, 1.0367, 1.0134, 0.9956, 0.9833, 0.9762, 0.9735, 0.9742, 0.9772, 0.9815, 0.9864, 0.9912, 0.9955, 0.999, 1.0016, 1.0032, 1.0041, 1.0043, 1.0041, 1);
+  --spring-soft: linear(0, 0.036, 0.1246, 0.2421, 0.3708, 0.4981, 0.6161, 0.7198, 0.8073, 0.878, 0.933, 0.9738, 1.0026, 1.0214, 1.0324, 1.0375, 1.0383, 1.0363, 1.0325, 1.0278, 1.0229, 1.018, 1.0136, 1.0098, 1.0066, 1.0041, 1.0021, 1.0007, 1);
+
+  /* Radii */
+  --r-chip: 999px;
+  --r-sm: 11px;
+  --r-key: 14px;
+  --r-big: 18px;
+  --r-well: 20px;
+  --r-plate: 26px;
+  --r-sheet: 34px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #170c16;
+  --bg-deep: #100710;
+  --face: #2b1929;
+  --face-top: #33202f;
+  --key-face: #4a3046;
+  --key-hover: #553951;
+  --sheen: rgb(255 255 255 / 0.07);
+  --bevel: rgb(255 255 255 / 0.15);
+  --wall: #120710;
+  --well: #1e101c;
+  --well-deep: #190c17;
+  --line: #3d2839;
+  --ink: #f8eaf3;
+  --muted: #c8afc1;
+  --faint: #977d8f;
+  --near: rgb(0 0 0 / 0.45);
+  --far: rgb(0 0 0 / 0.5);
+  --sunk: rgb(0 0 0 / 0.6);
+  --lip: rgb(255 255 255 / 0.06);
+  --accent: #c4207c;
+  --accent-hover: #d12a89;
+  --accent-press: #a8186a;
+  --accent-wall: #4c0530;
+  --accent-bevel: rgb(255 255 255 / 0.32);
+  --accent-text: #ff8ccb;
+  --accent-soft: #4a1c3c;
+  --private: #ff8ccb;   --private-soft: #4a1c3c;
+  --public: #f3d07a;    --public-soft: #3e2f12;
+  --nym: #bcaaff;       --nym-soft: #2e2554;
+  --up: #62d8a8;        --up-soft: #163a2e;
+  --down: #ff8f97;      --down-soft: #4b1d26;
+  --gas: #ffb27c;       --gas-soft: #46291a;
+  --seg-private: #e0409a; --seg-public: #e8b443; --seg-accounts: #3fb0a3; --seg-positions: #f08c50;
+  --dev-body: #140a13;
+  --dev-face-a: #43303f;
+  --dev-face-b: #2b1b29;
+  --lcd: #120a12;
+  --lcd-ring: #3a273b;
+  --depth-2-solid: inset 0 1.5px 0.5px var(--accent-bevel), inset 0 -4px 0.5px var(--accent-wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 8px 18px -2px rgb(0 0 0 / 0.5);
+}
+
+/* =====================================================================================================
+   BASE
+   ===================================================================================================== */
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  font: 500 15px/1.45 var(--font);
+  color: var(--ink);
+  background:
+    radial-gradient(1200px 700px at 12% -10%, color-mix(in oklab, var(--accent) 9%, transparent), transparent 60%),
+    radial-gradient(900px 600px at 100% 20%, color-mix(in oklab, var(--seg-positions) 7%, transparent), transparent 60%),
+    var(--bg);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss01";
+  transition: background-color var(--t-ui), color var(--t-ui);
+}
+.num, .amt { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); font-weight: 600; letter-spacing: -0.01em; }
+button { font: inherit; color: inherit; }
+img { display: block; }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.i.s16 { width: 16px; height: 16px; }
+svg.i.s14 { width: 14px; height: 14px; stroke-width: 2.2; }
+svg.i.s24 { width: 24px; height: 24px; }
+.wrap { width: 1320px; margin: 0 auto; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+:focus-visible { outline: 3px solid color-mix(in oklab, var(--accent) 60%, transparent); outline-offset: 3px; }
+
+/* =====================================================================================================
+   PRIMITIVES: plate, key, well
+   ===================================================================================================== */
+.plate {
+  position: relative;
+  border-radius: var(--r-plate);
+  background: linear-gradient(180deg, var(--face-top), var(--face));
+  box-shadow: var(--depth-1);
+}
+.well {
+  border-radius: var(--r-well);
+  background: var(--well);
+  box-shadow: var(--depth-0);
+}
+.key {
+  --w: 4px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 20px var(--w);
+  border: 0;
+  border-radius: var(--r-key);
+  background-color: var(--key-face);
+  background-image: linear-gradient(180deg, var(--sheen), transparent 70%);
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 15px;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: var(--depth-2);
+  transition:
+    box-shadow var(--t-ui) var(--ease-out),
+    translate var(--t-release) var(--spring),
+    scale var(--t-release) var(--spring),
+    background-color var(--t-ui) ease;
+}
+.key.sm { --w: 3px; height: 36px; padding: 0 13px var(--w); border-radius: var(--r-sm); font-size: 13.5px; gap: 6px;
+  box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 -3px 0.5px var(--wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 6px 12px -2px var(--far); }
+.key.xs { --w: 2px; height: 28px; padding: 0 10px var(--w); border-radius: 9px; font-size: 12.5px; gap: 5px;
+  box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 -2px 0.5px var(--wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 4px 8px -2px var(--far); }
+.key.lg { height: 56px; border-radius: var(--r-big); font-size: 16px; padding: 0 24px var(--w); }
+.key.block { width: 100%; }
+.key.icon { width: 44px; height: 44px; padding: 0 0 var(--w); border-radius: 50%; }
+.key.icon.sm { width: 36px; height: 36px; }
+.key:hover, .key.is-hover { background-color: var(--key-hover); translate: 0 -1px; }
+.key:active, .key.is-press, .key.down {
+  translate: 0 calc(var(--w) - 1px);
+  scale: 0.985;
+  background-color: var(--well);
+  background-image: none;
+  box-shadow: var(--depth-press);
+  transition-duration: var(--t-press);
+  transition-timing-function: var(--ease-out);
+}
+/* Filled: the same key in berry. */
+.key.primary { background-color: var(--accent); background-image: linear-gradient(180deg, rgb(255 255 255 / 0.16), transparent 70%); color: var(--accent-ink); box-shadow: var(--depth-2-solid); }
+.key.primary:hover, .key.primary.is-hover { background-color: var(--accent-hover); }
+.key.primary:active, .key.primary.is-press { background-color: var(--accent-press); background-image: none; box-shadow: var(--depth-press-solid); }
+/* Ghost: flat until touched; touching it presses it into the plate. */
+.key.ghost { background: transparent; box-shadow: var(--depth-flat); color: var(--accent-text); }
+.key.ghost:hover, .key.ghost.is-hover { background: color-mix(in oklab, var(--well) 70%, transparent); translate: none; }
+.key.ghost:active, .key.ghost.is-press { background: var(--well); box-shadow: var(--depth-press); translate: 0 1px; }
+/* Disabled: flat, so depth always means "press me". */
+.key:disabled, .key[aria-disabled="true"]:not(.arming) {
+  background: color-mix(in oklab, var(--well) 70%, var(--face));
+  background-image: none;
+  color: var(--faint);
+  box-shadow: var(--depth-flat);
+  translate: none; scale: none;
+  cursor: not-allowed;
+}
+/* Loading: held down, with a spinner on its face. */
+.key.is-loading { translate: 0 2px; box-shadow: var(--depth-press); background-color: var(--well); background-image: none; color: transparent; pointer-events: none; }
+.key.primary.is-loading { background-color: var(--accent-press); box-shadow: var(--depth-press-solid); }
+.key.is-loading::after {
+  content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%;
+  border: 2.5px solid var(--muted); border-right-color: transparent; animation: turn 0.8s linear infinite;
+}
+.key.primary.is-loading::after { border-color: #fff; border-right-color: transparent; }
+@keyframes turn { to { rotate: 360deg; } }
+
+/* Confirm arms after 0.8 s: a charge fills the face, then the key lights. */
+.key.arming { cursor: progress; }
+.key.arming::before {
+  content: ""; position: absolute; inset: 0 0 var(--w) 0; border-radius: inherit;
+  background: linear-gradient(90deg, rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.22)) no-repeat left / 0% 100%;
+  animation: charge 0.8s linear forwards;
+}
+.key.arming { filter: saturate(0.75); }
+@keyframes charge { to { background-size: 100% 100%; } }
+
+/* Hover lift for rows (not keys: they only lift a little, and only on hover). */
+.row {
+  position: relative;
+  border-radius: var(--r-big);
+  box-shadow: var(--depth-flat);
+  transition: box-shadow var(--t-ui) var(--ease-out), translate var(--t-release) var(--spring), background-color var(--t-ui);
+}
+.row:hover, .row.is-hover { background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-1); translate: 0 -2px; }
+.row:active { translate: 0 0; box-shadow: var(--depth-press); background: var(--well); transition-duration: var(--t-press); }
+
+/* Badges are printed into the plate: debossed, never raised. */
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 8px; border-radius: var(--r-chip);
+  font-size: 11.5px; font-weight: 680; letter-spacing: 0.01em; white-space: nowrap;
+  box-shadow: inset 0 1px 2px rgb(var(--ink-rgb) / 0.12), 0 1px 0 var(--lip);
+}
+:root[data-theme="dark"] .badge { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35), 0 1px 0 rgb(255 255 255 / 0.05); }
+.badge svg.i { width: 12px; height: 12px; stroke-width: 2.4; }
+.badge.private { background: var(--private-soft); color: var(--private); }
+.badge.public { background: var(--public-soft); color: var(--public); }
+.badge.nym { background: var(--nym-soft); color: var(--nym); }
+.badge.up { background: var(--up-soft); color: var(--up); }
+.badge.down { background: var(--down-soft); color: var(--down); }
+.badge.neutral { background: var(--well); color: var(--muted); }
+.led { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px color-mix(in oklab, currentColor 22%, transparent), 0 0 8px currentColor; }
+.led.pulse { animation: pulse 2.2s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 12%, transparent), 0 0 12px currentColor; } }
+
+/* Sockets: logos sit in a recess, like a jewel in a bezel. */
+.sock { display: inline-block; flex: none; width: 42px; height: 42px; padding: 3px; border-radius: 50%; background: var(--well); box-shadow: inset 0 1.5px 3px var(--sunk), 0 1px 0 var(--lip); }
+.sock img, .sock .av { width: 100%; height: 100%; border-radius: 50%; box-shadow: 0 1px 2px rgb(0 0 0 / 0.22); object-fit: cover; }
+.sock.s32 { width: 34px; height: 34px; padding: 2.5px; }
+.sock.s56 { width: 60px; height: 60px; padding: 4px; }
+.av { display: grid; place-items: center; color: #fff; font-weight: 750; font-size: 13px; }
+.av.addr { background: conic-gradient(from 210deg, #6e57d8, #2f8f84, #e2a92c, #c4207c, #6e57d8); }
+.av.main { background: #ffe9f3; }
+:root[data-theme="dark"] .av.main { background: #5a2a4a; }
+
+/* Bank: a row of keys where the chosen one is held down (radio presets). Used for tabs, filters, quick amounts. */
+.bank { display: flex; gap: 6px; padding: 4px; border-radius: 16px; background: var(--well); box-shadow: var(--depth-0); }
+.bank > button {
+  --w: 3px;
+  flex: 1;
+  height: 36px; padding: 0 12px var(--w);
+  border: 0; border-radius: 11px;
+  background-color: var(--key-face);
+  background-image: linear-gradient(180deg, var(--sheen), transparent 70%);
+  color: var(--muted);
+  font-size: 13.5px; font-weight: 650;
+  cursor: pointer;
+  box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 -3px 0.5px var(--wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 3px 6px -2px var(--far);
+  transition: box-shadow var(--t-ui) var(--ease-out), translate var(--t-release) var(--spring), background-color var(--t-ui), color var(--t-ui);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.bank > button:hover { color: var(--ink); }
+.bank > button:active { translate: 0 2px; box-shadow: var(--depth-press); transition-duration: var(--t-press); }
+.bank > button[aria-pressed="true"], .bank > button[aria-selected="true"] {
+  translate: 0 2px;
+  background-color: var(--well-deep);
+  background-image: none;
+  color: var(--accent-text);
+  box-shadow: inset 0 1.5px 0.5px transparent, inset 0 -1px 0.5px var(--wall), inset 0 2px 5px var(--sunk), 0 1px 0 var(--lip), 0 0 0 transparent;
+}
+.bank > button[aria-pressed="true"]::before, .bank > button[aria-selected="true"]::before {
+  content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor;
+}
+.bank.loose { background: transparent; box-shadow: none; padding: 0; gap: 8px; }
+.bank.loose > button { flex: none; border-radius: 999px; padding: 0 14px var(--w); }
+
+/* Switch: a sunk track with a key that slides. */
+.switch { flex: none; position: relative; width: 52px; height: 32px; padding: 0; border: 0; border-radius: 999px; background: var(--well-deep); box-shadow: var(--depth-0); cursor: pointer; transition: background-color var(--t-ui); }
+.switch::after {
+  content: ""; position: absolute; left: 3px; top: 3px; width: 26px; height: 24px; border-radius: 999px;
+  background: linear-gradient(180deg, var(--key-hover), var(--key-face));
+  box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 -3px 0.5px var(--wall), 0 1px 2px var(--near), 0 3px 6px -1px var(--far);
+  transition: translate var(--t-release) var(--spring), width var(--t-press);
+}
+.switch:active::after { width: 30px; }
+.switch[aria-checked="true"] { background: var(--accent); box-shadow: inset 0 2px 5px rgb(60 0 34 / 0.45), 0 1px 0 var(--lip); }
+.switch[aria-checked="true"]::after { translate: 20px 0; }
+.switch[aria-checked="true"]:active::after { translate: 16px 0; }
+
+/* Fields are wells. */
+.field { display: grid; gap: 6px; }
+.field label, .micro { font-size: 11px; font-weight: 720; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.input { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 6px 0 16px; border-radius: 16px; background: var(--well); box-shadow: var(--depth-0); transition: box-shadow var(--t-ui); }
+.input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: 600 15px var(--font); color: var(--ink); }
+.input input::placeholder { color: var(--faint); font-weight: 500; }
+.input:focus-within, .input.is-focus { box-shadow: inset 0 1.5px 0.5px transparent, inset 0 0 0 2px color-mix(in oklab, var(--accent) 55%, transparent), inset 0 2px 6px var(--sunk), 0 1px 0 var(--lip), 0 0 0 4px color-mix(in oklab, var(--accent) 14%, transparent); }
+.amount-well { padding: 16px 16px 14px; border-radius: 22px; background: var(--well); box-shadow: var(--depth-0); }
+.amount-well .top { display: flex; align-items: center; justify-content: space-between; }
+.amount-well .big { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 4px; }
+.amount-well .val { font-size: 52px; font-weight: 740; letter-spacing: -0.035em; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.amount-well .val .caret { display: inline-block; width: 3px; height: 44px; margin-left: 3px; vertical-align: -4px; border-radius: 2px; background: var(--accent); animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.amount-well .foot { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.tokenkey { gap: 8px; padding-left: 6px; }
+.tokenkey img { width: 26px; height: 26px; border-radius: 50%; }
+
+/* Toast */
+.toast { display: inline-flex; align-items: center; gap: 10px; padding: 12px 16px 14px 12px; border-radius: 18px; background: #1f1320; color: #fbeef6; font-size: 14px; font-weight: 600;
+  box-shadow: inset 0 1.5px 0.5px rgb(255 255 255 / 0.16), inset 0 -3px 0.5px #090309, inset 0 0 0 transparent, 0 2px 4px rgb(0 0 0 / 0.2), 0 22px 40px -14px rgb(40 6 30 / 0.55); }
+:root[data-theme="dark"] .toast { background: #f6e6f0; color: #1e1220; box-shadow: inset 0 1.5px 0.5px #fff, inset 0 -3px 0.5px #cdb3c3, inset 0 0 0 transparent, 0 2px 4px rgb(0 0 0 / 0.4), 0 22px 40px -14px rgb(0 0 0 / 0.7); }
+.toast .tick { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #62d8a8; color: #0b2c20; }
+#toaster { position: fixed; left: 50%; bottom: 28px; z-index: 90; translate: -50% 0; pointer-events: none; }
+#toaster .toast { animation: toastIn 0.6s var(--spring) both; }
+#toaster .toast.out { animation: toastOut 0.25s var(--ease-in) both; }
+@keyframes toastIn { from { opacity: 0; translate: 0 30px; scale: 0.9; } }
+@keyframes toastOut { to { opacity: 0; translate: 0 16px; scale: 0.96; } }
+
+/* Plates settle into place on load with a small overshoot. */
+.settle { animation: settle var(--t-settle) var(--spring-soft) backwards; animation-delay: calc(var(--i, 0) * 70ms + 120ms); }
+@keyframes settle { from { opacity: 0; translate: 0 22px; scale: 0.965; } }
+
+/* Tilt: plates lean toward the pointer and catch a light. */
+[data-tilt] { transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform 0.6s var(--spring-soft); transform-style: flat; }
+[data-tilt]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 0.4s;
+  background: radial-gradient(520px circle at var(--mx, 50%) var(--my, 0%), rgb(255 255 255 / 0.4), transparent 45%); mix-blend-mode: soft-light; }
+[data-tilt]:hover::after { opacity: 1; }
+
+/* Numbers roll like an odometer. */
+[data-roll] { line-height: 1 !important; }
+.odo { display: inline-flex; line-height: 1; height: 1em; overflow: hidden; vertical-align: top; }
+.odo .d { display: inline-block; height: 1em; overflow: hidden; }
+.odo .d > span { display: flex; flex-direction: column; transition: translate var(--t-roll) var(--spring-soft); }
+.odo .d > span > span { height: 1em; display: block; text-align: center; }
+.odo .c { display: inline-block; }
+html.masked .amt, html.masked .odo { filter: blur(9px); transition: filter 0.3s; }
+
+/* =====================================================================================================
+   PAGE CHROME
+   ===================================================================================================== */
+.mast { padding: 56px 0 40px; }
+.mast .wrap { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 40px; }
+.brandkey { display: inline-flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+.brandkey .logo { width: 60px; height: 60px; border-radius: 18px; padding: 6px 6px 10px; background: linear-gradient(180deg, var(--key-hover), var(--key-face)); box-shadow: var(--depth-2); }
+.brandkey .logo img { width: 100%; height: 100%; }
+.brandkey b { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; }
+.mast h1 { margin: 0; font-size: 84px; line-height: 0.95; font-weight: 780; letter-spacing: -0.045em; }
+.mast h1 em { font-style: normal; color: var(--accent-text); }
+.mast p.lede { max-width: 700px; margin: 18px 0 0; font-size: 19px; line-height: 1.5; color: var(--muted); }
+.mast .ctl { display: flex; flex-direction: column; align-items: flex-end; gap: 14px; }
+.mast .ctl .hint { font-size: 12.5px; color: var(--muted); }
+.themekey { gap: 10px; }
+.themekey .sun, :root[data-theme="dark"] .themekey .moon { display: none; }
+:root[data-theme="dark"] .themekey .sun { display: block; }
+.secthead { display: flex; align-items: baseline; gap: 18px; margin: 64px 0 22px; }
+.secthead .n { font: 700 13px var(--mono); color: var(--accent-text); padding: 5px 9px; border-radius: 8px; background: var(--accent-soft); box-shadow: inset 0 1px 2px rgb(var(--ink-rgb) / 0.12); }
+.secthead h2 { margin: 0; font-size: 34px; font-weight: 760; letter-spacing: -0.03em; }
+.secthead p { margin: 0; color: var(--muted); font-size: 15px; }
+
+/* Design-system sheet */
+.ds { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; }
+.panel { padding: 26px 26px 28px; }
+.panel h3 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 18px; font-size: 13px; font-weight: 720; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.panel h3 small { font: 600 11.5px var(--mono); letter-spacing: 0; text-transform: none; color: var(--faint); }
+.c12 { grid-column: span 12; } .c8 { grid-column: span 8; } .c7 { grid-column: span 7; } .c6 { grid-column: span 6; } .c5 { grid-column: span 5; } .c4 { grid-column: span 4; }
+
+.swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px 18px; }
+.swgroup .gt { font-size: 12px; font-weight: 700; color: var(--ink); margin-bottom: 10px; }
+.sw { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
+.sw .chip { flex: none; width: 40px; height: 32px; border-radius: 10px; box-shadow: inset 0 1.5px 0.5px rgb(255 255 255 / 0.5), inset 0 -3px 0.5px rgb(0 0 0 / 0.14), 0 1px 2px var(--near), 0 4px 8px -3px var(--far); }
+.sw .meta { min-width: 0; font-size: 12.5px; line-height: 1.25; }
+.sw .meta b { display: block; font-weight: 650; }
+.sw .meta span { font: 500 11px var(--mono); color: var(--muted); }
+
+.typescale { display: grid; gap: 14px; }
+.ts { display: grid; grid-template-columns: 132px 1fr; align-items: baseline; gap: 16px; padding-bottom: 12px; border-bottom: 1px dashed var(--line); }
+.ts:last-child { border: 0; padding-bottom: 0; }
+.ts .spec { font: 600 11.5px var(--mono); color: var(--muted); }
+
+.radii { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; }
+.radii .r { display: grid; justify-items: center; gap: 8px; font: 600 11px var(--mono); color: var(--muted); }
+.radii .r i { display: block; width: 56px; height: 44px; background: linear-gradient(180deg, var(--key-hover), var(--key-face)); box-shadow: var(--depth-2); }
+
+.depths { display: grid; grid-template-columns: repeat(5, 1fr); gap: 18px; }
+.depth { display: grid; gap: 12px; align-content: start; }
+.depth .demo { height: 92px; border-radius: 18px; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: var(--muted); }
+.depth .demo.d0 { background: var(--well); box-shadow: var(--depth-0); }
+.depth .demo.d1 { background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-1); }
+.depth .demo.d2 { background-color: var(--key-face); background-image: linear-gradient(180deg, var(--sheen), transparent 70%); box-shadow: var(--depth-2); }
+.depth .demo.d3 { background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-3); translate: 0 -4px; }
+.depth .demo.dp { background: var(--well); box-shadow: var(--depth-press); translate: 0 3px; }
+.depth .nm { font-weight: 700; font-size: 14px; }
+.depth .nm small { display: block; font-weight: 500; font-size: 12.5px; color: var(--muted); }
+.recipe { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--well); box-shadow: var(--depth-0); font: 500 10.5px/1.5 var(--mono); color: var(--muted); display: grid; gap: 6px; }
+.recipe > div { display: grid; grid-template-columns: 62px 1fr; gap: 8px; }
+.recipe b { color: var(--accent-text); font-weight: 700; }
+
+.motion { display: grid; grid-template-columns: 1fr 260px; gap: 22px; }
+.tokens { display: grid; gap: 0; font-size: 13px; }
+.tokens .t { display: grid; grid-template-columns: 118px 1fr; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.tokens .t:last-child { border: 0; }
+.tokens code { font: 650 12px var(--mono); color: var(--accent-text); }
+.tokens span { color: var(--muted); }
+.curve { padding: 12px; border-radius: 18px; background: var(--well); box-shadow: var(--depth-0); }
+.curve svg { width: 100%; height: auto; display: block; }
+.mdemo { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+.mini-plate { display: grid; place-items: center; height: 64px; margin-top: 14px; border-radius: 18px; font-size: 26px; font-weight: 750; letter-spacing: -0.02em; }
+
+.bmatrix { display: grid; grid-template-columns: 92px repeat(5, 1fr); gap: 16px 14px; align-items: center; }
+.bmatrix .hd { font-size: 11px; font-weight: 720; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.bmatrix .rl { font-size: 13px; font-weight: 650; }
+.bmatrix .key:not(.icon) { width: 100%; padding-left: 8px; padding-right: 8px; }
+.bmatrix .cell { display: flex; justify-content: center; }
+
+.fields { display: grid; gap: 16px; }
+.hstack { display: flex; align-items: center; gap: 12px; }
+.between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.stack { display: grid; gap: 12px; }
+.label-row { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 600; }
+.label-row small { display: block; font-weight: 500; color: var(--muted); font-size: 12.5px; }
+
+/* Token row */
+.trow { display: flex; align-items: center; gap: 12px; padding: 10px 10px; margin: 0 -10px; cursor: pointer; }
+.trow .tn { flex: 1; min-width: 0; }
+.trow .tn b { display: block; font-size: 15px; font-weight: 650; }
+.trow .tn span { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 13px; color: var(--muted); }
+.trow .tv { text-align: right; }
+.trow .tv b { display: block; font-size: 15px; font-weight: 680; font-variant-numeric: tabular-nums; }
+.trow .tv span { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dn { color: var(--down); } .upc { color: var(--up); } .mut { color: var(--muted); }
+
+.sheetprev { position: relative; height: 210px; overflow: hidden; border-radius: 22px; background: color-mix(in oklab, var(--bg-deep) 80%, #000 8%); box-shadow: var(--depth-0); }
+.sheetprev .s { position: absolute; left: 12px; right: 12px; bottom: -10px; height: 150px; padding: 12px 18px; border-radius: 28px 28px 0 0; background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-3); }
+.grab { width: 40px; height: 5px; margin: 0 auto 12px; border-radius: 99px; background: var(--well-deep); box-shadow: inset 0 1px 2px var(--sunk), 0 1px 0 var(--lip); }
+
+/* =====================================================================================================
+   PHONE FRAME + SHELL
+   ===================================================================================================== */
+.phones { display: grid; grid-template-columns: repeat(3, 414px); justify-content: space-between; row-gap: 56px; }
+.ph-cap { display: flex; align-items: baseline; justify-content: space-between; margin: 0 6px 14px; }
+.ph-cap b { font-size: 16px; font-weight: 720; letter-spacing: -0.01em; }
+.ph-cap span { font-size: 12.5px; color: var(--muted); }
+.phone {
+  width: 414px; padding: 12px; border-radius: 60px;
+  background: linear-gradient(150deg, #4a2f45, #241422 60%, #1a0e18);
+  box-shadow: inset 0 1.5px 1px rgb(255 255 255 / 0.28), inset 0 -4px 1px rgb(0 0 0 / 0.55), inset 0 0 0 1px rgb(255 255 255 / 0.06), 0 2px 4px rgb(var(--ink-rgb) / 0.2), 0 46px 80px -34px rgb(var(--ink-rgb) / 0.55);
+}
+:root[data-theme="dark"] .phone { box-shadow: inset 0 1.5px 1px rgb(255 255 255 / 0.2), inset 0 -4px 1px rgb(0 0 0 / 0.6), inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 2px 4px rgb(0 0 0 / 0.5), 0 46px 80px -34px rgb(0 0 0 / 0.9); }
+.screen { position: relative; width: 390px; height: 844px; overflow: hidden; border-radius: 48px; background: var(--bg); isolation: isolate; }
+.island { position: absolute; z-index: 60; top: 11px; left: 50%; width: 120px; height: 34px; translate: -50% 0; border-radius: 20px; background: #000; }
+.sbar { position: absolute; z-index: 55; inset: 0 0 auto; height: 54px; display: flex; align-items: center; justify-content: space-between; padding: 6px 30px 0 40px; font-size: 16px; font-weight: 650; color: var(--ink); pointer-events: none; }
+.sbar .ic { display: flex; gap: 6px; align-items: center; }
+.sbar svg { fill: currentColor; }
+.scroll { position: absolute; inset: 54px 0 0; overflow-y: auto; overflow-x: hidden; padding: 6px 16px 120px; scrollbar-width: none; }
+.screen:has(.tabbar) .scroll { -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 34px), transparent); mask-image: linear-gradient(180deg, #000 calc(100% - 34px), transparent); }
+.scroll::-webkit-scrollbar { display: none; }
+.ptop { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 52px; margin-bottom: 10px; }
+.ptop .brand { display: flex; align-items: center; gap: 8px; font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
+.ptop .brand img { width: 34px; height: 34px; }
+.ptop .r { display: flex; gap: 8px; align-items: center; }
+.addrkey { font-family: var(--mono); font-weight: 650; font-size: 13px; }
+.tabbar { position: absolute; z-index: 40; left: 14px; right: 14px; bottom: 14px; display: flex; gap: 4px; padding: 7px; border-radius: 30px;
+  background: color-mix(in oklab, var(--face-top) 82%, transparent); backdrop-filter: blur(18px) saturate(170%); -webkit-backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 -3px 0.5px var(--wall), inset 0 0 0 transparent, 0 2px 4px var(--near), 0 20px 36px -14px var(--far); }
+.tabbar button { flex: 1; display: grid; justify-items: center; gap: 2px; height: 56px; padding: 7px 0 0; border: 0; border-radius: 22px; background: transparent; color: var(--muted); font-size: 11px; font-weight: 650; cursor: pointer;
+  box-shadow: var(--depth-flat); transition: box-shadow var(--t-ui) var(--ease-out), translate var(--t-release) var(--spring), background-color var(--t-ui), color var(--t-ui); }
+.tabbar button:hover { color: var(--ink); }
+.tabbar button:active { translate: 0 1px; box-shadow: var(--depth-press); }
+.tabbar button[aria-selected="true"] { background: var(--well); color: var(--accent-text); translate: 0 1px; box-shadow: inset 0 1.5px 0.5px transparent, inset 0 0 0 transparent, inset 0 2px 5px var(--sunk), 0 1px 0 var(--lip), 0 0 0 transparent; }
+.tabbar button[aria-selected="true"] svg { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--accent) 40%, transparent)); }
+
+/* Phone: Home */
+.hero { padding: 16px 16px 18px; }
+.hero .hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.lcdwell { padding: 16px 16px 14px; border-radius: 20px; background: var(--well); box-shadow: var(--depth-0); }
+.lcdwell .total { font-size: 42px; font-weight: 770; letter-spacing: -0.035em; margin: 2px 0 10px; }
+.lcdwell .today { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.meter { display: flex; gap: 3px; height: 16px; margin: 16px 0 12px; padding: 3px; border-radius: 10px; background: var(--well-deep); box-shadow: var(--depth-0); }
+.meter i { display: block; height: 100%; border-radius: 6px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), inset 0 -2px 0 rgb(0 0 0 / 0.2), 0 1px 2px rgb(0 0 0 / 0.15); transform-origin: left; animation: grow 1.1s var(--spring-soft) backwards; animation-delay: calc(var(--k) * 80ms + 500ms); }
+@keyframes grow { from { scale: 0 1; } }
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 13px; }
+.legend div { display: flex; align-items: center; gap: 7px; }
+.legend i { width: 9px; height: 9px; border-radius: 3px; box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.2); }
+.legend span { color: var(--muted); }
+.legend b { margin-left: auto; font-weight: 650; font-variant-numeric: tabular-nums; }
+.acts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 16px; }
+.acts .key { flex-direction: column; gap: 5px; height: 74px; padding: 0 0 var(--w); border-radius: 20px; font-size: 13px; }
+.acts .key .cap { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--well); box-shadow: inset 0 1px 2px var(--sunk), 0 1px 0 var(--lip); color: var(--accent-text); }
+.acts .key.primary .cap { background: rgb(0 0 0 / 0.18); box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 0 rgb(255 255 255 / 0.2); color: #fff; }
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.mini { padding: 14px 14px 16px; border-radius: 22px; }
+.mini .ico { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; }
+.mini .ico.gas { background: var(--gas-soft); color: var(--gas); box-shadow: inset 0 1px 2px rgb(var(--ink-rgb) / 0.12); }
+.mini .ico.nym { background: var(--nym-soft); color: var(--nym); box-shadow: inset 0 1px 2px rgb(var(--ink-rgb) / 0.12); }
+.mini .v { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; margin: 10px 0 0; }
+.mini .s { font-size: 12.5px; color: var(--muted); }
+.sect { display: flex; align-items: baseline; justify-content: space-between; margin: 22px 4px 10px; }
+.sect b { font-size: 17px; font-weight: 720; letter-spacing: -0.01em; }
+.sect span { font-size: 14px; color: var(--muted); font-weight: 600; }
+.strip { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 4px 16px 14px; scrollbar-width: none; }
+.strip::-webkit-scrollbar { display: none; }
+.acct { flex: none; width: 128px; display: grid; gap: 8px; padding: 12px 12px 14px; border: 0; border-radius: 20px; text-align: left; cursor: pointer;
+  background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-1);
+  transition: box-shadow var(--t-ui) var(--ease-out), translate var(--t-release) var(--spring); }
+.acct:hover { translate: 0 -3px; box-shadow: var(--depth-3); }
+.acct:active { translate: 0 1px; box-shadow: var(--depth-press); transition-duration: var(--t-press); }
+.acct .nm { font-size: 13px; font-weight: 650; line-height: 1.2; }
+.acct .vv { font-size: 15px; font-weight: 720; font-variant-numeric: tabular-nums; }
+.acct.new { place-items: center; align-content: center; color: var(--muted); background: transparent; box-shadow: inset 0 0 0 2px var(--line); }
+.acct.new .plus { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--well); box-shadow: var(--depth-0); }
+.assets { padding: 16px 16px 8px; }
+
+/* Phone: Send */
+.navtop { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; height: 56px; margin-bottom: 8px; }
+.navtop .ttl { text-align: center; }
+.navtop .ttl b { display: block; font-size: 18px; font-weight: 740; letter-spacing: -0.01em; }
+.navtop .ttl .key { margin-top: 2px; }
+.tokey { width: 100%; justify-content: flex-start; gap: 12px; height: 72px; padding: 0 16px var(--w) 12px; border-radius: 22px; text-align: left; }
+.tokey .lb { flex: 1; min-width: 0; }
+.tokey .lb small { display: block; font-size: 11px; font-weight: 720; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.tokey .lb b { font: 650 17px var(--mono); }
+.note { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border-radius: 20px; font-size: 13.5px; line-height: 1.4; }
+.note .lk { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--private-soft); color: var(--private); box-shadow: inset 0 1px 2px rgb(var(--ink-rgb) / 0.12); }
+.feerow { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 16px; background: var(--well); box-shadow: var(--depth-0); font-size: 13px; color: var(--muted); }
+.feerow b { color: var(--ink); font-weight: 650; }
+.pfoot { position: absolute; z-index: 30; left: 0; right: 0; bottom: 0; padding: 14px 16px 30px; background: linear-gradient(180deg, transparent, var(--bg) 30%); }
+
+/* Phone: Accounts */
+.ph-h1 { display: flex; align-items: center; justify-content: space-between; margin: 4px 2px 6px; }
+.ph-h1 h3 { margin: 0; font-size: 30px; font-weight: 770; letter-spacing: -0.03em; }
+.ph-p { margin: 0 2px 8px; font-size: 14px; color: var(--muted); line-height: 1.45; }
+.link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--accent-text); font-weight: 650; font-size: 14px; cursor: pointer; }
+.arow { display: flex; align-items: center; gap: 12px; padding: 14px 14px 16px; margin-top: 10px; border-radius: 22px; cursor: pointer;
+  background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-1);
+  transition: box-shadow var(--t-ui) var(--ease-out), translate var(--t-release) var(--spring); }
+.arow:hover, .arow.is-hover { translate: 0 -3px; box-shadow: var(--depth-3); }
+.arow:active { translate: 0 1px; box-shadow: var(--depth-press); transition-duration: var(--t-press); }
+.arow .an { flex: 1; min-width: 0; }
+.arow .an .l1 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.arow .an b { display: block; font-size: 15.5px; font-weight: 680; }
+.arow .an .sub { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.arow .av2 { text-align: right; font-weight: 720; font-size: 15.5px; font-variant-numeric: tabular-nums; }
+.arow .chev { color: var(--faint); }
+.sumwell { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; margin: 12px 0 4px; border-radius: 18px; background: var(--well); box-shadow: var(--depth-0); }
+.sumwell b { font-size: 20px; font-weight: 750; letter-spacing: -0.02em; }
+.sumwell small { display: block; font-size: 12.5px; color: var(--muted); }
+
+/* Phone: account details */
+.dhead { padding: 18px; text-align: center; }
+.dhead .sock { display: block; margin: 0 auto 10px; }
+.dhead h4 { margin: 0; font-size: 20px; font-weight: 740; letter-spacing: -0.02em; }
+.dhead .val { font-size: 38px; font-weight: 770; letter-spacing: -0.035em; margin: 14px 0 4px; }
+.dhead .badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; }
+.act3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+.act3 .key { flex-direction: column; height: 72px; gap: 5px; padding: 0 4px var(--w); font-size: 12.5px; border-radius: 20px; white-space: normal; line-height: 1.15; text-align: center; }
+.hold { padding: 8px 14px 10px; margin-top: 14px; }
+.hold .hh { display: flex; justify-content: space-between; padding: 8px 2px 4px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.hist { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px dashed var(--line); font-size: 13.5px; }
+.hist:first-of-type { border-top: 0; }
+.hist .hi { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--well); box-shadow: var(--depth-0); color: var(--muted); flex: none; }
+.hist .ht { flex: 1; }
+.hist .ht small { display: block; color: var(--muted); font-size: 12px; }
+
+/* Sheet */
+.sheet-wrap { position: absolute; inset: 0; z-index: 70; pointer-events: none; }
+.sheet-wrap .scrim { position: absolute; inset: 0; background: rgb(30 8 26 / 0.42); opacity: 0; transition: opacity 0.35s ease; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100% - 64px); overflow: auto; padding: 10px 18px 26px; border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 0 0 transparent, inset 0 0 0 transparent, 0 -2px 4px var(--near), 0 -24px 60px -20px rgb(var(--ink-rgb) / 0.4);
+  translate: 0 105%; transition: translate var(--t-sheet) var(--spring-soft); scrollbar-width: none; }
+.sheet-wrap:not(.open):not(.closing) .sheet { visibility: hidden; }
+.sheet-wrap.open { pointer-events: auto; }
+.sheet-wrap.open .scrim { opacity: 1; }
+.sheet-wrap.open .sheet { translate: 0 0; }
+.sheet-wrap.closing .sheet { transition: translate 0.32s var(--ease-in); }
+.sh-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 4px 0 14px; }
+.sh-head h3 { margin: 0; font-size: 24px; font-weight: 760; letter-spacing: -0.025em; }
+.sh-head p { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); }
+.route { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 20px; background: var(--well); box-shadow: var(--depth-0); }
+.route .end { display: flex; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.2; }
+.route .end b { display: block; font-size: 13.5px; font-weight: 680; }
+.route .end small { color: var(--muted); }
+.route .wire { position: relative; flex: 1; height: 4px; border-radius: 3px; background: repeating-linear-gradient(90deg, var(--line) 0 6px, transparent 6px 10px); }
+.route .wire i { position: absolute; top: 50%; left: 0; display: grid; place-items: center; width: 26px; height: 26px; margin-top: -13px; border-radius: 50%; color: #fff; background: var(--accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 -2px 0 var(--accent-wall), 0 3px 8px -2px rgb(176 24 109 / 0.5); animation: ride 2.6s var(--ease-out) infinite; }
+@keyframes ride { 0% { left: 0; } 55%, 100% { left: calc(100% - 26px); } }
+.facts { margin: 12px 0 0; padding: 4px 14px; border-radius: 20px; background: var(--well); box-shadow: var(--depth-0); }
+.facts > div { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.facts > div:last-child { border: 0; }
+.facts dt { color: var(--muted); font-weight: 550; }
+.facts dd { margin: 0; text-align: right; font-weight: 650; }
+.facts dd small { display: block; margin-top: 2px; font-size: 12px; font-weight: 500; color: var(--muted); line-height: 1.35; }
+.facts dd .mono { font-size: 11.5px; font-weight: 550; color: var(--muted); word-break: break-all; }
+.gasmeter { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 5px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.gasmeter .bar { width: 64px; height: 8px; padding: 2px; border-radius: 6px; background: var(--well-deep); box-shadow: inset 0 1px 2px var(--sunk); }
+.gasmeter .bar i { display: block; height: 100%; width: 96%; border-radius: 4px; background: var(--gas); }
+.pp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.pp > div { padding: 12px; border-radius: 18px; font-size: 12px; line-height: 1.4; }
+.pp b { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12.5px; }
+.pp ul { margin: 0; padding-left: 15px; color: var(--ink); }
+.pp .pub { background: var(--public-soft); box-shadow: inset 0 1px 3px rgb(var(--ink-rgb) / 0.1); }
+.pp .pub b { color: var(--public); }
+.pp .prv { background: var(--private-soft); box-shadow: inset 0 1px 3px rgb(var(--ink-rgb) / 0.1); }
+.pp .prv b { color: var(--private); }
+.sh-foot { display: grid; grid-template-columns: 1fr 1.35fr; gap: 12px; margin-top: 16px; }
+
+/* Page-level sheet (gas top-up) */
+#pageSheet { position: fixed; z-index: 80; }
+#pageSheet .sheet { left: 50%; right: auto; width: 460px; margin-left: -230px; max-height: 88vh; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.stat { padding: 12px 14px; border-radius: 18px; background: var(--well); box-shadow: var(--depth-0); }
+.stat small { display: block; font-size: 12px; color: var(--muted); }
+.stat b { display: block; margin: 2px 0; font-size: 20px; font-weight: 750; letter-spacing: -0.02em; }
+
+/* =====================================================================================================
+   SEND ANIMATION (upgrade of SendMotion.tsx / snm)
+   ===================================================================================================== */
+.flowscene { position: absolute; inset: 0; z-index: 65; background: var(--bg); display: none; }
+.sending .flowscene { display: block; }
+.scene { position: absolute; inset: 54px 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 22px 70px; }
+.stage3d { display: grid; place-items: center; width: 100%; height: 360px; perspective: 1100px; }
+.device { position: relative; width: 200px; height: 222px; margin-top: -20px; transform: rotateX(46deg) rotateZ(-24deg); transform-style: preserve-3d; }
+.s1 .device { animation: land 0.9s var(--spring-soft) backwards; }
+.s6 .device { animation: bump 0.7s var(--spring) both; }
+.device > * { position: absolute; inset: 0; }
+.dshadow { border-radius: 30px; background: rgb(var(--ink-rgb) / 0.38); filter: blur(18px); transform: translate3d(-14px, 18px, -2px); }
+:root[data-theme="dark"] .dshadow { background: rgb(0 0 0 / 0.7); }
+.dplate { border-radius: 28px; background: var(--dev-body); }
+.dplate:nth-of-type(odd) { background: color-mix(in oklab, var(--dev-body) 92%, #000); }
+.dface { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 28px; transform: translateZ(28px);
+  background: linear-gradient(150deg, var(--dev-face-a), var(--dev-face-b)); box-shadow: inset 0 2px 1px rgb(255 255 255 / 0.6), inset 0 -3px 2px rgb(0 0 0 / 0.08); }
+:root[data-theme="dark"] .dface { box-shadow: inset 0 2px 1px rgb(255 255 255 / 0.12), inset 0 -3px 2px rgb(0 0 0 / 0.3); }
+.leds { position: absolute; top: 7px; left: 50%; display: flex; gap: 5px; translate: -50% 0; }
+.leds i { width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--ink-rgb) / 0.2); transition: background 0.2s, box-shadow 0.2s; }
+.leds i.on { background: #9d86ff; box-shadow: 0 0 8px #9d86ff; }
+.lcd { position: relative; display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 6px; margin-top: 4px; padding: 0 12px; border-radius: 16px; overflow: hidden;
+  background: var(--lcd); box-shadow: inset 0 0 0 2px var(--lcd-ring), inset 0 6px 14px rgb(0 0 0 / 0.5); color: #fff; text-align: left; transition: background 0.35s ease, box-shadow 0.35s ease; }
+.lcd::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.03) 0 1px, transparent 1px 3px); pointer-events: none; }
+.s6 .lcd { background: #0e3b2c; box-shadow: inset 0 0 0 2px #5ad1a0, inset 0 6px 14px rgb(0 0 0 / 0.4); }
+.lcd-top { display: flex; align-items: center; justify-content: space-between; min-height: 18px; color: #dcc6d6; font-size: 12px; font-weight: 550; }
+.lcd-top .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #f3aee0; border-right-color: transparent; animation: turn 0.9s linear infinite; }
+.lcd-top .ok { display: none; color: #5ad1a0; }
+.s6 .lcd-top .spin { display: none; }
+.s6 .lcd-top .ok { display: block; animation: pop 0.45s var(--spring) backwards; }
+@keyframes pop { from { scale: 0; } }
+.lcd-end { display: flex; font: 700 27px/1.15 var(--mono); }
+.lcd-end span { opacity: 0; translate: 0 8px; }
+.lcd-end span.on { opacity: 1; translate: 0 0; transition: opacity 0.2s, translate 0.35s var(--spring); }
+.lcd-amt { display: flex; align-items: center; gap: 6px; min-height: 18px; font: 600 12px var(--mono); color: #f3aee0; opacity: 0; }
+.s3 .lcd-amt { opacity: 1; transition: opacity 0.2s; }
+.lcd-amt .seal { display: none; align-items: center; gap: 5px; color: #5ad1a0; }
+.lcd-amt.sealed .clear { display: none; }
+.lcd-amt.sealed .seal { display: inline-flex; animation: pop 0.4s var(--spring) backwards; }
+.dkeys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.dkeys i { height: 14px; border-radius: 5px; background: #fff; box-shadow: inset 0 -2px 0 #d7c3cf, 0 2px 0 color-mix(in oklab, var(--dev-body) 80%, #000), 0 3px 4px rgb(0 0 0 / 0.18); transition: translate 0.25s var(--spring), box-shadow 0.25s; }
+:root[data-theme="dark"] .dkeys i { background: #5a4256; box-shadow: inset 0 -2px 0 #3a2738, 0 2px 0 #0b050a, 0 3px 4px rgb(0 0 0 / 0.4); }
+.dkeys i:last-child { background: #c4207c; box-shadow: inset 0 -2px 0 #7d0a4c, 0 2px 0 #4c0530, 0 3px 4px rgb(0 0 0 / 0.2); }
+.dkeys i.down { translate: 0 2px; box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.25), 0 0 0 transparent, 0 0 0 transparent; transition-duration: 0.06s; }
+.dcard { inset: auto 34px 0 !important; height: 156px; border-radius: 12px; background: linear-gradient(160deg, #d0308b, #8b1a5f); transform: translate3d(0, 150px, 12px); opacity: 0;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3); }
+.s1 .dcard { opacity: 1; transform: translate3d(0, 82px, 12px); transition: transform 0.9s 0.2s var(--spring-soft), opacity 0.2s 0.2s; }
+.s2 .dcard { animation: nudge 2.4s 1.2s ease-in-out infinite; }
+.s6 .dcard { animation: none; }
+.dcard i { position: absolute; right: 14px; bottom: 16px; width: 30px; height: 22px; border-radius: 5px; background: linear-gradient(135deg, #f6dc8f, #d9b25a); }
+.dcard b { position: absolute; left: 14px; bottom: 16px; font-size: 11px; font-weight: 800; color: rgb(255 255 255 / 0.85); letter-spacing: 0.02em; }
+@keyframes land { from { transform: translateY(40px) rotateX(24deg) rotateZ(-10deg); } }
+@keyframes bump { 40% { transform: rotateX(46deg) rotateZ(-24deg) translateZ(10px); } }
+@keyframes nudge { 50% { transform: translate3d(0, 94px, 12px); } }
+.sc-title { position: relative; z-index: 1; margin: 0 0 4px; font-size: 26px; font-weight: 760; letter-spacing: -0.025em; }
+.sc-to { color: var(--muted); font-size: 15px; }
+.sc-to b { color: var(--ink); }
+.rail { display: flex; gap: 8px; margin-top: 20px; }
+.rail span { --w: 3px; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px var(--w); border-radius: 10px; font-size: 12.5px; font-weight: 650; color: var(--muted);
+  background-color: var(--key-face); background-image: linear-gradient(180deg, var(--sheen), transparent 70%);
+  box-shadow: inset 0 1.5px 0.5px var(--bevel), inset 0 -3px 0.5px var(--wall), inset 0 0 0 transparent, 0 1px 2px var(--near), 0 5px 10px -3px var(--far);
+  transition: box-shadow 0.2s var(--ease-out), translate 0.4s var(--spring), color 0.2s, background-color 0.2s; }
+.rail span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--ink-rgb) / 0.2); transition: background 0.2s, box-shadow 0.2s; }
+.rail span.done { translate: 0 2px; color: var(--ink); background-color: var(--well); background-image: none; box-shadow: var(--depth-press); }
+.rail span.done::before { background: #2fbf86; box-shadow: 0 0 7px #2fbf86; }
+.rail span.now { color: var(--accent-text); }
+.rail span.now::before { background: var(--accent); box-shadow: 0 0 7px var(--accent); animation: pulse 1s ease-in-out infinite; }
+.sc-status { min-height: 22px; margin-top: 14px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ticket { position: absolute; left: 14px; right: 14px; bottom: 14px; z-index: 5; padding: 18px 14px 14px; border-radius: 30px; text-align: left; translate: 0 115%; box-shadow: var(--depth-3); }
+.stage3d, .sc-title, .sc-to, .rail, .sc-status { transition: translate 0.8s var(--spring-soft), scale 0.8s var(--spring-soft), opacity 0.3s; }
+.s7 .stage3d { translate: 0 -95px; scale: 0.86; }
+.s7 .sc-title, .s7 .sc-to, .s7 .rail, .s7 .sc-status { opacity: 0; }
+.s7 .ticket { translate: 0 0; transition: translate 0.75s var(--spring); }
+.ticket h4 { margin: 0 4px; font-size: 22px; font-weight: 760; letter-spacing: -0.02em; }
+.ticket .sub { margin: 2px 4px 12px; color: var(--muted); font-size: 13.5px; }
+.troute { position: relative; display: flex; align-items: center; justify-content: center; gap: 12px; height: 130px; border-radius: 20px; background: var(--accent-soft); box-shadow: inset 0 2px 6px rgb(var(--ink-rgb) / 0.14); color: var(--accent-text); }
+.troute .pill { position: absolute; left: 10px; top: 10px; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px 2px; border-radius: 99px; background: var(--face-top); color: var(--up); font-size: 12.5px; font-weight: 700; box-shadow: inset 0 1px 0 var(--bevel), inset 0 -2px 0 var(--wall), 0 2px 4px var(--near); }
+.troute .chip { padding: 8px 12px 10px; border-radius: 13px; background: var(--face-top); color: var(--ink); font: 700 18px var(--mono); box-shadow: inset 0 1.5px 0 var(--bevel), inset 0 -3px 0 var(--wall), 0 3px 8px -2px var(--far); }
+.tfacts { display: grid; gap: 3px; padding: 12px 6px 14px; font-size: 13px; color: var(--muted); }
+.tfacts strong { color: var(--ink); font-size: 15.5px; font-weight: 680; }
+.scene.static *, .scene.static { animation: none !important; transition: none !important; }
+
+/* =====================================================================================================
+   DESKTOP
+   ===================================================================================================== */
+.desk { border-radius: 30px; padding: 12px; background: linear-gradient(150deg, #4a2f45, #241422 60%, #1a0e18);
+  box-shadow: inset 0 1.5px 1px rgb(255 255 255 / 0.28), inset 0 -4px 1px rgb(0 0 0 / 0.55), 0 2px 4px rgb(var(--ink-rgb) / 0.2), 0 50px 90px -40px rgb(var(--ink-rgb) / 0.6); }
+.desk-in { display: grid; grid-template-columns: 236px 1fr; gap: 20px; padding: 20px; border-radius: 20px; background: var(--bg); }
+.side { display: flex; flex-direction: column; gap: 6px; padding: 20px 14px 16px; border-radius: 28px; min-height: 880px; }
+.side .brand { display: flex; align-items: center; gap: 8px; padding: 0 8px 18px; font-size: 24px; font-weight: 800; letter-spacing: -0.03em; }
+.side .brand img { width: 38px; height: 38px; }
+.side .brand .badge { margin-left: auto; }
+.nav { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 14px; border: 0; border-radius: 16px; background: transparent; color: var(--muted); font-size: 15px; font-weight: 650; cursor: pointer; text-align: left;
+  box-shadow: var(--depth-flat); transition: box-shadow var(--t-ui) var(--ease-out), translate var(--t-release) var(--spring), background-color var(--t-ui), color var(--t-ui); }
+.nav:hover { color: var(--ink); background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-1); translate: 0 -1px; }
+.nav[aria-current="page"] { color: var(--accent-text); background: var(--well); translate: 0 1px; box-shadow: inset 0 1.5px 0.5px transparent, inset 0 0 0 transparent, inset 0 2px 5px var(--sunk), 0 1px 0 var(--lip), 0 0 0 transparent; }
+.nav[aria-current="page"]::after { content: ""; margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.side .foot { margin-top: auto; display: grid; gap: 10px; }
+.nymcard { padding: 12px; border-radius: 18px; background: var(--well); box-shadow: var(--depth-0); font-size: 12.5px; color: var(--muted); }
+.nymcard b { display: flex; align-items: center; gap: 7px; color: var(--ink); font-size: 13.5px; margin-bottom: 3px; }
+.nymcard .hops { display: flex; gap: 4px; margin-top: 8px; }
+.nymcard .hops i { flex: 1; height: 5px; border-radius: 3px; background: var(--nym); opacity: 0.85; box-shadow: 0 0 6px color-mix(in oklab, var(--nym) 60%, transparent); }
+.stage { min-width: 0; display: grid; gap: 20px; align-content: start; }
+.stagehd { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 0; }
+.stagehd h2 { margin: 2px 0 0; font-size: 30px; font-weight: 770; letter-spacing: -0.03em; }
+.stagehd .r { display: flex; gap: 10px; align-items: center; }
+.dhero { display: grid; grid-template-columns: 1.35fr 1fr; gap: 22px; padding: 22px; }
+.dhero .lcdwell { padding: 22px 24px 20px; }
+.dhero .total { font-size: 58px; margin: 6px 0 14px; }
+.dhero .acts { margin-top: 0; grid-template-columns: 1fr 1fr; height: 100%; gap: 12px; }
+.dhero .acts .key { height: auto; min-height: 92px; font-size: 14.5px; border-radius: 22px; }
+.dhero .acts .key .cap { width: 36px; height: 36px; }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: 20px; }
+.grid3 > .plate { padding: 20px; }
+.grid21 { display: grid; grid-template-columns: 1.7fr 1fr; gap: 20px; }
+.grid21 > .plate { padding: 20px 22px; }
+.ptitle { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.ptitle b { font-size: 16px; font-weight: 720; }
+.ptitle small { display: block; font-size: 12.5px; color: var(--muted); font-weight: 550; }
+.bigv { font-size: 30px; font-weight: 770; letter-spacing: -0.03em; margin: 2px 0 8px; }
+.alist .arow2 { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin: 0 -10px; font-size: 13.5px; cursor: pointer; }
+.alist .arow2 b { flex: 1; font-weight: 650; }
+.alist .arow2 span { font-weight: 680; font-variant-numeric: tabular-nums; }
+.donut { position: relative; width: 220px; height: 220px; margin: 8px auto 18px; padding: 14px; border-radius: 50%; background: var(--well); box-shadow: var(--depth-0); }
+.donut .ring { width: 100%; height: 100%; border-radius: 50%;
+  background: conic-gradient(var(--seg-private) 0 75.6%, var(--seg-public) 0 78.9%, var(--seg-accounts) 0 86.5%, var(--seg-positions) 0 100%);
+  box-shadow: inset 0 2px 0 rgb(255 255 255 / 0.35), inset 0 -3px 0 rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.15); animation: spinin 1.2s var(--spring-soft) backwards 0.4s; }
+@keyframes spinin { from { rotate: -90deg; scale: 0.8; opacity: 0; } }
+.donut .hub { position: absolute; inset: 52px; display: grid; place-content: center; text-align: center; border-radius: 50%; background: linear-gradient(180deg, var(--face-top), var(--face)); box-shadow: var(--depth-2); }
+.donut .hub small { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.donut .hub b { font-size: 19px; font-weight: 770; letter-spacing: -0.02em; }
+
+/* Notes */
+.notes { display: grid; grid-template-columns: 1.25fr 1fr; gap: 24px; margin-bottom: 90px; }
+.notes .plate { padding: 28px 30px; }
+.notes h3 { margin: 0 0 14px; font-size: 20px; font-weight: 740; letter-spacing: -0.02em; }
+.notes ul { margin: 0; padding-left: 20px; display: grid; gap: 10px; font-size: 14.5px; line-height: 1.5; }
+.notes li b { font-weight: 700; }
+.notes code { font: 600 12.5px var(--mono); padding: 1px 6px; border-radius: 6px; background: var(--well); color: var(--accent-text); }
+.effort { display: grid; gap: 8px; margin-top: 16px; }
+.effort .e { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--well); box-shadow: var(--depth-0); font-size: 13.5px; }
+.effort .e b { font-variant-numeric: tabular-nums; }
+
+/* =====================================================================================================
+   REDUCED MOTION: everything readable and still.
+   ===================================================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; transition-delay: 0s !important; }
+  [data-tilt] { transform: none !important; }
+  .route .wire i { left: calc(50% - 13px); }
+  .lcd-top .spin { border-right-color: #f3aee0; opacity: 0.6; }
+}
+</style>
+</head>
+<body>
+
+<!-- Icon sprite (lucide paths) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol>
+  <symbol id="i-recv" viewBox="0 0 24 24"><path d="M17 7 7 17"/><path d="M17 17H7V7"/></symbol>
+  <symbol id="i-buy" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
+  <symbol id="i-fuel" viewBox="0 0 24 24"><line x1="3" x2="15" y1="22" y2="22"/><line x1="4" x2="14" y1="9" y2="9"/><path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"/><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 2 2a2 2 0 0 0 2-2V9.83a2 2 0 0 0-.59-1.42L18 5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+  <symbol id="i-nym" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.2"/><circle cx="19" cy="6" r="2.2"/><circle cx="12" cy="18.5" r="2.2"/><path d="M7.2 6h9.6"/><path d="m6.1 8 4.8 8.5"/><path d="m17.9 8-4.8 8.5"/></symbol>
+  <symbol id="i-dl" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+  <symbol id="i-ul" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+</svg>
+
+<!-- ================================================================================================= -->
+<header class="mast">
+  <div class="wrap">
+    <div>
+      <div class="brandkey"><span class="logo"><img src="assets/snap-logo.png" alt=""></span><b>Snap!</b><span class="badge nym"><svg class="i"><use href="#i-nym"/></svg>Through Nym</span></div>
+      <h1>Tactile <em>keys</em>.</h1>
+      <p class="lede">Direction A for the SNAP! redesign. Hansen's physical key, extended to every surface: cards are raised plates, inputs are wells cut into them, tabs and toggles are keys you hold down, and money rolls like an odometer. A premium device that happens to keep your balance private.</p>
+    </div>
+    <div class="ctl">
+      <button class="key themekey" data-theme-toggle aria-pressed="false"><svg class="i moon"><use href="#i-moon"/></svg><svg class="i sun"><use href="#i-sun"/></svg><span>Theme</span></button>
+      <button class="key primary lg" data-play-send><svg class="i s16" style="fill:currentColor;stroke:none"><use href="#i-play"/></svg>Play the send</button>
+      <span class="hint">Light first, matching dark. Honours reduced motion.</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<!-- ================================================================================================= -->
+<div class="secthead"><span class="n">01</span><h2>Design system</h2><p>Three primitives (plate, key, well), one shadow stack, one spring.</p></div>
+<section class="ds" id="system">
+
+  <div class="plate panel c12 settle" style="--i:0">
+    <h3>Colour tokens <small>light / dark, swatches follow the theme toggle</small></h3>
+    <div class="swatches" id="swatches"></div>
+  </div>
+
+  <div class="plate panel c5 settle" style="--i:1">
+    <h3>Type scale <small>Inter Variable, tabular numbers</small></h3>
+    <div class="typescale">
+      <div class="ts"><span class="spec">Display 44/770<br>−0.035em</span><span class="num" style="font-size:44px;font-weight:770;letter-spacing:-.035em;line-height:1">$7,527.66</span></div>
+      <div class="ts"><span class="spec">Title 30/770</span><span style="font-size:30px;font-weight:770;letter-spacing:-.03em;line-height:1.1">Accounts</span></div>
+      <div class="ts"><span class="spec">Heading 22/760</span><span style="font-size:22px;font-weight:760;letter-spacing:-.025em">Send 25 USDC</span></div>
+      <div class="ts"><span class="spec">Body 15/500</span><span>Only you and the recipient can see the amount.</span></div>
+      <div class="ts"><span class="spec">Label 13/650</span><span style="font-size:13px;font-weight:650">Gas account credit · $2.40</span></div>
+      <div class="ts"><span class="spec">Micro 11/720 caps</span><span class="micro">Private balance</span></div>
+      <div class="ts"><span class="spec">Mono 13/600</span><span class="mono" style="font-size:13px">0x7099…79C8</span></div>
+    </div>
+  </div>
+
+  <div class="plate panel c7 settle" style="--i:2">
+    <h3>Elevation <small>five shadow slots: bevel · wall · inner shade · contact · drop</small></h3>
+    <div class="depths">
+      <div class="depth"><div class="demo d0">well</div><div class="nm">depth-0<small>Inputs, displays, tracks</small></div></div>
+      <div class="depth"><div class="demo d1">plate</div><div class="nm">depth-1<small>Cards, rows on hover</small></div></div>
+      <div class="depth"><div class="demo d2">key</div><div class="nm">depth-2<small>Every pressable thing</small></div></div>
+      <div class="depth"><div class="demo d3">lifted</div><div class="nm">depth-3<small>Sheets, toasts, hovered cards</small></div></div>
+      <div class="depth"><div class="demo dp">down</div><div class="nm">pressed<small>Held keys, chosen tabs</small></div></div>
+    </div>
+<div class="recipe" style="margin-top:16px"><div><b>depth-0</b><span>inset 0 1.5px .5px transparent, inset 0 0 0 transparent, inset 0 2px 6px sunk, 0 1px 0 lip, 0 0 0 transparent</span></div><div><b>depth-1</b><span>inset 0 1.5px .5px bevel, inset 0 -3px .5px wall, inset 0 0 0 transparent, 0 1px 2px near, 0 12px 24px -12px far</span></div><div><b>depth-2</b><span>inset 0 1.5px .5px bevel, inset 0 -4px .5px wall, inset 0 0 0 transparent, 0 1px 2px near, 0 8px 16px -2px far (Hansen, --wall 4px)</span></div><div><b>depth-3</b><span>inset 0 1.5px .5px bevel, inset 0 -4px .5px wall, inset 0 0 0 transparent, 0 2px 4px near, 0 26px 48px -14px far + translate 0 -3px</span></div><div><b>pressed</b><span>inset 0 1.5px .5px transparent, inset 0 -1px .5px wall, inset 0 2px 5px sunk, 0 1px 1px near, 0 0 0 transparent + translate 0 (wall-1px), scale .985</span></div></div>
+    <div class="between" style="margin-top:18px;align-items:flex-end">
+      <div class="radii">
+        <div class="r"><i style="border-radius:9px;width:40px;height:30px"></i>9 xs</div>
+        <div class="r"><i style="border-radius:11px;width:48px;height:36px"></i>11 sm</div>
+        <div class="r"><i style="border-radius:14px"></i>14 key</div>
+        <div class="r"><i style="border-radius:18px;width:62px;height:50px"></i>18 big</div>
+        <div class="r"><i style="border-radius:26px;width:72px;height:56px"></i>26 plate</div>
+        <div class="r"><i style="border-radius:34px 34px 6px 6px;width:80px;height:56px"></i>34 sheet</div>
+        <div class="r"><i style="border-radius:999px;width:70px;height:32px"></i>pill</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="plate panel c7 settle" style="--i:3">
+    <h3>Motion <small>press fast, release on a spring, settle softly</small></h3>
+    <div class="motion">
+      <div class="tokens">
+        <div class="t"><code>--t-press</code><span>70 ms, ease-out. The key goes down at once.</span></div>
+        <div class="t"><code>--t-release</code><span>380 ms on <b>--spring</b>. Comes back up with a 16% bounce.</span></div>
+        <div class="t"><code>--t-ui</code><span>220 ms, <b>--ease-out</b> cubic-bezier(.2,.8,.2,1): shadows, colours.</span></div>
+        <div class="t"><code>--t-settle</code><span>900 ms on <b>--spring-soft</b> (4%), plates land, staggered 70 ms.</span></div>
+        <div class="t"><code>--t-roll</code><span>1100 ms, numbers roll digit by digit, 45 ms stagger.</span></div>
+        <div class="t"><code>--t-sheet</code><span>560 ms up on --spring-soft, 320 ms down on --ease-in.</span></div>
+        <div class="t"><code>--spring</code><span>linear() sampled from a damped spring, ζ 0.5; <b>--spring-soft</b> ζ 0.72.</span></div>
+      </div>
+      <div>
+        <div class="curve"><svg id="curve" viewBox="0 0 236 150" aria-label="Spring curves"></svg></div>
+        <div class="mdemo">
+          <button class="key sm" id="mdSettle">Settle</button>
+          <button class="key sm" id="mdRoll">Roll</button>
+          <button class="key sm primary" id="mdPop">Pop</button>
+        </div>
+        <div class="plate mini-plate" id="mdPlate"><span class="num" id="mdNum" data-roll="$2,450.25">$2,450.25</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="plate panel c5 settle" style="--i:4">
+    <h3>Fields <small>inputs are wells</small></h3>
+    <div class="fields">
+      <div class="field"><label for="f1">Recipient</label>
+        <div class="input"><input id="f1" placeholder="A contact's name or an address"><button class="key xs">Paste</button></div></div>
+      <div class="field"><label>Focused</label>
+        <div class="input is-focus"><span class="mono" style="font-size:14px">0x70997970C518…dc79C8</span><span style="margin-left:auto"></span><button class="key icon sm" aria-label="Clear"><svg class="i s16"><use href="#i-x"/></svg></button></div></div>
+      <div class="amount-well">
+        <div class="top"><span class="micro">Amount</span><span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></div>
+        <div class="big"><span class="val">25<span class="caret"></span></span><button class="key sm tokenkey"><img src="assets/USDC.png" alt="">USDC<svg class="i s14"><use href="#i-down"/></svg></button></div>
+        <div class="foot"><span>≈ $25.00 · balance 2,450.25</span><button class="key xs">Max</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="plate panel c8 settle" style="--i:5">
+    <h3>Buttons <small>primary · secondary · ghost · icon</small></h3>
+    <div class="bmatrix">
+      <span></span><span class="hd">Default</span><span class="hd">Hover</span><span class="hd">Pressed</span><span class="hd">Disabled</span><span class="hd">Loading</span>
+      <span class="rl">Primary</span>
+      <button class="key primary">Confirm</button><button class="key primary is-hover">Confirm</button><button class="key primary is-press">Confirm</button><button class="key primary" disabled>Confirm</button><button class="key primary is-loading">Confirm</button>
+      <span class="rl">Secondary</span>
+      <button class="key">Cancel</button><button class="key is-hover">Cancel</button><button class="key is-press">Cancel</button><button class="key" disabled>Cancel</button><button class="key is-loading">Cancel</button>
+      <span class="rl">Ghost</span>
+      <button class="key ghost">Details</button><button class="key ghost is-hover">Details</button><button class="key ghost is-press">Details</button><button class="key ghost" disabled>Details</button><button class="key ghost is-loading">Details</button>
+      <span class="rl">Icon</span>
+      <span class="cell"><button class="key icon" aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span class="cell"><button class="key icon is-hover" aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span class="cell"><button class="key icon is-press" aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span class="cell"><button class="key icon" disabled aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span class="cell"><button class="key icon is-loading" aria-label="Copying"><svg class="i"><use href="#i-copy"/></svg></button></span>
+    </div>
+    <p style="margin:16px 0 0;font-size:13px;color:var(--muted)">Every key above is live: press and hold one. Disabled keys go flat (depth means "press me"); loading keys stay held down.</p>
+  </div>
+
+  <div class="plate panel c4 settle" style="--i:6">
+    <h3>Tabs, toggles, chips <small>down = on</small></h3>
+    <div class="stack">
+      <div class="bank" data-bank role="tablist"><button aria-selected="true" role="tab">All</button><button role="tab">Tokens</button><button role="tab">Stable</button><button role="tab">RWA</button></div>
+      <div class="bank loose" data-bank><button aria-pressed="false">2 USDC</button><button aria-pressed="true">5 USDC</button><button aria-pressed="false">10 USDC</button></div>
+      <div class="label-row" style="margin-top:6px"><span>Cover network fees automatically<small>From your gas account</small></span><button class="switch" role="switch" aria-checked="true" aria-label="Cover network fees automatically"></button></div>
+      <div class="label-row"><span>Hide balances<small>Blurs every amount</small></span><button class="switch" role="switch" aria-checked="false" data-mask aria-label="Hide balances"></button></div>
+      <div class="hstack" style="flex-wrap:wrap;gap:6px;margin-top:4px">
+        <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span>
+        <span class="badge public"><svg class="i"><use href="#i-eye"/></svg>Public</span>
+        <span class="badge nym"><svg class="i"><use href="#i-nym"/></svg>Through Nym</span>
+        <span class="badge up"><span class="led" style="width:6px;height:6px"></span>Testnet</span>
+        <span class="badge down">−0.20%</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="plate panel c4 settle" style="--i:7">
+    <h3>Token rows <small>lift on hover</small></h3>
+    <div class="trow row"><span class="sock"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>1.84 BNB <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$1,141.54</b><span class="dn">−2.04%</span></div></div>
+    <div class="trow row is-hover"><span class="sock"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>0.21 BNB <span class="badge public">Public</span></span></div><button class="key xs">Shield</button><div class="tv"><b class="amt">$130.28</b><span class="dn">−2.04%</span></div></div>
+    <div class="trow row"><span class="sock"><img src="assets/USDC.png" alt=""></span><div class="tn"><b>USD Coin</b><span>2,450.25 USDC <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$2,450.25</b><span class="mut">0.00%</span></div></div>
+  </div>
+
+  <div class="plate panel c4 settle" style="--i:8">
+    <h3>Feedback <small>toast · bottom sheet</small></h3>
+    <div class="stack">
+      <div><span class="toast"><span class="tick"><svg class="i s14"><use href="#i-check"/></svg></span>Address copied</span></div>
+      <div class="sheetprev"><div class="s"><div class="grab"></div><b style="font-size:17px">Gas for network fees</b><div class="stats" style="margin-top:10px"><div class="stat"><small>BNB here</small><b>0.21</b></div><div class="stat"><small>Credit</small><b>$2.40</b></div></div></div></div>
+      <div class="hstack"><button class="key sm" data-toast="Address copied">Show toast</button><button class="key sm primary" data-open-gas>Open sheet</button></div>
+    </div>
+  </div>
+
+  <div class="plate panel c4 settle" style="--i:9" data-tilt="5">
+    <h3>Card / plate <small>tilts toward the pointer</small></h3>
+    <div class="hstack"><span class="sock"><img src="assets/venus.png" alt=""></span><div style="flex:1"><b style="display:block">Venus lending</b><span style="font-size:13px;color:var(--muted)">Used in Venus</span></div><b class="num">$1.55</b></div>
+    <div class="feerow" style="margin-top:14px"><svg class="i s16"><use href="#i-shuffle"/></svg><span>Funded privately through the relay</span></div>
+    <div class="hstack" style="margin-top:14px"><button class="key sm addrkey" data-copy>0x40FB…306A<svg class="i s14"><use href="#i-copy"/></svg></button><button class="key sm ghost" style="margin-left:auto">Open<svg class="i s14"><use href="#i-right"/></svg></button></div>
+  </div>
+</section>
+
+<!-- ================================================================================================= -->
+<div class="secthead"><span class="n">02</span><h2>Phone</h2><p>390 × 844. Press anything: Review opens the sheet, Confirm plays the send.</p></div>
+<section class="phones">
+
+  <!-- HOME -->
+  <div>
+    <div class="ph-cap"><b>Home</b><span>Balance display, private split, gas, Nym</span></div>
+    <div class="phone" id="ph-home"><div class="screen">
+      <div class="island"></div>
+      <div class="sbar"><span>9:41</span><span class="ic"><svg width="18" height="12" viewBox="0 0 18 12"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg width="26" height="13" viewBox="0 0 26 13"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/><rect x="24" y="4" width="2" height="5" rx="1" opacity=".4"/></svg></span></div>
+      <div class="scroll">
+        <div class="ptop">
+          <div class="brand"><img src="assets/snap-logo.png" alt="">Snap!</div>
+          <div class="r"><button class="key sm addrkey" data-copy>0xf39F…2266<svg class="i s14"><use href="#i-copy"/></svg></button><button class="key icon sm themekey" data-theme-toggle aria-label="Theme"><svg class="i s16 moon"><use href="#i-moon"/></svg><svg class="i s16 sun"><use href="#i-sun"/></svg></button></div>
+        </div>
+
+        <section class="plate hero settle" style="--i:1" data-tilt="2">
+          <div class="hd"><span class="micro">Total balance</span><button class="key icon sm" data-mask-key aria-label="Hide balances"><svg class="i s16"><use href="#i-eye"/></svg></button></div>
+          <div class="lcdwell">
+            <div class="total num" data-roll="$7,527.66">$7,527.66</div>
+            <div class="today"><span class="badge down">−$12.83 · −0.20%</span>today</div>
+          </div>
+          <div class="meter" aria-label="Where your balance sits">
+            <i style="--k:0;width:75.6%;background:var(--seg-private)"></i><i style="--k:1;width:3.3%;background:var(--seg-public)"></i><i style="--k:2;width:7.6%;background:var(--seg-accounts)"></i><i style="--k:3;width:13.5%;background:var(--seg-positions)"></i>
+          </div>
+          <div class="legend">
+            <div><i style="background:var(--seg-private)"></i><span>Private</span><b class="amt">$5,688.58</b></div>
+            <div><i style="background:var(--seg-public)"></i><span>Public</span><b class="amt">$250.28</b></div>
+            <div><i style="background:var(--seg-accounts)"></i><span>Accounts</span><b class="amt">$569.00</b></div>
+            <div><i style="background:var(--seg-positions)"></i><span>Positions</span><b class="amt">$1,019.80</b></div>
+          </div>
+          <div class="acts">
+            <button class="key"><span class="cap"><svg class="i s16"><use href="#i-buy"/></svg></span>Buy</button>
+            <button class="key primary"><span class="cap"><svg class="i s16"><use href="#i-send"/></svg></span>Send</button>
+            <button class="key"><span class="cap"><svg class="i s16"><use href="#i-recv"/></svg></span>Receive</button>
+            <button class="key"><span class="cap"><svg class="i s16"><use href="#i-swap"/></svg></span>Swap</button>
+          </div>
+        </section>
+
+        <div class="duo">
+          <div class="plate mini settle" style="--i:2">
+            <div class="between"><span class="ico gas"><svg class="i s16"><use href="#i-fuel"/></svg></span><button class="key xs" data-open-gas>Top up</button></div>
+            <div class="v num amt">$2.40</div>
+            <div class="s">Gas credit · ≈ 21 sends<br>0.21 BNB at your address</div>
+          </div>
+          <div class="plate mini settle" style="--i:3">
+            <div class="between"><span class="ico nym"><svg class="i s16"><use href="#i-nym"/></svg></span><span class="badge up"><span class="led pulse" style="width:6px;height:6px"></span>Live</span></div>
+            <div class="v">Nym</div>
+            <div class="s">Balanced · 3 hops<br>Your accounts go through the mixnet</div>
+          </div>
+        </div>
+
+        <div class="sect"><b>Accounts</b><span class="amt">$569.00</span></div>
+        <div class="strip">
+          <button class="acct"><span class="sock s32"><span class="av main"><img src="assets/snap-logo.png" alt="" style="box-shadow:none"></span></span><span class="nm">Main account</span><span class="vv amt">$5,938.86</span></button>
+          <button class="acct"><span class="sock s32"><img src="assets/aster.png" alt=""></span><span class="nm">Aster perps</span><span class="vv amt">$312.48</span></button>
+          <button class="acct"><span class="sock s32"><img src="assets/pancakeswap.png" alt=""></span><span class="nm">PancakeSwap trades</span><span class="vv amt">$151.86</span></button>
+          <button class="acct"><span class="sock s32"><img src="assets/predictfun.png" alt=""></span><span class="nm">Predict.fun bets</span><span class="vv amt">$61.24</span></button>
+          <button class="acct new"><span class="plus"><svg class="i s16"><use href="#i-plus"/></svg></span><span class="nm">New</span></button>
+        </div>
+
+        <section class="plate assets settle" style="--i:4">
+          <div class="between" style="margin-bottom:12px"><div><span class="micro">Your assets · Main account</span><div style="font-size:24px;font-weight:760;letter-spacing:-.02em" class="num amt">$5,938.86</div></div><button class="key icon sm" aria-label="Filters"><svg class="i s16"><use href="#i-sliders"/></svg></button></div>
+          <div class="bank" data-bank role="tablist" style="margin-bottom:8px"><button aria-selected="true" role="tab">All</button><button role="tab">Tokens</button><button role="tab">Stable</button><button role="tab">RWA</button></div>
+          <div class="trow row"><span class="sock"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>1.84 BNB <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$1,141.54</b><span class="dn">−2.04%</span></div></div>
+          <div class="trow row"><span class="sock"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>0.21 BNB <span class="badge public">Public</span></span></div><button class="key xs">Shield</button><div class="tv"><b class="amt">$130.28</b><span class="dn">−2.04%</span></div></div>
+          <div class="trow row"><span class="sock"><img src="assets/USDC.png" alt=""></span><div class="tn"><b>USD Coin</b><span>2,450.25 USDC <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$2,450.25</b><span class="mut">0.00%</span></div></div>
+          <div class="trow row"><span class="sock"><img src="assets/USDT.png" alt=""></span><div class="tn"><b>Tether</b><span>120 USDT <span class="badge public">Public</span></span></div><div class="tv"><b class="amt">$120.00</b><span class="mut">0.00%</span></div></div>
+        </section>
+      </div>
+      <nav class="tabbar" data-bank-tabs>
+        <button aria-selected="true"><svg class="i"><use href="#i-home"/></svg>Home</button>
+        <button><svg class="i"><use href="#i-wallet"/></svg>Accounts</button>
+        <button><svg class="i"><use href="#i-grid"/></svg>Apps</button>
+        <button><svg class="i"><use href="#i-history"/></svg>Activity</button>
+        <button><svg class="i"><use href="#i-user"/></svg>Profile</button>
+      </nav>
+    </div></div>
+  </div>
+
+  <!-- SEND FORM -->
+  <div>
+    <div class="ph-cap"><b>Send</b><span>To key, amount well, privacy note</span></div>
+    <div class="phone" id="ph-send" data-flow><div class="screen">
+      <div class="island"></div>
+      <div class="sbar"><span>9:41</span><span class="ic"><svg width="26" height="13" viewBox="0 0 26 13"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/></svg></span></div>
+      <div class="scroll" style="padding-bottom:150px">
+        <div class="navtop">
+          <button class="key icon sm" aria-label="Back"><svg class="i s16"><use href="#i-back"/></svg></button>
+          <div class="ttl"><b>Send</b><button class="key xs ghost" style="color:var(--muted)">Main account<svg class="i s14"><use href="#i-down"/></svg></button></div>
+          <span></span>
+        </div>
+        <div class="settle" style="--i:1"><button class="key tokey"><span class="sock s32"><span class="av addr">0x</span></span><span class="lb"><small>To</small><b>0x7099…79C8</b></span><svg class="i s16" style="color:var(--muted)"><use href="#i-right"/></svg></button></div>
+        <div class="amount-well settle" style="--i:2;margin-top:14px">
+          <div class="top"><span class="micro">Amount</span><span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></div>
+          <div class="big"><span class="val">25<span class="caret"></span></span><button class="key sm tokenkey"><img src="assets/USDC.png" alt="">USDC<svg class="i s14"><use href="#i-down"/></svg></button></div>
+          <div class="foot"><span>≈ $25.00</span><span>Balance <b class="num" style="color:var(--ink)">2,450.25</b></span></div>
+        </div>
+        <div class="bank loose settle" data-bank style="--i:3;margin-top:14px;justify-content:space-between">
+          <button aria-pressed="false" style="flex:1">10</button><button aria-pressed="true" style="flex:1">25</button><button aria-pressed="false" style="flex:1">50</button><button aria-pressed="false" style="flex:1">Max</button>
+        </div>
+        <div class="plate note settle" style="--i:4;margin-top:16px">
+          <span class="lk"><svg class="i s16"><use href="#i-lock"/></svg></span>
+          <div><b style="display:block;font-size:14px;margin-bottom:2px">Only you and the recipient can see the amount.</b><span style="color:var(--muted)">Encrypted on BNB Chain. Your request leaves through Nym.</span>
+            <div class="hstack" style="gap:6px;margin-top:8px"><span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span><span class="badge nym"><svg class="i"><use href="#i-nym"/></svg>Through Nym</span></div></div>
+        </div>
+        <div class="feerow settle" style="--i:5;margin-top:12px"><svg class="i s16" style="color:var(--gas)"><use href="#i-fuel"/></svg><span>Network fee <b>≈ 0.000149 BNB</b> · from gas credit</span></div>
+      </div>
+      <div class="pfoot"><button class="key primary lg block" data-review>Review send</button></div>
+      <div data-mount-sheet></div>
+      <div class="flowscene" data-mount-scene></div>
+    </div></div>
+  </div>
+
+  <!-- SEND ANIMATION -->
+  <div>
+    <div class="ph-cap"><b>Sending</b><span>Terminal: seal · mix · sign · sent</span></div>
+    <div class="phone" id="ph-sending"><div class="screen">
+      <div class="island"></div>
+      <div class="sbar"><span>9:41</span><span class="ic"><svg width="26" height="13" viewBox="0 0 26 13"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/></svg></span></div>
+      <div data-mount-scene data-standalone></div>
+    </div></div>
+    <div style="display:flex;justify-content:center;margin-top:18px"><button class="key primary" data-play-send><svg class="i s16" style="fill:currentColor;stroke:none"><use href="#i-play"/></svg>Play send animation</button></div>
+  </div>
+
+  <!-- CONFIRM SHEET -->
+  <div>
+    <div class="ph-cap"><b>Confirmation sheet</b><span>Fee from gas account · arms in 0.8 s</span></div>
+    <div class="phone" id="ph-confirm" data-flow data-open><div class="screen">
+      <div class="island"></div>
+      <div class="sbar"><span>9:41</span><span class="ic"><svg width="26" height="13" viewBox="0 0 26 13"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/></svg></span></div>
+      <div class="scroll">
+        <div class="navtop"><button class="key icon sm" aria-label="Back"><svg class="i s16"><use href="#i-back"/></svg></button><div class="ttl"><b>Send</b></div><span></span></div>
+        <button class="key tokey"><span class="sock s32"><span class="av addr">0x</span></span><span class="lb"><small>To</small><b>0x7099…79C8</b></span></button>
+        <div class="amount-well" style="margin-top:14px"><div class="top"><span class="micro">Amount</span></div><div class="big"><span class="val">25</span><span style="font-weight:700">USDC</span></div></div>
+      </div>
+      <div class="pfoot"><button class="key primary lg block" data-review>Review send</button></div>
+      <div data-mount-sheet></div>
+      <div class="flowscene" data-mount-scene></div>
+    </div></div>
+  </div>
+
+  <!-- ACCOUNTS -->
+  <div>
+    <div class="ph-cap"><b>Accounts</b><span>Brand sockets, address keys, lift on hover</span></div>
+    <div class="phone" id="ph-accounts"><div class="screen">
+      <div class="island"></div>
+      <div class="sbar"><span>9:41</span><span class="ic"><svg width="26" height="13" viewBox="0 0 26 13"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/></svg></span></div>
+      <div class="scroll">
+        <div class="ptop"><div class="brand"><img src="assets/snap-logo.png" alt="">Snap!</div><div class="r"><button class="key sm addrkey" data-copy>0xf39F…2266<svg class="i s14"><use href="#i-copy"/></svg></button></div></div>
+        <div class="ph-h1"><h3>Accounts</h3><button class="key sm primary"><svg class="i s16"><use href="#i-plus"/></svg>Create</button></div>
+        <p class="ph-p">Separate addresses for using apps, funded privately through the relay. On testnet an account can still be linked to you.</p>
+        <button class="link">What stays private, and its limits<svg class="i s14"><use href="#i-down"/></svg></button>
+        <div class="sumwell"><div><small>5 accounts</small><b class="num amt" data-roll="$569.00">$569.00</b></div><div class="stack" style="gap:6px;justify-items:end"><span class="badge nym"><svg class="i"><use href="#i-nym"/></svg>Through Nym</span><span class="badge neutral"><svg class="i"><use href="#i-shuffle"/></svg>Relay funded</span></div></div>
+        <div class="arow settle" style="--i:1"><span class="sock"><img src="assets/aster.png" alt=""></span><div class="an"><div class="l1"><b>Aster perps</b><span class="av2 amt">$312.48</span></div><div class="sub"><button class="key xs addrkey" data-copy>0x8C8d…d650<svg class="i s14"><use href="#i-copy"/></svg></button>Used in Aster</div></div><svg class="i s16 chev"><use href="#i-right"/></svg></div>
+        <div class="arow settle is-hover" style="--i:2"><span class="sock"><img src="assets/pancakeswap.png" alt=""></span><div class="an"><div class="l1"><b>PancakeSwap trades</b><span class="av2 amt">$151.86</span></div><div class="sub"><button class="key xs addrkey" data-copy>0x2b38…95a6<svg class="i s14"><use href="#i-copy"/></svg></button>Used in PancakeSwap</div></div><svg class="i s16 chev"><use href="#i-right"/></svg></div>
+        <div class="arow settle" style="--i:3"><span class="sock"><img src="assets/predictfun.png" alt=""></span><div class="an"><div class="l1"><b>Predict.fun bets</b><span class="av2 amt">$61.24</span></div><div class="sub"><button class="key xs addrkey" data-copy>0x9BF4…5D60<svg class="i s14"><use href="#i-copy"/></svg></button>Used in Predict.fun</div></div><svg class="i s16 chev"><use href="#i-right"/></svg></div>
+        <div class="arow settle" style="--i:4"><span class="sock"><img src="assets/flap.png" alt=""></span><div class="an"><div class="l1"><b>Flap coins</b><span class="av2 amt">$41.86</span></div><div class="sub"><button class="key xs addrkey" data-copy>0x7E52…3a55<svg class="i s14"><use href="#i-copy"/></svg></button>Used in Flap</div></div><svg class="i s16 chev"><use href="#i-right"/></svg></div>
+        <div class="arow settle" style="--i:5"><span class="sock"><img src="assets/venus.png" alt=""></span><div class="an"><div class="l1"><b>Venus lending</b><span class="av2 amt">$1.55</span></div><div class="sub"><button class="key xs addrkey" data-copy>0x40FB…306A<svg class="i s14"><use href="#i-copy"/></svg></button>Used in Venus</div></div><svg class="i s16 chev"><use href="#i-right"/></svg></div>
+      </div>
+      <nav class="tabbar" data-bank-tabs>
+        <button><svg class="i"><use href="#i-home"/></svg>Home</button>
+        <button aria-selected="true"><svg class="i"><use href="#i-wallet"/></svg>Accounts</button>
+        <button><svg class="i"><use href="#i-grid"/></svg>Apps</button>
+        <button><svg class="i"><use href="#i-history"/></svg>Activity</button>
+        <button><svg class="i"><use href="#i-user"/></svg>Profile</button>
+      </nav>
+    </div></div>
+  </div>
+
+  <!-- ACCOUNT DETAILS -->
+  <div>
+    <div class="ph-cap"><b>Account details</b><span>PancakeSwap trades</span></div>
+    <div class="phone" id="ph-account"><div class="screen">
+      <div class="island"></div>
+      <div class="sbar"><span>9:41</span><span class="ic"><svg width="26" height="13" viewBox="0 0 26 13"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/></svg></span></div>
+      <div class="scroll">
+        <div class="navtop"><button class="key icon sm" aria-label="Back"><svg class="i s16"><use href="#i-back"/></svg></button><div class="ttl"><b>Account</b></div><button class="key icon sm" aria-label="Rename"><svg class="i s16"><use href="#i-pencil"/></svg></button></div>
+        <section class="plate dhead settle" style="--i:1" data-tilt="3">
+          <span class="sock s56"><img src="assets/pancakeswap.png" alt=""></span>
+          <h4>PancakeSwap trades</h4>
+          <div class="hstack" style="justify-content:center;margin-top:8px;gap:8px"><button class="key xs addrkey" data-copy>0x2b38…95a6<svg class="i s14"><use href="#i-copy"/></svg></button><span style="font-size:13px;color:var(--muted)">Used in PancakeSwap</span></div>
+          <div class="lcdwell" style="margin-top:14px;padding:14px"><span class="micro">Holdings · public at this address</span><div class="val num" style="font-size:38px;font-weight:770;letter-spacing:-.035em;margin-top:6px" data-roll="$151.86">$151.86</div></div>
+          <div class="badges"><span class="badge public"><svg class="i"><use href="#i-eye"/></svg>Public</span><span class="badge neutral"><svg class="i"><use href="#i-shuffle"/></svg>Funded through the relay</span><span class="badge nym"><svg class="i"><use href="#i-nym"/></svg>Nym</span></div>
+        </section>
+        <div class="act3 settle" style="--i:2">
+          <button class="key"><svg class="i"><use href="#i-dl"/></svg>Add funds</button>
+          <button class="key primary"><svg class="i"><use href="#i-lock"/></svg>Move to private</button>
+          <button class="key"><svg class="i"><use href="#i-ext"/></svg>Open app</button>
+        </div>
+        <section class="plate hold settle" style="--i:3">
+          <div class="hh"><span>Coin</span><span>Value</span></div>
+          <div class="trow row"><span class="sock s32"><img src="assets/USDC.png" alt=""></span><div class="tn"><b>USDC</b><span>150 USDC</span></div><div class="tv"><b class="amt">$150.00</b></div></div>
+          <div class="trow row"><span class="sock s32"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>0.003 BNB</span></div><div class="tv"><b class="amt">$1.86</b></div></div>
+        </section>
+        <div class="feerow settle" style="--i:4;margin-top:14px;align-items:flex-start"><svg class="i s16" style="color:var(--gas);margin-top:1px"><use href="#i-fuel"/></svg><span>Network fees: paid in USDC by <b>PancakeSwap trades</b>. SNAP! sends its transactions.</span></div>
+        <section class="plate hold settle" style="--i:5;padding:6px 14px">
+          <div class="hist"><span class="hi"><svg class="i s16"><use href="#i-shuffle"/></svg></span><div class="ht"><b>Funded through the relay</b><small>22 Dec · from your private balance</small></div><b class="num upc">+150 USDC</b></div>
+          <div class="hist"><span class="hi"><svg class="i s16"><use href="#i-swap"/></svg></span><div class="ht"><b>Swapped on PancakeSwap</b><small>23 Dec · 1.86 USDC for 0.003 BNB</small></div><b class="num">−1.86</b></div>
+        </section>
+      </div>
+      <nav class="tabbar" data-bank-tabs>
+        <button><svg class="i"><use href="#i-home"/></svg>Home</button>
+        <button aria-selected="true"><svg class="i"><use href="#i-wallet"/></svg>Accounts</button>
+        <button><svg class="i"><use href="#i-grid"/></svg>Apps</button>
+        <button><svg class="i"><use href="#i-history"/></svg>Activity</button>
+        <button><svg class="i"><use href="#i-user"/></svg>Profile</button>
+      </nav>
+    </div></div>
+  </div>
+</section>
+
+<!-- ================================================================================================= -->
+<div class="secthead"><span class="n">03</span><h2>Desktop</h2><p>Home with the sidebar. The shell joins the key language too (today it is kept flat).</p></div>
+<div class="desk" id="desk-home"><div class="desk-in">
+  <aside class="plate side">
+    <div class="brand"><img src="assets/snap-logo.png" alt="">Snap!<span class="badge up"><span class="led" style="width:6px;height:6px"></span>Testnet</span></div>
+    <button class="nav" aria-current="page"><svg class="i"><use href="#i-home"/></svg>Home</button>
+    <button class="nav"><svg class="i"><use href="#i-wallet"/></svg>Accounts</button>
+    <button class="nav"><svg class="i"><use href="#i-grid"/></svg>Apps</button>
+    <button class="nav"><svg class="i"><use href="#i-history"/></svg>Activity</button>
+    <button class="nav"><svg class="i"><use href="#i-user"/></svg>Profile</button>
+    <div class="foot">
+      <div class="nymcard"><b><span class="led pulse" style="color:var(--up)"></span>Through Nym</b>Balanced · your accounts use the mixnet<div class="hops"><i></i><i></i><i></i></div></div>
+      <div class="hstack"><button class="key sm addrkey primary" data-copy style="flex:1">0xf39F…2266<svg class="i s14"><use href="#i-copy"/></svg></button><button class="key icon sm themekey" data-theme-toggle aria-label="Theme"><svg class="i s16 moon"><use href="#i-moon"/></svg><svg class="i s16 sun"><use href="#i-sun"/></svg></button></div>
+    </div>
+  </aside>
+  <main class="stage">
+    <div class="stagehd"><div><span class="micro">Thursday, 25 December</span><h2>Good evening</h2></div><div class="r"><span class="badge private"><svg class="i"><use href="#i-lock"/></svg>76% private</span><button class="key icon sm" data-mask-key aria-label="Hide balances"><svg class="i s16"><use href="#i-eye"/></svg></button></div></div>
+
+    <section class="plate dhero settle" style="--i:0" data-tilt="1.5">
+      <div>
+        <div class="lcdwell">
+          <span class="micro">Total balance</span>
+          <div class="total num" data-roll="$7,527.66">$7,527.66</div>
+          <div class="today"><span class="badge down">−$12.83 · −0.20%</span>today</div>
+        </div>
+        <div class="meter"><i style="--k:0;width:75.6%;background:var(--seg-private)"></i><i style="--k:1;width:3.3%;background:var(--seg-public)"></i><i style="--k:2;width:7.6%;background:var(--seg-accounts)"></i><i style="--k:3;width:13.5%;background:var(--seg-positions)"></i></div>
+        <div class="legend" style="grid-template-columns:repeat(4,1fr)">
+          <div><i style="background:var(--seg-private)"></i><span>Private</span><b class="amt">$5,688.58</b></div>
+          <div><i style="background:var(--seg-public)"></i><span>Public</span><b class="amt">$250.28</b></div>
+          <div><i style="background:var(--seg-accounts)"></i><span>Accounts</span><b class="amt">$569.00</b></div>
+          <div><i style="background:var(--seg-positions)"></i><span>Positions</span><b class="amt">$1,019.80</b></div>
+        </div>
+      </div>
+      <div class="acts">
+        <button class="key"><span class="cap"><svg class="i"><use href="#i-buy"/></svg></span>Buy</button>
+        <button class="key primary"><span class="cap"><svg class="i"><use href="#i-send"/></svg></span>Send</button>
+        <button class="key"><span class="cap"><svg class="i"><use href="#i-recv"/></svg></span>Receive</button>
+        <button class="key"><span class="cap"><svg class="i"><use href="#i-swap"/></svg></span>Swap</button>
+      </div>
+    </section>
+
+    <div class="grid3">
+      <section class="plate settle" style="--i:1" data-tilt="3">
+        <div class="ptitle"><span class="hstack" style="gap:10px"><span class="mini" style="padding:0"><span class="ico gas"><svg class="i s16"><use href="#i-fuel"/></svg></span></span><b>Gas</b></span><button class="key xs" data-open-gas>Top up</button></div>
+        <div class="bigv num amt">$2.40</div>
+        <div style="font-size:13px;color:var(--muted)">Gas account credit · about 21 sends at $0.11</div>
+        <div class="feerow" style="margin-top:12px"><span>BNB at your address</span><b style="margin-left:auto" class="num">0.21 BNB</b></div>
+      </section>
+      <section class="plate settle" style="--i:2" data-tilt="3">
+        <div class="ptitle"><span class="hstack" style="gap:10px"><span class="mini" style="padding:0"><span class="ico nym"><svg class="i s16"><use href="#i-nym"/></svg></span></span><b>Network privacy</b></span><span class="badge up"><span class="led pulse" style="width:6px;height:6px"></span>Live</span></div>
+        <div class="bank" data-bank style="margin:4px 0 10px"><button aria-pressed="true">Balanced</button><button aria-pressed="false">Maximum</button><button aria-pressed="false">Fast</button></div>
+        <div style="font-size:13px;color:var(--muted)">Nym for your accounts, 3 hops. Your RPC provider can't link them to you.</div>
+      </section>
+      <section class="plate settle alist" style="--i:3" data-tilt="3">
+        <div class="ptitle"><div><b>Accounts</b><small>Funded through the relay</small></div><b class="num amt">$569.00</b></div>
+        <div class="arow2 row"><span class="sock s32"><img src="assets/aster.png" alt=""></span><b>Aster perps</b><span class="amt">$312.48</span></div>
+        <div class="arow2 row"><span class="sock s32"><img src="assets/pancakeswap.png" alt=""></span><b>PancakeSwap trades</b><span class="amt">$151.86</span></div>
+        <div class="arow2 row"><span class="sock s32"><img src="assets/predictfun.png" alt=""></span><b>Predict.fun bets</b><span class="amt">$61.24</span></div>
+      </section>
+    </div>
+
+    <div class="grid21">
+      <section class="plate settle" style="--i:4">
+        <div class="ptitle"><div><small>Your assets · Main account</small><div class="bigv num amt" style="margin:0">$5,938.86</div></div><div class="hstack"><div class="bank" data-bank role="tablist" style="width:340px"><button aria-selected="true" role="tab">All</button><button role="tab">Tokens</button><button role="tab">Stable</button><button role="tab">RWA</button></div><button class="key icon sm" aria-label="Filters"><svg class="i s16"><use href="#i-sliders"/></svg></button></div></div>
+        <div class="trow row"><span class="sock"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>1.84 BNB <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$1,141.54</b><span class="dn">−2.04%</span></div></div>
+        <div class="trow row"><span class="sock"><img src="assets/BNB.png" alt=""></span><div class="tn"><b>BNB</b><span>0.21 BNB <span class="badge public">Public</span></span></div><button class="key xs"><svg class="i s14"><use href="#i-shield"/></svg>Shield</button><div class="tv" style="min-width:110px"><b class="amt">$130.28</b><span class="dn">−2.04%</span></div></div>
+        <div class="trow row"><span class="sock"><img src="assets/USDC.png" alt=""></span><div class="tn"><b>USD Coin</b><span>2,450.25 USDC <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$2,450.25</b><span class="mut">0.00%</span></div></div>
+        <div class="trow row"><span class="sock"><img src="assets/USDT.png" alt=""></span><div class="tn"><b>Tether USD</b><span>120 USDT <span class="badge public">Public</span></span></div><div class="tv"><b class="amt">$120.00</b><span class="mut">0.00%</span></div></div>
+        <div class="trow row"><span class="sock"><img src="assets/PAXG.png" alt=""></span><div class="tn"><b>PAX Gold</b><span>0.4 PAXG <span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></span></div><div class="tv"><b class="amt">$1,060.00</b><span class="upc">+0.10%</span></div></div>
+      </section>
+      <section class="plate settle" style="--i:5">
+        <div class="ptitle"><div><b>Where your money sits</b><small>All accounts</small></div><button class="key xs">All assets<svg class="i s14"><use href="#i-down"/></svg></button></div>
+        <div class="donut"><div class="ring"></div><div class="hub"><small>Private</small><b class="num amt">75.6%</b></div></div>
+        <div class="legend">
+          <div><i style="background:var(--seg-private)"></i><span>Private</span><b class="amt">$5,688.58</b></div>
+          <div><i style="background:var(--seg-public)"></i><span>Public</span><b class="amt">$250.28</b></div>
+          <div><i style="background:var(--seg-accounts)"></i><span>Accounts</span><b class="amt">$569.00</b></div>
+          <div><i style="background:var(--seg-positions)"></i><span>Positions</span><b class="amt">$1,019.80</b></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div></div>
+
+<!-- ================================================================================================= -->
+<div class="secthead"><span class="n">04</span><h2>Notes</h2><p>Principles, mapping onto wallet-ui, effort.</p></div>
+<section class="notes">
+  <div class="plate">
+    <h3>Principles</h3>
+    <ul>
+      <li><b>Three objects, nothing else.</b> A plate (cards, sheets, the sidebar), a key (anything you can press), a well (anything you type into or read from). Every surface is one of them.</li>
+      <li><b>Depth means "press me".</b> Keys are the only things with a wall and a drop shadow under them. Plates sit lower and wider; badges are printed into the surface; disabled keys go flat.</li>
+      <li><b>Down = on.</b> Tabs, filters, quick amounts, nav and the tab bar are banks of keys; the chosen one stays held down with an LED. One rule replaces pills, underlines and colour fills.</li>
+      <li><b>One shadow stack.</b> The same five slots everywhere (bevel, wall, inner shade, contact, drop), so any level animates into any other: well → plate → key → lifted → pressed.</li>
+      <li><b>Press fast, release on a spring.</b> 70 ms down, 380 ms back up on a sampled spring. Plates land on load with a 4% overshoot, numbers roll like an odometer, sheets rise on the soft spring.</li>
+      <li><b>Privacy is the brand colour.</b> Private amounts, badges and the meter use berry; public is amber; Nym is violet. The split is a physical meter on Home, not a grey line.</li>
+      <li><b>Money lives in a display.</b> Totals sit in a sunken well like a device's screen; logos sit in sockets. The send terminal is the same object family as the rest of the app.</li>
+      <li><b>Still is fine.</b> Under reduced motion everything lands in its final state; the terminal's text still steps through Seal, Mix, Sign, Sent.</li>
+    </ul>
+  </div>
+  <div class="plate">
+    <h3>Mapping onto wallet-ui</h3>
+    <ul>
+      <li><b>Tokens:</b> keep <code>--bg --card --ink --muted --accent</code> in <code>wallet.css</code>; add <code>--face --wall --well --bevel</code> (the existing <code>--btn-face --btn-side --btn-well --btn-bevel</code> become aliases) and <code>--depth-0..3</code>, <code>--depth-press</code>, <code>--spring</code>, <code>--spring-soft</code>.</li>
+      <li><b>Hansen's five-shadow stack</b> stays as is: <code>--depth-2</code> is literally his key with <code>--wall: 4px</code>. Plates and wells are the same five slots with other values, so <code>buttons.css</code> transitions keep working.</li>
+      <li><b>Classes:</b> three shared primitives <code>.tkPlate .tkKey .tkWell</code> (prefix <code>tk</code>), plus <code>.tkBank</code> and <code>.tkRoll</code>. The long opt-in lists in <code>buttons.css</code> shrink to these; the <code>.dkHome .dkSide .dkTop .dkTabs</code> exclusion is removed.</li>
+      <li><b>Cards:</b> <code>.dkCard</code> switches its <code>0 1px 3px</code> to <code>--depth-1</code>; <code>.gasRow</code>, <code>.sndAmount</code>, <code>.cfRows</code> become wells; <code>.assetChips .rcvTabs .ppSegment .apBar</code> become banks.</li>
+      <li><b>Send:</b> <code>SendMotion.tsx</code> keeps its DOM; <code>snm</code> gets LEDs, typed keys, the sealed amount and the rail (four steps from the existing status strings).</li>
+    </ul>
+    <div class="effort">
+      <div class="e"><span>Tokens, primitives, buttons.css refactor</span><b>2 days</b></div>
+      <div class="e"><span>Shell, Home, cards, banks, odometer</span><b>3 days</b></div>
+      <div class="e"><span>Send, confirm, gas sheets, accounts, apps</span><b>3 days</b></div>
+      <div class="e"><span>Dark pass, reduced motion, contrast, QA on phone</span><b>2 days</b></div>
+      <div class="e" style="background:var(--accent-soft)"><span><b>Total for one developer</b></span><b>≈ 2 weeks</b></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<!-- Page-level sheet: gas top-up -->
+<div class="sheet-wrap" id="pageSheet">
+  <div class="scrim" data-close></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="gasT">
+    <div class="grab"></div>
+    <div class="sh-head"><div><h3 id="gasT">Gas for network fees</h3><p>Two ways your fees get paid.</p></div><button class="key icon sm" data-close aria-label="Close"><svg class="i s16"><use href="#i-x"/></svg></button></div>
+    <div class="stats"><div class="stat"><small>BNB at your address</small><b class="num">0.21 BNB</b><small>Pays your main account's fees first</small></div><div class="stat"><small>Gas account credit</small><b class="num">$2.40</b><small>Pays when BNB is short, after asking you</small></div></div>
+    <div class="amount-well" style="margin-top:14px"><div class="top"><span class="micro">Top up with private USDC</span><span class="badge private"><svg class="i"><use href="#i-lock"/></svg>Private</span></div><div class="big"><span class="val">5</span><button class="key sm tokenkey"><img src="assets/USDC.png" alt="">USDC</button></div><div class="foot"><span>Private balance 2,450.25 USDC</span><button class="key xs">Max</button></div></div>
+    <div class="bank loose" data-bank style="margin-top:12px"><button aria-pressed="false">2 USDC</button><button aria-pressed="true">5 USDC</button><button aria-pressed="false">10 USDC</button></div>
+    <dl class="facts"><div><dt>Privacy</dt><dd>Sent privately<small>The amount is encrypted</small></dd></div><div><dt>Station price</dt><dd>BNB price + 2%<small>On fees it pays</small></dd></div></dl>
+    <div style="margin-top:16px"><button class="key primary lg block" data-close data-toast="Top-up queued · 5 USDC">Review top-up</button></div>
+  </div>
+</div>
+<div id="toaster" aria-live="polite"></div>
+
+<!-- Templates: the confirmation sheet and the sending scene, mounted into the phones. -->
+<template id="tplSheet">
+  <div class="sheet-wrap">
+    <div class="scrim" data-cancel></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Send 25 USDC">
+      <div class="grab"></div>
+      <div class="sh-head"><div><h3>Send 25 USDC</h3><p>Private transfer · BNB testnet</p></div><span class="badge private" style="margin-top:6px"><svg class="i"><use href="#i-lock"/></svg>Private</span></div>
+      <div class="route">
+        <div class="end"><span class="sock s32"><span class="av main"><img src="assets/snap-logo.png" alt="" style="box-shadow:none"></span></span><div><b>Main account</b><small class="mono">0xf39F…2266</small></div></div>
+        <div class="wire"><i><svg class="i s14"><use href="#i-lock"/></svg></i></div>
+        <div class="end" style="text-align:right"><div><b>Recipient</b><small class="mono">0x7099…79C8</small></div><span class="sock s32"><span class="av addr">0x</span></span></div>
+      </div>
+      <dl class="facts">
+        <div><dt>To</dt><dd><span class="mono" style="color:var(--ink);font-size:12px">0x70997970C51812dc3A010C7d01b50e0d17dc79C8</span></dd></div>
+        <div><dt>Amount</dt><dd>25 USDC</dd></div>
+        <div><dt>Signs with</dt><dd>Main account<small class="mono">0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266</small></dd></div>
+        <div><dt>Network fee</dt><dd>About 0.000149 BNB<small>Paid from your gas account credit, $0.09</small><span class="gasmeter">$2.40 → $2.31<span class="bar"><i></i></span></span></dd></div>
+        <div><dt>Signatures</dt><dd>1 signature: Send</dd></div>
+      </dl>
+      <div class="pp">
+        <div class="pub"><b><svg class="i s14"><use href="#i-eye"/></svg>What's public</b><ul><li>Your main address</li><li>The recipient's address</li><li>That a transfer happened, and when</li></ul></div>
+        <div class="prv"><b><svg class="i s14"><use href="#i-eyeoff"/></svg>What stays private</b><ul><li>The amount: only you and the recipient can read it</li><li>Your IP: the request goes through Nym</li></ul></div>
+      </div>
+      <div class="sh-foot"><button class="key lg" data-cancel>Cancel</button><button class="key lg primary" data-confirm>Confirm</button></div>
+    </div>
+  </div>
+</template>
+
+<template id="tplScene">
+  <div class="scene">
+    <div class="stage3d" aria-hidden="true">
+      <div class="device">
+        <span class="dshadow"></span>
+        <span class="dplate" style="transform:translateZ(0)"></span><span class="dplate" style="transform:translateZ(4px)"></span><span class="dplate" style="transform:translateZ(8px)"></span>
+        <span class="dcard"><b>SNAP!</b><i></i></span>
+        <span class="dplate" style="transform:translateZ(16px)"></span><span class="dplate" style="transform:translateZ(20px)"></span><span class="dplate" style="transform:translateZ(24px)"></span>
+        <div class="dface">
+          <div class="leds"><i></i><i></i><i></i></div>
+          <div class="lcd">
+            <span class="lcd-top"><span class="lbl">Sending to</span><span class="spin"></span><svg class="i s16 ok" style="stroke-width:3"><use href="#i-check"/></svg></span>
+            <span class="lcd-end"><span>…</span><span>d</span><span>c</span><span>7</span><span>9</span><span>C</span><span>8</span></span>
+            <span class="lcd-amt"><span class="clear">25.00 USDC</span><span class="seal"><svg class="i s14" style="width:11px;height:11px"><use href="#i-lock"/></svg>sealed</span></span>
+          </div>
+          <div class="dkeys"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </div>
+    <h3 class="sc-title" tabindex="-1">Sending 25 USDC</h3>
+    <div class="sc-to">To <b class="mono">…dc79C8</b></div>
+    <div class="rail"><span data-r="3">Seal</span><span data-r="4">Mix</span><span data-r="5">Sign</span><span data-r="6">Sent</span></div>
+    <div class="sc-status"><span class="txt" aria-live="polite">Hiding the amount…</span> <span class="secs"></span></div>
+    <div class="ticket plate" role="status">
+      <h4>Sent 25 USDC</h4>
+      <div class="sub">Only you and the recipient can see the amount.</div>
+      <div class="troute"><span class="pill"><svg class="i s14" style="stroke-width:3"><use href="#i-check"/></svg>Sent</span><span class="sock s56"><img src="assets/USDC.png" alt=""></span><svg class="i s24"><use href="#i-arrow"/></svg><span class="chip">…dc79C8</span></div>
+      <div class="tfacts"><strong>Private transfer</strong><span class="mono" style="font-size:11.5px;font-weight:550">0x70997970C51812dc3A010C7d01b50e0d17dc79C8</span><span>25 Dec 2026, 21:44 · demo wallet, no real funds moved</span></div>
+      <button class="key primary lg block" data-done>Done</button>
+    </div>
+  </div>
+</template>
+
+<script>
+(function () {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const root = document.documentElement;
+
+  /* ---------- Theme ---------- */
+  function syncTheme() { $$("[data-theme-toggle]").forEach((b) => b.setAttribute("aria-pressed", String(root.dataset.theme === "dark"))); }
+  $$("[data-theme-toggle]").forEach((b) => b.addEventListener("click", () => {
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    try { localStorage.setItem("snap-theme", root.dataset.theme); } catch (e) {}
+    syncTheme();
+  }));
+  syncTheme();
+
+  /* ---------- Swatches ---------- */
+  const SW = [
+    ["Surfaces", [["--bg", "Page", "#f5e8f0", "#170c16"], ["--face", "Plate face", "#fcf4f9", "#2b1929"], ["--key-face", "Key face", "#fdf6fa", "#4a3046"], ["--wall", "Wall", "#e5ccdb", "#120710"], ["--well", "Well", "#f0dfea", "#1e101c"]]],
+    ["Ink", [["--ink", "Ink", "#1e1220", "#f8eaf3"], ["--muted", "Muted (AA)", "#6a5063", "#c8afc1"], ["--faint", "Faint (non-text)", "#9a8393", "#977d8f"], ["--line", "Line", "#ead8e3", "#3d2839"]]],
+    ["Accent", [["--accent", "Berry key", "#b0186d", "#c4207c"], ["--accent-wall", "Berry wall", "#6d0a43", "#4c0530"], ["--accent-text", "Berry text", "#a1135f", "#ff8ccb"], ["--accent-soft", "Berry soft", "#f8deed", "#4a1c3c"]]],
+    ["Meaning", [["--private", "Private", "#a1135f", "#ff8ccb"], ["--public", "Public", "#7d5000", "#f3d07a"], ["--nym", "Through Nym", "#5234b4", "#bcaaff"], ["--up", "Up / OK", "#0a7550", "#62d8a8"], ["--down", "Down", "#c02331", "#ff8f97"], ["--gas", "Gas", "#a2480a", "#ffb27c"]]],
+  ];
+  $("#swatches").innerHTML = SW.map(([g, list]) => `<div class="swgroup"><div class="gt">${g}</div>${list.map(([v, n, l, d]) =>
+    `<div class="sw"><span class="chip" style="background:var(${v})"></span><span class="meta"><b>${n} <span style="font-weight:500">${v}</span></b><span>${l} / ${d}</span></span></div>`).join("")}</div>`).join("");
+
+  /* ---------- Spring curve plot ---------- */
+  (function () {
+    const read = (name) => getComputedStyle(root).getPropertyValue(name).match(/[-\d.]+/g).map(Number);
+    const plot = (pts, color, dash) => {
+      const w = 216, h = 110, ox = 10, oy = 130;
+      const d = pts.map((v, i) => `${i ? "L" : "M"}${(ox + (i / (pts.length - 1)) * w).toFixed(1)},${(oy - v * h).toFixed(1)}`).join(" ");
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linecap="round" ${dash ? 'stroke-dasharray="4 4"' : ""}/>`;
+    };
+    $("#curve").innerHTML =
+      `<line x1="10" y1="20" x2="226" y2="20" stroke="var(--line)" stroke-dasharray="3 3"/><line x1="10" y1="130" x2="226" y2="130" stroke="var(--line)"/>` +
+      plot(read("--spring-soft"), "var(--seg-accounts)", true) + plot(read("--spring"), "var(--accent)") +
+      `<text x="12" y="146" font-size="10" fill="var(--muted)" font-family="var(--mono)">--spring (berry) · --spring-soft (teal)</text>`;
+  })();
+
+  /* ---------- Odometer ---------- */
+  function buildOdo(el) {
+    const text = el.dataset.roll;
+    el.setAttribute("aria-label", text);
+    el.innerHTML = "";
+    const wrap = document.createElement("span");
+    wrap.className = "odo";
+    wrap.setAttribute("aria-hidden", "true");
+    [...text].forEach((ch) => {
+      if (/\d/.test(ch)) {
+        const d = document.createElement("span");
+        d.className = "d"; d.dataset.v = ch;
+        d.innerHTML = `<span>${[0,1,2,3,4,5,6,7,8,9].map((n) => `<span>${n}</span>`).join("")}</span>`;
+        wrap.appendChild(d);
+      } else {
+        const c = document.createElement("span"); c.className = "c"; c.textContent = ch; wrap.appendChild(c);
+      }
+    });
+    el.appendChild(wrap);
+    return wrap;
+  }
+  function roll(el, instant) {
+    $$(".d", el).forEach((d, i) => {
+      const s = d.firstElementChild;
+      s.style.transitionDelay = instant ? "0ms" : `${i * 45}ms`;
+      if (instant) s.style.transition = "none";
+      s.style.translate = `0 ${-Number(d.dataset.v)}em`;
+    });
+  }
+  function rollTo(el, text) {
+    // Re-target an existing odometer: rebuild if the shape changed, else just move the strips.
+    const old = $$(".d", el).length;
+    el.dataset.roll = text;
+    const digits = [...text].filter((c) => /\d/.test(c));
+    if (digits.length !== old) { buildOdo(el); requestAnimationFrame(() => requestAnimationFrame(() => roll(el))); return; }
+    const ds = $$(".d", el); let k = 0;
+    [...text].forEach((ch) => { if (/\d/.test(ch)) ds[k++].dataset.v = ch; });
+    el.setAttribute("aria-label", text); roll(el);
+  }
+  $$("[data-roll]").forEach((el) => {
+    buildOdo(el);
+    if (reduce.matches) roll(el, true);
+    else setTimeout(() => roll(el), 380);
+  });
+
+  /* ---------- Tilt ---------- */
+  $$("[data-tilt]").forEach((el) => {
+    const max = Number(el.dataset.tilt) || 4;
+    el.addEventListener("pointermove", (e) => {
+      if (reduce.matches || e.pointerType === "touch") return;
+      const r = el.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+      el.style.setProperty("--ry", `${((x - 0.5) * max * 2).toFixed(2)}deg`);
+      el.style.setProperty("--rx", `${(-(y - 0.5) * max * 2).toFixed(2)}deg`);
+      el.style.setProperty("--mx", `${(x * 100).toFixed(1)}%`);
+      el.style.setProperty("--my", `${(y * 100).toFixed(1)}%`);
+    });
+    el.addEventListener("pointerleave", () => { el.style.setProperty("--rx", "0deg"); el.style.setProperty("--ry", "0deg"); });
+  });
+
+  /* ---------- Banks (radio keys), tab bars, switches, masking ---------- */
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-bank] > button, [data-bank-tabs] > button");
+    if (b) {
+      const attr = b.hasAttribute("aria-pressed") ? "aria-pressed" : "aria-selected";
+      [...b.parentElement.children].forEach((x) => x.setAttribute(attr, String(x === b)));
+    }
+    const sw = e.target.closest(".switch");
+    if (sw) {
+      const on = sw.getAttribute("aria-checked") !== "true";
+      sw.setAttribute("aria-checked", String(on));
+      if (sw.hasAttribute("data-mask")) setMask(on);
+    }
+    if (e.target.closest("[data-mask-key]")) setMask(!root.classList.contains("masked"));
+    const c = e.target.closest("[data-copy]");
+    if (c) toast("Address copied");
+    const t = e.target.closest("[data-toast]");
+    if (t) toast(t.dataset.toast);
+  });
+  function setMask(on) {
+    root.classList.toggle("masked", on);
+    $$("[data-mask]").forEach((s) => s.setAttribute("aria-checked", String(on)));
+    $$("[data-mask-key] use").forEach((u) => u.setAttribute("href", on ? "#i-eyeoff" : "#i-eye"));
+  }
+
+  /* ---------- Toast ---------- */
+  let toastTimer;
+  function toast(msg) {
+    const host = $("#toaster");
+    host.innerHTML = `<span class="toast"><span class="tick"><svg class="i s14"><use href="#i-check"/></svg></span>${msg}</span>`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { const t = $(".toast", host); if (t) { t.classList.add("out"); setTimeout(() => t.remove(), 260); } }, 2000);
+  }
+
+  /* ---------- Sheets ---------- */
+  function openSheet(wrap) { wrap.classList.remove("closing"); wrap.classList.add("open"); }
+  function closeSheet(wrap) { wrap.classList.add("closing"); wrap.classList.remove("open"); setTimeout(() => wrap.classList.remove("closing"), 340); }
+  const page = $("#pageSheet");
+  $$("[data-open-gas]").forEach((b) => b.addEventListener("click", () => openSheet(page)));
+  $$("[data-close]", page).forEach((b) => b.addEventListener("click", () => closeSheet(page)));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeSheet(page); $$(".phone .sheet-wrap.open").forEach(closeSheet); } });
+
+  /* ---------- Sending scene ---------- */
+  const STATUS = { 1: "Preparing the transfer…", 2: "Reading the address…", 3: "Hiding the amount…", 4: "Routing through Nym…", 5: "Signing…", 6: "Done", 7: "Done" };
+  function Scene(mount) {
+    mount.appendChild($("#tplScene").content.cloneNode(true));
+    const el = $(".scene", mount);
+    const digits = $$(".lcd-end span", el), keys = $$(".dkeys i", el), leds = $$(".leds i", el);
+    const amt = $(".lcd-amt", el), clear = $(".lcd-amt .clear", el);
+    const txt = $(".sc-status .txt", el), secs = $(".sc-status .secs", el), title = $(".sc-title", el), lbl = $(".lcd-top .lbl", el);
+    let timers = [], tick;
+    const at = (ms, fn) => timers.push(setTimeout(fn, ms));
+    const press = (i) => { const k = keys[i]; k.classList.add("down"); setTimeout(() => k.classList.remove("down"), 150); };
+    function step(n) {
+      for (let i = 1; i <= n; i++) el.classList.add("s" + i);
+      txt.textContent = STATUS[n] || "";
+      $$(".rail span", el).forEach((r) => { const k = Number(r.dataset.r); r.classList.toggle("done", n >= k && !(k === n && n < 6)); r.classList.toggle("now", k === n && n < 6); });
+      if (n >= 6) { title.textContent = "Sent 25 USDC"; lbl.textContent = "Sent to"; secs.textContent = ""; clearInterval(tick); $$(".rail span", el).forEach((r) => { r.classList.add("done"); r.classList.remove("now"); }); }
+    }
+    function reset() {
+      timers.forEach(clearTimeout); timers = []; clearInterval(tick);
+      el.className = "scene"; digits.forEach((d) => d.classList.remove("on")); leds.forEach((l) => l.classList.remove("on"));
+      amt.classList.remove("sealed"); clear.textContent = "25.00 USDC"; title.textContent = "Sending 25 USDC"; lbl.textContent = "Sending to"; secs.textContent = ""; txt.textContent = "";
+      $$(".rail span", el).forEach((r) => r.classList.remove("done", "now"));
+    }
+    function freeze(n) {
+      reset(); el.classList.add("static"); step(n);
+      digits.forEach((d) => d.classList.add("on"));
+      if (n >= 3) amt.classList.add("sealed");
+      if (n >= 4) leds.forEach((l) => l.classList.add("on"));
+      if (n < 6) secs.textContent = "2 s";
+    }
+    function play() {
+      reset(); void el.offsetWidth;
+      const fast = reduce.matches;
+      step(1);
+      at(450, () => { step(2); digits.forEach((d, i) => at(i * 90, () => { d.classList.add("on"); press(i % 5); })); });
+      at(1500, () => {
+        step(3); let s = 0; secs.textContent = "0 s"; tick = setInterval(() => { s++; secs.textContent = `${s} s`; }, 1000);
+        const glyphs = "▓▒░#%&@$*"; let n = 0;
+        const scr = setInterval(() => { clear.textContent = [..."25.00 USDC"].map((c) => (c === " " ? " " : glyphs[(Math.random() * glyphs.length) | 0])).join(""); if (++n > (fast ? 0 : 9)) { clearInterval(scr); amt.classList.add("sealed"); } }, 60);
+        timers.push(scr);
+      });
+      at(2700, () => { step(4); leds.forEach((l, i) => at(i * 280, () => l.classList.add("on"))); });
+      at(3850, () => { step(5); press(5); at(220, () => press(5)); });
+      at(4750, () => step(6));
+      at(5850, () => step(7));
+    }
+    return { el, play, reset, freeze, onDone(fn) { $("[data-done]", el).addEventListener("click", fn); } };
+  }
+
+  /* Standalone phone: frozen on "Routing through Nym" until played. */
+  const standalone = Scene($("#ph-sending [data-mount-scene]"));
+  standalone.freeze(4);
+  standalone.onDone(() => standalone.freeze(4));
+  $$("[data-play-send]").forEach((b) => b.addEventListener("click", () => {
+    if (b.closest(".mast")) $("#ph-sending").scrollIntoView({ behavior: reduce.matches ? "auto" : "smooth", block: "center" });
+    standalone.play();
+  }));
+  window.snapSend = standalone;
+
+  /* Flow phones: Review opens the sheet, Confirm (armed after 0.8 s) plays the send in place. */
+  $$("[data-flow]").forEach((ph) => {
+    $("[data-mount-sheet]", ph).appendChild($("#tplSheet").content.cloneNode(true));
+    const wrap = $(".sheet-wrap", ph), confirm = $("[data-confirm]", wrap);
+    const scene = Scene($("[data-mount-scene]", ph));
+    const screen = $(".screen", ph);
+    let armT;
+    function open() {
+      openSheet(wrap);
+      confirm.setAttribute("aria-disabled", "true"); confirm.classList.remove("arming"); void confirm.offsetWidth; confirm.classList.add("arming");
+      clearTimeout(armT); armT = setTimeout(() => { confirm.classList.remove("arming"); confirm.removeAttribute("aria-disabled"); }, 800);
+    }
+    $("[data-review]", ph).addEventListener("click", open);
+    $$("[data-cancel]", wrap).forEach((b) => b.addEventListener("click", () => closeSheet(wrap)));
+    confirm.addEventListener("click", () => {
+      if (confirm.hasAttribute("aria-disabled")) return;
+      closeSheet(wrap);
+      setTimeout(() => { screen.classList.add("sending"); scene.play(); }, 260);
+    });
+    scene.onDone(() => { screen.classList.remove("sending"); scene.reset(); });
+    if (ph.hasAttribute("data-open")) setTimeout(open, 500);
+  });
+
+  /* ---------- Motion demo ---------- */
+  const mdPlate = $("#mdPlate"), mdNum = $("#mdNum");
+  $("#mdSettle").addEventListener("click", () => { mdPlate.classList.remove("settle"); void mdPlate.offsetWidth; mdPlate.style.setProperty("--i", 0); mdPlate.classList.add("settle"); });
+  const vals = ["$2,450.25", "$5,688.58", "$1,019.80", "$7,527.66", "$3,141.59"]; let vi = 0;
+  $("#mdRoll").addEventListener("click", () => { vi = (vi + 1) % vals.length; rollTo(mdNum, vals[vi]); });
+  $("#mdPop").addEventListener("click", () => { mdPlate.animate([{ scale: 1 }, { scale: 1.06 }, { scale: 1 }], { duration: reduce.matches ? 1 : 520, easing: getComputedStyle(root).getPropertyValue("--spring").trim() }); });
+})();
+</script>
+</body>
+</html>

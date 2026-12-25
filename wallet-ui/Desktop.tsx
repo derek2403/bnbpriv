@@ -1027,7 +1027,7 @@ export default function Desktop({
     setPage("Office");
     document.querySelector(".dkStage")?.scrollTo(0, 0);
   };
-  // A payment link opened as a web address (snapwallet.xyz/#snap:pay?r=…) goes straight to paying it.
+  // A payment link opened as a web address (https://<site domain>/#snap:pay?r=…) goes straight to paying it.
   const [payLink, setPayLink] = useState("");
   useEffect(() => {
     const take = () => {

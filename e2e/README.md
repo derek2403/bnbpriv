@@ -4,7 +4,7 @@ Playwright journeys through the wallet UI, in Chromium. Three suites:
 
 - **Demo suite** (`npm run test:e2e`, the default): the web app in demo mode (`localStorage['snap-core-mode'] = 'demo'`, set before the first load), at a phone viewport (390x844, project `demo-phone`) and a desktop one (1400x900, `demo-desktop`), plus the mobile PWA's offline page (`mobile-pwa`). Fast and deterministic: sample data, fixed prices, no network.
 - **Extension suite** (`npm run test:e2e:ext`): the unpacked Chrome extension with a real RainbowKit site on two origins, demo wallet, no network. Its own config, so it builds neither the web nor the mobile app.
-- **Live suite** (`npm run test:e2e:live`, opt-in): one new wallet on BNB testnet through the Nym mixnet, against `https://snapwallet.xyz` (or `BASE_URL`). It spends faucet funds, so it never runs by default.
+- **Live suite** (`npm run test:e2e:live`, opt-in): one new wallet on BNB testnet through the Nym mixnet, against the web app (`https://snapwallet.xyz`, or the domain in `SNAP_DOMAIN`; see `wallet-ui/site.ts`) or `BASE_URL`. It spends faucet funds, so it never runs by default.
 
 ## Running
 
@@ -20,7 +20,7 @@ npx playwright show-report e2e/.report
 npm ci --prefix e2e/fixtures/rainbowkit   # once, for the extension suite
 npm run test:e2e:ext                  # extension suite: builds the extension and the RainbowKit site (E2E_HEADED=1 to watch)
 
-npm run test:e2e:live                 # live suite, against https://snapwallet.xyz
+npm run test:e2e:live                 # live suite, against https://snapwallet.xyz (SNAP_DOMAIN=example.com for another)
 BASE_URL=https://m.snapwallet.xyz npm run test:e2e:live
 ```
 

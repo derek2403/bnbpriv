@@ -1,6 +1,8 @@
 // The hosts the wallet talks to, and the kind of request each one carries (for the route log and latency stats).
 import { PUBLIC_RPC_URLS } from "@snap/utils/mock";
 
+import { API_HOST, isSiteHost, WEB_HOST } from "../site.ts";
+
 /** The wallet's first public BNB testnet RPC (utils/src/rpc.ts PUBLIC_RPC_URLS): it also serves the event logs. */
 export const RPC_URL = "https://bsc-prebsc-dataseed.bnbchain.org";
 /** The public node tried last: it refuses (HTTP 403) event logs naming more than 10 addresses. */
@@ -15,9 +17,9 @@ export const IP_ECHO_URL = "https://api.ipify.org?format=json";
 export const NYM_VALIDATOR_URL = "https://validator.nymtech.net";
 
 export const ZAMA_RELAYER_HOST = new URL(ZAMA_RELAYER_URL).host;
-/** The SNAP! backend (wallet-ui/snap.ts BACKEND_URL) and the web app, whose /api/quotes the extension reads. */
-export const BACKEND_HOST = "api.snapwallet.xyz";
-export const WEB_HOST = "snapwallet.xyz";
+/** The SNAP! backend (wallet-ui/snap.ts BACKEND_URL) and the web app, whose /api/quotes the extension reads (site.ts). */
+export const BACKEND_HOST = API_HOST;
+export { WEB_HOST };
 
 /**
  * The hosts a Balanced page may reach directly (its connection policy lists them, and nothing else but this origin
@@ -92,7 +94,7 @@ export function classify(url: URL, local: boolean): RouteKind {
   if (host === new URL(SEPOLIA_RPC_URL).host || /sepolia/.test(host)) return "keycheck";
   if (host === new URL(RPC_URL).host || host === new URL(PUBLICNODE_RPC_URL).host || /(^|\.)bnbchain\.org(:\d+)?$/.test(host) || /bsc-testnet|prebsc/.test(host)) return "rpc";
   if (PRICE_HOSTS.test(url.hostname)) return "prices";
-  if (/(^|\.)snapwallet\.xyz$/.test(url.hostname)) return url.pathname === "/api/quotes" ? "prices" : "backend";
+  if (isSiteHost(url.hostname)) return url.pathname === "/api/quotes" ? "prices" : "backend";
   if (host === new URL(IP_ECHO_URL).host) return "ipecho";
   return "other";
 }

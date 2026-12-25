@@ -1,0 +1,237 @@
+
+  <!-- ============ 02 SCREENS ============ -->
+  <section class="sec">
+    <div class="secHead">
+      <div><span class="eyebrow"><b>02</b> Screens</span><h2>Home, Send, Accounts, Confirm</h2></div>
+      <p>Real demo content from the wallet. Everything here works: keys press, the vault decrypts, the cards flick, the sheet prints its receipt, Confirm plays the terminal and the ticket.</p>
+    </div>
+
+    <!-- Desktop Home -->
+    <div class="desk assemble" id="desk" data-hide-scope>
+      <aside class="dSide">
+        <div class="brand"><img src="assets/snap-logo.png" alt=""><strong>Snap!</strong><span class="chip testnet" style="margin-left:2px">Testnet</span></div>
+        <a class="nav key primary" aria-current="page"><svg class="i"><use href="#i-home"/></svg>Home</a>
+        <a class="nav"><svg class="i"><use href="#i-cards"/></svg>Accounts</a>
+        <a class="nav"><svg class="i"><use href="#i-grid"/></svg>Apps</a>
+        <a class="nav"><svg class="i"><use href="#i-history"/></svg>Activity</a>
+        <a class="nav"><svg class="i"><use href="#i-user"/></svg>Profile</a>
+        <div class="grow"></div>
+        <div class="nymCard">
+          <b><svg class="i" style="width:16px;height:16px"><use href="#i-nym"/></svg>Through Nym</b>
+          <p>Balanced · your traffic takes 3 mixnet hops.</p>
+          <div class="route" aria-hidden="true"><i></i><u></u><i></i><u></u><i></i><u></u><i></i></div>
+        </div>
+        <div class="sideFoot">
+          <button class="key primary addrKey sm" type="button" data-toast="Address copied|0xf39F…2266">0xf39F…2266<svg class="i"><use href="#i-copy"/></svg></button>
+          <button class="key icon sm" type="button" data-theme-toggle aria-label="Switch theme"><svg class="i" style="width:17px;height:17px"><use href="#i-moon"/></svg></button>
+        </div>
+      </aside>
+      <main class="dMain">
+        <div class="dTop"><h1>Home</h1><div class="tools"><span class="chip nym lg"><span class="hops"><i></i><i></i><i></i></span>Through Nym</span><button class="key icon" type="button" data-hide-toggle aria-label="Hide balances"><svg class="i"><use href="#i-eye"/></svg></button></div></div>
+        <div class="dRow">
+          <div class="plate">
+            <div class="label">Total balance</div>
+            <div class="total" data-amt="$7,527.66">$7,527.66</div>
+            <div class="change">−$12.83 (−0.20%) today</div>
+            <div class="slab" aria-hidden="true"><i style="--c:var(--mint);flex:5688.58"></i><i style="--c:var(--butter);flex:250.28"></i><i style="--c:var(--sky);flex:569"></i><i style="--c:var(--berry);flex:1019.8"></i></div>
+            <div class="legend">
+              <div><span><i style="--c:var(--mint)"></i>Private</span><b data-amt="$5,688.58">$5,688.58</b></div>
+              <div><span><i style="--c:var(--butter)"></i>Public</span><b data-amt="$250.28">$250.28</b></div>
+              <div><span><i style="--c:var(--sky)"></i>Accounts</span><b data-amt="$569.00">$569.00</b></div>
+              <div><span><i style="--c:var(--berry)"></i>Positions</span><b data-amt="$1,019.80">$1,019.80</b></div>
+            </div>
+            <div class="actions">
+              <button class="key toyKey" type="button"><span class="cap berry"><svg class="i"><use href="#i-send"/></svg></span>Send</button>
+              <button class="key toyKey" type="button"><span class="cap mint"><svg class="i"><use href="#i-receive"/></svg></span>Receive</button>
+              <button class="key toyKey" type="button"><span class="cap lilac"><svg class="i"><use href="#i-swap"/></svg></span>Swap</button>
+              <button class="key toyKey" type="button"><span class="cap butter"><svg class="i"><use href="#i-buy"/></svg></span>Buy</button>
+            </div>
+            <div class="infoRow" style="margin-top:18px"><span class="ico lilac"><svg class="i"><use href="#i-relay"/></svg></span><span style="flex:1"><b>Funded "Venus lending" through the relay</b><br>2 h ago · nothing on-chain links it to you</span><span class="chip nym"><span class="hops"><i></i><i></i><i></i></span>Nym</span></div>
+          </div>
+          <div class="plate">
+            <div class="split">
+              <div class="splitCol">
+                <span class="chip private"><svg class="i"><use href="#i-lock"/></svg>Private</span>
+                <div class="objBox" data-obj="vault" data-s="0.86" data-vamt="$5,688.58" data-tilt></div>
+                <div class="amt" data-amt="$5,688.58">$5,688.58</div>
+                <p>Encrypted with Zama. Only you can read it.</p>
+                <button class="key sm wide" type="button">Unshield</button>
+              </div>
+              <hr>
+              <div class="splitCol">
+                <span class="chip public"><svg class="i"><use href="#i-eye"/></svg>Public</span>
+                <div class="objBox" data-obj="coins" data-s="1.02" style="margin:10px 0 18px"></div>
+                <div class="amt" data-amt="$250.28">$250.28</div>
+                <p>At 0xf39F…2266. Anyone can see it.</p>
+                <button class="key sm wide primary" type="button"><svg class="i" style="width:16px;height:16px"><use href="#i-shield"/></svg>Shield</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="dRow">
+          <div class="plate">
+            <div class="cardHead"><div><h3>Your assets · Main account</h3><span class="big" data-amt="$5,938.86">$5,938.86</span></div>
+              <div class="seg" role="group" aria-label="Asset filter" data-seg><button aria-pressed="true">All</button><button aria-pressed="false">Tokens</button><button aria-pressed="false">Stablecoins</button><button aria-pressed="false">RWA</button></div></div>
+            <div class="groupHead"><span>Tokens</span><span data-amt="$1,271.82">$1,271.82</span></div>
+            <div data-tokens="BNBp,BNBu"></div>
+            <div class="groupHead"><span>Stablecoins</span><span data-amt="$2,570.25">$2,570.25</span></div>
+            <div data-tokens="USDCp,USDCu"></div>
+            <div class="groupHead"><span>RWA</span><span data-amt="$2,096.79">$2,096.79</span></div>
+            <div data-tokens="PAXG"></div>
+          </div>
+          <div class="stack">
+            <div class="plate">
+              <div class="cardHead"><div><h3>Accounts</h3><span class="big" data-amt="$569.00">$569.00</span></div><button class="key sm" type="button"><svg class="i" style="width:16px;height:16px"><use href="#i-plus"/></svg>Create</button></div>
+              <div class="walletWrap">
+                <button class="key icon sm" type="button" aria-label="Previous account" data-wallet-prev><svg class="i"><use href="#i-chevl"/></svg></button>
+                <div class="objBox" data-obj="wallet" data-s="1" data-tilt></div>
+                <button class="key icon sm" type="button" aria-label="Next account" data-wallet-next><svg class="i"><use href="#i-chevr"/></svg></button>
+              </div>
+              <p class="sr" aria-live="polite" data-wallet-live></p>
+            </div>
+            <div class="plate">
+              <div class="cardHead"><div><h3>Gas account</h3></div><button class="key sm primary" type="button" data-open-page-sheet><svg class="i" style="width:16px;height:16px"><use href="#i-fuel"/></svg>Top up</button></div>
+              <div class="gasGrid">
+                <div class="objBox" data-obj="gauge" data-s="0.78" data-val="0.4" data-read="$2.40" data-tilt></div>
+                <div class="gasStat">
+                  <div><span>Credit</span><b class="gasBig" data-amt="$2.40">$2.40</b></div>
+                  <div><span>About</span><b>21 transactions</b></div>
+                  <div><span>BNB at your address</span><b>0.21 BNB</b></div>
+                  <div><span>Covers fees</span><b style="color:var(--up)">Automatically</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+    <div class="frameLabel"><span><b>Desktop · Home</b> · 1320 wide, sidebar 236</span><span>The vault and coins replace the grey "Private · Public" text line</span></div>
+
+    <!-- Phones -->
+    <div class="phones" style="margin-top:56px">
+      <!-- Phone: Home -->
+      <div>
+        <div class="phone"><div class="scr assemble" data-hide-scope>
+          <div class="status"><span>9:41</span><span class="bars"><s></s><i></i></span></div>
+          <div class="scrIn">
+            <div class="pTop"><div class="brand"><img src="assets/snap-logo.png" alt=""><strong>Snap!</strong></div><div class="tools"><span class="chip nym"><span class="hops"><i></i><i></i><i></i></span>Nym</span><button class="key icon sm" type="button" data-hide-toggle aria-label="Hide balances"><svg class="i" style="width:17px;height:17px"><use href="#i-eye"/></svg></button><button class="key icon sm" type="button" data-theme-toggle aria-label="Switch theme"><svg class="i" style="width:17px;height:17px"><use href="#i-moon"/></svg></button></div></div>
+            <div class="pCard">
+              <div class="label">Total balance</div>
+              <div class="pTotal" data-amt="$7,527.66">$7,527.66</div>
+              <div class="change">−$12.83 (−0.20%) today</div>
+              <div class="slab" aria-hidden="true"><i style="--c:var(--mint);flex:5688.58"></i><i style="--c:var(--butter);flex:250.28"></i><i style="--c:var(--sky);flex:569"></i><i style="--c:var(--berry);flex:1019.8"></i></div>
+              <div class="legend">
+                <div><span><i style="--c:var(--mint)"></i>Private</span><b data-amt="$5,688.58">$5,688.58</b></div>
+                <div><span><i style="--c:var(--butter)"></i>Public</span><b data-amt="$250.28">$250.28</b></div>
+                <div><span><i style="--c:var(--sky)"></i>Accounts</span><b data-amt="$569.00">$569.00</b></div>
+                <div><span><i style="--c:var(--berry)"></i>Positions</span><b data-amt="$1,019.80">$1,019.80</b></div>
+              </div>
+            </div>
+            <div class="pActions">
+              <button class="key toyKey" type="button"><span class="cap berry"><svg class="i"><use href="#i-send"/></svg></span>Send</button>
+              <button class="key toyKey" type="button"><span class="cap mint"><svg class="i"><use href="#i-receive"/></svg></span>Receive</button>
+              <button class="key toyKey" type="button"><span class="cap lilac"><svg class="i"><use href="#i-swap"/></svg></span>Swap</button>
+              <button class="key toyKey" type="button"><span class="cap butter"><svg class="i"><use href="#i-buy"/></svg></span>Buy</button>
+            </div>
+            <div class="pCard" style="padding:14px 16px 16px">
+              <div class="split" style="grid-template-columns:1.15fr 1px 1fr">
+                <div class="splitCol">
+                  <span class="chip private"><svg class="i"><use href="#i-lock"/></svg>Private</span>
+                  <div class="objBox" data-obj="vault" data-s="0.66" data-vamt="$5,688.58" data-tilt></div>
+                  <div class="amt" style="font-size:22px;margin-top:0" data-amt="$5,688.58">$5,688.58</div>
+                  <p style="margin:0">Encrypted with Zama</p>
+                </div>
+                <hr>
+                <div class="splitCol">
+                  <span class="chip public"><svg class="i"><use href="#i-eye"/></svg>Public</span>
+                  <div class="objBox" data-obj="coins" data-s="0.82" style="margin:4px 0 13px"></div>
+                  <div class="amt" style="font-size:22px;margin-top:0" data-amt="$250.28">$250.28</div>
+                  <p style="margin:0">Visible on-chain</p>
+                </div>
+              </div>
+            </div>
+            <div class="pCard tight">
+              <div class="gasGrid" style="grid-template-columns:auto 1fr auto">
+                <div class="objBox" data-obj="gauge" data-s="0.46" data-val="0.4" data-read="$2.40"></div>
+                <div><div class="label">Gas account</div><div style="font-size:20px;font-weight:780;letter-spacing:-.02em" data-amt="$2.40 credit">$2.40 credit</div><div style="color:var(--muted);font-size:12.5px">≈ 21 tx · 0.21 BNB at address</div></div>
+                <button class="key sm" type="button">Top up</button>
+              </div>
+            </div>
+            <div class="pCard">
+              <div class="cardHead" style="margin-bottom:4px"><div><h3>Accounts</h3><span class="big" style="font-size:22px" data-amt="$569.00">$569.00</span></div><div style="display:flex;gap:6px"><button class="key icon sm" type="button" aria-label="Previous account" data-wallet-prev><svg class="i"><use href="#i-chevl"/></svg></button><button class="key icon sm" type="button" aria-label="Next account" data-wallet-next><svg class="i"><use href="#i-chevr"/></svg></button></div></div>
+              <div style="display:grid;place-items:center"><div class="objBox" data-obj="wallet" data-s="1.05" data-tilt></div></div>
+            </div>
+            <div class="pCard">
+              <div class="cardHead" style="margin-bottom:6px"><h3>Your assets</h3><span class="label" data-amt="$5,938.86">$5,938.86</span></div>
+              <div data-tokens="BNBp,BNBu,USDCp,PAXG"></div>
+            </div>
+          </div>
+          <nav class="tabbar" aria-label="Main"><button class="tab on" type="button"><svg class="i"><use href="#i-home"/></svg>Home</button><button class="tab" type="button"><svg class="i"><use href="#i-cards"/></svg>Accounts</button><button class="tab" type="button"><svg class="i"><use href="#i-grid"/></svg>Apps</button><button class="tab" type="button"><svg class="i"><use href="#i-history"/></svg>Activity</button><button class="tab" type="button"><svg class="i"><use href="#i-user"/></svg>Profile</button></nav>
+        </div></div>
+        <div class="frameLabel"><span><b>Phone · Home</b></span><span>scrolls to gas, accounts, assets</span></div>
+      </div>
+
+      <!-- Phone: Send -->
+      <div>
+        <div class="phone"><div class="scr" data-send-flow="form"></div></div>
+        <div class="frameLabel"><span><b>Phone · Send</b></span><span>Review send opens the receipt</span></div>
+      </div>
+
+      <!-- Phone: Confirm sheet -->
+      <div>
+        <div class="phone"><div class="scr" data-send-flow="sheet"></div></div>
+        <div class="frameLabel"><span><b>Phone · Confirmation</b></span><span>the receipt prints from the slot</span></div>
+      </div>
+
+      <!-- Phone: Sending -->
+      <div>
+        <div class="phone"><div class="scr" data-send-flow="sending" id="sendingPhone"></div></div>
+        <div class="frameLabel"><span><b>Phone · Sending</b></span><span>Replay plays the terminal</span></div>
+      </div>
+
+      <!-- Phone: Accounts -->
+      <div>
+        <div class="phone"><div class="scr assemble">
+          <div class="status"><span>9:41</span><span class="bars"><s></s><i></i></span></div>
+          <div class="scrIn">
+            <div class="pTitle"><h2>Accounts</h2><button class="key sm primary" type="button"><svg class="i" style="width:16px;height:16px"><use href="#i-plus"/></svg>Create</button></div>
+            <p class="pLead">Separate addresses for using apps, funded privately through the relay. On testnet an account can still be linked to you.</p>
+            <div class="deckScene" data-deck><div class="deck"></div></div>
+            <div class="deckCtl">
+              <button class="key icon sm" type="button" aria-label="Previous card" data-deck-prev><svg class="i"><use href="#i-chevl"/></svg></button>
+              <div class="dots" data-deck-dots></div>
+              <div style="display:flex;gap:8px"><button class="key sm" type="button" data-deck-flip><svg class="i" style="width:15px;height:15px"><use href="#i-flip"/></svg>Flip</button><button class="key icon sm" type="button" aria-label="Next card" data-deck-next><svg class="i"><use href="#i-chevr"/></svg></button></div>
+            </div>
+            <div class="pCard" style="padding:8px 16px">
+              <div data-acct-list></div>
+            </div>
+            <div class="infoRow"><span class="ico lilac"><svg class="i"><use href="#i-relay"/></svg></span><span><b>Funded through the relay.</b> Nothing on-chain links an account to your main address.</span></div>
+          </div>
+          <nav class="tabbar" aria-label="Main"><button class="tab" type="button"><svg class="i"><use href="#i-home"/></svg>Home</button><button class="tab on" type="button"><svg class="i"><use href="#i-cards"/></svg>Accounts</button><button class="tab" type="button"><svg class="i"><use href="#i-grid"/></svg>Apps</button><button class="tab" type="button"><svg class="i"><use href="#i-history"/></svg>Activity</button><button class="tab" type="button"><svg class="i"><use href="#i-user"/></svg>Profile</button></nav>
+        </div></div>
+        <div class="frameLabel"><span><b>Phone · Accounts</b></span><span>swipe or tap a row to flick the deck</span></div>
+      </div>
+
+      <!-- Phone: Account details -->
+      <div>
+        <div class="phone"><div class="scr assemble">
+          <div class="status"><span>9:41</span><span class="bars"><s></s><i></i></span></div>
+          <div class="scrIn">
+            <div class="pHead"><button class="key icon sm" type="button" aria-label="Back to accounts"><svg class="i"><use href="#i-arrowl"/></svg></button><div><h2>PancakeSwap trades</h2><span class="scope">Used in PancakeSwap</span></div><button class="key icon sm" type="button" aria-label="Flip card" data-solo-flip><svg class="i"><use href="#i-flip"/></svg></button></div>
+            <div class="deckScene" style="height:204px" data-solo="pancake"><div class="deck"></div></div>
+            <div style="display:flex;gap:8px;justify-content:center;margin:2px 0 16px"><span class="chip public lg"><svg class="i"><use href="#i-eye"/></svg>Public at this address</span><span class="chip nym lg"><span class="hops"><i></i><i></i><i></i></span>Through Nym</span></div>
+            <div class="pCard">
+              <div class="cardHead" style="margin-bottom:4px"><div><h3>Holdings</h3><span class="big" style="font-size:22px">$151.86</span></div><button class="key sm" type="button" data-toast="Address copied|0x8C8d…d650"><span class="mono">0x8C8d…d650</span><svg class="i" style="width:15px;height:15px"><use href="#i-copy"/></svg></button></div>
+              <div class="hTable" data-tokens="USDCa,BNBa"></div>
+            </div>
+            <div class="infoRow" style="margin-bottom:10px"><span class="ico butter"><svg class="i"><use href="#i-fuel"/></svg></span><span><b>Network fees</b> are paid in USDC by PancakeSwap trades. SNAP! sends its transactions.</span></div>
+            <div class="infoRow" style="margin-bottom:16px"><span class="ico mint"><svg class="i"><use href="#i-shield"/></svg></span><span>PancakeSwap sees <b>PancakeSwap trades</b>'s address, not who you are.</span></div>
+            <button class="key lg primary wide" type="button" style="margin-bottom:12px"><svg class="i"><use href="#i-plus"/></svg>Add funds</button>
+            <div class="keyRow"><button class="key" type="button"><svg class="i" style="width:17px;height:17px"><use href="#i-lock"/></svg>To private</button><button class="key" type="button"><svg class="i" style="width:17px;height:17px"><use href="#i-pen"/></svg>Rename</button></div>
+          </div>
+          <nav class="tabbar" aria-label="Main"><button class="tab" type="button"><svg class="i"><use href="#i-home"/></svg>Home</button><button class="tab on" type="button"><svg class="i"><use href="#i-cards"/></svg>Accounts</button><button class="tab" type="button"><svg class="i"><use href="#i-grid"/></svg>Apps</button><button class="tab" type="button"><svg class="i"><use href="#i-history"/></svg>Activity</button><button class="tab" type="button"><svg class="i"><use href="#i-user"/></svg>Profile</button></nav>
+        </div></div>
+        <div class="frameLabel"><span><b>Phone · Account details</b></span><span>flip for the address and QR</span></div>
+      </div>
+    </div>
+  </section>

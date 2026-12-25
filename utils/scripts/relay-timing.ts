@@ -16,6 +16,7 @@ import { createPublicClient, createWalletClient, http, parseAbi, parseEther, typ
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { bscTestnet } from 'viem/chains';
 
+import { API_ORIGIN } from '../../wallet-ui/site.ts';
 import { ASSETS, createSnap, formatAmount, parseAmount } from '../src/index.ts';
 
 const mode = process.argv[2];
@@ -24,7 +25,7 @@ const env = new URL('../../contracts/.env', import.meta.url);
 if (existsSync(env)) process.loadEnvFile(env);
 const funder = privateKeyToAccount(process.env.DEPLOYER_PRIVATE_KEY as Hex);
 const rpc = process.env.BSC_TESTNET_RPC_URL || 'https://bsc-testnet-rpc.publicnode.com';
-const backendUrl = process.env.BACKEND_URL ?? 'https://api.snapwallet.xyz';
+const backendUrl = process.env.BACKEND_URL ?? API_ORIGIN;
 const pc = createPublicClient({ chain: bscTestnet, transport: http(rpc) });
 const fw = createWalletClient({ chain: bscTestnet, transport: http(rpc), account: funder });
 const t0 = Date.now();
