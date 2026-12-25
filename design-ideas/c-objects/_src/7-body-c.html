@@ -1,0 +1,146 @@
+
+  <!-- ============ 03 NOTES ============ -->
+  <section class="sec">
+    <div class="secHead">
+      <div><span class="eyebrow"><b>03</b> Notes</span><h2>How this direction works</h2></div>
+      <p>The principles, how they map onto wallet-ui, and what it costs to roll out.</p>
+    </div>
+    <div class="notes">
+      <div class="plate">
+        <div class="plateTitle">Principles</div>
+        <ol>
+          <li><b>One hero object per screen.</b> Home has the vault, Send has the terminal, Accounts has the card deck, Gas has the gauge, Confirm has the receipt. Everything else is paper and keys, so the objects never get in the way.</li>
+          <li><b>Each object stands for one idea.</b> The vault is private (encrypted, locked). The coins on the table are public (anyone can see them). Cards are separate addresses, the gauge is prepaid gas, and the receipt is what you sign.</li>
+          <li><b>Every number is plain text.</b> The amount sits next to or on the object and meets AA contrast. Displays drawn inside an object are hidden from screen readers so nothing is read twice.</li>
+          <li><b>Depth means you can press it.</b> depth-0 paper is read-only, depth-1 plates group things, depth-2 keys press, depth-3 objects respond to taps. Disabled controls go flat.</li>
+          <li><b>Built like Hansen's terminal.</b> Rounded plates stacked with translateZ inside preserve-3d. No images, WebGL or libraries; each object is about 1 to 3 KB of CSS.</li>
+          <li><b>Short, physical motion.</b> Objects assemble once (620 ms), flips and flicks use a spring, and the needle sweeps once. Only "in progress" indicators loop. With reduced motion, objects show assembled and still.</li>
+          <li><b>One colour per meaning.</b> Plum and berry stay the brand. Mint means private, butter means public, lilac means Nym and sky means accounts, on every chip, slab and object.</li>
+        </ol>
+        <div class="plateTitle" style="margin-top:22px">Class prefixes</div>
+        <table class="effort">
+          <tr><td><code>.key</code> <code>.primary</code> <code>.ghost</code> <code>.icon</code></td><td>buttons.css</td></tr>
+          <tr><td><code>.toyKey</code> <code>.cap</code> <code>.seg</code> <code>.toggle</code> <code>.chip</code></td><td>buttons.css</td></tr>
+          <tr><td><code>obj</code> <code>.pl</code> <code>.face</code> <code>vault</code> <code>coins</code> <code>gauge</code> <code>wallet</code> <code>aCard</code></td><td>objects.css</td></tr>
+          <tr><td><code>snm*</code>: terminal, card, screen, ticket</td><td>send.css</td></tr>
+          <tr><td><code>cf*</code>: printer, paper, stamp, armed Confirm</td><td>confirm.css</td></tr>
+        </table>
+      </div>
+      <div class="vstack">
+        <div class="plate">
+          <div class="plateTitle">How it maps onto the code</div>
+          <ul>
+            <li><code>wallet.css :root</code> keeps every current name (<code>--bg --card --ink --muted --select --up --down</code>). <code>--primary</code> becomes berry and <code>--warn</code> becomes butter. It gains <code>--card-wall</code>, the <code>--mint/--butter/--lilac/--sky</code> families, <code>--depth-0…3</code>, <code>--dur-*</code>, <code>--ease-*</code> and <code>--paper*</code>.</li>
+            <li><code>buttons.css</code>: <code>.key</code> is Hansen's five-shadow stack in the same order (bevel, wall, inner shade, contact, drop), so the existing class lists keep working. Removing the <code>.dkHome/.dkSide/.dkTop/.dkTabs</code> exclusion makes Home, the nav pill and the tab bar keys too. <code>.dkActions &gt; button</code> gets <code>.toyKey .cap</code>.</li>
+            <li>New <code>objects.css</code> (prefix <code>obj</code>) and <code>Objects.tsx</code>, with a <code>&lt;Plates z={…}/&gt;</code> helper that generalises <code>SendMotion</code>'s <code>PLATES</code> map. Covers the vault, coins, gauge, wallet and deck card.</li>
+            <li><code>send.css snm</code> keeps its structure. Plates use the shared helper and assemble, colours come from tokens, and <code>SendingScene</code> shows its status as Encrypt / Nym / BNB Chain steps.</li>
+            <li><code>ConfirmSheet</code> (<code>cf*</code>) wraps its rows in <code>.cfPrinter</code> and <code>.cfPaper</code>, and the existing 0.8 s Confirm arming becomes a visible sweep. <code>GasCard</code> and the <code>.gasRow</code> become the gauge. In <code>AccountsPage</code>, <code>AccountPicker</code> and the Profile tree, mini cards replace the letter avatars, which also fixes the logo mismatch.</li>
+          </ul>
+        </div>
+        <div class="plate">
+          <div class="plateTitle">Estimated effort (one developer)</div>
+          <table class="effort">
+            <tr><td>Tokens, depth and motion variables; dark values</td><td>1 d</td></tr>
+            <tr><td>buttons.css: drop the Home exclusion, add toy keys, chips, segments and toggles</td><td>1.5 d</td></tr>
+            <tr><td>objects.css and Objects.tsx (vault, coins, gauge, wallet, deck card)</td><td>4 d</td></tr>
+            <tr><td>Home (desktop and phone), gas card and top-up sheet</td><td>3 d</td></tr>
+            <tr><td>Accounts deck, mini cards in the picker and Profile</td><td>3 d</td></tr>
+            <tr><td>Send: terminal assembly and steps, receipt confirmation</td><td>2 d</td></tr>
+            <tr><td>Reduced motion, a11y, contrast, Safari 3D and extension QA</td><td>2.5 d</td></tr>
+            <tr><td><b>Total</b>: about 3.5 weeks, or 2 weeks with Hansen on the objects in parallel</td><td>17 d</td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Page-level sheet: gas top-up (demo for the bottom sheet component) -->
+<div class="pageSheetHost" id="pageSheet">
+  <div class="backdrop" data-close></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="gasTitle">
+    <div class="grab"></div>
+    <div class="sheetBody">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><h3 id="gasTitle" style="margin:0;font-size:20px;font-weight:760">Gas for network fees</h3><button class="key icon sm" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div style="display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;margin:6px 0 14px">
+        <div class="objBox" data-obj="gauge" data-s="0.7" data-val="0.4" data-read="$2.40" data-tilt></div>
+        <div class="gasStat">
+          <div><span>Gas account credit</span><b>$2.40</b></div>
+          <div><span>BNB at your address</span><b>0.21 BNB</b></div>
+          <div><span>Station price</span><b>BNB + 2%</b></div>
+        </div>
+      </div>
+      <label class="fieldLabel" for="gasAmt">Top up with private USDC</label>
+      <div class="amountBox">
+        <div class="amountTop"><input id="gasAmt" value="5" inputmode="decimal"><button class="key tokenPick" type="button"><img src="assets/USDC.png" alt="">USDC</button></div>
+        <div class="amountFoot"><span>≈ 44 more transactions</span><span>Private 2,450.25</span></div>
+      </div>
+      <div class="seg full" role="group" aria-label="Quick amounts" data-seg style="margin:14px 0 10px"><button aria-pressed="false">2 USDC</button><button aria-pressed="true">5 USDC</button><button aria-pressed="false">10 USDC</button></div>
+      <div class="infoRow" style="margin-bottom:6px"><span class="ico mint"><svg class="i"><use href="#i-lock"/></svg></span><span><b>Sent privately.</b> The amount is encrypted.</span></div>
+    </div>
+    <div class="sheetFoot"><button class="key lg" type="button" data-close>Cancel</button><button class="key lg primary" type="button" data-close data-toast="Top-up sent|5 USDC to your gas account">Review top-up</button></div>
+  </div>
+</div>
+
+<div class="toastHost" id="toastHost" aria-live="polite"></div>
+
+<!-- Send flow (form, receipt sheet, sending scene, ticket) cloned into three phones -->
+<template id="tpl-send">
+  <div class="status"><span>9:41</span><span class="bars"><s></s><i></i></span></div>
+  <div class="scrIn">
+    <div class="pHead"><button class="key icon sm" type="button" aria-label="Back"><svg class="i"><use href="#i-arrowl"/></svg></button><div><h2>Send</h2><span class="scope">Main account<svg class="i"><use href="#i-chevd"/></svg></span></div><span></span></div>
+    <span class="fieldLabel">To</span>
+    <button class="key primary toKey" type="button"><span class="av"><svg class="i"><use href="#i-user"/></svg></span><span style="display:grid;gap:1px"><span class="lbl">Recipient</span><span class="adr">0x7099…79C8</span></span><svg class="i end"><use href="#i-chevr"/></svg></button>
+    <label class="fieldLabel" style="margin-top:18px">Amount</label>
+    <div class="amountBox">
+      <div class="amountTop"><input value="25" inputmode="decimal" aria-label="Amount"><button class="key tokenPick" type="button"><img src="assets/USDC.png" alt="">USDC<svg class="i" style="width:16px;height:16px"><use href="#i-chevd"/></svg></button></div>
+      <div class="amountFoot"><span>≈ $25.00</span><span>Private 2,450.25 <button class="key sm" type="button" style="margin-left:6px;min-height:28px;padding:0 10px 3px">Max</button></span></div>
+    </div>
+    <div class="seg full" role="group" aria-label="Quick amounts" data-seg style="margin:14px 0 18px"><button aria-pressed="false">10</button><button aria-pressed="true">25</button><button aria-pressed="false">100</button><button aria-pressed="false">Max</button></div>
+    <div class="infoRow" style="margin-bottom:10px"><span class="ico mint"><svg class="i"><use href="#i-lock"/></svg></span><span><b>Only you and the recipient</b> can see the amount.<span style="display:flex;gap:6px;margin-top:6px"><span class="chip private"><svg class="i"><use href="#i-lock"/></svg>Private</span><span class="chip nym"><span class="hops"><i></i><i></i><i></i></span>Through Nym</span></span></span></div>
+    <div class="infoRow"><span class="ico butter"><svg class="i"><use href="#i-fuel"/></svg></span><span><b>Network fee ≈ $0.09</b>, paid from your gas account ($2.40 credit).</span></div>
+    <span class="fieldLabel" style="margin-top:20px">Recent</span>
+    <div class="recent"><button class="key" type="button"><span class="rav" style="--c:var(--berry)">A</span><span>Alice<small class="mono">…79C8</small></span></button><button class="key" type="button"><span class="rav" style="--c:var(--lilac)">D</span><span>Dinner fund<small class="mono">…a4dc</small></span></button><button class="key" type="button"><span class="rav" style="--c:var(--mint)">M</span><span>Mum<small class="mono">…6A65</small></span></button></div>
+  </div>
+  <div class="pFoot"><button class="key lg primary wide" type="button" data-review>Review send</button></div>
+
+  <div class="backdrop" data-close></div>
+  <div class="sheet" role="dialog" aria-label="Send 25 USDC">
+    <div class="grab"></div>
+    <div class="sheetBody">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h3 style="margin:0;font-size:20px;font-weight:760;letter-spacing:-.02em">Send 25 USDC</h3><button class="key icon sm" type="button" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="printer"><span style="display:flex;align-items:center;gap:8px"><i class="led"></i><span data-printer-label>CHECK, THEN CONFIRM</span></span><span>1 OF 1</span></div>
+      <div class="paperClip"><div class="paper">
+        <div class="rHead"><span>SNAP! · SEND</span><span>25 DEC 2026 · 21:50</span></div>
+        <div class="rAmt"><img src="assets/USDC.png" alt="">25 USDC</div>
+        <div class="rSub">≈ $25.00 · the amount is encrypted</div>
+        <div class="rCut"></div>
+        <div class="rRow"><span>To</span><span>0x7099…79C8<span class="mono" style="display:block">0x70997970C51812dc3A010C7d01b50e0d17dc79C8</span></span></div>
+        <div class="rRow"><span>From</span><span>Main account<small>Private balance</small></span></div>
+        <div class="rRow"><span>Signs with</span><span>Main account<span class="mono" style="display:block">0xf39F…2266</span></span></div>
+        <div class="rRow"><span>Network fee</span><span>≈ 0.000149 BNB · $0.09<small>Gas account $2.40 → $2.31</small><span class="rFuel" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="half"></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span></div>
+        <div class="rRow sig"><span>Signatures</span><span>1 signature<small>Send</small></span><div class="stamp" aria-hidden="true">1 SIG<br>READY</div></div>
+        <div class="rCut"></div>
+        <div class="rPriv">
+          <div class="pub"><b><svg class="i"><use href="#i-eye"/></svg>Public</b>Your address, the recipient's address, and when it happened</div>
+          <div class="prv"><b><svg class="i"><use href="#i-eyeoff"/></svg>Private</b>The amount. Only you and the recipient can read it</div>
+        </div>
+      </div></div>
+    </div>
+    <div class="sheetFoot"><button class="key lg" type="button" data-close>Cancel</button><button class="key lg primary armKey" type="button" data-confirm>Confirm</button></div>
+  </div>
+
+  <div class="sendView">
+    <div class="snmScene" data-terminal aria-hidden="true"></div>
+    <div class="sendHead"><h3 data-s-title tabindex="-1">Sending 25 USDC</h3><div class="to" data-s-to>To <b>…dc79C8</b></div></div>
+    <div class="steps" aria-hidden="true"><span class="step" data-step="0"><i></i>Encrypt</span><span class="step" data-step="1"><i></i>Nym</span><span class="step" data-step="2"><i></i>BNB Chain</span></div>
+    <div class="stat" aria-live="polite"><span data-s-status>Hiding the amount…</span> <span data-s-sec></span></div>
+    <div class="doneBox">
+      <div class="ticket">
+        <div class="tRoute"><span class="tPill"><svg class="i"><use href="#i-check"/></svg>Sent</span><img src="assets/USDC.png" alt=""><svg class="i" style="width:22px;height:22px"><use href="#i-arrowr"/></svg><span class="tChip">…dc79C8</span></div>
+        <div class="tFacts"><strong>Private transfer</strong><span class="mono">0x70997970C51812dc3A010C7d01b50e0d17dc79C8</span><span>25 Dec 2026, 21:50 · fee $0.09 from gas account</span></div>
+      </div>
+    </div>
+    <div class="sendFoot"><button class="key lg" type="button" data-replay><svg class="i"><use href="#i-flip"/></svg>Replay</button><button class="key lg primary" type="button" data-done>Done</button></div>
+  </div>
+</template>

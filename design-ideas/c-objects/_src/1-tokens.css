@@ -1,0 +1,202 @@
+@font-face {
+  font-family: "Inter";
+  src: url("assets/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+
+/* ============ TOKENS ============ */
+:root {
+  color-scheme: light;
+  /* Surfaces */
+  --bg: #f6eaf3;
+  --bg-deep: #eedbe9;
+  --card: #ffffff;
+  --card-wall: #ead3e2;
+  --subtle: #fcf4f9;
+  --line: #ecdce7;
+  --line-strong: #dac7d4;
+  /* Ink */
+  --ink: #1b1120;
+  --muted: #69505f;
+  --faint: #a08b99;
+  /* Brand (nods to Plum Smoke) */
+  --plum: #8b306f;
+  --berry: #b02f7e;
+  --berry-hi: #cf4b9b;
+  --berry-deep: #5e1a4c;
+  --select: #ba3b98;
+  --accent-soft: #f7e2ef;
+  /* Toy palette: each colour has a face, a wall (deep), a soft tint and an ink for text on the tint */
+  --mint: #2fb383; --mint-deep: #157653; --mint-soft: #ddf4e9; --mint-ink: #0b5e42;
+  --butter: #f5c24f; --butter-deep: #b98918; --butter-soft: #fdf0cc; --butter-ink: #664600;
+  --lilac: #8a6cf0; --lilac-deep: #5a3fc0; --lilac-soft: #ebe5fd; --lilac-ink: #48309f;
+  --sky: #4f8ff0; --sky-deep: #2a5fb8;
+  --coral: #ff7a66; --coral-deep: #c94a3a;
+  --up: #12805c;
+  --down: #c62a3a;
+  /* Keys (Hansen's five-shadow stack) */
+  --key-face: #fff6fb;
+  --key-face-hover: #ffffff;
+  --key-well: #f0dde9;
+  --key-bevel: #ffffff;
+  --key-side: #e3c5d7;
+  --key-solid-bevel: rgb(255 255 255 / 0.38);
+  --key-solid-side: rgb(58 4 40 / 0.45);
+  --sh-near: rgb(74 20 58 / 0.16);
+  --sh-far: rgb(74 20 58 / 0.2);
+  --sh-sunk: rgb(74 20 58 / 0.18);
+  --ground: rgb(60 14 48 / 0.32);
+  /* Paper (receipts and tickets stay paper in both themes) */
+  --paper: #fffcf6;
+  --paper-ink: #2a1a26;
+  --paper-muted: #6b5866;
+  /* Depth levels */
+  --depth-0: inset 0 0 0 1px var(--line);
+  --depth-1: inset 0 1px 0 rgb(255 255 255 / 0.75), 0 0 0 1px var(--line), 0 4px 0 var(--card-wall), 0 18px 30px -18px var(--sh-far);
+  --depth-1-hover: inset 0 1px 0 rgb(255 255 255 / 0.75), 0 0 0 1px var(--line), 0 6px 0 var(--card-wall), 0 26px 36px -20px var(--sh-far);
+  /* Type */
+  --f-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --t-12: 12px; --t-13: 13px; --t-15: 15px; --t-17: 17px; --t-20: 20px; --t-26: 26px; --t-34: 34px; --t-48: 48px; --t-64: 64px;
+  /* Radii */
+  --r-xs: 8px; --r-sm: 12px; --r-md: 16px; --r-lg: 24px; --r-xl: 32px; --r-pill: 999px;
+  /* Motion */
+  --dur-tap: 70ms;
+  --dur-quick: 160ms;
+  --dur-base: 240ms;
+  --dur-flip: 520ms;
+  --dur-assemble: 620ms;
+  --dur-sweep: 1400ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-pop: cubic-bezier(0.3, 1.6, 0.6, 1);
+  --ease-ticket: cubic-bezier(0.2, 0.9, 0.25, 1.15);
+  --ease-spring: linear(0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017 19.4%, 1.067, 1.099 24.3%, 1.108 26%, 1.103 27.6%, 1.065 32.6%, 1.016 39.4%, 0.993 44%, 0.982 49.4%, 1.001 66.2%, 1);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #160c16;
+  --bg-deep: #1d101c;
+  --card: #2a1829;
+  --card-wall: #120811;
+  --subtle: #331f32;
+  --line: #422b40;
+  --line-strong: #5a3d57;
+  --ink: #f8eaf3;
+  --muted: #c6aec1;
+  --faint: #9a8395;
+  --plum: #f3aee0;
+  --berry: #c03b8c;
+  --berry-hi: #d9579f;
+  --berry-deep: #4d1240;
+  --accent-soft: #4a2643;
+  --mint-soft: #173e30; --mint-ink: #8fe3c0;
+  --butter-soft: #433417; --butter-ink: #f6d88c;
+  --lilac-soft: #2c2452; --lilac-ink: #cbbdff;
+  --up: #5ad1a0;
+  --down: #ff8a92;
+  --key-face: #4f344b;
+  --key-face-hover: #5b3d56;
+  --key-well: #331e31;
+  --key-bevel: rgb(255 255 255 / 0.18);
+  --key-side: #1f101e;
+  --key-solid-bevel: rgb(255 255 255 / 0.3);
+  --key-solid-side: rgb(24 0 18 / 0.5);
+  --sh-near: rgb(0 0 0 / 0.4);
+  --sh-far: rgb(0 0 0 / 0.42);
+  --sh-sunk: rgb(0 0 0 / 0.45);
+  --ground: rgb(0 0 0 / 0.55);
+  --depth-1: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--line), 0 4px 0 var(--card-wall), 0 18px 30px -16px rgb(0 0 0 / 0.6);
+  --depth-1-hover: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--line), 0 6px 0 var(--card-wall), 0 26px 36px -18px rgb(0 0 0 / 0.7);
+}
+
+/* ============ BASE ============ */
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 500 15px/1.45 var(--f-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+button { font: inherit; color: inherit; }
+img { display: block; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--f-mono); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+:focus-visible { outline: 3px solid color-mix(in srgb, var(--select) 70%, transparent); outline-offset: 2px; }
+
+/* ============ PAGE ============ */
+.page { max-width: 1320px; margin: 0 auto; padding: 36px 0 80px; }
+.sec { margin-top: 72px; }
+.secHead { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; color: var(--plum); font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.eyebrow b { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 8px; background: var(--berry); color: #fff; box-shadow: 0 3px 0 var(--berry-deep); letter-spacing: 0; }
+.secHead h2 { margin: 8px 0 0; font-size: 34px; font-weight: 780; letter-spacing: -0.025em; line-height: 1.1; }
+.secHead p { max-width: 520px; margin: 0; color: var(--muted); font-size: 15px; }
+.grid { display: grid; gap: 20px; }
+.g2 { grid-template-columns: 1fr 1fr; }
+.g3 { grid-template-columns: repeat(3, 1fr); }
+.g4 { grid-template-columns: repeat(4, 1fr); }
+.plate {
+  position: relative;
+  padding: 22px 24px 24px;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--depth-1);
+  transition: box-shadow var(--dur-base) var(--ease-out), translate var(--dur-base) var(--ease-out), background-color 0.3s;
+}
+.plate.lift:hover { box-shadow: var(--depth-1-hover); translate: 0 -2px; }
+.plateTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.plateTitle code, code.k { font: 600 12px var(--f-mono); letter-spacing: 0; text-transform: none; color: var(--plum); background: var(--accent-soft); padding: 2px 7px; border-radius: 6px; }
+.label { color: var(--muted); font-size: 13px; font-weight: 600; }
+
+/* ---- Hero banner ---- */
+.hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  align-items: center;
+  min-height: 420px;
+  padding: 48px 52px;
+  border-radius: 36px;
+  overflow: hidden;
+  color: #fff;
+  background:
+    radial-gradient(120% 90% at 85% 10%, #d65aa8 0%, transparent 55%),
+    radial-gradient(90% 90% at 0% 100%, #4a1240 0%, transparent 60%),
+    linear-gradient(140deg, #9c2f78, #6a1f5a 60%, #3f1036);
+  box-shadow: 0 6px 0 #3a0d31, 0 40px 60px -30px rgb(60 10 48 / 0.6);
+}
+.hero::after {
+  content: "";
+  position: absolute;
+  inset: auto -10% -60% 40%;
+  height: 80%;
+  background: radial-gradient(closest-side, rgb(255 255 255 / 0.14), transparent);
+  pointer-events: none;
+}
+.hero h1 { margin: 18px 0 14px; font-size: 64px; font-weight: 820; letter-spacing: -0.035em; line-height: 0.98; }
+.hero h1 em { font-style: normal; color: #ffd6ef; }
+.hero p { max-width: 470px; margin: 0; color: #f8dcef; font-size: 17px; line-height: 1.5; }
+.heroBrand { display: flex; align-items: center; gap: 12px; }
+.heroBrand img { width: 44px; height: 44px; filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.2)); }
+.heroBrand strong { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; }
+.heroBrand span { padding: 4px 10px; border-radius: 999px; background: rgb(255 255 255 / 0.16); font-size: 13px; font-weight: 600; }
+.heroTools { display: flex; gap: 12px; margin-top: 28px; align-items: center; flex-wrap: wrap; }
+.heroTools .hint { color: #f3cfe6; font-size: 13px; }
+.shelf { position: relative; height: 330px; }
+.shelf > *, .shelf > .objBox { position: absolute; }
+.shelf .tag {
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.95);
+  color: #3a1532;
+  font: 700 12px var(--f-sans);
+  box-shadow: 0 3px 0 rgb(0 0 0 / 0.18);
+  white-space: nowrap;
+}
