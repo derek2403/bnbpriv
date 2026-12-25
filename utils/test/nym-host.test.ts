@@ -12,6 +12,8 @@ import {
   createTunnelHost,
   READ_UNREACHABLE_TEXT as HOST_READ_UNREACHABLE,
   RECONNECTING_TEXT as HOST_RECONNECTING,
+  SLOW_KEEPALIVE_TEXT,
+  SLOW_REQUESTS_TEXT,
   UNREACHABLE_TEXT as HOST_UNREACHABLE,
   WRITE_MAYBE_SENT_TEXT as HOST_WRITE_MAYBE_SENT,
   WRITE_NOT_SENT_TEXT as HOST_WRITE_NOT_SENT,
@@ -24,12 +26,17 @@ import {
   type WireResponse,
 } from '../../wallet-ui/nym/hostCore.ts';
 import {
+  CONNECT_TIMEOUT_TEXT,
   networkBar,
   READ_UNREACHABLE_TEXT,
   RECONNECTING_TEXT,
   UNREACHABLE_TEXT,
   WRITE_MAYBE_SENT_TEXT,
   WRITE_NOT_SENT_TEXT,
+  TunnelError,
+  tunnelProgress,
+  untilTunnel,
+  type WaitTunnel,
 } from '../../wallet-ui/nym/reconnect.ts';
 import { canShare, createPortClient, createRelay, LOST_READ_TEXT, LOST_WRITE_TEXT, type FromHost } from '../../wallet-ui/nym/relay.ts';
 import { readLogLine, transformWorkerSource } from '../../wallet-ui/nym/smolmix.ts';
@@ -55,6 +62,12 @@ interface FakeSpec {
   setupMs?: number;
   /** A request whose URL contains "slow" takes this long to answer. */
   slowMs?: number;
+  /** A request whose URL contains this fails at once in transit (a transport error, no answer). */
+  rejectMatch?: string;
+  /** A request whose URL contains "http-error" is answered with this HTTP status by the remote server. */
+  errorStatus?: number;
+  /** A request whose URL contains this never answers (that host stalls; others answer). */
+  hangMatch?: string;
 }
 
 interface FakeClient extends TunnelClient {
@@ -92,9 +105,11 @@ function fakeClient(n: number, spec: FakeSpec): FakeClient {
     async fetch(req: WireRequest): Promise<WireResponse> {
       c.calls.push(`${req.method} ${req.url}`);
       if (c.closed) throw new Error('closed');
-      if (!c.spec.forwards) return never();
+      if (c.spec.rejectMatch && req.url.includes(c.spec.rejectMatch)) throw new Error('connection reset by the exit');
+      if (!c.spec.forwards || (c.spec.hangMatch && req.url.includes(c.spec.hangMatch))) return never();
       await sleep(req.url.includes('slow') ? (c.spec.slowMs ?? 1) : 1);
       if (!c.spec.forwards) return never();
+      if (req.url.includes('http-error')) return { status: c.spec.errorStatus ?? 503, statusText: 'Service Unavailable', headers: [], body: body({ client: n, url: req.url }) };
       return { status: 200, statusText: 'OK', headers: [['content-type', 'application/json']], body: body({ client: n, url: req.url }) };
     },
     alive: async () => !c.closed,
@@ -748,5 +763,322 @@ void describe('Nym clients without mix-tunnel\'s one worker (smolmix.ts)', () =>
     assert.equal(info.exit, '9r3BaLHEtYW7A7u6tVz95seaTCZorCzWu9DjaLFRHFPw.GzMofcW9yoLTD7R4nwFtdExH41x6ryEMXaPJyK81nJPS@4S4FPLrQ3ZncmGtFXrpgWLtYRn4hcDmb7CTLwk6dkJ7A');
     info = readLogLine(info, '[smolmix] tunnel ready');
     assert.equal(info.stage, 'ready');
+  });
+});
+
+void describe('Nym tunnel keeper: requests that go unanswered replace the exit (alive but useless)', () => {
+  // Seen live: after a reload the page rejoined a shared tunnel still "ready"; every account read through it timed out
+  // at the page's 25 s limit while a keepalive took 17.9 s, the panel kept saying Connected and nothing switched.
+  const idRead = (h: ReturnType<typeof harness>, url: string, id: string) => h.host.send({ url, method: 'GET', headers: {} }, { write: false, id });
+  /** The core moves to the next RPC provider after one fails: failures come from more than one host. */
+  const rpc = (i: number, path: string) => `https://rpc${i % 2}.example/${path}`;
+
+  void it('3 requests in a row the page gave up on (its timeout): the exit is marked bad and replaced beside it at once', async () => {
+    const h = harness([], { gaveUpMs: 0 });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    // The exit stops forwarding the wallet's requests: they never answer.
+    h.clients[0]!.spec.forwards = false;
+    for (let i = 1; i <= 3; i++) {
+      const r = idRead(h, rpc(i, `acct${i}`), `r${i}`);
+      await sleep(2);
+      h.host.cancel(`r${i}`, { gaveUp: true });
+      await assert.rejects(r);
+      if (i === 1) assert.equal(h.host.getState().slow, false, 'one failure alone does not show slow');
+      if (i === 2) {
+        assert.equal(h.host.getState().slow, true, 'the state says slow while failures add up');
+        assert.equal(h.host.getState().slowWhy, SLOW_REQUESTS_TEXT);
+        assert.equal(h.clients.length, 1, 'no switch before the third');
+      }
+    }
+    await until(() => h.host.getState().generation === 2 && h.host.getState().phase === 'ready', 3_000, 'the new connection');
+    assert.equal(h.host.getState().slow, false, 'not slow once the new connection took over');
+    assert.ok(h.states.some((x) => x.slow && x.switching && x.phase === 'ready'), 'slow and switching, never "Connected" meanwhile');
+    assert.ok(!h.states.some((x) => x.phase === 'failed'));
+    assert.ok(h.host.getMemory().exits.some((e) => e.ipr === 'ipr-1.key@gw' && e.failedAt), 'the useless exit is skipped next time');
+    assert.equal(h.json(await h.read('https://rpc.example/next')).client, 2);
+  });
+
+  void it('transport errors count the same; a read unanswered for requestStallMs counts too', async () => {
+    const h = harness([{ forwards: true, rejectMatch: 'acct' }]);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    for (let i = 0; i < 3; i++) await assert.rejects(h.read(rpc(i, `acct${i}`)), /connection reset/);
+    await until(() => h.host.getState().generation === 2, 3_000, 'a switch after 3 transport errors');
+
+    const s = harness([], { requestStallMs: 20 });
+    s.host.start();
+    await until(() => s.host.getState().phase === 'ready');
+    s.clients[0]!.spec.forwards = false;
+    // Nobody cancels these (a request with the page's long default timeout): the keeper's own limit counts them.
+    for (let i = 0; i < 3; i++) void s.read(rpc(i, `hang${i}`)).catch(() => undefined);
+    await until(() => s.host.getState().generation === 2 && s.host.getState().phase === 'ready', 3_000, 'a switch after 3 stalled reads');
+    s.host.stop();
+  });
+
+  void it('an HTTP error status from the remote server is an answer, not a tunnel failure', async () => {
+    const h = harness([{ forwards: true, errorStatus: 503 }]);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    for (let i = 0; i < 6; i++) assert.equal((await h.read(`https://app${i % 2}.example/http-error-${i}`)).status, 503);
+    await sleep(20);
+    assert.equal(h.clients.length, 1, 'no switch');
+    assert.equal(h.host.getState().generation, 1);
+    assert.ok(!h.states.some((x) => x.slow), 'never shown as slow');
+  });
+
+  void it('one host that is down or stalls while the link answers others never replaces the exit', async () => {
+    // An app's API that refuses every request (or the backend while it is redeployed), with nothing else going on: the
+    // keeper asks a keepalive on another host, which answers quickly, so the exit stays.
+    const h = harness([{ forwards: true, rejectMatch: 'down.example' }]);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    for (let i = 0; i < 9; i++) {
+      await assert.rejects(h.read(`https://down.example/poll${i}`), /connection reset/);
+      await sleep(5);
+    }
+    await until(() => !h.host.getState().slow, 1_000, 'slow to clear once the check on another host answered');
+    assert.ok(h.states.some((x) => x.lastCheck?.ok && x.lastCheck.host === 'api.example'), 'asked another host');
+    // The same while the wallet's other requests answer in between.
+    for (let i = 0; i < 6; i++) {
+      await assert.rejects(h.read(`https://down.example/again${i}`));
+      await h.read(`https://rpc.example/ok${i}`);
+    }
+    // A host that never answers (each read stalls) while another answers: not counted either.
+    const s = harness([{ forwards: true, hangMatch: 'stuck.example' }], { requestStallMs: 20 });
+    s.host.start();
+    await until(() => s.host.getState().phase === 'ready');
+    for (let i = 0; i < 4; i++) void s.read(`https://stuck.example/q${i}`).catch(() => undefined);
+    for (let i = 0; i < 20; i++) {
+      await s.read(`https://rpc.example/b${i}`);
+      await sleep(5);
+    }
+    await sleep(40);
+    for (const x of [h, s]) {
+      assert.equal(x.clients.length, 1, 'no switch');
+      assert.equal(x.host.getState().generation, 1);
+      assert.ok(!x.host.getMemory().exits.some((e) => e.failedAt), 'the exit is not marked failed');
+    }
+    s.host.stop();
+  });
+
+  void it('one host failing with nothing answering at all: the check on another host decides, and the link is replaced', async () => {
+    const h = harness([], { gaveUpMs: 0 });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    h.clients[0]!.spec.forwards = false;
+    for (let i = 1; i <= 3; i++) {
+      const r = idRead(h, `https://rpc.example/acct${i}`, `r${i}`);
+      await sleep(2);
+      h.host.cancel(`r${i}`, { gaveUp: true });
+      await assert.rejects(r);
+    }
+    await until(() => h.host.getState().generation === 2 && h.host.getState().phase === 'ready', 3_000, 'the new connection');
+    assert.ok(h.host.getMemory().exits.some((e) => e.ipr === 'ipr-1.key@gw' && e.failedAt));
+  });
+
+  void it('a quick answer resets the count: 2 failures, an answer, 2 failures do not switch; a third in a row does', async () => {
+    const h = harness([{ forwards: true, rejectMatch: 'bad' }]);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    await assert.rejects(h.read(rpc(0, 'bad1')));
+    await assert.rejects(h.read(rpc(1, 'bad2')));
+    assert.equal(h.host.getState().slow, true);
+    await h.read('https://rpc.example/good');
+    assert.equal(h.host.getState().slow, false, 'an answer clears it');
+    await assert.rejects(h.read(rpc(0, 'bad3')));
+    await assert.rejects(h.read(rpc(1, 'bad4')));
+    await sleep(20);
+    assert.equal(h.clients.length, 1, 'no switch yet');
+    await assert.rejects(h.read(rpc(0, 'bad5')));
+    await until(() => h.host.getState().generation === 2, 3_000, 'the switch');
+  });
+
+  void it('a quick keepalive answer clears the slow state too', async () => {
+    const h = harness([{ forwards: true, rejectMatch: 'bad' }], { keepaliveMs: 30 });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    await assert.rejects(h.read(rpc(0, 'bad1')));
+    await assert.rejects(h.read(rpc(1, 'bad2')));
+    assert.equal(h.host.getState().slow, true);
+    await until(() => !h.host.getState().slow, 2_000, 'the keepalive to clear it');
+    assert.equal(h.clients.length, 1);
+    h.host.stop();
+  });
+
+  void it('no second switch while one is under way, however many more fail', async () => {
+    // The new client takes a while to connect: failures keep coming meanwhile.
+    const h = harness([{ forwards: true, rejectMatch: 'bad' }, { forwards: true, setupMs: 80 }]);
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    for (let i = 0; i < 3; i++) await assert.rejects(h.read(rpc(i, `bad${i}`)));
+    await until(() => h.host.getState().switching, 1_000, 'the switch to start');
+    for (let i = 3; i < 12; i++) await h.read(rpc(i, `bad${i}`)).catch(() => undefined);
+    await until(() => h.host.getState().generation === 2 && h.host.getState().phase === 'ready', 3_000, 'the new connection');
+    await sleep(30);
+    assert.equal(h.clients.length, 2, 'one new client, not one per failure');
+    assert.equal(h.host.getState().reconnects, 1);
+  });
+
+  void it('after a switch for unanswered requests, the next waits out the cooldown (slow meanwhile); then it may switch again', async () => {
+    const bad = { forwards: true, rejectMatch: 'bad' };
+    // The older stall check (a keepalive after slow failures) is left out: here it would answer quickly and clear it.
+    const h = harness([bad, bad, bad], { stallFails: 1_000 });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    for (let i = 0; i < 3; i++) await assert.rejects(h.read(rpc(i, `bad${i}`)));
+    await until(() => h.host.getState().generation === 2 && h.host.getState().phase === 'ready', 3_000, 'the first switch');
+    // The new exit is no better (a slow phone network): another 3 failures, and 3 more.
+    for (let i = 3; i < 9; i++) await assert.rejects(h.read(rpc(i, `bad${i}`)));
+    await sleep(30);
+    assert.equal(h.clients.length, 2, 'no second switch within the cooldown');
+    assert.equal(h.host.getState().slow, true, 'still shown as slow');
+    assert.equal(h.host.getState().switching, false);
+    assert.ok(!h.host.getMemory().exits.some((e) => e.ipr === 'ipr-2.key@gw' && e.failedAt), 'its exit is not failed meanwhile');
+    await h.read('https://rpc.example/fine');
+    assert.equal(h.host.getState().slow, false, 'a quick answer clears it');
+
+    // With a short cooldown, once it is over, another switch may start.
+    const s = harness([bad, bad, bad], { failSwitchCooldownMs: [40], stallFails: 1_000 });
+    s.host.start();
+    await until(() => s.host.getState().phase === 'ready');
+    for (let i = 0; i < 3; i++) await assert.rejects(s.read(rpc(i, `bad${i}`)));
+    await until(() => s.host.getState().generation === 2 && s.host.getState().phase === 'ready', 3_000, 'the first switch');
+    await sleep(120);
+    for (let i = 3; i < 6; i++) await assert.rejects(s.read(rpc(i, `bad${i}`)));
+    await until(() => s.host.getState().generation === 3, 3_000, 'a second switch after the cooldown');
+  });
+
+  void it('while the new link connects, reads go out on both (the first answer wins) and writes stay on the old one', async () => {
+    // The new client connects but its exit never answers: before, reads sent only there hung until its probe gave up.
+    const h = harness([{ forwards: true, rejectMatch: 'bad' }, { forwards: false }], { probeTimeoutMs: 5_000 });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    for (let i = 0; i < 3; i++) await assert.rejects(h.read(rpc(i, `bad${i}`)));
+    await until(() => h.clients.length === 2 && h.clients[1]!.calls.length > 0, 2_000, 'the new client to connect');
+    const r = await h.read('https://rpc.example/during');
+    assert.equal(h.json(r).client, 1, 'the old link answered');
+    assert.ok(h.clients[1]!.calls.includes('GET https://rpc.example/during'), 'sent on the new link too');
+    assert.equal(h.clients[1]!.closed, false, 'answered before the new link gave up');
+    const w = await h.write('https://api.example/submit');
+    assert.equal(h.json(w).client, 1, 'the write went out on the old link');
+    assert.ok(!h.clients[1]!.calls.some((x) => x.includes('submit')), 'and only there');
+    h.host.stop();
+  });
+
+  void it('a keepalive missed while another host answers quickly is that host; missed with only a slow answer, the exit is replaced', async () => {
+    // The RPC check fails at once through this exit while the backend's health check answers quickly: the backend
+    // being up proves the exit; the RPC host is the problem (or the account reads' own failures will show it).
+    const ok = harness([{ forwards: true, rejectMatch: 'rpc.example' }], { keepaliveMs: 30 });
+    ok.host.start();
+    await until(() => ok.host.getState().phase === 'ready');
+    await until(() => ok.states.filter((x) => x.lastCheck && !x.lastCheck.ok).length >= 2, 3_000, 'two missed checks');
+    assert.equal(ok.clients.length, 1, 'no switch');
+    ok.host.stop();
+    // Every answer counts as slow here: a miss plus a slow answer is no sign of life.
+    const h = harness([{ forwards: true, rejectMatch: 'rpc.example' }], { keepaliveMs: 30, slowCheckMs: 0 });
+    h.host.start();
+    await until(() => h.host.getState().phase === 'ready');
+    await until(() => h.host.getState().generation === 2, 3_000, 'a switch after a keepalive got no answer');
+    assert.ok(h.states.some((x) => x.slowWhy === SLOW_KEEPALIVE_TEXT));
+    assert.ok(h.host.getMemory().exits.some((e) => e.ipr === 'ipr-1.key@gw' && e.failedAt));
+    h.host.stop();
+  });
+
+  void it('through the port: a read the page aborts (its timeout) reaches the keeper as given up; a tab leaving never counts', async () => {
+    // A stall limit short enough that reads left running would count, were they not dropped when the tab left.
+    const h = harness([], { gaveUpMs: 0, requestStallMs: 150 });
+    const relay = createRelay(() => h.host, true);
+    const ch = new MessageChannel();
+    relay.connect(ch.port2);
+    const c = createPortClient(ch.port1, { memory: { identities: [], exits: [] }, config: CONFIG });
+    await c.welcome;
+    c.post({ t: 'start' });
+    await until(() => h.host.getState().phase === 'ready');
+    h.clients[0]!.spec.forwards = false;
+    // A tab leaving with reads on their way: not counted, not even once they stall.
+    const other = new MessageChannel();
+    relay.connect(other.port2);
+    const leaving = createPortClient(other.port1, { memory: { identities: [], exits: [] }, config: CONFIG });
+    await leaving.welcome;
+    for (let i = 0; i < 3; i++) void leaving.send({ url: rpc(i, `left${i}`), method: 'GET', headers: {} }, false).catch(() => undefined);
+    await until(() => h.clients[0]!.calls.filter((x) => x.includes('left')).length === 3, 1_000, 'the reads to go out');
+    leaving.bye();
+    await sleep(400);
+    assert.ok(!h.states.some((x) => x.slow), 'a tab leaving is not a failure');
+    assert.equal(h.clients.length, 1, 'no switch');
+    // The page's own timeouts: three in a row.
+    for (let i = 0; i < 3; i++) {
+      const ac = new AbortController();
+      const r = c.send({ url: rpc(i, `acct${i}`), method: 'GET', headers: {} }, false, ac.signal);
+      await until(() => h.clients[0]!.calls.some((x) => x.includes(`acct${i}`)), 1_000, 'the read to go out');
+      ac.abort();
+      await assert.rejects(r);
+    }
+    await until(() => h.host.getState().generation === 2 && h.host.getState().phase === 'ready', 3_000, 'the new connection');
+    h.host.stop();
+    ch.port1.close();
+    other.port1.close();
+  });
+});
+
+void describe('Nym tunnel: waiting for a connection is bounded', () => {
+  function fakeStore(initial: WaitTunnel) {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    return {
+      get: () => value,
+      set(next: WaitTunnel) {
+        value = next;
+        for (const l of [...listeners]) l();
+      },
+      subscribe(l: () => void) {
+        listeners.add(l);
+        return () => void listeners.delete(l);
+      },
+      listeners,
+    };
+  }
+  const connected = (s: WaitTunnel) => s.phase === 'ready' || s.phase === 'probing';
+
+  void it('a phase stuck short of connected rejects with a TunnelError after the limit, instead of waiting for ever', async () => {
+    const st = fakeStore({ phase: 'connecting' });
+    await assert.rejects(untilTunnel(st.get, st.subscribe, connected, 30), (e: Error) => e instanceof TunnelError && e.message === CONNECT_TIMEOUT_TEXT);
+    assert.equal(st.listeners.size, 0, 'no listener left behind');
+  });
+
+  void it('resolves as soon as it connects, at once if already connected; rejects once every attempt failed', async () => {
+    const st = fakeStore({ phase: 'connecting' });
+    const w = untilTunnel(st.get, st.subscribe, connected, 5_000);
+    st.set({ phase: 'probing' });
+    await w;
+    await untilTunnel(st.get, st.subscribe, connected, 5_000);
+    st.set({ phase: 'connecting' });
+    const f = untilTunnel(st.get, st.subscribe, connected, 5_000);
+    st.set({ phase: 'failed' });
+    await assert.rejects(f, (e: Error) => e instanceof TunnelError && e.message === READ_UNREACHABLE_TEXT);
+    // The user's Try again after a failure: it waits for that, still bounded.
+    st.set({ phase: 'failed', retrying: true });
+    await assert.rejects(untilTunnel(st.get, st.subscribe, connected, 30), (e: Error) => e.message === CONNECT_TIMEOUT_TEXT);
+    assert.equal(st.listeners.size, 0);
+  });
+
+  void it('progress (a new attempt or phase) restarts the limit: a slow attempt that then connects is not cut off', async () => {
+    const st = fakeStore({ phase: 'connecting', attempt: 1 });
+    let outcome = 'waiting';
+    const w = untilTunnel(st.get, st.subscribe, connected, 400, { progress: tunnelProgress }).then(
+      () => (outcome = 'connected'),
+      () => (outcome = 'rejected'),
+    );
+    await sleep(100);
+    st.set({ phase: 'connecting', attempt: 2 });
+    await sleep(100);
+    st.set({ phase: 'probing', attempt: 2 });
+    await w;
+    assert.equal(outcome, 'connected');
+    // Without progress, the limit holds.
+    const s2 = fakeStore({ phase: 'connecting', attempt: 1 });
+    await assert.rejects(untilTunnel(s2.get, s2.subscribe, connected, 40, { progress: tunnelProgress }), (e: Error) => e.message === CONNECT_TIMEOUT_TEXT);
+    assert.equal(s2.listeners.size, 0);
   });
 });

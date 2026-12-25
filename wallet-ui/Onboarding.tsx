@@ -2,12 +2,21 @@
 // Getting into the wallet: create one (passcode, recovery phrase, a check that it was written down), restore one
 // from its phrase, or unlock the one on this device. The wallet itself only renders once the keys are unlocked.
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, Copy, Eye, KeyRound, Lock, Plus } from "lucide-react";
+import { ArrowLeft, Check, Copy, Eye, HardDrive, KeyRound, Lock, Plus } from "lucide-react";
 import { WrongPasscodeError } from "@snap/utils/mock";
 
 import { autoLockMinutes, coreMode, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
 import { errorText } from "./errors";
 import { subscribeTransfers, transfersUnderWay } from "./relayWatcher";
+import {
+  HOME_SCREEN_TEXT,
+  homeScreenTipSeen,
+  keepOnDevice,
+  localStorageWorks,
+  markHomeScreenTipSeen,
+  storageAdvice,
+  WONT_KEEP_TEXT,
+} from "./storagePersist";
 
 const plain = (e: unknown) => {
   if (e instanceof WrongPasscodeError) return "That passcode isn't right.";
@@ -154,7 +163,7 @@ function VerifyPhrase({ words, done }: { words: string[]; done: () => void }) {
 
 type Step = "welcome" | "create-passcode" | "phrase" | "verify" | "restore" | "unlock";
 
-function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void }) {
+function Flow({ initial, ready }: { initial: "new" | "locked"; ready: (fresh: boolean) => void }) {
   const [step, setStep] = useState<Step>(initial === "new" ? "welcome" : "unlock");
   const [words, setWords] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -162,6 +171,8 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
   const [phrase, setPhrase] = useState("");
   const [passcode, setPasscode] = useState("");
   const [forgetting, setForgetting] = useState(false);
+  // This browser refuses to store anything: say so before a wallet is made (it then lasts only while the page is open).
+  const [storageWorks] = useState(localStorageWorks);
 
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
@@ -195,6 +206,11 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
             <button className="obSecondary" onClick={() => go("restore")}>
               <KeyRound size={18} />I already have a wallet
             </button>
+            {!storageWorks && (
+              <div className="obWarn">
+                <p>{WONT_KEEP_TEXT}</p>
+              </div>
+            )}
             <p className="obFoot">{coreMode() === "live" ? "Runs on BNB testnet. Test tokens only, no real money." : "Demo mode: balances shown are sample data."}</p>
           </>
         )}
@@ -211,6 +227,8 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
                 run(async () => {
                   const s = await getSnap();
                   const made = await s.keys.create(code);
+                  // Ask the browser to keep it (not waited for: WalletGate shows what it found once the wallet opens).
+                  void keepOnDevice(true);
                   setWords(made.phrase.split(" "));
                   setStep("phrase");
                 })
@@ -236,7 +254,7 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
               words={words}
               done={() => {
                 setWords([]);
-                ready();
+                ready(true);
               }}
             />
           </>
@@ -271,8 +289,9 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
                   if (await s.keys.hasWallet()) await s.keys.forget();
                   await s.keys.restore(phrase, code);
                   await s.keys.unlock(code);
+                  void keepOnDevice(true);
                   setPhrase("");
-                  ready();
+                  ready(true);
                 })
               }
             />
@@ -291,7 +310,7 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: () => void
                   const s = await getSnap();
                   await s.keys.unlock(passcode);
                   setPasscode("");
-                  ready();
+                  ready(false);
                 });
               }}
             >
@@ -402,14 +421,63 @@ function AutoLockWaiting({ minutes }: { minutes: number }) {
   );
 }
 
+/**
+ * Right after a create or restore: the calm notice when this browser won't remember the wallet, or (once) the Home
+ * Screen tip on an iPhone or iPad tab. Not in a dialog and not blocking: the wallet is usable underneath.
+ */
+function StorageNotice({ advice, close }: { advice: "wont-keep" | "home-screen"; close: () => void }) {
+  return (
+    <div className={`storeNotice ${advice === "home-screen" ? "soft" : ""}`} role="status">
+      <HardDrive size={16} aria-hidden />
+      <span>{advice === "wont-keep" ? WONT_KEEP_TEXT : HOME_SCREEN_TEXT}</span>
+      <button onClick={close}>{advice === "wont-keep" ? "OK" : "Got it"}</button>
+    </div>
+  );
+}
+
+/**
+ * Asks the browser to keep the wallet once a wallet exists (once per session; right after a create or restore, again),
+ * and after a create or restore returns the notice to show, if any. Never holds up the screen.
+ */
+function useStorageNotice(state: WalletState | null, fresh: boolean) {
+  const [notice, setNotice] = useState<"wont-keep" | "home-screen" | null>(null);
+  useEffect(() => {
+    if (state === null || state === "new") return;
+    let live = true;
+    void keepOnDevice().then((facts) => {
+      if (!live || state !== "ready" || !fresh) return;
+      const advice = storageAdvice(facts);
+      if (advice === "wont-keep") setNotice(advice);
+      else if (advice === "home-screen" && !homeScreenTipSeen()) {
+        markHomeScreenTipSeen();
+        setNotice(advice);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [state, fresh]);
+  // Locking hides it.
+  useEffect(() => {
+    if (state !== "ready") setNotice(null);
+  }, [state]);
+  return [notice, () => setNotice(null)] as const;
+}
+
 /** Shows the wallet only when it is unlocked; otherwise the way in. Locking from anywhere returns here. */
 export default function WalletGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WalletState | null>(null);
+  // The wallet was just created or restored here (not unlocked or resumed).
+  const [fresh, setFresh] = useState(false);
   useEffect(() => {
     walletState().then(setState, () => setState("new"));
     return onLock(() => walletState().then(setState, () => setState("new")));
   }, []);
   const lockWaits = useAutoLock(state === "ready");
+  const [storageNotice, closeStorageNotice] = useStorageNotice(state, fresh);
+  useEffect(() => {
+    if (state === "locked") setFresh(false);
+  }, [state]);
   // Once unlocked, start loading Zama's encryption key (live only), so the first private action doesn't wait for it.
   useEffect(() => {
     if (state === "ready") void getSnap().then((s) => s.prewarm?.());
@@ -420,14 +488,16 @@ export default function WalletGate({ children }: { children: React.ReactNode }) 
       <>
         {children}
         {lockWaits !== null && <AutoLockWaiting minutes={lockWaits} />}
+        {storageNotice && lockWaits === null && <StorageNotice advice={storageNotice} close={closeStorageNotice} />}
       </>
     );
   return (
     <Flow
       key={state}
       initial={state}
-      ready={async () => {
+      ready={async (justMade) => {
         await rememberUnlock();
+        setFresh(justMade);
         setState("ready");
       }}
     />

@@ -15,7 +15,11 @@ export type ToHost =
   | { t: "hello"; memory: HostMemory; config: HelloConfig }
   | { t: "start" }
   | { t: "send"; id: number; req: WireRequest; write: boolean }
-  | { t: "cancel"; id: number }
+  /**
+   * Drop a request. `gaveUp`: the page stopped waiting for it (its timeout), so the keeper counts it as unanswered
+   * through the current exit (hostCore.ts cancel). A tab leaving (bye) never counts.
+   */
+  | { t: "cancel"; id: number; gaveUp?: boolean }
   | { t: "retry" }
   | { t: "replace"; reason: string; hard: boolean }
   | { t: "configure"; config: Partial<HostConfig> }
@@ -132,7 +136,7 @@ export function createRelay(makeHost: (first: { memory: HostMemory; config: Hell
         }
         case "cancel": {
           const key = mine.get(m.id);
-          if (key) host?.cancel(key);
+          if (key) host?.cancel(key, m.gaveUp ? { gaveUp: true } : undefined);
           break;
         }
         case "retry":
@@ -306,8 +310,9 @@ export function createPortClient(port: PortLike, hello: { memory: HostMemory; co
         if (lost) return reject(lostError({ name: "TunnelError", message: LOST_READ_TEXT, sent: false, lost: true }));
         const id = ++nextId;
         const onAbort = () => {
-          // Not sent yet: dropped there. Already on its way: it runs on, its answer is ignored.
-          post({ t: "cancel", id });
+          // Not sent yet: dropped there. Already on its way: it runs on, its answer is ignored, and the keeper counts it
+          // as unanswered (the page's timeout is the only way the keeper learns that a request took too long for it).
+          post({ t: "cancel", id, gaveUp: true });
           calls.delete(id);
           reject(signal!.reason);
         };

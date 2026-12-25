@@ -33,16 +33,32 @@ import { fetchFor as routedFetchFor, setMainAddress } from "./nym/routedFetch";
 
 /** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
 const browserStore: KeyValueStore = {
+  // Where the browser refuses storage (Safari with Block All Cookies, some private windows), the wallet is kept in this
+  // page only, and the UI says it won't be remembered (storagePersist.ts).
   async get(key) {
-    return localStorage.getItem(`snap-wallet:${key}`);
+    if (pageOnly.has(key)) return pageOnly.get(key)!;
+    try {
+      return localStorage.getItem(`snap-wallet:${key}`);
+    } catch {
+      return null;
+    }
   },
   async set(key, value) {
-    localStorage.setItem(`snap-wallet:${key}`, value);
+    try {
+      localStorage.setItem(`snap-wallet:${key}`, value);
+      pageOnly.delete(key);
+    } catch {
+      pageOnly.set(key, value);
+    }
   },
   async delete(key) {
-    localStorage.removeItem(`snap-wallet:${key}`);
+    pageOnly.delete(key);
+    try {
+      localStorage.removeItem(`snap-wallet:${key}`);
+    } catch {}
   },
 };
+const pageOnly = new Map<string, string>();
 
 /** BNB testnet, and the SNAP! backend (activity index, relay withdrawals, sponsored sweeps, test tokens). */
 export const BACKEND_URL = "https://api.snapwallet.xyz";
@@ -403,6 +419,8 @@ export function getSnap(): Promise<Snap> {
             networkMode,
             // RPC timeouts count from when the request can leave: at once on a direct route, else once the tunnel has
             // connected (not while it connects; its first answer is the wallet's own read, nym/tunnel.ts whenConnected).
+            // That wait is bounded (CONNECT_WAIT_MS, 90 s with no progress): past it the read fails with a TunnelError
+            // ("The mixnet took too long to connect. Try again.") and the screen shows its error and retry, not a spinner.
             networkReady: async (route: RouteClass) => {
               if (!nymAvailable() || viaFor(networkMode(), route) !== "nym") return;
               await (await loadNym()).whenConnected();
