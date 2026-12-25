@@ -1,6 +1,6 @@
 // The wallet UI's link to the SNAP! wallet core (@snap/utils). By default it runs live on BNB testnet: real keys
 // (a recovery phrase, encrypted with the passcode and kept in this browser), real encrypted balances through Zama,
-// and the SNAP! backend at api.snapwallet.xyz. Demo mode, chosen in Profile, keeps the same keys but shows sample
+// and the SNAP! backend at api.<site domain> (site.ts). Demo mode, chosen in Profile, keeps the same keys but shows sample
 // balances, sub-wallets and positions instead.
 import {
   createMockSnap,
@@ -29,6 +29,7 @@ import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { isAsset } from "./stocks";
 import { directAllowed, networkMode, notePolicy, onModeApplied } from "./nym/mode";
 import { registerHost } from "./nym/hosts";
+import { API_ORIGIN } from "./site.ts";
 import { fetchFor as routedFetchFor, setMainAddress } from "./nym/routedFetch";
 
 /** The encrypted wallet lives in this browser's storage, so it survives a reload; it unlocks with the passcode. */
@@ -61,7 +62,7 @@ const browserStore: KeyValueStore = {
 const pageOnly = new Map<string, string>();
 
 /** BNB testnet, and the SNAP! backend (activity index, relay withdrawals, sponsored sweeps, test tokens). */
-export const BACKEND_URL = "https://api.snapwallet.xyz";
+export const BACKEND_URL = API_ORIGIN;
 /** The first public BNB testnet node the core uses (utils/src/rpc.ts), for the UI's own few RPC reads. */
 export const RPC_URL = PREBSC_RPC_URL;
 

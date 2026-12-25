@@ -1,5 +1,5 @@
 // When the wallet UI says this browser won't keep the wallet (wallet-ui/storagePersist.ts). The bug: on an iPad in
-// Safari, snapwallet.xyz asked for the recovery phrase on every visit, with no word about why. Now storage that refuses
+// Safari, the web app asked for the recovery phrase on every visit, with no word about why. Now storage that refuses
 // a write, or a refused keep request in what looks like a private window, gets a calm notice; an iPhone or iPad tab
 // whose storage may be cleared gets a softer Home Screen tip; a plain refusal (Chrome, on a site with little use) says
 // nothing.

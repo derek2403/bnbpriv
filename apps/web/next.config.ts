@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { NextConfig } from "next";
+import { siteDomain } from "../../wallet-ui/site.ts";
 import { syncSharedPublic } from "../shared/sync-public.mjs";
 
 // Logos and other files every app serves live once in apps/shared/public; copy them into public/ (git ignores the copies).
@@ -7,6 +8,9 @@ syncSharedPublic(__dirname);
 
 const nextConfig: NextConfig = {
   devIndicators: false,
+  // The domain the apps live on (wallet-ui/site.ts), inlined into the code at build time: SNAP_DOMAIN=example.com
+  // next build. Unset means the default. A value that isn't a domain name fails here.
+  env: { SNAP_DOMAIN: siteDomain(process.env.SNAP_DOMAIN) },
   // A self-contained server for the Docker image (apps/web/Dockerfile); the monorepo root is traced so the shared
   // wallet UI and the wallet core are included.
   output: "standalone",

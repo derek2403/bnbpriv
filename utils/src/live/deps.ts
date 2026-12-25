@@ -124,7 +124,7 @@ export interface LiveModuleDeps {
   /** Local records, encrypted at rest (live/records.ts). The encrypted keys live elsewhere. */
   records: Records;
   session: () => Session;
-  /** The SNAP! backend, e.g. https://api.snapwallet.xyz. */
+  /** The SNAP! backend, e.g. https://api.<site domain> (wallet-ui/site.ts API_ORIGIN). */
   backendUrl: string;
   /** Route 'main' (routing.ts): HTTP requests about the main account (direct in Balanced, Nym in Maximum). */
   fetch: typeof fetch;

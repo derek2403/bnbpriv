@@ -18,7 +18,9 @@ COPY apps/web apps/web
 COPY apps/shared apps/shared
 # Zama's key and CRS, served from this origin (see the script).
 RUN node apps/web/scripts/mirror-zama-keys.mjs
-RUN npm run build -w @snap/web
+# The domain the app lives on (compose.yaml passes WEB_DOMAIN); empty means wallet-ui/site.ts's default.
+ARG SNAP_DOMAIN=""
+RUN SNAP_DOMAIN="$SNAP_DOMAIN" npm run build -w @snap/web
 
 # Only Next's standalone server, its static files and public/ ship.
 FROM node:24.19.0-bookworm-slim

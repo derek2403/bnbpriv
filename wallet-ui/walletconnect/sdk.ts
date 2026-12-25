@@ -3,6 +3,7 @@ import { WalletKit, type WalletKitTypes } from "@reown/walletkit";
 import { Core, RELAYER_EVENTS } from "@walletconnect/core";
 import { getSdkError } from "@walletconnect/utils";
 import { WALLET_NAME } from "../connect/identity";
+import { WEB_ORIGIN } from "../site.ts";
 import type { Sdk, WalletEvent } from "./types";
 
 // Never let Core's default persistent storage retain session secrets after lock.
@@ -46,8 +47,8 @@ export async function createSdk(projectId: string, emit: (event: WalletEvent) =>
     metadata: {
       name: WALLET_NAME,
       description: "Connect with a SNAP! account on BNB Smart Chain Testnet.",
-      url: "https://snapwallet.xyz",
-      icons: ["https://snapwallet.xyz/snap-logo.png"],
+      url: WEB_ORIGIN,
+      icons: [`${WEB_ORIGIN}/snap-logo.png`],
     },
   }).catch(async () => {
     await stop();
