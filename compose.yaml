@@ -1,5 +1,12 @@
 # SNAP! on Derek's home server (Docker Compose behind Traefik and Cloudflare Tunnel; see the server runbook).
-# Server: /srv/projects/snap, with a .env (mode 600) holding KEEPER_PRIVATE_KEY and API_DOMAIN.
+# Server: /srv/projects/snap, with a .env (mode 600) holding KEEPER_PRIVATE_KEY and WEB_DOMAIN.
+#
+# WEB_DOMAIN is the one domain setting (default snapwallet.xyz, the same default as wallet-ui/site.ts): the web app is
+# WEB_DOMAIN and www.WEB_DOMAIN, the mobile app m.WEB_DOMAIN, the backend api.WEB_DOMAIN. The web and mobile images
+# are built for it (SNAP_DOMAIN), so after changing it rebuild them. API_DOMAIN still overrides the backend's host,
+# for an older .env that sets only API_DOMAIN: when setting WEB_DOMAIN, delete API_DOMAIN, or the backend stays on the
+# old host. Check with `docker compose config | grep -E 'routers\..*\.rule|SNAP_DOMAIN'` (the grep keeps the keeper key
+# out of the output). Moving to another domain: docs/SWITCH-DOMAIN.md.
 name: snap
 
 services:
@@ -24,7 +31,7 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=proxy
-      - traefik.http.routers.snap-api.rule=Host(`${API_DOMAIN:?set API_DOMAIN in .env}`)
+      - traefik.http.routers.snap-api.rule=Host(`${API_DOMAIN:-api.${WEB_DOMAIN:-snapwallet.xyz}}`)
       - traefik.http.routers.snap-api.entrypoints=web
       - traefik.http.services.snap-api.loadbalancer.server.port=8787
     healthcheck:
@@ -41,6 +48,9 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      args:
+        # The domain inlined into the app (wallet-ui/site.ts): its backend, links and the extension's addresses.
+        SNAP_DOMAIN: ${WEB_DOMAIN:-snapwallet.xyz}
     image: snap-web:local
     container_name: snap-web
     restart: unless-stopped
@@ -67,6 +77,9 @@ services:
     build:
       context: .
       dockerfile: apps/mobile/Dockerfile
+      args:
+        # The domain inlined into the app (wallet-ui/site.ts): its backend, links and the extension's addresses.
+        SNAP_DOMAIN: ${WEB_DOMAIN:-snapwallet.xyz}
     image: snap-mobile:local
     container_name: snap-mobile
     restart: unless-stopped
