@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Eye, EyeOff, Info, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { NetworkFee, SignRequest, SigningAccount } from "@snap/utils/mock";
 import { mainFeePayer } from "./gas";
+import { GasTopUpBody, GasTopUpHead, gasTopUpOf } from "./GasTopUpSheet";
 
 // ------------------------------------------------------------------ the queue the core's hook feeds
 
@@ -259,12 +260,15 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
   const { pub, priv } = privacy(r);
   const fee = feeText(r, networkFee);
   const unplanned = !!intent && !r.planned;
+  const signatures = plan ?? (unplanned ? `This one (step ${r.step})` : "1 signature");
   const titleId = `cf-title-${pending.id}`;
+  // The gas top-up's own sheet has its own layout (GasTopUpSheet.tsx): the same words, the amount first.
+  const topUp = gasTopUpOf(r);
 
   return (
     <dialog
       ref={ref}
-      className="cfSheet"
+      className={topUp ? "cfSheet cfGas" : "cfSheet"}
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
@@ -275,12 +279,16 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
       }}
     >
       <article>
-        <div className="dialogTitle cfHead">
-          <h2 id={titleId} ref={titleRef} tabIndex={-1}>
-            {intent?.title ?? FALLBACK_TITLE[r.kind]}
-          </h2>
-          {waiting > 0 && <span className="cfCount">{`${waiting} more waiting`}</span>}
-        </div>
+        {topUp ? (
+          <GasTopUpHead topUp={topUp} titleId={titleId} titleRef={titleRef} waiting={waiting} />
+        ) : (
+          <div className="dialogTitle cfHead">
+            <h2 id={titleId} ref={titleRef} tabIndex={-1}>
+              {intent?.title ?? FALLBACK_TITLE[r.kind]}
+            </h2>
+            {waiting > 0 && <span className="cfCount">{`${waiting} more waiting`}</span>}
+          </div>
+        )}
 
         {unplanned && (
           <p className="cfWarn" role="alert">
@@ -289,67 +297,81 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
           </p>
         )}
 
-        {!!intent?.rows?.length && (
-          <dl className="cfRows">
-            {intent.rows.map((row) => (
-              <div key={row.label}>
-                <dt>{row.label}</dt>
-                <dd>{row.value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-
-        <dl className="cfRows">
-          <div>
-            <dt>Signs with</dt>
-            <dd>
-              {accountName(r.account, r)}
-              <small className="cfMono">{r.account.address}</small>
-            </dd>
-          </div>
-          <div>
-            <dt>Network fee</dt>
-            <dd className="cfFee" aria-busy={quoting}>
-              <span>
-                {fee.value}
-                {quoting && <LoaderCircle size={13} className="cfSpin" aria-label="Getting the exact fee" />}
-              </span>
-              {fee.payer && <small>{fee.payer}</small>}
-            </dd>
-          </div>
-          <div>
-            <dt>Signatures</dt>
-            <dd>{plan ?? (unplanned ? `This one (step ${r.step})` : "1 signature")}</dd>
-          </div>
-        </dl>
-
-        <div className="cfPrivacy">
-          <section>
-            <h3>
-              <Eye size={15} aria-hidden /> What&apos;s public
-            </h3>
-            <ul>
-              {pub.map((t) => (
-                <li key={t}>{t}</li>
-              ))}
-            </ul>
-          </section>
-          <section>
-            <h3>
-              <EyeOff size={15} aria-hidden /> What stays private
-            </h3>
-            {priv.length ? (
-              <ul>
-                {priv.map((t) => (
-                  <li key={t}>{t}</li>
+        {topUp ? (
+          <GasTopUpBody
+            topUp={topUp}
+            signer={{ name: accountName(r.account, r), address: r.account.address }}
+            fee={fee}
+            quoting={quoting}
+            signatures={signatures}
+            pub={pub}
+            priv={priv}
+          />
+        ) : (
+          <>
+            {!!intent?.rows?.length && (
+              <dl className="cfRows">
+                {intent.rows.map((row) => (
+                  <div key={row.label}>
+                    <dt>{row.label}</dt>
+                    <dd>{row.value}</dd>
+                  </div>
                 ))}
-              </ul>
-            ) : (
-              <p>Nothing in this step is hidden.</p>
+              </dl>
             )}
-          </section>
-        </div>
+
+            <dl className="cfRows">
+              <div>
+                <dt>Signs with</dt>
+                <dd>
+                  {accountName(r.account, r)}
+                  <small className="cfMono">{r.account.address}</small>
+                </dd>
+              </div>
+              <div>
+                <dt>Network fee</dt>
+                <dd className="cfFee" aria-busy={quoting}>
+                  <span>
+                    {fee.value}
+                    {quoting && <LoaderCircle size={13} className="cfSpin" aria-label="Getting the exact fee" />}
+                  </span>
+                  {fee.payer && <small>{fee.payer}</small>}
+                </dd>
+              </div>
+              <div>
+                <dt>Signatures</dt>
+                <dd>{signatures}</dd>
+              </div>
+            </dl>
+
+            <div className="cfPrivacy">
+              <section>
+                <h3>
+                  <Eye size={15} aria-hidden /> What&apos;s public
+                </h3>
+                <ul>
+                  {pub.map((t) => (
+                    <li key={t}>{t}</li>
+                  ))}
+                </ul>
+              </section>
+              <section>
+                <h3>
+                  <EyeOff size={15} aria-hidden /> What stays private
+                </h3>
+                {priv.length ? (
+                  <ul>
+                    {priv.map((t) => (
+                      <li key={t}>{t}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>Nothing in this step is hidden.</p>
+                )}
+              </section>
+            </div>
+          </>
+        )}
 
         {!!r.later?.length && (
           <div className="cfLater">

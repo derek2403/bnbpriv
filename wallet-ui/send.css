@@ -345,6 +345,290 @@
   color: var(--up);
 }
 
+/* ---- Sending and sent (prefix snm, SendMotion.tsx) ---- */
+.snmSending {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.snmSending h1 {
+  /* Above the card as it slides in. */
+  position: relative;
+  z-index: 1;
+  margin: 12px 0 6px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.snmSending h1:focus,
+.snmSent h1:focus {
+  outline: none;
+}
+.snmTo {
+  color: var(--muted);
+  font-size: 16px;
+}
+.snmTo b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.snmMono,
+.snmEnd,
+.snmChip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.snmStatus {
+  min-height: 22px;
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The terminal lies on a table, seen from above. No opacity or overflow on the 3D parents: they would flatten it. */
+.snmScene {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 300px;
+  perspective: 1100px;
+}
+.snmDevice {
+  position: relative;
+  width: 184px;
+  height: 204px;
+  margin-top: -36px;
+  transform: rotateX(46deg) rotateZ(-24deg);
+  transform-style: preserve-3d;
+  animation: snmLand 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.snmDevice > * {
+  position: absolute;
+  inset: 0;
+}
+.snmShadow {
+  border-radius: 30px;
+  background: rgb(40 10 32 / 0.34);
+  filter: blur(16px);
+  transform: translate3d(-12px, 16px, -2px);
+}
+.snmPlate {
+  border-radius: 26px;
+  background: #b7a9b3;
+}
+.snmFace {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 26px;
+  background: linear-gradient(150deg, #f4edf2, #d9ccd5);
+  transform: translateZ(28px);
+}
+.snmScreen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-radius: 16px;
+  background: #1f1420;
+  box-shadow: inset 0 0 0 2px #38263a;
+  color: #fff;
+  transition:
+    background 0.3s ease,
+    box-shadow 0.3s ease;
+}
+.approved .snmScreen {
+  background: #0e3b2c;
+  box-shadow: inset 0 0 0 2px #5ad1a0;
+}
+.snmScreenTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 18px;
+  color: #dcc6d6;
+  font-size: 13px;
+  font-weight: 500;
+}
+.snmEnd {
+  display: flex;
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.snmEnd span {
+  animation: snmDigit 0.3s ease-out backwards;
+}
+.snmSpin {
+  color: #f3aee0;
+  animation: snmTurn 0.9s linear infinite;
+}
+.snmOk {
+  color: #5ad1a0;
+  animation: snmPop 0.35s cubic-bezier(0.3, 1.6, 0.6, 1) backwards;
+}
+.snmKeys {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+.snmKeys i {
+  height: 13px;
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: 0 1px 0 #b7a9b3;
+}
+.snmKeys i:last-child {
+  background: var(--select);
+}
+/* The card sits between two plates, so the part that is in the slot is hidden by the terminal itself. */
+.snmDevice > .snmCard {
+  inset: auto 32px 0;
+  height: 150px;
+  border-radius: 12px;
+  background: linear-gradient(160deg, #ba3b98, #8b306f);
+  transform: translate3d(0, 78px, 12px);
+  animation:
+    snmInsert 0.8s 0.25s cubic-bezier(0.3, 0.9, 0.3, 1) backwards,
+    snmNudge 2.4s 1.05s ease-in-out infinite;
+}
+.snmCard i {
+  position: absolute;
+  right: 14px;
+  bottom: 16px;
+  width: 30px;
+  height: 22px;
+  border-radius: 5px;
+  background: #f0cf7a;
+}
+.approved .snmDevice > .snmCard {
+  animation: none;
+}
+@keyframes snmLand {
+  from {
+    transform: translateY(28px) rotateX(30deg) rotateZ(-12deg);
+  }
+}
+@keyframes snmInsert {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 154px, 12px);
+  }
+}
+@keyframes snmNudge {
+  50% {
+    transform: translate3d(0, 88px, 12px);
+  }
+}
+@keyframes snmDigit {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes snmTurn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes snmPop {
+  from {
+    transform: scale(0);
+  }
+}
+
+/* What was sent, as a ticket. */
+.snmSent {
+  padding-top: 40px;
+}
+.snmSent h1 {
+  margin-top: 0;
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+.snmSub {
+  color: var(--muted);
+  font-size: 15px;
+}
+.snmTicket {
+  width: min(100%, 340px);
+  margin-top: 28px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--card);
+  box-shadow: 0 14px 34px rgb(40 10 32 / 0.14);
+  text-align: left;
+  animation: snmTicket 0.6s cubic-bezier(0.2, 0.9, 0.25, 1.15) backwards;
+}
+.snmRoute {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 168px;
+  padding-top: 20px;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.snmPill {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--up);
+  font-size: 13px;
+  font-weight: 600;
+}
+.snmChip {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+}
+.snmFacts {
+  display: grid;
+  gap: 6px;
+  padding: 14px 6px 6px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.snmFacts strong {
+  margin: 0;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+.snmFacts .sndAddress {
+  color: var(--muted);
+}
+@keyframes snmTicket {
+  from {
+    opacity: 0;
+    transform: translateY(48px) scale(0.94);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .snmDevice,
+  .snmDevice *,
+  .snmDevice > .snmCard,
+  .snmTicket {
+    animation: none;
+  }
+}
+
 /* On a phone and in the extension, sending takes the whole screen. */
 .dk.narrow.full .dkTop,
 .dk.narrow.full .dkTabs {

@@ -136,11 +136,16 @@ test("Confirm sends, through exactly one sheet", async ({ page }) => {
 
   // Confirm only works after a moment, so a double tap on Send can't confirm unseen.
   await expect(sheet(page).getByRole("button", { name: "Confirm", exact: true })).toBeDisabled();
+  await expect(page.getByRole("heading", { name: "Sending 1 USDC" })).toHaveCount(0);
   await confirmSheet(page, "Send 1 USDC");
 
+  // While it sends, the terminal shows the end of the address it goes to; then the ticket does.
+  await expect(page.getByRole("heading", { name: "Sending 1 USDC" })).toBeVisible();
+  await expect(page.locator(".snmEnd")).toHaveText("…dc79C8");
   const done = statusIn(page).filter({ has: page.getByRole("heading", { name: "Sent 1 USDC" }) });
   await expect(done).toBeVisible();
   await expect(done.getByText(RECIPIENT)).toBeVisible();
+  await expect(done.getByText("…dc79C8")).toBeVisible();
   await expect(done.getByText("This is the demo wallet, so no real funds moved.")).toBeVisible();
   // The send has finished, and only one sheet came up for it.
   expect(await sheetsShown(page)).toEqual(["Send 1 USDC"]);

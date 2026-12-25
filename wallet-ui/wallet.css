@@ -14,8 +14,10 @@
 @import "./connect.css";
 @import "./confirm.css";
 @import "./gas.css";
+@import "./explain.css";
 @import "./onboarding-help.css";
 @import "./accounts.css";
+@import "./buttons.css";
 /* One import per screen; the shared rules follow. */
 * {
   box-sizing: border-box;
@@ -2578,6 +2580,7 @@ input[type="checkbox"] {
   display: grid;
   place-items: center;
   width: 42px;
+  flex: none;
   height: 42px;
   border: 0;
   border-radius: 50%;

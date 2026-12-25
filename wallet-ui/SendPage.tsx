@@ -3,7 +3,7 @@
 // token opens a list in place of the form. Balances and the transfer come from the wallet core.
 import { goBack, pushBack } from "./backStack";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDownUp, ArrowLeft, Check, ChevronDown, ChevronRight, ReceiptText, Search, ShieldCheck, UserRound, Wallet } from "lucide-react";
+import { ArrowDownUp, ArrowLeft, ChevronDown, ChevronRight, ReceiptText, Search, ShieldCheck, UserRound, Wallet } from "lucide-react";
 import { formatAmount, parseAmount, type AssetSymbol, type Progress } from "@snap/utils/mock";
 
 import { signedPct, tokens, usd, type Account } from "./data";
@@ -12,7 +12,6 @@ import { TokenIcon } from "./Icons";
 import { mask, useHideBalances } from "./privacy";
 import { priceText, type Quotes } from "./quotes";
 import { linkFrom } from "./payLinks";
-import TxLink from "./TxLink";
 import { cachedBalances, coreMode, getSnap, sendIntent, sendPrivately, sourceOf } from "./snap";
 import { useQuotes } from "./useQuotes";
 import { SaveContact } from "./AddressBook.tsx";
@@ -21,6 +20,7 @@ import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { isGasStation, isNoMainGas, loadGasInfo, usdcMaxKeep } from "./gas";
 import { MainGasActions, mainGasHelp } from "./GasActions";
+import { APPROVED_MS, SendingScene, SentTicket } from "./SendMotion";
 
 interface Held {
   symbol: AssetSymbol;
@@ -59,9 +59,9 @@ function defaultToken(held: Held[]): Held | undefined {
   return held.find((x) => x.amount > 0n) ?? held[0];
 }
 
-/** What the button says while a send runs. The slow step (hiding the amount) counts its seconds. */
-function stepText(p: Progress, seconds: number) {
-  if (p.step === "encrypting") return `Hiding the amount… ${seconds} s`;
+/** What the terminal says while a send runs. */
+function stepText(p: Progress) {
+  if (p.step === "encrypting") return "Hiding the amount…";
   return p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
 }
 
@@ -354,7 +354,9 @@ export default function SendPage({
   const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
-  const [done, setDone] = useState<{ amount: string; to: string; demo: boolean } | null>(null);
+  const [done, setDone] = useState<{ amount: string; symbol: AssetSymbol; to: string; at: number; demo: boolean } | null>(null);
+  /** The transfer went through: the terminal shows its tick for a moment before the ticket. */
+  const [approved, setApproved] = useState(false);
   const book = useAddressBook();
   const contact = to ? book.find(to) : undefined;
 
@@ -396,8 +398,11 @@ export default function SendPage({
       setSentHash(r.hash);
       rememberToken(token.symbol);
       const demo = (await getSnap()).config.mode === "mock";
-      setDone({ amount: `${text} ${token.symbol}`, to, demo });
+      const at = Date.now();
       sent();
+      setApproved(true);
+      await new Promise((resolve) => setTimeout(resolve, APPROVED_MS));
+      setDone({ amount: `${text} ${token.symbol}`, symbol: token.symbol, to, at, demo });
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the form is ready to try again.
       if (isCancel(e)) setNotice("Cancelled. Nothing was sent.");
@@ -415,24 +420,22 @@ export default function SendPage({
   if (done)
     return (
       <section className="dkCard snd">
-        <div className="sndBody sndDone" role="status">
-          <span className="sndTick">
-            <Check size={34} />
-          </span>
-          <h1>Sent {done.amount}</h1>
-          {book.find(done.to)?.name && <p className="abSentTo">To {book.find(done.to)?.name}</p>}
-          <p className="sndAddress">{done.to}</p>
-          <p className="sndNote">
-            Only you and the recipient can see the amount.{done.demo && " This is the demo wallet, so no real funds moved."}
-          </p>
-          {/* Merging the send animation (SentTicket): keep this link, passing sentHash into the ticket. */}
-          <TxLink hash={sentHash} showHash className="txBlock" />
-          <footer className="sndFoot">
-            <button type="button" className="primary" onClick={back}>
-              Done
-            </button>
-          </footer>
-        </div>
+        <SentTicket {...done} hash={sentHash} name={book.find(done.to)?.name} close={back} />
+      </section>
+    );
+
+  // The core reports its first step only once the sheet is confirmed. An error clears the step: the form is back.
+  if (step && token)
+    return (
+      <section className="dkCard snd">
+        <SendingScene
+          amount={`${formatAmount(amount)} ${token.symbol}`}
+          to={to}
+          name={contact?.name}
+          approved={approved}
+          status={stepText(step.progress)}
+          seconds={step.progress.step === "encrypting" ? seconds : undefined}
+        />
       </section>
     );
 
@@ -610,7 +613,7 @@ export default function SendPage({
 
         <footer className="sndFoot">
           <button className="primary" disabled={!ready} aria-live="polite">
-            {step ? stepText(step.progress, seconds) : progress || "Send"}
+            {progress || "Send"}
           </button>
         </footer>
       </form>

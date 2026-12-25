@@ -6,7 +6,7 @@
 // Apps never top an account up themselves any more: a missing token offers "Add funds" (account-picker.spec.ts).
 import type { Page } from "@playwright/test";
 
-import { confirmSheet, expect, nav, openApp, openWallet, sheetsShown, test } from "../support/fixtures";
+import { confirmSheet, expect, MAIN_ADDRESS, nav, openApp, openWallet, sheet, sheetsShown, test } from "../support/fixtures";
 
 test.beforeEach(async ({ page }) => {
   await openWallet(page);
@@ -49,8 +49,34 @@ test("Gas account: top up 5 USDC from Home through one sheet; Profile shows it i
   await row.getByRole("button", { name: "Top up" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Gas for network fees" });
+  // Both things that pay fees show as values, and what matters before the sheet (privacy, the station's price, the
+  // advance) shows as one line each, with nothing to open; the longer explanation opens on request.
+  await expect(dialog.locator(".gasSources")).toContainText(/BNB at your address: [\d.]+ BNB/);
+  await expect(dialog.getByText("Sent privately: the amount is encrypted")).toBeVisible();
+  await expect(dialog.getByText("BNB price plus 2% on fees it pays")).toBeVisible();
+  await expect(dialog.getByText(/The station can advance up to [\d.]+ tBNB for this fee, repaid from this top-up/)).toBeVisible();
+  const more = dialog.getByText(/No BNB at your address\? With that switch on/);
+  await expect(more).toBeHidden();
+  await dialog.getByText("What a top-up pays for").click();
+  await expect(more).toBeVisible();
+  // A quick amount fills the field and shows as chosen.
+  await dialog.getByRole("button", { name: "10 USDC" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Amount of USDC for the gas account" })).toHaveValue("10");
+  await expect(dialog.getByRole("button", { name: "10 USDC" })).toHaveAttribute("aria-pressed", "true");
   await dialog.getByRole("textbox", { name: "Amount of USDC for the gas account" }).fill("5");
-  await dialog.getByRole("button", { name: "Top up", exact: true }).click();
+  await dialog.getByRole("button", { name: "Review top-up", exact: true }).click();
+  // The top-up's own sheet, amount first: its name still says the amount, and nothing the usual sheet says is missing
+  // (where it goes, with the address in full, who signs, the fee and who pays it, the signatures, what is public).
+  const s = sheet(page);
+  const value = (label: string | RegExp) => s.locator("dt", { hasText: label }).locator("xpath=following-sibling::dd");
+  await expect(s.getByRole("heading", { level: 2 })).toHaveText("Top up your gas account with 5 USDC");
+  await expect(value(/^From$/)).toHaveText("Your private balance");
+  await expect(value(/^To$/)).toHaveText(/^SNAP! gas station\s*0x[0-9a-fA-F]{40}$/);
+  await expect(value("Signs with")).toContainText(`Main account${MAIN_ADDRESS}`);
+  await expect(value("Network fee")).toHaveText(/^About [\d.]+ BNB\s*Your main account, in BNB$/);
+  await expect(value("Signatures")).toHaveText("1 signature: Top up");
+  await expect(s).toContainText("That your main account paid the SNAP! gas station");
+  await expect(s).toContainText("The amount: only the gas station can read it");
   await confirmSheet(page, "Top up your gas account with 5 USDC");
   await expect(dialog.getByText("Added 5 USDC to your gas account")).toBeVisible();
   // The credit the station signed shows at once, in the dialog's sources and on Home's row (one store), never "$0.00".
