@@ -15,7 +15,9 @@ Turn on **Agent Mode** below Profile on desktop or below the header on mobile. T
 
 ## Choose Codex or Claude Code
 
-Run `npm run dev` once for local development. Open [web](http://localhost:3000) or [mobile](http://localhost:3001). In the top left choose your provider, then **Use Codex** or **Use Claude Code**. If necessary choose **Sign in** to launch the installed client's own login on that computer. SNAP checks readiness without reading credentials. This path is restricted to the local development server. Only run this on your own machine without remote forwarding.
+Run `npm run dev` once for local development. Open [web](http://localhost:3000) or [mobile](http://localhost:3001). Click **Codex** to launch [Sign in with ChatGPT](https://developers.openai.com/codex/app-server/#authentication) through the installed Codex app server. If the browser blocks the popup, select **Continue to ChatGPT**. SNAP waits for the matching login completion and verifies the account type before enabling questions. The arrow beside Codex opens the provider picker for Claude Code.
+
+Each local ChatGPT login uses a separate temporary Codex home. The application holds a session handle in memory and removes its temporary credentials on disconnect or expiry. Pending logins last three minutes and connected sessions last one hour. Closing SNAP does not sign out your existing CLI. Local OAuth requires the development server on the same computer. Do not expose this server through forwarding.
 
 For a phone or hosted web session, open API access under the chosen provider. The Codex path uses the OpenAI Responses API. The Anthropic path uses Claude's Messages API rather than a desktop Claude Code installation. This requires a separate provider API key and billing. The key stays in tab memory and passes through the SNAP server with each question. Use only a trusted HTTPS deployment. A subscription to a chat product does not supply an API key.
 

@@ -15,7 +15,7 @@ test("Dr. SNAP keeps the view lock independent from wallet and provider authoriz
   await expect(input).toBeVisible();
   await expect(button("Get quote")).toBeHidden();
   await expect(button("Home")).toBeHidden();
-  await button("Codex").click();
+  await button("Choose agent").click();
   await button("Claude Code").click();
   await button("Use Claude Code").click();
   await expect(page.getByText("Claude Code is ready.")).toBeVisible();

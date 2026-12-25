@@ -1,4 +1,5 @@
 "use client";
+import { useChatGPT } from "./chatgpt";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -118,7 +119,43 @@ export default function Focus({
     };
   }, [focus]);
   useEffect(() => () => request.current?.abort(), []);
+  const chat = useChatGPT();
+  function dismiss() {
+    if (waiting && provider === "codex" && !ready) reset();
+    show("");
+    setDraftKey("");
+  }
+  async function authorize() {
+    select("codex");
+    show("provider");
+    if (!local) {
+      setStatus("ChatGPT OAuth requires SNAP and Codex running on this computer.");
+      return;
+    }
+    const ctl = new AbortController();
+    request.current = ctl;
+    wait("Finish signing in with ChatGPT in your browser.");
+    try {
+      await chat.login(ctl.signal);
+      if (!ctl.signal.aborted) {
+        connect(true);
+        show("");
+        say("ChatGPT connected through Codex.");
+      }
+    } catch (e) {
+      if (!ctl.signal.aborted) {
+        chat.disconnect();
+        setStatus(e instanceof Error ? e.message : "ChatGPT sign-in failed.");
+      }
+    } finally {
+      if (request.current === ctl) {
+        request.current = null;
+        wait("");
+      }
+    }
+  }
   function reset() {
+    chat.disconnect();
     request.current?.abort();
     request.current = null;
     wait("");
@@ -155,12 +192,18 @@ export default function Focus({
       const r = await fetch("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Snap-Agent": "1" },
-        body: JSON.stringify({ provider, action, message, key: apiKey }),
+        body: JSON.stringify({ provider, action, message, key: apiKey, session: chat.session.current }),
         signal: ctl.signal,
         cache: "no-store",
       });
       const data = await r.json();
       if (ctl.signal.aborted) return;
+      if (data.expired) {
+        reset();
+        show("provider");
+        setStatus("Session expired. Connect ChatGPT again.");
+        return;
+      }
       if (data.error) {
         if (action === "ask") setError(data.error);
         else setStatus(data.error);
@@ -297,18 +340,29 @@ export default function Focus({
   return (
     <div className="dr">
       <div className="drTop">
-        <button
-          className="drProvider"
-          onClick={() => {
-            stopMic();
-            silence();
-            show("provider");
-          }}
-        >
-          <i className={ready ? "online" : ""} />
-          {key && provider === "claude" ? "Claude API" : label}
-          <ChevronDown size={16} />
-        </button>
+        <div className="drProvider">
+          <button
+            onClick={() => {
+              stopMic();
+              silence();
+              if (provider === "codex" && !ready) void authorize();
+              else show("provider");
+            }}
+          >
+            <i className={ready ? "online" : ""} />
+            {key && provider === "claude" ? "Claude API" : label}
+          </button>
+          <button
+            aria-label="Choose agent"
+            onClick={() => {
+              stopMic();
+              silence();
+              show("provider");
+            }}
+          >
+            <ChevronDown size={16} />
+          </button>
+        </div>
         <button aria-label={pinned ? "Unlock view" : "Lock view"} aria-pressed={pinned} onClick={() => pin(!pinned)}>
           {pinned ? <LockKeyhole size={19} /> : <LockKeyholeOpen size={19} />}
           {pinned ? "Locked" : "Lock"}
@@ -426,19 +480,9 @@ export default function Focus({
           ref={(el) => {
             if (el && !el.open) el.showModal();
           }}
-          onCancel={() => {
-            show("");
-            setDraftKey("");
-          }}
+          onCancel={dismiss}
         >
-          <button
-            className="drClose"
-            aria-label="Close"
-            onClick={() => {
-              show("");
-              setDraftKey("");
-            }}
-          >
+          <button className="drClose" aria-label="Close" onClick={dismiss}>
             <X size={20} />
           </button>
           {panel === "voice" ? (
@@ -457,7 +501,12 @@ export default function Focus({
               <h2>Choose your agent</h2>
               <div className="drChoices">
                 {(["codex", "claude"] as const).map((p) => (
-                  <button key={p} aria-pressed={provider === p} onClick={() => select(p)}>
+                  <button
+                    key={p}
+                    aria-pressed={provider === p}
+                    disabled={p === "codex" && !!waiting}
+                    onClick={() => (p === "codex" ? void authorize() : select(p))}
+                  >
                     <Bot size={20} />
                     {providers[p]}
                   </button>
@@ -475,7 +524,28 @@ export default function Focus({
                 </>
               ) : (
                 <>
-                  {local && (
+                  {provider === "codex" && local && (
+                    <>
+                      <p>Connect your ChatGPT account through Codex. Your wallet keys stay in SNAP.</p>
+                      {chat.authUrl && (
+                        <p>
+                          <a href={chat.authUrl} target="_blank" rel="noopener noreferrer">
+                            Continue to ChatGPT
+                          </a>
+                        </p>
+                      )}
+                      {waiting ? (
+                        <button className="drLogin" onClick={reset}>
+                          Cancel sign-in
+                        </button>
+                      ) : (
+                        <button className="drMain" onClick={() => void authorize()}>
+                          Connect with ChatGPT
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {local && provider === "claude" && (
                     <>
                       <p>
                         Use the installed {label} client on this computer. Your provider handles sign-in. Usage may be

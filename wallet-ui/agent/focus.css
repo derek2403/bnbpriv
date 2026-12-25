@@ -348,3 +348,18 @@
     width: 48px;
   }
 }
+
+.dr .drTop .drProvider {
+  display: inline-flex;
+  align-items: center;
+  background: var(--card);
+  border-radius: 99px;
+}
+.dr .drTop .drProvider button {
+  box-shadow: none;
+  background: transparent;
+  padding-right: 6px;
+}
+.dr .drTop .drProvider button + button {
+  padding: 0 10px 0 4px;
+}

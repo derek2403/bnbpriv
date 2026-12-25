@@ -1,4 +1,5 @@
-﻿import type { NextApiRequest, NextApiResponse } from "next";
+﻿import { codexEnv, sessionFor, startChatGPT } from "./codex.server";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { spawn } from "node:child_process";
 import { mkdtemp, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,18 +22,21 @@ function local(req: NextApiRequest) {
       ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(String(req.headers["x-forwarded-for"])))
   );
 }
-async function native(provider: "codex" | "claude", action: string, message: string, signal: AbortSignal) {
+async function native(
+  provider: "codex" | "claude",
+  action: string,
+  message: string,
+  signal: AbortSignal,
+  home?: string,
+) {
   const codex = provider === "codex";
+  if (codex && (!home || action !== "ask")) throw Error("ChatGPT authorization required");
   const cwd = await mkdtemp(join(tmpdir(), "snap-consult-"));
   const args =
     action === "status"
-      ? codex
-        ? ["login", "status"]
-        : ["auth", "status", "--json"]
+      ? ["auth", "status", "--json"]
       : action === "login"
-        ? codex
-          ? ["login"]
-          : ["auth", "login"]
+        ? ["auth", "login"]
         : codex
           ? [
               "exec",
@@ -65,6 +69,7 @@ async function native(provider: "codex" | "claude", action: string, message: str
     return await new Promise<{ ready?: boolean; reply?: string; error?: string }>((resolve) => {
       const child = spawn(provider, args, {
         cwd,
+        env: home ? codexEnv(home) : process.env,
         shell: false,
         windowsHide: true,
         signal,
@@ -83,14 +88,11 @@ async function native(provider: "codex" | "claude", action: string, message: str
       child.stdin.end(action === "ask" ? (codex ? instructions + "\n\nQuestion: " : "") + message : "");
       child.once("close", (code) => {
         if (action === "status") {
-          if (!codex) {
-            try {
-              return resolve({ ready: JSON.parse(out).loggedIn === true });
-            } catch {
-              return resolve({ ready: false });
-            }
+          try {
+            return resolve({ ready: JSON.parse(out).loggedIn === true });
+          } catch {
+            return resolve({ ready: false });
           }
-          return resolve({ ready: code === 0 });
         }
         if (code !== 0) return resolve({ error: "The client did not complete. Check sign-in and try again." });
         if (action === "login") return resolve({ ready: true });
@@ -140,14 +142,17 @@ async function viaApi(codex: boolean, key: string, message: string, signal: Abor
 }
 export default async function agent(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader("Cache-Control", "private, no-store");
-  const { provider, action, message = "", key = "" } = req.body ?? {};
+  const { provider, action, message = "", key = "", session = "" } = req.body ?? {};
   if (
     req.method !== "POST" ||
     req.headers["sec-fetch-site"] !== "same-origin" ||
     req.headers["x-snap-agent"] !== "1" ||
     req.headers["content-type"] !== "application/json" ||
     !["codex", "claude"].includes(provider) ||
-    !["status", "login", "ask"].includes(action) ||
+    !["status", "login", "ask", "disconnect"].includes(action) ||
+    typeof session !== "string" ||
+    session.length > 64 ||
+    (provider === "claude" && action === "disconnect") ||
     typeof message !== "string" ||
     message.length > 1000 ||
     (action === "ask" && !message.trim()) ||
@@ -167,10 +172,24 @@ export default async function agent(req: NextApiRequest, res: NextApiResponse) {
       return res.json({
         error: "Local sign-in requires this computer’s SNAP development server. Use API access on this device.",
       });
+    const origin = req.headers.origin!;
+    const grant = provider === "codex" ? sessionFor(session, origin) : undefined;
+    if (provider === "codex") {
+      if (action === "disconnect") {
+        grant?.stop();
+        return res.json({ ready: false });
+      }
+      if (action === "status") return res.json({ ready: grant?.ready === true, expired: !grant });
+      if (action === "ask" && !grant?.ready)
+        return res.status(401).json({ expired: true, error: "Connect ChatGPT to continue." });
+    }
     if (active.has(provider)) return res.status(409).json({ error: "This provider is busy." });
     active.add(provider);
     try {
-      return res.json(await native(provider, action, message, cancel.signal));
+      if (provider === "codex" && action === "login") {
+        return res.json(await startChatGPT(origin, cancel.signal));
+      }
+      return res.json(await native(provider, action, message, cancel.signal, grant?.home));
     } finally {
       active.delete(provider);
     }
