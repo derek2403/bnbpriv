@@ -18,6 +18,8 @@
 @import "./onboarding-help.css";
 @import "./accounts.css";
 @import "./buttons.css";
+@import "./agent/office.css";
+@import "./agent/focus.css";
 /* One import per screen; the shared rules follow. */
 * {
   box-sizing: border-box;
@@ -2457,6 +2459,29 @@ input[type="checkbox"] {
   color: var(--ink);
 }
 .dkNav button[aria-current="page"] {
+  background: var(--select);
+  color: white;
+}
+.dkNav .dkAgentMode {
+  padding-right: 10px;
+  white-space: nowrap;
+}
+.dkAgentMode span {
+  margin-left: auto;
+  min-width: 40px;
+  padding: 4px 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+}
+.dkNav .dkAgentMode[aria-checked="true"] {
+  color: var(--select);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.dkAgentMode[aria-checked="true"] span {
   background: var(--select);
   color: white;
 }

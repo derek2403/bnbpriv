@@ -251,6 +251,15 @@ describe('PancakeSwap shared math', () => {
 });
 
 describe('PancakeSwap live adapter', () => {
+  it('prices a public agent request without resolving a wallet or reading its balance', async () => {
+    const f = fake();
+    const pcs = createPancakeSwap({ ...f.ctx, address: () => { throw Error('no wallet permission'); } });
+    const q = await pcs.actions.poolQuote({ from: 'USDC', to: 'BNB', amountIn: 5_000_000n });
+    assert.ok(q.minOut > 0n);
+    assert.ok(f.sharedMulticalls.length);
+    assert.equal(f.reads.length + f.multicalls.length, 0);
+    assert.ok(!('account' in q) && !('balance' in q));
+  });
   it('swaps USDC to CAKE through WBNB: exact approval, minimum out from slippage, unbatched reads', async () => {
     const f = fake();
     const pcs = createPancakeSwap(f.ctx);

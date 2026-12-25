@@ -6,6 +6,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Bot,
   Check,
   CircleDollarSign,
   Eye,
@@ -70,6 +71,7 @@ import { isGasStation, loadGasInfo } from "./gas";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
 
+const AgentOffice = lazy(() => import("./agent/Office"));
 const Portfolio = lazy(() => import("./Portfolio"));
 const Workspace = lazy(() => import("./Workspace"));
 const ReceivePage = lazy(() => import("./ReceivePage"));
@@ -998,7 +1000,33 @@ export default function Desktop({
   /** wide: a sidebar beside the page (desktop). narrow: a top bar and a bottom tab bar (phone, extension). */
   layout?: "wide" | "narrow";
 }) {
-  const [page, setPage] = useState<DesktopPage | FullPage>("Home");
+  const [page, setPage] = useState<DesktopPage | FullPage | "Office">("Home");
+  // Remember only the presentation preference. Never restore an agent grant.
+  const [pinned, setPinned] = useState(() => {
+    try { return localStorage.getItem("snap-agent-focus") === "1"; } catch { return false; }
+  });
+  const [agentMode, setAgentMode] = useState(pinned);
+  const [focus, setFocus] = useState(pinned);
+  const [needsReview, setNeedsReview] = useState(false);
+  const pin = (value: boolean) => {
+    setPinned(value);
+    try {
+      if (value) localStorage.setItem("snap-agent-focus", "1");
+      else localStorage.removeItem("snap-agent-focus");
+    } catch { /* The lock still works for this view. */ }
+  };
+  const toggleMode = () => {
+    if (agentMode) pin(false);
+    setAgentMode(!agentMode);
+    setFocus(!agentMode);
+    if (page === "Office") setPage("Home");
+  };
+  const openOffice = () => {
+    clearBack();
+    setFocus(false);
+    setPage("Office");
+    document.querySelector(".dkStage")?.scrollTo(0, 0);
+  };
   // A payment link opened as a web address (snapwallet.xyz/#snap:pay?r=…) goes straight to paying it.
   const [payLink, setPayLink] = useState("");
   useEffect(() => {
@@ -1084,9 +1112,22 @@ export default function Desktop({
       setPage("Home");
     });
   };
+  const modeSwitch = (
+    <button type="button" role="switch" aria-label="Agent Mode" aria-checked={agentMode}
+      className="dkAgentMode" onClick={toggleMode}>
+      <Bot size={21} aria-hidden="true" />Agent Mode
+      <span aria-hidden="true">{agentMode ? "ON" : "OFF"}</span>
+    </button>
+  );
+  const resume = agentMode && (
+    <button className="dkOfficeLink" onClick={() => needsReview ? openOffice() : setFocus(true)}>
+      {needsReview ? "Review request" : "Dr. SNAP"}
+    </button>
+  );
   return (
-    <div className={`dk ${narrow ? "narrow" : ""} ${fullPages.includes(page) ? "full" : ""}`}>
+    <div className={`dk ${narrow ? "narrow" : ""} ${fullPages.includes(page) ? "full" : ""}${focus ? " inFocus" : ""}`}>
       {narrow ? (
+        <>
         <header className="dkTop">
           <div className="dkBrand">
             <img className="brandLogo" src="/snap-logo.png" alt="" width={34} height={34} />
@@ -1098,6 +1139,8 @@ export default function Desktop({
             <ThemeToggle />
           </div>
         </header>
+        <div className="mobileAgent">{modeSwitch}{resume}</div>
+        </>
       ) : (
       <aside className="dkSide">
         <div className="dkBrand">
@@ -1116,6 +1159,8 @@ export default function Desktop({
               {name}
             </button>
           ))}
+          {modeSwitch}
+          {resume}
         </nav>
         <div className="dkAddrRow">
           <CopyAddress account={account} className="dkSideAddr" />
@@ -1124,6 +1169,15 @@ export default function Desktop({
       </aside>
       )}
       <main className="dkStage">
+        {agentMode && (
+          <div className="officeHost" hidden={!focus && page !== "Office"}>
+            <Suspense fallback={<p>Opening office...</p>}>
+              <AgentOffice accounts={accounts} changed={reload} onPending={setNeedsReview}
+                focus={focus} pinned={pinned} pin={pin} leave={() => {setFocus(false);if(page==="Office")go("Home");}}
+                office={openOffice} off={toggleMode} />
+            </Suspense>
+          </div>
+        )}
         {page === "Home" && (
           <Home
             accounts={accounts}
@@ -1189,7 +1243,7 @@ export default function Desktop({
         )}
         {page === "Profile" && <Profile accounts={accounts} records={records} active={active} select={select} changed={reload} refresh={refresh} />}
       </main>
-      {narrow && (
+      {narrow && !focus && (
         <nav className="dkTabs">
           {pages.map(({ name, icon: Icon }) => (
             <button key={name} aria-current={page === name ? "page" : undefined} onClick={() => go(name)}>

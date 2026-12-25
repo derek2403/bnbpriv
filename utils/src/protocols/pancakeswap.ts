@@ -316,7 +316,11 @@ export interface ApprovalRow {
   unlimited: boolean;
 }
 
+export type PoolQuote = Pick<PancakeQuote, 'amountOut' | 'minOut' | 'impactBps' | 'route' | 'kind' | 'fee'>;
+
 export interface PancakeSwapActions {
+  /** Pool pricing only. Never resolve or read a user account. */
+  poolQuote(p: PancakeQuoteParams, signal?: AbortSignal): Promise<PoolQuote>;
   /** Every token the panel offers: SNAP!'s (from ASSETS), PancakeSwap's testnet list, and pasted ones saved here. */
   tokens(): Promise<PcsToken[]>;
   /** Reads a pasted address on chain: symbol, decimals, whether a pool exists, and warnings. */
@@ -1747,6 +1751,11 @@ export function createPancakeSwap(ctx: ProtocolContext): ProtocolAdapter<Pancake
       forgetToken,
       settings,
       saveSettings,
+      async poolQuote(p, signal) {
+        const { from, to, slippageBps } = await prepare(p);
+        signal?.throwIfAborted();
+        return quoteCore(p, from, to, slippageBps);
+      },
       quote,
       swap,
       maxIn,

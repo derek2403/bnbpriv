@@ -240,7 +240,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
 
   // ---------------- swaps
 
-  async function quote(i: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote> {
+  async function poolQuote(p: PancakeQuoteParams, signal?: AbortSignal) {
     if (p.from === p.to) throw new Error('Pick two different tokens');
     if (p.amountIn <= 0n) throw new Error('Enter an amount above zero');
     const slippageBps = p.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
@@ -269,6 +269,12 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
         spender: from.address ? PCS.v2Router : undefined,
       };
     }
+    return q;
+  }
+
+  async function quote(i: number, p: PancakeQuoteParams, signal?: AbortSignal): Promise<PancakeQuote> {
+    const q = await poolQuote(p, signal);
+    const from = q.fromToken;
     const bal = balance(i, from);
     const reserve = from.address ? 0n : await ctx.feeReserve(i, 'native');
     const enough = bal >= p.amountIn + reserve;
@@ -716,6 +722,7 @@ export function createPancakeSwapMock(ctx: MockProtocolContext): ProtocolAdapter
       },
       settings: async () => settingsNow,
       saveSettings: async (s) => (settingsNow = checkSettings({ ...settingsNow, ...s })),
+      poolQuote,
       quote,
       swap,
       maxIn,
