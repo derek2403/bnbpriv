@@ -22,14 +22,17 @@ import {
   type SubWalletRule,
 } from "@snap/utils/mock";
 
+import { Fuel, RefreshCw } from "lucide-react";
+
+import { accountColor, appNameOf } from "./AccountPicker";
 import { isCancel } from "./ConfirmSheet";
 import CopyAddress from "./CopyAddress";
 import type { Account } from "./data";
-import { usd } from "./data";
+import { total, usd } from "./data";
 import Dialog from "./Dialog";
-import { AppImage, hasAppImage } from "./Icons";
+import { AppImage, hasAppImage, TokenIcon } from "./Icons";
 import { useAccountSettings, type AccountSettings } from "./limits";
-import { mask, useHideBalances } from "./privacy";
+import { mask, maskAmounts, useHideBalances } from "./privacy";
 import { PROTECTION_PRIVATE, PROTECTION_PUBLIC, requestAlertPermission, useProtection } from "./protection";
 import { coreMode, getSnap, ownRpcNeedsReload, ownRpcUrl, setOwnRpcUrl, sourceOf, subscribeOwnRpc, testRpcUrl } from "./snap";
 import { useNetworkMode } from "./nym/hooks";
@@ -38,6 +41,9 @@ import { useFeePlan } from "./accountStore";
 import { errorText } from "./errors";
 import { autoGasEnabled, mainFeePayer } from "./gas";
 import { AccountFeeActions, accountFeeHelpText } from "./GasActions";
+import { AccountCard } from "./Objects";
+import Qr from "./Qr";
+import { InfoRow } from "./Surfaces";
 import TxLink from "./TxLink";
 
 const plain = (e: unknown) => errorText(e);
@@ -150,7 +156,7 @@ function Transfers({ items, hidden, empty }: { items: ActivityItem[]; hidden: bo
       {items.map((t) => (
         <div className="asItem" key={t.id}>
           <span className="asItemText">
-            <strong>{t.description}</strong>
+            <strong>{maskAmounts(hidden, t.description)}</strong>
             <small>
               {t.counterparty && !/^0x0{40}$/i.test(t.counterparty) ? `${shortAddress(t.counterparty)} · ` : ""}
               {date(t.at)}
@@ -236,7 +242,7 @@ function PublicViewSection({ address, isSub }: { address: string; isSub?: boolea
           </div>
         </>
       )}
-      <button className="asWide" disabled={loading} onClick={load}>
+      <button className="key wide" disabled={loading} onClick={load}>
         {loading ? "Looking it up…" : view ? "Check again" : "Show what's public"}
       </button>
       {error && <p className="asError">{error}</p>}
@@ -285,7 +291,7 @@ function SharedWithMe() {
             <small>{shortAddress(me)}</small>
           </span>
           <button
-            className="asSmallButton"
+            className="key sm"
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(me);
@@ -300,7 +306,7 @@ function SharedWithMe() {
       )}
       <form className="asGrant" onSubmit={view}>
         <input placeholder="Owner's 0x address" value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Owner's address" />
-        <button type="submit" className="asSmallButton dark" disabled={!!working || !owner.trim()}>
+        <button type="submit" className="key sm primary" disabled={!!working || !owner.trim()}>
           View
         </button>
       </form>
@@ -334,7 +340,7 @@ function Switch({ on, label, onChange }: { on: boolean; label: string; onChange:
   return (
     <button className="asSwitchRow" role="switch" aria-checked={on} onClick={() => onChange(!on)}>
       <span>{label}</span>
-      <span className={`dkSwitch ${on ? "on" : ""}`} aria-hidden />
+      <span className={`toggle asToggle${on ? " on" : ""}`} aria-hidden />
     </button>
   );
 }
@@ -370,7 +376,7 @@ function Limit({
           <strong>{label}</strong>
           <small>{hint}</small>
         </span>
-        <button className={`dkSwitch ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-label={`${label} limit`} onClick={() => onChange(on ? null : fallback)} />
+        <button className="toggle" role="switch" aria-checked={on} aria-label={`${label} limit`} onClick={() => onChange(on ? null : fallback)} />
       </div>
       {on && (
         <label className="asMoney">
@@ -441,11 +447,11 @@ function Protection({ settings, save, isSub }: { settings: AccountSettings; save
             <p className="asNote">Public: {PROTECTION_PUBLIC[0]!.toLowerCase() + PROTECTION_PUBLIC.slice(1)}.</p>
             <p className="asNote">Private: {PROTECTION_PRIVATE[0]!.toLowerCase() + PROTECTION_PRIVATE.slice(1)}.</p>
             <div className="asKeyActions">
-              <button className="asSmallButton" onClick={() => setAsking(false)}>
+              <button className="key sm" onClick={() => setAsking(false)}>
                 Not now
               </button>
               <button
-                className="asSmallButton dark"
+                className="key sm primary"
                 onClick={() => {
                   setAsking(false);
                   save({ protection: true });
@@ -604,7 +610,7 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
                 <TxLink hash={g.hash} before=" · " />
               </small>
             </span>
-            <button className="asSmallButton" disabled={!!busy} onClick={() => revoke(g)}>
+            <button className="key sm" disabled={!!busy} onClick={() => revoke(g)}>
               {busy?.what === g.viewer ? "Ending…" : "Revoke"}
             </button>
           </div>
@@ -617,7 +623,7 @@ function MainSections({ settings, save, address }: { settings: AccountSettings; 
             <option value={90}>90 days</option>
             <option value={365}>1 year</option>
           </select>
-          <button type="submit" className="asSmallButton dark" disabled={!!busy || !viewer.trim()}>
+          <button type="submit" className="key sm primary" disabled={!!busy || !viewer.trim()}>
             {busy?.what === "grant" ? "Giving…" : "Give access"}
           </button>
         </form>
@@ -747,7 +753,8 @@ function SubSections({ index, settings, save, close }: { index: number; settings
     <>
       <Section title="Holdings">
         {wallet?.balances.filter((b) => b.amount > 0n).map((b) => (
-          <div className="asItem" key={b.asset}>
+          <div className="asItem asCoin" key={b.asset}>
+            <TokenIcon symbol={b.asset} size={34} />
             <span className="asItemText">
               <strong>{b.asset}</strong>
               <small>{mask(hidden, formatAmount(b.amount))}</small>
@@ -759,22 +766,24 @@ function SubSections({ index, settings, save, close }: { index: number; settings
         {/* No separate "Gas" row: BNB above already counts native BNB with WBNB, and an account needs no BNB for fees.
             How it pays them, as on its Accounts card (snap.sponsor.plan). */}
         {plan && (
-          <p className="asNote">
+          <InfoRow icon={<Fuel />} tone="butter" className="asFee">
             {plan.text}
             {plan.payer === "none" && ` · ${accountFeeHelpText(wallet?.label)}.`}
-          </p>
+          </InfoRow>
         )}
         {plan?.payer === "none" && (
-          <AccountFeeActions addUsdc={() => manage({ fund: [{ asset: "USDC", amount: "" }] })} className="asSmallButton" wrapClass="asKeyActions" />
+          <AccountFeeActions addUsdc={() => manage({ fund: [{ asset: "USDC", amount: "" }] })} className="key sm" wrapClass="asKeyActions" />
         )}
-        <button className="asWide" onClick={() => manage({ fund: [{ asset: "USDC", amount: "" }] })}>
-          Add funds
-        </button>
-        {held && (
-          <button className="asWide" onClick={() => manage({ moveBack: true })}>
-            Move to private balance
+        <div className="asMoveKeys">
+          <button className="key primary wide" onClick={() => manage({ fund: [{ asset: "USDC", amount: "" }] })}>
+            Add funds
           </button>
-        )}
+          {held && (
+            <button className="key wide" onClick={() => manage({ moveBack: true })}>
+              Move to private balance
+            </button>
+          )}
+        </div>
       </Section>
       {approvals !== undefined && (
       <Section
@@ -791,7 +800,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
                 {a.tokenSymbol} · {allowanceText(a)}
               </small>
             </span>
-            <button className="asSmallButton" disabled={!!revoking} onClick={() => revoke(a)}>
+            <button className="key sm" disabled={!!revoking} onClick={() => revoke(a)}>
               {revoking?.id === `${a.token}-${a.spender}` ? "Revoking…" : "Revoke"}
             </button>
           </div>
@@ -819,7 +828,7 @@ function SubSections({ index, settings, save, close }: { index: number; settings
                     <TxLink hash={r.hash} before=" · " />
                   </small>
                 </span>
-                <button className="asSmallButton" onClick={() => cancel(r)}>
+                <button className="key sm" onClick={() => cancel(r)}>
                   Cancel
                 </button>
               </div>
@@ -856,7 +865,7 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
           <p className="asWarn">Anyone with this key controls this account. Never share it or paste it into a website.</p>
           <div className="asKeyActions">
             <button
-              className="asSmallButton"
+              className="key sm"
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(key);
@@ -867,7 +876,7 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
             >
               {copied ? "Copied" : "Copy"}
             </button>
-            <button className="asSmallButton" onClick={() => setKey("")}>
+            <button className="key sm" onClick={() => setKey("")}>
               Hide
             </button>
           </div>
@@ -889,12 +898,12 @@ function PrivateKey({ account, isSub }: { account: { kind: "main" } | { kind: "s
           }}
         >
           <input type="password" autoFocus autoComplete="current-password" placeholder="Passcode" aria-label="Passcode" value={passcode} onChange={(e) => setPasscode(e.target.value)} />
-          <button type="submit" className="asSmallButton dark" disabled={!passcode}>
+          <button type="submit" className="key sm primary" disabled={!passcode}>
             Show key
           </button>
         </form>
       ) : (
-        <button className="asWide" onClick={() => setAsking(true)}>
+        <button className="key wide" onClick={() => setAsking(true)}>
           Show private key
         </button>
       )}
@@ -1031,6 +1040,10 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
   const { settings, spent, save } = useAccountSettings(address);
   const [name, setName] = useState(account.name);
   const [renameError, setRenameError] = useState("");
+  // The account as its card (Objects.tsx): turned over, it shows the full address and its QR code.
+  const [flipped, setFlipped] = useState(false);
+  const app = isSub && source?.protocol && source.protocol !== "other" ? source.protocol : undefined;
+  const appName = app ? appNameOf(app) : undefined;
 
   async function rename() {
     if (!isSub || source?.subWallet === undefined || !name.trim() || name.trim() === account.name) return;
@@ -1044,13 +1057,23 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
   }
 
   return (
-    <Dialog title="Account settings" close={close}>
+    <Dialog title="Account settings" close={close} className="asDialog">
+      <div className="asCardStage" aria-hidden>
+        <AccountCard
+          name={isSub ? name.trim() || account.name : account.name}
+          app={isSub ? (appName ? `Used in ${appName}` : "Account") : "Private balance"}
+          logo={app && hasAppImage(app) ? <AppImage id={app} name={account.name} size={28} /> : undefined}
+          value={usd(total(account))}
+          address={shortAddress(address)}
+          fullAddress={address}
+          color={isSub ? accountColor(source?.subWallet ?? 0) : "berry"}
+          flipped={flipped}
+          qr={<Qr text={address} size={78} label={`QR code of ${account.name}'s address`} />}
+          back={isSub ? "Funded privately through the relay. Send only BNB Chain tokens here." : "Your main address. Send only BNB Chain tokens here."}
+          onClick={() => setFlipped((f) => !f)}
+        />
+      </div>
       <div className="asHead">
-        {isSub && source?.protocol && hasAppImage(source.protocol) ? (
-          <AppImage id={source.protocol} name={account.name} size={48} />
-        ) : (
-          <span className="dkAvatar asAvatar">{account.name[0]}</span>
-        )}
         <span className="asHeadText">
           {isSub ? (
             <input
@@ -1071,7 +1094,12 @@ export default function AccountSettingsDialog({ account, close, changed }: { acc
           </small>
         </span>
       </div>
-      <CopyAddress account={account} className="asAddress" />
+      <div className="asAddressRow">
+        <CopyAddress account={account} className="asAddress" />
+        <button type="button" className="key sm" aria-pressed={flipped} title="Show the address and its QR code on the card" onClick={() => setFlipped((f) => !f)}>
+          <RefreshCw size={15} aria-hidden /> Flip
+        </button>
+      </div>
       {renameError && <p className="asError">{renameError}</p>}
 
       <Section title="Spending limits" note="Checked on this device before anything is signed.">

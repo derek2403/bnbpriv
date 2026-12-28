@@ -1,7 +1,11 @@
-/* The Accounts page (AccountsPage.tsx) and Home's accounts card (Desktop.tsx). */
+/* The Accounts page (AccountsPage.tsx), the account picker (AccountPicker.tsx, its toy look over apps/protocol.css)
+   and Home's accounts card (Desktop.tsx). Direction C (wallet-ui/DESIGN.md): the accounts are a deck of cards, the
+   page's one object; the list beside it is paper, every action a key. */
 
+/* ==== Page ==== */
 .dkPage.acctPage {
-  max-width: 960px;
+  max-width: 1080px;
+  container: acct / inline-size;
 }
 .acctPageHead {
   display: flex;
@@ -9,71 +13,72 @@
   justify-content: space-between;
   gap: 12px;
 }
+.acctPageHead .dkTitle {
+  font-size: var(--t-34);
+  font-weight: 780;
+  letter-spacing: -0.03em;
+}
 .acctPageHead .acctCreateButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 42px;
+  flex: none;
   margin-top: 8px;
-  padding: 0 18px;
-  border: 0;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
 }
 .acctIntro {
   margin: -6px 4px 0;
 }
 .acctIntro > p {
+  max-width: 68ch;
   margin: 0;
   color: var(--muted);
   font-size: 14px;
   line-height: 1.5;
   text-align: left;
 }
-.acctMuted {
+.acctPage p {
+  text-align: left;
+}
+.acctMuted,
+.acctPage p.acctMuted {
   margin: 0;
   color: var(--muted);
   font-size: 13px;
-}
-.dkCard p.acctMuted {
-  font-size: 13px;
+  line-height: 1.45;
 }
 .acctError,
-.dkCard p.acctError {
+.acctPage p.acctError {
   margin: 0;
   color: var(--down-strong);
   font-size: 13px;
+  line-height: 1.45;
 }
 .acctLink {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--plum);
   font: inherit;
-  font-weight: 600;
+  font-weight: 650;
   text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
+}
+.acctLink:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 
-/* Empty state, list errors, create */
-.acctEmpty {
+/* A plate of the page's own (states, empty, create): depth-1. */
+.acctPanel,
+.acctCreate {
+  padding: 22px 24px;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--depth-1);
+}
+.acctPanel.acctMuted {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-}
-.acctEmpty h2 {
-  margin: 0;
-  font-size: 19px;
-}
-.acctEmpty .primary {
-  height: 44px;
-  margin-top: 4px;
-  border: 0;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
+  font-size: 14px;
 }
 .acctListError {
   display: flex;
@@ -83,76 +88,197 @@
   color: var(--down-strong);
   font-size: 14px;
 }
+
+/* Empty: a blank card and the first step. */
+.acctEmpty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px 32px;
+}
+.acctEmptyCard {
+  flex: none;
+  perspective: 900px;
+}
+.acctEmptyCard .objCard {
+  transform: rotateX(8deg) rotateZ(-3deg);
+  filter: saturate(0.85);
+}
+.acctEmptyText {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.acctEmptyText h2 {
+  margin: 0;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.02em;
+}
+.acctEmptyText p {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* Create */
 .acctCreate {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.acctField {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
+.acctCreateTitle {
+  margin: 0 0 4px;
+  font-size: var(--t-17);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
-.acctField input,
-.acctRename input {
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--soft);
-  color: var(--ink);
-  font: inherit;
-  font-size: 15px;
-  font-weight: 500;
+.acctCreate .fieldLabel {
+  margin: 0;
+}
+.acctCreate .well {
+  padding-left: 12px;
 }
 .acctFormButtons {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
-}
-.acctFormButtons .asSmallButton {
-  padding: 9px 16px;
-  font-size: 14px;
+  gap: 10px;
+  margin-top: 4px;
 }
 
-/* The list */
-.acctList {
+/* ==== Deck and list: side by side when there is room, the deck staying in view ==== */
+.acctMain {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+@container acct (min-width: 760px) {
+  .acctMain.withDeck {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    align-items: start;
+    gap: 24px;
+  }
+  .acctMain.withDeck .acctDeckCol {
+    position: sticky;
+    top: 8px;
+  }
+}
+.acctDeckCol {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  min-width: 0;
 }
-.acctCard {
+.acctDeck {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px 18px;
+}
+.acctDeckCtl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 2px 0;
+}
+.acctDeckRight {
+  display: flex;
+  gap: 8px;
+}
+.acctDeckCount {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.acctDeckSum {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.acctDeckSum b {
+  color: var(--ink);
+  font-size: var(--t-20);
+  font-weight: 780;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.acctRelayNote b {
+  font-weight: 700;
+}
+
+/* ==== The list: one paper plate, one row per account ==== */
+.acctList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--depth-1);
+  list-style: none;
+}
+.acctItem {
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
   scroll-margin-top: 16px;
+  transition: background-color var(--dur-quick) ease;
+}
+/* The account in front of the deck: sunk into the plate, as the C sample's chosen row. */
+.acctItem.on:not(.open) {
+  background: var(--key-well);
+  box-shadow: inset 0 2px 4px var(--sh-sunk);
+}
+[data-theme="dark"] .acctItem.on:not(.open),
+[data-theme="dark"] .pr .apPicker .apMenu button[aria-selected="true"] {
+  background: color-mix(in srgb, var(--plum) 12%, var(--key-well));
+  box-shadow: inset 0 2px 5px var(--sh-sunk), inset 0 0 0 1px var(--line);
+}
+/* An open account: a sunk tray holding its paper (holdings, forms, transfers). */
+.acctItem.open {
+  margin: 4px 0;
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
 .acctHead {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 64px;
+  padding: 10px 12px;
+  border-radius: 18px;
   cursor: pointer;
+  transition: background-color var(--dur-quick) ease;
 }
-.acctAvatar {
-  flex-shrink: 0;
+.acctItem:not(.on, .open) > .acctHead:hover {
+  background: var(--subtle);
+}
+.acctHead .objMini {
+  width: 44px;
+  height: 30px;
 }
 .acctTitle {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 .acctTitle h2 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 15.5px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
 }
 .acctTitle h2 button {
   display: block;
@@ -172,90 +298,149 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: 4px 8px;
   color: var(--muted);
   font-size: 12.5px;
 }
-.acctCopy {
-  display: inline-flex;
-  align-items: center;
+.acctUsed {
+  font-weight: 550;
+}
+/* The address key: small, mono, copies the full address. */
+:root .acctSub .acctCopy {
+  --wall: 2px;
   gap: 5px;
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--subtle);
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px 1px;
+  border-radius: 8px;
   color: var(--muted);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
 }
-.acctCopy:hover {
-  color: var(--ink);
+/* The address key in an open account: only on a phone, where the row has no room for it (AccountsPage CopyButton). */
+:root .acctBody > .acctCopy.inBody {
+  display: none;
+  align-self: flex-start;
 }
-.acctBadge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+@media (max-width: 520px) {
+  :root .acctSub .acctCopy.inRow {
+    display: none;
+  }
+  :root .acctBody > .acctCopy.inBody {
+    display: inline-flex;
+  }
+}
+.acctCopy .mono {
+  letter-spacing: -0.02em;
+}
+.acctBadge.chip {
+  height: 22px;
+  font-size: 11.5px;
 }
 .acctTotal {
   flex-shrink: 0;
   font-size: 16px;
-  font-weight: 650;
+  font-weight: 760;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+}
+.acctTotal.muted {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
 }
 .acctChevron {
   flex-shrink: 0;
   color: var(--muted);
+  transition: rotate var(--dur-base) var(--ease-out);
 }
+.acctItem.open .acctChevron {
+  rotate: 180deg;
+}
+
+/* Notices: a created account, an arrival. A mint cap and the words; Back to the app and Dismiss as keys. */
 .acctNotice {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 10px 12px;
+  margin: 0 12px 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
 }
-.acctNotice > span:first-of-type {
-  flex: 1;
+.acctNotice > .ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.acctNotice > .ico > svg {
+  width: 16px;
+  height: 16px;
+}
+.acctNotice > span:nth-of-type(2) {
+  flex: 1 1 180px;
 }
 .acctNoticeButtons {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-left: auto;
 }
 
-/* An open card */
+/* ==== An open account ==== */
 .acctBody {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  padding: 2px 12px 14px;
 }
 .acctHoldHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
+  padding: 0 4px;
 }
-.acctHoldHead .dkLabel {
-  font-size: 13px;
-  color: var(--muted);
-}
-.acctTable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-.acctTable th {
-  padding: 0 0 6px;
+.acctHoldLabel {
   color: var(--muted);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+/* Holdings: paper on the tray. */
+.acctTable {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--depth-0);
+  font-size: 14px;
+  overflow: hidden;
+}
+.acctTable th {
+  padding: 10px 14px 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
   text-align: left;
+  text-transform: uppercase;
 }
 .acctTable td {
-  padding: 6px 0;
-  border-top: 1px solid var(--border);
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
+}
+.acctTable td.num {
+  font-weight: 650;
 }
 .acctTable .num {
   text-align: right;
@@ -272,89 +457,129 @@
 .acctCoin strong {
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 680;
 }
 .acctCoin small {
   color: var(--muted);
   font-size: 12px;
 }
-.acctGas,
-.dkCard p.acctGas {
-  color: var(--muted);
+.acctPage .infoRow.acctGas {
+  background: var(--card);
+}
+.acctHeld {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--ink);
   font-size: 13px;
+  line-height: 1.45;
 }
 .acctUnavailable {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--warn-soft);
-  color: var(--warn);
+  padding: 10px 12px 10px 14px;
+  border-radius: 14px;
+  background: var(--butter-soft);
+  color: var(--butter-ink);
   font-size: 14px;
+  font-weight: 600;
 }
 .acctActions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
-.acctAction {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 14px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
+.acctActions > .key {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 16px;
 }
-.acctAction:hover:not(:disabled) {
-  background: var(--soft-hover);
+.acctActions > .acctAdd {
+  flex-grow: 1.4;
 }
-.acctAction:disabled {
-  opacity: 0.45;
-  cursor: default;
+@container acct (max-width: 560px) {
+  .acctActions > .acctAdd {
+    flex-basis: 100%;
+  }
+  /* Rename becomes a square key beside "Move to private balance"; its word stays its name for screen readers. */
+  .acctActions > .acctRenameKey {
+    flex: 0 0 48px;
+    padding: 0 0 var(--wall);
+  }
+  .acctRenameKey .acctKeyText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .acctActions > .key:not(.acctAdd, .acctRenameKey) {
+    padding-inline: 12px;
+    font-size: 14.5px;
+  }
 }
 .acctRename {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
-.acctRename input {
-  flex: 1 1 180px;
+.acctRenameWell.well {
+  flex: 1 1 200px;
+  min-height: 46px;
+  background: var(--card);
 }
 .acctRename p {
   flex-basis: 100%;
 }
 
-/* Add funds / move back */
-.acctForm {
+/* ==== Add funds / move back: a paper form on the tray ==== */
+.acctForm,
+.acctBatch {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--subtle);
+  gap: 12px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: var(--depth-0);
 }
 .acctForm[hidden] {
   display: none;
 }
 .acctForm h3,
 .acctBatch h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0;
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 720;
+  letter-spacing: -0.01em;
+}
+.acctFormIco {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
+}
+.acctFormIco.mint {
+  background: var(--mint);
+  color: #053b28;
+}
+.acctFormIco.lilac {
+  background: var(--lilac);
+  color: #fff;
 }
 .acctRows {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -362,115 +587,118 @@
 .acctRow {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .acctRowMain {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
+/* The token and the amount are wells sunk into the paper. */
 .acctRowMain select,
 .acctRowMain input {
   min-width: 0;
-  height: 42px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
+  height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-key);
+  background-color: var(--subtle);
   color: var(--ink);
+  box-shadow: var(--depth-well);
   font: inherit;
   font-size: 15px;
+  font-weight: 600;
+  transition: box-shadow var(--dur-base) var(--ease-out);
 }
 .acctRowMain select {
-  flex: 0 1 240px;
+  flex: 0 1 230px;
+  padding-right: 34px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23695361' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 12px center;
+  background-repeat: no-repeat;
+  background-size: 16px;
+  cursor: pointer;
+}
+[data-theme="dark"] .acctRowMain select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23bba4b6' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 .acctRowMain select option.none {
   color: var(--faint);
 }
 .acctRowMain input {
   flex: 1 1 100px;
+  font-size: 18px;
+  font-weight: 720;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
+.acctRowMain input::placeholder {
+  color: var(--muted);
+  opacity: 0.7;
+}
+.acctRowMain :is(select, input):focus-visible {
+  outline: none;
+  box-shadow: var(--depth-well-focus);
+}
 .acctRowMain input[aria-invalid="true"] {
-  border-color: var(--down);
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
 }
-.acctMax,
-.acctRemove {
-  flex-shrink: 0;
-  height: 42px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.acctRemove {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  padding: 0;
-}
-.acctMax:disabled,
-.acctRemove:disabled {
-  opacity: 0.45;
-  cursor: default;
+.acctRowMain :is(select, input):disabled {
+  color: var(--muted);
 }
 .acctRowLine,
-.dkCard p.acctRowLine {
+.acctPage p.acctRowLine {
+  margin: 0;
   padding-left: 4px;
   color: var(--muted);
   font-size: 12.5px;
 }
 .acctRowError,
-.dkCard p.acctRowError {
+.acctPage p.acctRowError {
+  margin: 0;
   padding-left: 4px;
   color: var(--down-strong);
   font-size: 12.5px;
-}
-.acctAddRow {
-  display: inline-flex;
-  align-self: flex-start;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 4px;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font-size: 14px;
   font-weight: 600;
-  cursor: pointer;
 }
-.acctAddRow:disabled {
-  color: var(--faint);
-  cursor: default;
+.acctAddRow.key {
+  align-self: flex-start;
 }
 .acctFoot,
-.dkCard p.acctFoot {
+.acctPage p.acctFoot {
+  margin: 0;
   color: var(--muted);
   font-size: 12.5px;
 }
-
-/* Transfers under way */
-.acctBatch {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 14px;
-  border-radius: 16px;
-  background: var(--soft);
+.acctFeeLine {
+  margin-top: -4px;
 }
-.acctBatch .prNotice {
+.acctForm .acctFormButtons {
+  border-top: 1px dashed var(--line-strong);
+  padding-top: 14px;
+}
+
+/* ==== Transfers under way ==== */
+.acctBatch {
+  align-items: flex-start;
+}
+.acctBatchTitle {
+  flex: 1;
+  min-width: 0;
+}
+.acctBatch h3 {
   align-self: stretch;
+}
+.acctBatch h3 .chip {
+  flex: none;
 }
 .acctLines {
   display: flex;
   flex-direction: column;
   align-self: stretch;
-  gap: 6px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -479,27 +707,239 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 10px;
+  padding: 10px 2px;
+  border-top: 1px solid var(--line);
   font-size: 14px;
+}
+.acctLines li:first-child {
+  border-top: 0;
 }
 .acctLineAmount {
   min-width: 90px;
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .acctLineState {
   display: inline-flex;
   flex: 1;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  min-width: 140px;
   color: var(--muted);
+}
+.acctLineDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--butter);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--butter) 30%, transparent);
 }
 .acctLines li.done .acctLineState {
   color: var(--up-strong);
-  font-weight: 600;
+  font-weight: 650;
 }
 .acctLines li.failed .acctLineState {
   color: var(--down-strong);
+}
+/* Transfers sit on the account's tray, or under its row while it is closed. */
+.acctItem > .acctBatch {
+  margin: 0 12px 12px;
+}
+.acctBatch .acctNotice {
+  align-self: stretch;
+  margin: 0;
+}
+
+/* An error with keys (an account that can't pay a network fee: Add USDC, Top up gas account), a hold. */
+div.acctError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--down-soft);
+}
+.acctBatch div.acctError {
+  align-self: stretch;
+}
+div.acctError .acctNoticeButtons {
+  margin-left: 0;
+}
+div.acctOnHold .acctRetryError {
+  flex-basis: 100%;
+}
+.acctRecovering {
+  margin: 0 0 4px;
+}
+
+/* Accounts made for websites, collapsed at the bottom of the list. */
+.acctSites {
+  margin-top: 16px;
+}
+.acctSites > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 8px 6px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+.acctSites > summary:hover {
+  background: var(--subtle);
+}
+.acctSites > summary::-webkit-details-marker {
+  display: none;
+}
+.acctSites > summary svg {
+  transition: rotate var(--dur-base) var(--ease-out);
+}
+.acctSites[open] > summary svg {
+  rotate: 180deg;
+}
+.acctSites > p.acctMuted {
+  margin: 0 6px 10px;
+}
+
+/* ==== Phone and side panel ==== */
+.dk.narrow .acctPageHead .dkTitle {
+  font-size: 30px;
+}
+.dk.narrow .acctCreate,
+.dk.narrow .acctPanel {
+  padding: 18px;
+  border-radius: 20px;
+}
+.dk.narrow .acctList {
+  padding: 6px;
+  border-radius: 20px;
+}
+@media (max-width: 520px) {
+  .acctHead {
+    gap: 10px;
+    padding: 10px 8px;
+  }
+  .acctBody {
+    padding: 2px 8px 10px;
+  }
+  .acctNotice,
+  .acctItem > .acctBatch {
+    margin: 0 8px 10px;
+  }
+  .acctForm,
+  .acctBatch {
+    padding: 14px 12px;
+  }
+  .acctRowMain {
+    flex-wrap: wrap;
+  }
+  .acctRowMain select {
+    flex: 1 1 100%;
+  }
+  .acctPageHead .acctCreateButton {
+    --wall: 3px;
+    min-height: 42px;
+    padding-inline: 14px;
+    font-size: 14px;
+  }
+  .acctDeckSum {
+    display: none;
+  }
+}
+
+/* ==== The account picker in the in-app platforms (AccountPicker.tsx; base rules in apps/protocol.css) ==== */
+.apPicker .apBar .objMini {
+  width: 36px;
+  height: 25px;
+  border-radius: 6px;
+}
+.pr .apPicker .apBar {
+  gap: 9px;
+  padding: 0 14px 3px 6px;
+  border-radius: var(--r-pill);
+  font-weight: 600;
+}
+.pr .apPicker.public .apBar {
+  --soft: var(--butter-soft);
+  --card: var(--butter-soft);
+  color: var(--butter-ink);
+}
+.apPicker .apAvatar.public {
+  background: var(--butter);
+  color: #4a3200;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -2px 0 rgb(0 0 0 / 0.18);
+}
+.pr .apPicker .apPop {
+  top: 50px;
+  padding: 8px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: var(--depth-float);
+  animation: acctPopIn var(--dur-quick) var(--ease-out);
+}
+@keyframes acctPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+.pr .apPicker:has(.apAsk) .apPop {
+  box-shadow: var(--depth-1);
+  animation: none;
+}
+.pr .apPicker .apMenu {
+  gap: 2px;
+}
+.pr .apPicker .apMenu button {
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  transition: background-color var(--dur-quick) ease;
+}
+.pr .apPicker .apMenu button:hover {
+  background: var(--subtle);
+}
+.pr .apPicker .apMenu button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+  background: var(--subtle);
+}
+/* The chosen account is sunk into the menu, as the Accounts page's front card row. */
+.pr .apPicker .apMenu button[aria-selected="true"] {
+  background: var(--key-well);
+  box-shadow: inset 0 2px 4px var(--sh-sunk);
+}
+.apPicker .apMenu .objMini {
+  width: 40px;
+  height: 28px;
+}
+.apPicker .apMenu .apAvatar {
+  width: 40px;
+  height: 28px;
+  border-radius: 7px;
+}
+.apPicker .apCheck {
+  color: var(--mint-ink);
+}
+.pr .apPicker .apMenu button.apSitesToggle {
+  min-height: 36px;
+}
+.pr .apPicker .apFoot {
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px 4px 2px;
+  border-top: 1px dashed var(--line-strong);
+}
+.objMini > .roundIcon {
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.6);
 }
 
 /* Home's accounts card */
@@ -567,71 +1007,4 @@
   display: flex;
   flex-shrink: 0;
   gap: 8px;
-}
-
-@media (max-width: 520px) {
-  .acctCard {
-    padding: 14px;
-  }
-  .acctPageHead .acctCreateButton {
-    height: 38px;
-    padding: 0 14px;
-    font-size: 14px;
-  }
-  .acctRowMain {
-    flex-wrap: wrap;
-  }
-  .acctRowMain select {
-    flex: 1 1 100%;
-  }
-  .acctForm {
-    padding: 12px;
-  }
-}
-
-/* An error with buttons (an account that can't pay a network fee: Add USDC, Top up gas account). */
-div.acctError {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-div.acctError .acctNoticeButtons {
-  margin-left: 0;
-}
-/* A withdrawal on hold (RelayStatus.blocked): the reason, the funds safe, Top up and retry; a retry's error below. */
-div.acctOnHold .acctRetryError {
-  flex-basis: 100%;
-}
-/* Funds left at an account in private form. */
-.dkCard p.acctHeld {
-  color: var(--text);
-}
-.acctFeeLine {
-  margin-top: 4px;
-}
-.acctRecovering {
-  margin: 0 0 12px;
-}
-/* Accounts made for websites, collapsed at the bottom of the list. */
-.acctSites {
-  margin-top: 16px;
-}
-.acctSites > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 2px;
-  font-weight: 600;
-  cursor: pointer;
-  list-style: none;
-}
-.acctSites > summary::-webkit-details-marker {
-  display: none;
-}
-.acctSites[open] > summary svg {
-  transform: rotate(180deg);
-}
-.acctSites > p.acctMuted {
-  margin: 0 0 10px;
 }

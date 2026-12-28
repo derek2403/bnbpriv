@@ -15,7 +15,7 @@
 // paid back in its own USDC or WBNB, else by the gas account, else from its own BNB; each card says which
 // (snap.sponsor.plan, accountStore.ts useFeePlan), and the sheet's fee row says how much.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronUp, Copy, Pencil, Plus, X } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Fuel, Pencil, Plus, RefreshCw, Route, X } from "lucide-react";
 import {
   ASSETS,
   formatAmount,
@@ -36,14 +36,17 @@ import {
 import { isNoFeePayer, openGasAccount, type AccountsRequest } from "./accountsNav";
 import { addAccount, loadPlan, openedAccount, refreshAccount, takeRecords, useAccount, useAccountList, useFeePlan, type AccountView } from "./accountStore";
 import { agoText, quickList } from "./apps/fastOpen";
-import { usedInText } from "./AccountPicker";
+import { accountColor, accountLogo, AccountMini, usedInText } from "./AccountPicker";
 import { startPoll } from "./apps/pacing";
 import { usd } from "./data";
 import { errorText } from "./errors";
 import Explain from "./Explain";
 import { checkIncoming, checkOutgoing, recordSpend, worthOf } from "./limits";
 import { TokenIcon } from "./Icons";
+import { AccountCard as CardObject, CardFan, DeckDots, MiniCard, type AccountCardProps } from "./Objects";
 import { mask, useHideBalances } from "./privacy";
+import Qr from "./Qr";
+import { Hops, InfoRow, Well } from "./Surfaces";
 import { nextRelayCheck, noteTransfers, pollRelay } from "./relayWatcher";
 import TxLink, { RelayTxLinks } from "./TxLink";
 import ViaNym from "./ViaNym";
@@ -223,12 +226,12 @@ async function rebuildBatches() {
 
 // ------------------------------------------------------------------ small parts
 
-function CopyButton({ address, name }: { address: string; name: string }) {
+function CopyButton({ address, name, className = "" }: { address: string; name: string; className?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
       type="button"
-      className="acctCopy"
+      className={`key sm acctCopy ${className}`.trim()}
       aria-label={copied ? "Copied" : `Copy address of ${name}`}
       title={address}
       onClick={async (e) => {
@@ -240,7 +243,7 @@ function CopyButton({ address, name }: { address: string; name: string }) {
         } catch {}
       }}
     >
-      <span>{copied ? "Copied" : short(address)}</span>
+      <span className={copied ? undefined : "mono"}>{copied ? "Copied" : short(address)}</span>
       {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
     </button>
   );
@@ -539,7 +542,12 @@ function MoveForm({
         if (ready) void submit();
       }}
     >
-      <h3>{title}</h3>
+      <h3>
+        <span className={`acctFormIco ${fund ? "mint" : "lilac"}`} aria-hidden>
+          {fund ? <ArrowDownToLine size={16} /> : <ArrowUpFromLine size={16} />}
+        </span>
+        {title}
+      </h3>
       {/* Only when it really holds nothing: dust shows as a row, with the core's words when moving it costs about as much. */}
       {!fund && !choices.length && !account.balances.some((b) => b.amount > 0n) && <p className="acctMuted">{name} holds nothing to move.</p>}
       <ul className="acctRows">
@@ -582,11 +590,11 @@ function MoveForm({
                   disabled={busy}
                   onChange={(e) => setRow(r.key, { text: e.target.value, max: false })}
                 />
-                <button type="button" className="acctMax" disabled={busy || !max} onClick={() => max && setRow(r.key, { text: formatAmount(max, decimalsOf(r.asset)).replace(/,/g, ""), max: !fund })}>
+                <button type="button" className="key sm acctMax" disabled={busy || !max} onClick={() => max && setRow(r.key, { text: formatAmount(max, decimalsOf(r.asset)).replace(/,/g, ""), max: !fund })}>
                   Max
                 </button>
                 {rows.length > 1 && (
-                  <button type="button" className="acctRemove" aria-label={`Remove ${r.asset}`} disabled={busy} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>
+                  <button type="button" className="key icon sm acctRemove" aria-label={`Remove ${r.asset}`} disabled={busy} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>
                     <X size={16} aria-hidden />
                   </button>
                 )}
@@ -602,7 +610,7 @@ function MoveForm({
       </ul>
       <button
         type="button"
-        className="acctAddRow"
+        className="key ghost sm acctAddRow"
         disabled={busy || !canAdd}
         onClick={() => {
           const next = choices.find((a) => !used.has(a));
@@ -621,15 +629,15 @@ function MoveForm({
       {failure && (
         <div className="acctError" role="alert">
           <span>{failure}</span>
-          {noPayer && <AccountFeeActions text={failure} addUsdc={() => openFund([newRow("USDC")])} />}
-          {mainGas && <MainGasActions />}
+          {noPayer && <AccountFeeActions text={failure} addUsdc={() => openFund([newRow("USDC")])} className="key sm" />}
+          {mainGas && <MainGasActions className="key sm" />}
         </div>
       )}
       <div className="acctFormButtons">
-        <button type="button" className="asSmallButton" onClick={close} disabled={busy}>
+        <button type="button" className="key" onClick={close} disabled={busy}>
           Cancel
         </button>
-        <button type="submit" className="asSmallButton dark" disabled={!ready}>
+        <button type="submit" className="key primary" disabled={!ready}>
           {busy ? (fund ? "Adding…" : "Moving…") : fund ? "Add funds" : "Move to private balance"}
         </button>
       </div>
@@ -702,8 +710,19 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
   }
   const heldText = itemList(held.map((l) => ({ asset: l.asset, amount: shown(l.amount, l.asset) })));
   return (
-    <section className="acctBatch" aria-label={fund ? `Adding funds to ${name}` : `Moving to your private balance from ${name}`}>
-      <h3>{fund ? `Adding funds to ${name}` : `Moving to your private balance from ${name}`}</h3>
+    <section className={`acctBatch${open ? " open" : ""}`} aria-label={fund ? `Adding funds to ${name}` : `Moving to your private balance from ${name}`}>
+      <h3>
+        <span className={`acctFormIco ${fund ? "mint" : "lilac"}`} aria-hidden>
+          {fund ? <ArrowDownToLine size={16} /> : <ArrowUpFromLine size={16} />}
+        </span>
+        <span className="acctBatchTitle">{fund ? `Adding funds to ${name}` : `Moving to your private balance from ${name}`}</span>
+        {open && (
+          <span className="chip nym">
+            <Hops />
+            Through the relay
+          </span>
+        )}
+      </h3>
       <ul className="acctLines">
         {batch.lines.map((l, i) => {
           const done = l.status?.state === "done";
@@ -715,7 +734,7 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
                 {shown(l.amount, l.asset)} {l.asset}
               </span>
               <span className="acctLineState">
-                {done && <Check size={15} aria-hidden />}
+                {done ? <Check size={15} aria-hidden /> : !failed && <i className="acctLineDot" aria-hidden />}
                 {lineText(l, now)}
                 {/* "Arrived · via Nym": the account's side of the transfer was read and sent through the mixnet. */}
                 {fund && (done || l.arriving) && <ViaNym before=" · " />}
@@ -731,7 +750,7 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
                 <TxLink hashes={l.sentHashes} label="Sent" />
               )}
               {failed && !l.error && (
-                <button type="button" className="asSmallButton" onClick={() => reopen(l.asset, l.amount)}>
+                <button type="button" className="key sm" onClick={() => reopen(l.asset, l.amount)}>
                   Try {l.asset} again
                 </button>
               )}
@@ -755,11 +774,11 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
             {block.reason}. {heldText} {held.length === 1 ? "is" : "are"} safe in the relay, locked to your wallet: nothing is lost.
           </span>
           <span className="acctNoticeButtons">
-            <button type="button" className="asSmallButton dark" disabled={!!retrying} onClick={() => void retry()}>
+            <button type="button" className="key sm primary" disabled={!!retrying} onClick={() => void retry()}>
               {retrying || (block.action === "top-up" ? "Top up and retry" : "Retry")}
             </button>
             {block.action === "top-up" && (
-              <button type="button" className="asSmallButton" onClick={openGasAccount}>
+              <button type="button" className="key sm" onClick={openGasAccount}>
                 Gas account
               </button>
             )}
@@ -774,7 +793,7 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
             {fund ? "in your private balance" : `in ${name}`} or safe in the relay, locked to your wallet: nothing is lost. SNAP! keeps checking.
           </span>
           <span className="acctNoticeButtons">
-            <button type="button" className="asSmallButton dark" disabled={checking} onClick={() => void checkAgain()}>
+            <button type="button" className="key sm primary" disabled={checking} onClick={() => void checkAgain()}>
               {checking ? "Checking…" : "Retry"}
             </button>
           </span>
@@ -794,28 +813,30 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
           </p>
           <p className="acctMuted">You can leave this page. SNAP! keeps moving it while the wallet is open.</p>
           {back && (
-            <button type="button" className="asSmallButton" onClick={back.go}>
+            <button type="button" className="key sm" onClick={back.go}>
               Back to {back.appName}
             </button>
           )}
         </>
       ) : allDone ? (
-        <div className="prNotice acctNotice" role="status">
-          <Check size={16} aria-hidden />
+        <div className="acctNotice" role="status">
+          <span className="ico mint" aria-hidden>
+            <Check />
+          </span>
           <span>{fund ? `Arrived in ${name}: ${summary}.` : `Back in your private balance: ${summary}.`}</span>
           <span className="acctNoticeButtons">
             {back && (
-              <button type="button" className="asSmallButton" onClick={back.go}>
+              <button type="button" className="key sm" onClick={back.go}>
                 Back to {back.appName}
               </button>
             )}
-            <button type="button" className="asSmallButton" onClick={dismiss}>
+            <button type="button" className="key sm ghost" onClick={dismiss}>
               Dismiss
             </button>
           </span>
         </div>
       ) : (
-        <button type="button" className="asSmallButton" onClick={dismiss}>
+        <button type="button" className="key sm ghost" onClick={dismiss}>
           Dismiss
         </button>
       )}
@@ -825,9 +846,10 @@ function BatchBlock({ batch, name, now, back, reopen }: { batch: Batch; name: st
 
 // ------------------------------------------------------------------ one account
 
-function AccountCard({
+function AccountRow({
   account,
   expanded,
+  selected = false,
   toggle,
   form,
   setForm,
@@ -843,6 +865,8 @@ function AccountCard({
 }: {
   account: AccountView;
   expanded: boolean;
+  /** The account the card deck shows in front. */
+  selected?: boolean;
   toggle: () => void;
   form: FormSpec | null;
   setForm: (f: FormSpec | null) => void;
@@ -938,11 +962,9 @@ function AccountCard({
     }
   }
   return (
-    <li id={`account-${account.index}`} className={`dkCard acctCard ${expanded ? "open" : ""}`}>
+    <li id={`account-${account.index}`} className={`acctItem${expanded ? " open" : ""}${selected ? " on" : ""}`}>
       <div className="acctHead" onClick={toggle}>
-        <span className="dkAvatar acctAvatar" aria-hidden>
-          {name0[0]?.toUpperCase() ?? "A"}
-        </span>
+        <AccountMini account={account} />
         <div className="acctTitle">
           <h2>
             <button type="button" aria-expanded={expanded} onClick={(e) => (e.stopPropagation(), toggle())}>
@@ -950,25 +972,28 @@ function AccountCard({
             </button>
           </h2>
           <div className="acctSub">
-            <CopyButton address={account.address} name={name0} />
             {used && <span className="acctUsed">{used}</span>}
-            {adding && <span className="acctBadge">Adding funds…</span>}
-            {moving && <span className="acctBadge">Moving to private…</span>}
+            {/* On a phone the row keeps to its name and app; the address key moves into the open account. */}
+            <CopyButton address={account.address} name={name0} className={used ? "inRow" : undefined} />
+            {adding && <span className="chip accounts acctBadge">Adding funds…</span>}
+            {moving && <span className="chip nym acctBadge">Moving to private…</span>}
           </div>
         </div>
-        <strong className="acctTotal" title={unknown ? "Its balance couldn't be read just now" : undefined}>
+        <strong className={`acctTotal${unknown || reading ? " muted" : ""}`} title={unknown ? "Its balance couldn't be read just now" : undefined}>
           {unknown ? "Unavailable" : reading ? "Reading…" : mask(hidden, usd(account.totalUsd))}
         </strong>
-        {expanded ? <ChevronUp size={18} className="acctChevron" aria-hidden /> : <ChevronDown size={18} className="acctChevron" aria-hidden />}
+        <ChevronDown size={18} className="acctChevron" aria-hidden />
       </div>
 
       {notice && (
-        <div className="prNotice acctNotice" role="status">
-          <Check size={16} aria-hidden />
+        <div className="acctNotice" role="status">
+          <span className="ico mint" aria-hidden>
+            <Check />
+          </span>
           <span>{notice}</span>
           {back && (
             <span className="acctNoticeButtons">
-              <button type="button" className="asSmallButton" onClick={back.go}>
+              <button type="button" className="key sm" onClick={back.go}>
                 Back to {back.appName}
               </button>
             </span>
@@ -981,14 +1006,15 @@ function AccountCard({
           {unknown ? (
             <div className="acctUnavailable" role="alert">
               <span>Balance unavailable</span>
-              <button type="button" className="asSmallButton" disabled={updating} onClick={() => void refresh()}>
+              <button type="button" className="key sm" disabled={updating} onClick={() => void refresh()}>
                 {updating ? "Reading…" : "Try again"}
               </button>
             </div>
           ) : (
             <>
+              {used && <CopyButton address={account.address} name={name0} className="inBody" />}
               <div className="acctHoldHead">
-                <span className="dkLabel">Holdings · public at this address</span>
+                <span className="acctHoldLabel">Holdings · public at this address</span>
                 {updating || reading ? (
                   <small className="acctMuted">
                     Updating…
@@ -1041,7 +1067,7 @@ function AccountCard({
                 </tbody>
               </table>
               {plan && (
-                <p className="acctGas">
+                <InfoRow icon={<Fuel />} tone="butter" className={`acctGas${plan.payer === "none" ? " acctGasNone" : ""}`}>
                   {plan.payer === "none" ? (
                     // The gas account helps an account only with the switch and the station on (live/sponsor.ts).
                     <>
@@ -1076,10 +1102,10 @@ function AccountCard({
                   ) : (
                     plan.text
                   )}
-                </p>
+                </InfoRow>
               )}
               {privateHeld.map((b) => (
-                <p key={b.asset} className="acctGas acctHeld">
+                <p key={b.asset} className="acctHeld">
                   {mask(hidden, shown(b.amount, b.asset))} {b.asset} is at {name0} in private form ·{" "}
                   <button type="button" className="acctLink" disabled={!!heldBusy} onClick={() => void sendHeld(b)}>
                     {heldBusy === b.asset ? "Sending…" : "Send it to your private balance"}
@@ -1089,7 +1115,7 @@ function AccountCard({
               {heldError && (
                 <div className="acctError" role="alert">
                   <span>{heldError}</span>
-                  {heldNoPayer && <AccountFeeActions text={heldError} addUsdc={() => openForm("fund", [newRow("USDC")])} />}
+                  {heldNoPayer && <AccountFeeActions text={heldError} addUsdc={() => openForm("fund", [newRow("USDC")])} className="key sm" />}
                 </div>
               )}
             </>
@@ -1116,12 +1142,15 @@ function AccountCard({
                 }
               }}
             >
-              <input aria-label={`New name for ${name0}`} value={name} maxLength={NAME_MAX} autoFocus onChange={(e) => setName(e.target.value)} />
-              <button type="submit" className="asSmallButton dark" disabled={saving || !name.trim()}>
-                Save
-              </button>
-              <button type="button" className="asSmallButton" onClick={() => setRenaming(false)}>
+              <span className="well acctRenameWell">
+                <Pencil size={17} aria-hidden />
+                <input aria-label={`New name for ${name0}`} value={name} maxLength={NAME_MAX} autoFocus onChange={(e) => setName(e.target.value)} />
+              </span>
+              <button type="button" className="key" onClick={() => setRenaming(false)}>
                 Cancel
+              </button>
+              <button type="submit" className="key primary" disabled={saving || !name.trim()}>
+                Save
               </button>
               {name.trim() && name.trim() !== name0 && duplicate(name.trim(), account.index) && <p className="acctMuted">You already have an account named {name.trim()}</p>}
               {renameError && <p className="acctError">{renameError}</p>}
@@ -1129,21 +1158,22 @@ function AccountCard({
           ) : (
             !form && (
               <div className="acctActions">
-                <button type="button" className="acctAction" onClick={() => openForm("fund")}>
-                  <ArrowDownToLine size={17} aria-hidden /> Add funds
+                <button type="button" className="key primary acctAdd" onClick={() => openForm("fund")}>
+                  <Plus size={18} aria-hidden /> Add funds
                 </button>
-                <button type="button" className="acctAction" disabled={unknown || !account.balances.some((b) => b.amount > 0n)} onClick={() => openForm("return")}>
+                <button type="button" className="key" disabled={unknown || !account.balances.some((b) => b.amount > 0n)} onClick={() => openForm("return")}>
                   <ArrowUpFromLine size={17} aria-hidden /> Move to private balance
                 </button>
                 <button
                   type="button"
-                  className="acctAction"
+                  className="key acctRenameKey"
+                  title="Rename"
                   onClick={() => {
                     setName(name0);
                     setRenaming(true);
                   }}
                 >
-                  <Pencil size={16} aria-hidden /> Rename
+                  <Pencil size={16} aria-hidden /> <span className="acctKeyText">Rename</span>
                 </button>
               </div>
             )
@@ -1197,6 +1227,8 @@ function CreateForm({ initial, existing, cancel, created }: { initial: string; e
   const [error, setError] = useState("");
   const clean = name.trim().slice(0, NAME_MAX);
   const dup = !!clean && existing.some((a) => a.label.trim().toLowerCase() === clean.toLowerCase());
+  // The new account's card colour: the next index (accounts keep theirs by index, AccountPicker.tsx accountColor).
+  const nextIndex = existing.reduce((m, a) => Math.max(m, a.index + 1), 0);
   useEffect(() => {
     setSlow(false);
     if (!busy) return;
@@ -1205,7 +1237,7 @@ function CreateForm({ initial, existing, cancel, created }: { initial: string; e
   }, [busy]);
   return (
     <form
-      className="dkCard acctCreate"
+      className="acctCreate"
       aria-label="Create account"
       onSubmit={async (e) => {
         e.preventDefault();
@@ -1222,10 +1254,13 @@ function CreateForm({ initial, existing, cancel, created }: { initial: string; e
         }
       }}
     >
-      <label className="acctField">
-        <span>Account name</span>
-        <input autoFocus placeholder="e.g. Trading" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} />
+      <h2 className="acctCreateTitle">New account</h2>
+      <label className="fieldLabel" htmlFor="acct-create-name">
+        Account name
       </label>
+      <Well icon={<MiniCard color={accountColor(nextIndex)} letter={(clean[0] ?? "+").toUpperCase()} />}>
+        <input id="acct-create-name" autoFocus placeholder="e.g. Trading" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} />
+      </Well>
       {dup && <p className="acctMuted">You already have an account named {clean}</p>}
       <p className="acctMuted">A new address from your recovery phrase. Nothing goes on the chain until you add funds.</p>
       {busy && slow && (
@@ -1239,14 +1274,90 @@ function CreateForm({ initial, existing, cancel, created }: { initial: string; e
         </p>
       )}
       <div className="acctFormButtons">
-        <button type="button" className="asSmallButton" onClick={cancel} disabled={busy}>
+        <button type="button" className="key" onClick={cancel} disabled={busy}>
           Cancel
         </button>
-        <button type="submit" className="asSmallButton dark" disabled={busy || !clean}>
+        <button type="submit" className="key primary" disabled={busy || !clean}>
           {busy ? "Creating…" : "Create account"}
         </button>
       </div>
     </form>
+  );
+}
+
+// ------------------------------------------------------------------ the card deck (the page's one object)
+
+const narrowQuery = "(max-width: 520px)";
+/** A shorter deck on a phone and in the extension's side panel. */
+function useNarrow() {
+  return useSyncExternalStore(
+    (update) => {
+      const m = window.matchMedia(narrowQuery);
+      m.addEventListener("change", update);
+      return () => m.removeEventListener("change", update);
+    },
+    () => window.matchMedia(narrowQuery).matches,
+    () => false,
+  );
+}
+
+/** An account as a card face: the drawn value is "…" while it is read and "–" when it couldn't be. */
+function cardOf(a: AccountView, front: boolean): AccountCardProps {
+  return {
+    name: a.label,
+    app: usedInText(a) || "Account",
+    logo: accountLogo(a, 28),
+    value: unread(a) ? "–" : a.pending ? "…" : usd(a.totalUsd),
+    address: short(a.address),
+    fullAddress: a.address,
+    color: accountColor(a.index),
+    // Only the front card can be flipped: only it draws its QR code.
+    qr: front ? <Qr text={a.address} size={78} label={`QR code of ${a.label}'s address`} /> : undefined,
+    back: "Funded privately through the relay. Send only BNB Chain tokens here.",
+  };
+}
+
+/**
+ * The user's accounts as a deck of cards (Objects.tsx CardFan): flick with the arrow keys under it, a swipe or a tap
+ * on a side card; Flip (or a tap on the front card) turns it over for the address and its QR code. The deck is
+ * aria-hidden: the list below is the real content, and the keys say which account is in front.
+ */
+function AccountDeck({ accounts, at, flipped, go, flip }: { accounts: AccountView[]; at: number; flipped: boolean; go: (i: number) => void; flip: () => void }) {
+  const { hidden } = useHideBalances();
+  const narrow = useNarrow();
+  const n = accounts.length;
+  const front = accounts[at];
+  const cards = useMemo(() => accounts.map((a, i) => cardOf(a, i === at)), [accounts, at]);
+  if (!front) return null;
+  const total = accounts.reduce((t, a) => t + (unread(a) ? 0 : a.totalUsd), 0);
+  return (
+    <div className="acctDeck">
+      <CardFan cards={cards} index={at} onIndex={go} flipped={flipped} onFlip={flip} compact={narrow} />
+      <div className="acctDeckCtl">
+        <button type="button" className="key icon sm" aria-label="Previous account" disabled={n < 2} onClick={() => go((at - 1 + n) % n)}>
+          <ChevronLeft size={18} aria-hidden />
+        </button>
+        {n <= 8 ? <DeckDots count={n} index={at} /> : <span className="acctDeckCount" aria-hidden>{`${at + 1} / ${n}`}</span>}
+        <span className="acctDeckRight">
+          <button type="button" className="key sm" aria-pressed={flipped} title="Show the address and its QR code" onClick={flip}>
+            <RefreshCw size={15} aria-hidden /> Flip
+          </button>
+          <button type="button" className="key icon sm" aria-label="Next account" disabled={n < 2} onClick={() => go((at + 1) % n)}>
+            <ChevronRight size={18} aria-hidden />
+          </button>
+        </span>
+      </div>
+      {/* What the deck shows, for screen readers (the deck itself is drawn only). */}
+      <p className="srOnly" aria-live="polite">
+        {`Card ${at + 1} of ${n}: ${front.label}${flipped ? ", turned over to its address" : ""}`}
+      </p>
+      <p className="acctDeckSum">
+        <span>
+          {n} {n === 1 ? "account" : "accounts"}
+        </span>
+        <b>{mask(hidden, usd(total))}</b>
+      </p>
+    </div>
   );
 }
 
@@ -1274,6 +1385,13 @@ export default function AccountsPage({
   const [notice, setNotice] = useState<{ index: number; text: string } | null>(null);
   const [privateBalances, setPrivate] = useState<Balance[] | null>(() => cachedBalances({ kind: "main", address: "0x" }) ?? null);
   const [sitesOpen, setSitesOpen] = useState(false);
+  /** The account in front of the deck (its index), and whether it is turned over. */
+  const [front, setFront] = useState<number | null>(null);
+  const [flipped, setFlipped] = useState(false);
+  const show = (index: number) => {
+    setFront(index);
+    setFlipped(false);
+  };
   useSyncExternalStore(subscribeBatches, () => batchVersion, () => 0);
   const [now, setNow] = useState(() => Date.now());
   const [openedAt] = useState(() => Date.now());
@@ -1323,6 +1441,7 @@ export default function AccountsPage({
     const target = accounts.find((a) => a.index === index);
     if (!target) return;
     if (isSiteAccount(target)) setSitesOpen(true);
+    else show(index);
     setExpanded((s) => new Set([...s, index]));
     if (request.fund?.length) setForm({ index, kind: "fund", rows: request.fund.map((f) => newRow(f.asset, f.amount ?? "")) });
     else if (request.moveBack) setForm({ index, kind: "return", rows: [] });
@@ -1404,15 +1523,22 @@ export default function AccountsPage({
   const duplicate = (name: string, index: number) => !!accounts?.some((a) => a.index !== index && a.label.trim().toLowerCase() === name.toLowerCase());
 
   const list = accounts ?? [];
-  // Accounts made for websites go under "Site accounts", at the bottom.
+  // Accounts made for websites go under "Site accounts", at the bottom (and not in the deck).
   const mine = list.filter((a) => !isSiteAccount(a));
   const sites = list.filter(isSiteAccount);
-  const card = (a: AccountView) => (
-    <AccountCard
+  const at = Math.max(0, mine.findIndex((a) => a.index === front));
+  const frontIndex = mine[at]?.index;
+  const row = (a: AccountView) => (
+    <AccountRow
       key={a.index}
       account={a}
       expanded={expanded.has(a.index)}
-      toggle={() => toggle(a.index)}
+      selected={a.index === frontIndex && mine.length > 1}
+      toggle={() => {
+        // Opening a row brings its card to the front of the deck.
+        if (!isSiteAccount(a) && !expanded.has(a.index)) show(a.index);
+        toggle(a.index);
+      }}
       form={form?.index === a.index ? form : null}
       setForm={setForm}
       privateBalances={privateBalances}
@@ -1431,7 +1557,7 @@ export default function AccountsPage({
       <div className="acctPageHead">
         <h1 className="dkTitle">Accounts</h1>
         {!creating && (
-          <button type="button" className="primary acctCreateButton" onClick={() => setCreating({ name: "" })}>
+          <button type="button" className="key primary acctCreateButton" onClick={() => setCreating({ name: "" })}>
             <Plus size={18} aria-hidden /> Create account
           </button>
         )}
@@ -1455,6 +1581,7 @@ export default function AccountsPage({
           cancel={() => setCreating(null)}
           created={(a) => {
             setCreating(null);
+            show(a.index);
             setExpanded((s) => new Set([...s, a.index]));
             setForm({ index: a.index, kind: "fund", rows: [] });
             setNotice({ index: a.index, text: `Created ${a.label}. Add funds to start using it.` });
@@ -1471,49 +1598,70 @@ export default function AccountsPage({
       )}
 
       {recovering && list.length === 0 ? (
-        <div className="dkCard acctMuted acctRecovering" role="status" aria-busy="true">
-          Still finding your accounts… They appear here as your recovery phrase turns them up.
+        <div className="acctPanel acctMuted acctRecovering" role="status" aria-busy="true">
+          <Hops /> Still finding your accounts… They appear here as your recovery phrase turns them up.
         </div>
       ) : error && !accounts ? (
-        <div className="dkCard acctListError" role="alert">
+        <div className="acctPanel acctListError" role="alert">
           <span>Couldn&apos;t read your accounts.</span>
-          <button type="button" className="asSmallButton" onClick={() => void reload()}>
+          <button type="button" className="key sm" onClick={() => void reload()}>
             Try again
           </button>
         </div>
       ) : !accounts ? (
-        <div className="dkCard acctMuted" aria-busy="true">
+        <div className="acctPanel acctMuted" aria-busy="true">
           {loading ? "Reading your accounts…" : "Loading…"}
         </div>
       ) : list.length === 0 ? (
         !creating && (
-          <section className="dkCard acctEmpty">
-            <h2>No accounts yet</h2>
-            <p>Create an account, add funds to it, then pick it in any app.</p>
-            <button type="button" className="primary" onClick={() => setCreating({ name: "" })}>
-              Create your first account
-            </button>
+          <section className="acctPanel acctEmpty">
+            <div className="acctEmptyCard" aria-hidden>
+              <CardObject name="Your first account" app="Funded through the relay" value="$0.00" address="0x····…····" color="sky" hidden={false} />
+            </div>
+            <div className="acctEmptyText">
+              <h2>No accounts yet</h2>
+              <p>Create an account, add funds to it, then pick it in any app.</p>
+              <button type="button" className="key primary lg" onClick={() => setCreating({ name: "" })}>
+                <Plus size={18} aria-hidden /> Create your first account
+              </button>
+            </div>
           </section>
         )
       ) : (
-        <>
+        <div className={`acctMain${mine.length ? " withDeck" : ""}`}>
           {mine.length > 0 && (
-            <ul className="acctList" aria-label="Your accounts">
-              {mine.map(card)}
-            </ul>
+            <div className="acctDeckCol">
+              <AccountDeck
+                accounts={mine}
+                at={at}
+                flipped={flipped}
+                go={(i) => show(mine[i]!.index)}
+                flip={() => setFlipped((f) => !f)}
+              />
+              <InfoRow icon={<Route />} tone="lilac" className="acctRelayNote">
+                <b>Funded through the relay.</b> The chain shows no direct transfer from your main account.
+              </InfoRow>
+            </div>
           )}
-          {sites.length > 0 && (
-            <details className="acctSites" open={sitesOpen} onToggle={(e) => setSitesOpen(e.currentTarget.open)}>
-              <summary>
-                Site accounts ({sites.length}) <ChevronDown size={16} aria-hidden />
-              </summary>
-              <p className="acctMuted">Made when a website connected: each site sees only its own account.</p>
-              <ul className="acctList" aria-label="Site accounts">
-                {sites.map(card)}
+          <div className="acctListCol">
+            {mine.length > 0 && (
+              <ul className="acctList" aria-label="Your accounts">
+                {mine.map(row)}
               </ul>
-            </details>
-          )}
-        </>
+            )}
+            {sites.length > 0 && (
+              <details className="acctSites" open={sitesOpen} onToggle={(e) => setSitesOpen(e.currentTarget.open)}>
+                <summary>
+                  Site accounts ({sites.length}) <ChevronDown size={16} aria-hidden />
+                </summary>
+                <p className="acctMuted">Made when a website connected: each site sees only its own account.</p>
+                <ul className="acctList" aria-label="Site accounts">
+                  {sites.map(row)}
+                </ul>
+              </details>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

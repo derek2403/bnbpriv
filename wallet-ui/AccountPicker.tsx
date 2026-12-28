@@ -5,7 +5,7 @@
 //
 // Balances come from the one shared store (accountStore.ts): the list for the menu, the active account polled by
 // ProtocolApp. The main account's public balances are read here (readMainWallet), once, and again after an action.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, ChevronDown, Eye, LoaderCircle, Plus, Settings2, ShieldCheck } from "lucide-react";
 import { ASSETS, MAIN_ACCOUNT, formatAmount, type Protocol, type SubWallet } from "@snap/utils/mock";
 
@@ -13,6 +13,8 @@ import { openAccounts } from "./accountsNav";
 import { useAccount, useAccountList, type AccountView } from "./accountStore";
 import { apps } from "./apps/catalog";
 import { usd } from "./data";
+import { AppImage, hasAppImage } from "./Icons";
+import { cardColor, MiniCard, type CardColor } from "./Objects";
 import { mask } from "./privacy";
 import { getSnap } from "./snap";
 import ViaNym from "./ViaNym";
@@ -44,6 +46,20 @@ export const usedInText = (w: Pick<SubWallet, "apps" | "protocol">) => {
 export const listText = (items: string[]) => (items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
 /** An account made for a website (connect sheet): listed under "Site accounts", never picked by default. */
 export const isSiteAccount = (w: Pick<SubWallet, "protocol">) => w.protocol === "other";
+/**
+ * An account's card colour (Objects.tsx): berry is the main account (MAIN_ACCOUNT, -1); every account keeps its own
+ * colour by its index, so it is the same card on the Accounts page, in its settings and in this picker.
+ */
+export const accountColor = (index: number): CardColor => (index < 0 ? "berry" : cardColor(index + 1));
+/** The logo of the first app an account was used in (`size` px, round), or undefined: the card draws its letter. */
+export function accountLogo(w: Pick<SubWallet, "apps" | "protocol" | "label">, size: number): ReactNode {
+  const id = appsOf(w).find(hasAppImage);
+  return id ? <AppImage id={id} name={w.label} size={size} /> : undefined;
+}
+/** An account as a 40 x 28 card, in place of a letter avatar (decorative). */
+export function AccountMini({ account }: { account: Pick<SubWallet, "apps" | "protocol" | "label" | "index"> }) {
+  return <MiniCard color={accountColor(account.index)} logo={accountLogo(account, 16)} letter={(account.label[0] ?? "?").toUpperCase()} />;
+}
 const totalOf = (w: Pick<SubWallet, "balances" | "totalUsd">) => w.totalUsd ?? w.balances.reduce((t, b) => t + (b.usd ?? 0), 0);
 
 // ------------------------------------------------------------------ the remembered choice
@@ -239,9 +255,7 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
   const siteChosen = sites.some((a) => a.index === value);
   const option = (a: AccountView) => (
     <button key={a.index} type="button" role="option" aria-selected={a.index === value} onClick={() => pick(a.index)}>
-      <span className="apAvatar" aria-hidden>
-        {(a.label[0] ?? "?").toUpperCase()}
-      </span>
+      <AccountMini account={a} />
       <span className="apOpt">
         <b>{a.label}</b>
         <small>
@@ -278,9 +292,13 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
         onClick={() => setOpen((o) => !o)}
         disabled={mustPick}
       >
-        <span className="apAvatar" aria-hidden>
-          {isMain ? <Eye size={15} /> : (name[0] ?? "?").toUpperCase()}
-        </span>
+        {isMain || !current ? (
+          <span className={`apAvatar${isMain ? " public" : ""}`} aria-hidden>
+            {isMain ? <Eye size={15} /> : (name[0] ?? "?").toUpperCase()}
+          </span>
+        ) : (
+          <AccountMini account={current} />
+        )}
         <span className="apName">{name}</span>
         {value !== null && <span className="apTotal">· {(current as AccountView | null)?.pending ? "Reading…" : money(current)}</span>}
         {value !== null && value >= 0 && <ViaNym compact />}
@@ -338,11 +356,11 @@ export default function AccountPicker({ appId, appName, value, onChange, hidden 
             </p>
           )}
           <div className="apFoot">
-            <button type="button" className="prGhost" onClick={() => openAccounts({ create: {}, from })}>
-              <Plus size={15} /> Create account
+            <button type="button" className="key sm" onClick={() => openAccounts({ create: {}, from })}>
+              <Plus size={15} aria-hidden /> Create account
             </button>
-            <button type="button" className="prGhost" onClick={() => openAccounts({ from })}>
-              <Settings2 size={15} /> Manage accounts
+            <button type="button" className="key sm ghost" onClick={() => openAccounts({ from })}>
+              <Settings2 size={15} aria-hidden /> Manage accounts
             </button>
           </div>
         </div>
