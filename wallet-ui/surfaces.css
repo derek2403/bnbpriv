@@ -1,0 +1,510 @@
+/* ---- Shared surfaces (direction C, wallet-ui/DESIGN.md): plates, chips, wells, the amount well, meters, toasts,
+   info rows. React wrappers are in Surfaces.tsx; the classes work on their own too.
+   None of these is pressable: depth-0 and depth-1 surfaces never carry a key's wall. ---- */
+
+/* ==== Plate (depth-1): cards, side panels, grouped content. A 4 px slab wall under the face, no outline. ==== */
+.plate {
+  position: relative;
+  padding: 22px 24px 24px;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--depth-1);
+  transition:
+    box-shadow var(--dur-base) var(--ease-out),
+    translate var(--dur-base) var(--ease-out),
+    background-color 0.3s;
+}
+.plate.tight {
+  padding: 14px 16px;
+}
+/* A plate that is itself a link or opens something lifts on hover (the whole plate is the target, not a key). */
+.plate.lift:hover {
+  translate: 0 -2px;
+  box-shadow: var(--depth-1-hover);
+}
+/* Paper (depth-0): lists and read-only blocks inside a plate or on the page. Never pressable. */
+.plate.flat {
+  background: var(--card);
+  box-shadow: var(--depth-0);
+}
+/* A sunk panel inside a plate (an info box, a well of facts). */
+.plate.sunk {
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+}
+.plateTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.dk.narrow .plate {
+  padding: 18px;
+  border-radius: 20px;
+}
+
+/* ==== Chips: what something is (Private, Public, Through Nym, Testnet). Flat labels with a 2 px wall. ==== */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--plum);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 2px 0 var(--chip-wall, transparent);
+  --chip-wall: color-mix(in srgb, var(--select) 30%, transparent);
+}
+.chip > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.4;
+}
+.chip.private {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  --chip-wall: color-mix(in srgb, var(--mint) 45%, transparent);
+}
+.chip.public {
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+  --chip-wall: color-mix(in srgb, var(--butter) 60%, transparent);
+}
+.chip.nym {
+  background: var(--lilac-soft);
+  color: var(--lilac-ink);
+  --chip-wall: color-mix(in srgb, var(--lilac) 45%, transparent);
+}
+.chip.accounts {
+  background: var(--sky-soft);
+  color: var(--sky-ink);
+  --chip-wall: color-mix(in srgb, var(--sky) 40%, transparent);
+}
+.chip.testnet {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  --chip-wall: transparent;
+}
+.chip.danger {
+  background: var(--down-soft);
+  color: var(--down-strong);
+  --chip-wall: color-mix(in srgb, var(--down) 35%, transparent);
+}
+.chip.lg {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 13px;
+}
+/* Three dots hopping one after another: traffic going through the mixnet. Decorative (aria-hidden). */
+.hops {
+  display: inline-flex;
+  gap: 3px;
+}
+.hops > i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.25;
+  animation: surfHop 1.2s infinite;
+}
+.hops > i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.hops > i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@keyframes surfHop {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: none;
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/* ==== Wells: a field sunk into the plate. <div class="well"><Icon/><input/></div> ==== */
+.fieldLabel {
+  display: block;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.well {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 16px;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  color: var(--muted);
+  box-shadow: var(--depth-well);
+  transition: box-shadow var(--dur-base) var(--ease-out);
+}
+.well:focus-within {
+  box-shadow: var(--depth-well-focus);
+}
+.well[data-invalid="true"] {
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
+}
+.well > :is(input, textarea, select) {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 550 15px var(--f-sans);
+}
+.well > :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+.well > svg {
+  flex: none;
+}
+
+/* ==== Amount well: the big number you type, a token key on the right, a foot line under it ==== */
+.amountWell {
+  padding: 16px 16px 14px;
+  border-radius: 20px;
+  background: var(--subtle);
+  box-shadow: inset 0 2px 5px var(--sh-sunk), inset 0 0 0 1px var(--line);
+  transition: box-shadow var(--dur-base) var(--ease-out);
+}
+.amountWell:focus-within {
+  box-shadow:
+    inset 0 2px 5px var(--sh-sunk),
+    inset 0 0 0 1.5px var(--select),
+    0 0 0 4px color-mix(in srgb, var(--select) 22%, transparent);
+}
+.amountWell[data-invalid="true"] {
+  box-shadow: inset 0 2px 5px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
+}
+.amountTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.amountTop > input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 780 44px/1.1 var(--f-sans);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.amountTop > input::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+.amountWell[data-invalid="true"] .amountTop > input {
+  color: var(--down);
+}
+.dk.narrow .amountTop > input {
+  font-size: 38px;
+}
+.amountFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+/* The token key inside the amount well: a pill key with the coin. */
+:root .key.tokenPick {
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 10px var(--wall) 6px;
+  border-radius: var(--r-pill);
+  font-size: 15px;
+}
+.key.tokenPick img {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+/* ==== Meter: a bar of toy slabs, one per part (private, public, accounts, positions); a legend below ==== */
+.meter {
+  display: flex;
+  gap: 4px;
+  height: 26px;
+  margin: 20px 0 12px;
+}
+.meter > i {
+  flex: var(--part, 1) 1 0;
+  min-width: 14px;
+  border-radius: 8px;
+  background: var(--c, var(--berry));
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.45),
+    inset 0 -4px 0 rgb(0 0 0 / 0.2),
+    0 2px 3px var(--sh-near);
+  transform-origin: 0 50%;
+}
+.meter.sm {
+  height: 14px;
+  margin: 10px 0 8px;
+}
+.meter.sm > i {
+  min-width: 8px;
+  border-radius: 5px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), inset 0 -2px 0 rgb(0 0 0 / 0.2);
+}
+.meter.assemble > i {
+  animation: surfSlabIn 0.7s var(--ease-spring) backwards;
+  animation-delay: calc(var(--n, 0) * 80ms);
+}
+@keyframes surfSlabIn {
+  from {
+    opacity: 0;
+    transform: scaleX(0.2) translateY(-14px);
+  }
+}
+.meterLegend {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 4), auto);
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 0;
+}
+.meterLegend > div {
+  display: grid;
+  gap: 1px;
+}
+.meterLegend dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.meterLegend dt > i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--c);
+  box-shadow: 0 1.5px 0 rgb(0 0 0 / 0.2);
+}
+.meterLegend dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+.dk.narrow .meterLegend {
+  --cols: 2;
+}
+
+/* ==== Toast: a small plate that drops in at the bottom ==== */
+.toastHost {
+  position: fixed;
+  left: 50%;
+  bottom: calc(28px + env(safe-area-inset-bottom));
+  z-index: 90;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  translate: -50% 0;
+  pointer-events: none;
+}
+.dk.narrow ~ .toastHost,
+.toastHost.raised {
+  bottom: calc(100px + env(safe-area-inset-bottom));
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 12px 16px 14px 12px;
+  border-radius: var(--r-md);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+  box-shadow: var(--depth-float);
+  pointer-events: auto;
+  animation: surfToastIn 0.5s var(--ease-ticket) backwards;
+}
+.toast.out {
+  animation: surfToastOut 0.25s var(--ease-in) forwards;
+}
+.toast small {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.toast .led {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
+}
+.toast.danger .led {
+  background: var(--down-solid);
+  color: #fff;
+}
+.toast.info .led {
+  background: var(--lilac);
+  color: #fff;
+}
+.toast .led > svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 3;
+}
+@keyframes surfToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(30px) rotate(-3deg) scale(0.9);
+  }
+}
+@keyframes surfToastOut {
+  to {
+    opacity: 0;
+    transform: translateY(16px) scale(0.96);
+  }
+}
+
+/* ==== Info row: a sunk line with a coloured icon cap (privacy notes, fees) ==== */
+.infoRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 18px;
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  box-shadow: var(--depth-0);
+}
+.infoRow b {
+  color: var(--ink);
+  font-weight: 650;
+}
+.ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--c, var(--berry));
+  color: #fff;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
+}
+.ico > svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2.3;
+}
+.ico.mint {
+  --c: var(--mint);
+  color: #053b28;
+}
+.ico.butter {
+  --c: var(--butter);
+  color: #4a3200;
+}
+.ico.lilac {
+  --c: var(--lilac);
+}
+.ico.sky {
+  --c: var(--sky);
+}
+.ico.berry {
+  --c: var(--berry);
+}
+
+/* Paging dots under a deck of cards. */
+.dots {
+  display: flex;
+  gap: 6px;
+}
+.dots > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--line-strong);
+  transition: background-color 0.3s;
+}
+/* The chosen dot is a 22 px pill. Its width changes at once (no layout animation); the pill grows into it with a
+   transform-only animation from the left. */
+.dots > i.on {
+  width: 22px;
+  background: var(--berry);
+  transform-origin: 0 50%;
+  animation: dotGrow 0.3s var(--ease-out);
+}
+@keyframes dotGrow {
+  from {
+    transform: scaleX(0.32);
+  }
+}
+
+/* Coin icons (Icons.tsx TokenIcon lock / raised): a coin on the table, and the mint lock of a private balance. */
+.coinIcon {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+}
+.coinIcon.raised > .roundIcon {
+  box-shadow: 0 3px 0 rgb(0 0 0 / 0.16);
+}
+.coinIcon .lockDot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow: 0 0 0 2px var(--card), 0 2px 0 var(--mint-deep);
+}
