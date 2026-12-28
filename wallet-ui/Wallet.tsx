@@ -11,6 +11,7 @@ import NetworkBanner from "./NetworkBanner";
 import ConnectRequests from "./connect/ConnectRequests";
 import { WalletConnectRequests } from "./walletconnect/WalletConnect";
 import ConfirmSheet from "./ConfirmSheet";
+import { ToastHost } from "./Surfaces";
 
 import { onOpenTestTokens } from "./accountsNav";
 import { accounts as samples, holdings, tokens, usd, type Account } from "./data";
@@ -273,6 +274,8 @@ function WalletApp() {
       <WalletConnectRequests changed={reload} />
       {/* The core asks here before every transaction or signature (snap.ts registers it as the confirm hook). */}
       <ConfirmSheet />
+      {/* toast("Address copied"): one host for the whole wallet, above the phone's floating tab bar. */}
+      <ToastHost raised={!wide} />
     </>
   );
 }

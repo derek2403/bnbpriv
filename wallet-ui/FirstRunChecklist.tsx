@@ -97,7 +97,7 @@ export default function FirstRunChecklist({
             {allDone ? "You've tried everything SNAP! does. Hide this card whenever you like." : `${count} of ${steps.length} done`}
           </small>
         </div>
-        <button type="button" className="frDismiss" aria-label="Hide this card" title="Hide" onClick={dismiss}>
+        <button type="button" className="key icon sm frDismiss" aria-label="Hide this card" title="Hide" onClick={dismiss}>
           <X size={16} />
         </button>
       </div>
@@ -131,7 +131,7 @@ export default function FirstRunChecklist({
         })}
       </ol>
       {allDone && (
-        <button type="button" className="frHide" onClick={dismiss}>
+        <button type="button" className="key sm frHide" onClick={dismiss}>
           Hide
         </button>
       )}

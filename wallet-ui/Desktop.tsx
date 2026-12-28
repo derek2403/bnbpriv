@@ -7,7 +7,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Check,
-  CircleDollarSign,
+  Droplets,
   Eye,
   EyeOff,
   History,
@@ -65,7 +65,10 @@ import SendPage from "./SendPage";
 import { takeLinkFromLocation } from "./payLinks";
 import { takeMarketFromLocation } from "./apps/marketLinks";
 import { publicPart, usePublicBalances } from "./publicBalances";
-import GasCard, { GasRow } from "./GasCard";
+import GasCard from "./GasCard";
+import { BalanceSplit, GasPlate, NymCard, NymChip, VaultPlate, type BalancePart } from "./HomeCards";
+import { ToyKey } from "./Keys";
+import { CardFan, cardColor, MiniCard } from "./Objects";
 import { isGasStation, loadGasInfo } from "./gas";
 import { ThemeToggle } from "./theme";
 import { useQuotes } from "./useQuotes";
@@ -304,7 +307,7 @@ function useFolded(): [ReadonlySet<Fold>, (f: Fold) => void] {
 /** The chevron that collapses a section: down while open, right while collapsed. */
 function FoldButton({ open, label, toggle }: { open: boolean; label: string; toggle: () => void }) {
   return (
-    <button className="dkFold" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} title={open ? "Collapse" : "Expand"} onClick={toggle}>
+    <button className="key icon sm dkFold" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} title={open ? "Collapse" : "Expand"} onClick={toggle}>
       <ChevronDown size={18} />
     </button>
   );
@@ -435,21 +438,29 @@ function withStoredValues(accounts: Account[], stored: AccountView[] | null): Ac
  * Home's accounts card: each account's total, a row opening it on the Accounts page. From the one balance source
  * (accountStore.ts), seeded by the wallet's own read. Without accounts, a link to create one.
  */
-function AccountsCard({ hidden }: { hidden: boolean }) {
+function AccountsCard({ hidden, fan }: { hidden: boolean; fan: boolean }) {
   const { accounts } = useAccountList();
   const [retrying, setRetrying] = useState(false);
+  // The card lifted out of the fan: the row under the pointer or the keyboard focus.
+  const [lifted, setLifted] = useState(0);
   if (!accounts) return null;
   if (!accounts.length)
     return (
-      <section className="dkCard dkAccountsCard" aria-label="Accounts">
+      <section className="dkCard dkAccountsCard empty" aria-label="Accounts">
         <div className="dkCardHead">
           <div>
             <span className="dkLabel">Accounts</span>
             <small>Separate addresses for using apps, funded privately.</small>
           </div>
-          <button type="button" className="asSmallButton" onClick={() => openAccounts({ create: {} })}>
+          <button type="button" className="key sm" onClick={() => openAccounts({ create: {} })}>
+            <Plus size={16} aria-hidden />
             Create account
           </button>
+        </div>
+        <div className="dkAccEmpty" aria-hidden>
+          <MiniCard color="coral" letter="+" />
+          <MiniCard color="teal" />
+          <MiniCard color="lilac" />
         </div>
       </section>
     );
@@ -465,6 +476,14 @@ function AccountsCard({ hidden }: { hidden: boolean }) {
     setRetrying(true);
     void retryAccounts().finally(() => setRetrying(false));
   };
+  const valueOf = (a: (typeof accounts)[number]) => {
+    const s = status.get(a.index)!;
+    return s === "unavailable" ? "Unavailable" : s === "reading" ? "Reading…" : mask(hidden, usd(a.totalUsd));
+  };
+  // Each account's card: the main account is berry, the others take the card colours by their index (Objects.tsx).
+  const colorOf = (a: (typeof accounts)[number]) => cardColor(a.index + 1);
+  const logoOf = (a: (typeof accounts)[number], size: number) =>
+    a.protocol && hasAppImage(a.protocol) ? <AppImage id={a.protocol} name={a.label} size={size} /> : undefined;
   return (
     <section className="dkCard dkAccountsCard" aria-label="Accounts">
       <div className="dkCardHead">
@@ -477,44 +496,66 @@ function AccountsCard({ hidden }: { hidden: boolean }) {
         </div>
         <span className="dkAccountsButtons">
           {unavailable > 0 && (
-            <button type="button" className="asSmallButton" disabled={retrying} onClick={retry}>
+            <button type="button" className="key sm" disabled={retrying} onClick={retry}>
               {retrying ? "Reading…" : "Retry"}
             </button>
           )}
-          <button type="button" className="asSmallButton" onClick={() => openAccounts()}>
+          <button type="button" className="key sm" onClick={() => openAccounts()}>
             See all
           </button>
         </span>
       </div>
-      <ul className="dkAccountsList">
-        {accounts.map((a) => {
-          const used = usedInText(a);
-          const s = status.get(a.index)!;
-          const value = s === "unavailable" ? "Unavailable" : s === "reading" ? "Reading…" : mask(hidden, usd(a.totalUsd));
-          const note = s === "updating" ? "Updating…" : s === "last-known" ? `Last known${a.balancesAt ? ` · ${agoText(a.balancesAt)}` : ""}` : "";
-          return (
-            <li key={a.index}>
-              <button type="button" className="dkAccountRow" aria-label={`Open ${a.label}`} onClick={() => openAccounts({ account: a.index })}>
-                <span className="dkAvatar" aria-hidden>
-                  {a.label[0]?.toUpperCase() ?? "A"}
-                </span>
-                <span className="dkAccText">
-                  <strong>{a.label}</strong>
-                  <small>{used || "Not used in an app yet"}</small>
-                </span>
-                <span
-                  className={`dkAccValue ${s === "reading" || s === "unavailable" ? "muted" : ""}`}
-                  data-status={s}
-                  title={s === "unavailable" ? "Its balance couldn't be read after several tries. Retry reads it again." : s === "last-known" ? "Its latest read failed: this is the balance last read. It is read again shortly." : undefined}
+      <div className={`dkAccBody${fan ? " withFan" : ""}`}>
+        {fan && (
+          <div className="dkFan">
+            <CardFan
+              layout="fan"
+              size={0.8}
+              index={Math.min(lifted, accounts.length - 1)}
+              cards={accounts.map((a) => ({
+                name: a.label,
+                value: valueOf(a),
+                address: `${a.address.slice(0, 6)}…${a.address.slice(-4)}`,
+                color: colorOf(a),
+                logo: logoOf(a, 22),
+              }))}
+            />
+          </div>
+        )}
+        <ul className="dkAccountsList">
+          {accounts.map((a, i) => {
+            const used = usedInText(a);
+            const s = status.get(a.index)!;
+            const note = s === "updating" ? "Updating…" : s === "last-known" ? `Last known${a.balancesAt ? ` · ${agoText(a.balancesAt)}` : ""}` : "";
+            return (
+              <li key={a.index}>
+                <button
+                  type="button"
+                  className="dkAccountRow"
+                  aria-label={`Open ${a.label}`}
+                  onClick={() => openAccounts({ account: a.index })}
+                  onPointerEnter={() => setLifted(i)}
+                  onFocus={() => setLifted(i)}
                 >
-                  {value}
-                  {note && <small>{note}</small>}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+                  <MiniCard color={colorOf(a)} logo={logoOf(a, 18)} letter={a.label[0]?.toUpperCase() ?? "A"} />
+                  <span className="dkAccText">
+                    <strong>{a.label}</strong>
+                    <small>{used || "Not used in an app yet"}</small>
+                  </span>
+                  <span
+                    className={`dkAccValue ${s === "reading" || s === "unavailable" ? "muted" : ""}`}
+                    data-status={s}
+                    title={s === "unavailable" ? "Its balance couldn't be read after several tries. Retry reads it again." : s === "last-known" ? "Its latest read failed: this is the balance last read. It is read again shortly." : undefined}
+                  >
+                    {valueOf(a)}
+                    {note && <small>{note}</small>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </section>
   );
 }
@@ -632,76 +673,92 @@ function Home({
   const publicUsd = publicMain ? totalOf(publicMain) : 0;
   const accountsUsd = counted.filter((a) => a !== main).reduce((t, a) => t + totalOf(a), 0);
   const onAppsUsd = positionsUsd + platformUsd;
-  const parts = [
-    { label: "Private", usd: privateUsd, show: true },
-    { label: "Public", usd: publicUsd, show: publicUsd > 0 },
-    { label: "Accounts", usd: accountsUsd, show: accountsUsd > 0 },
-    { label: "Positions", usd: onAppsUsd, show: onAppsUsd !== 0 },
-  ].filter((p) => p.show);
+  // The total's parts, beside it as a meter. The gas account's credit isn't in it: it pays network fees (its own card).
+  const parts: BalancePart[] = [
+    { label: "Private", usd: privateUsd, color: "mint", always: true },
+    { label: "Public", usd: publicUsd, color: "butter", always: true, unknown: !publicMain },
+    { label: "Accounts", usd: accountsUsd, color: "sky" },
+    { label: "Positions", usd: onAppsUsd, color: "berry" },
+  ];
+  const narrow = compact || collapsible;
+  const hideKey = (
+    <button className="key icon dkHide" aria-label={hidden ? "Show balances" : "Hide balances"} aria-pressed={hidden} onClick={toggle}>
+      {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
+    </button>
+  );
   return (
     <div className="dkHome">
-      <section className="dkCard dkBalance">
-        <div className="dkCardTop">
-          <div>
-            <span className="dkLabel">Total balance</span>
-            {loading ? (
-              <LoadingNote step="balance" onRetry={reloadToReconnect} />
-            ) : (
-              <>
-                <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd + platformUsd))}</strong>
-                {stale ? (
-                  <>
-                    <span className="dkChange" data-testid="balance-updating">
-                      Last known{fresh.savedAt ? ` · ${agoText(fresh.savedAt)}` : ""} · updating
-                    </span>
-                    <LoadingNote step="balance" compact onRetry={reloadToReconnect} />
-                  </>
-                ) : (
-                  today && (
-                    <span className={`dkChange ${today.change < 0 ? "loss" : today.change > 0 ? "gain" : ""}`}>
-                      {hidden ? `${signedPct(today.percent)} today` : `${today.change > 0 ? "+" : ""}${usd(today.change)} (${signedPct(today.percent)}) today`}
-                    </span>
-                  )
-                )}
-                {parts.length > 1 && (
-                  // The total's parts. The gas account's credit isn't in it: it pays network fees (the Gas line below).
-                  <span className="dkBreakdown" data-testid="balance-breakdown">
-                    {parts.map((p, i) => (
-                      <span key={p.label}>
-                        {i > 0 && " · "}
-                        {p.label} {mask(hidden, usd(p.usd))}
+      {!narrow && (
+        <div className="dkHomeTop">
+          <h1 className="dkTitle">Home</h1>
+          <div className="dkTools">
+            <NymChip />
+            {hideKey}
+          </div>
+        </div>
+      )}
+      <div className="dkHero">
+        <section className="dkCard dkBalance">
+          <div className="dkCardTop">
+            <div>
+              <span className="dkLabel">Total balance</span>
+              {loading ? (
+                <LoadingNote step="balance" onRetry={reloadToReconnect} />
+              ) : (
+                <>
+                  <strong className="dkTotal">{mask(hidden, usd(balance + positionsUsd + platformUsd))}</strong>
+                  {stale ? (
+                    <>
+                      <span className="dkChange" data-testid="balance-updating">
+                        Last known{fresh.savedAt ? ` · ${agoText(fresh.savedAt)}` : ""} · updating
                       </span>
-                    ))}
-                  </span>
-                )}
-              </>
+                      <LoadingNote step="balance" compact onRetry={reloadToReconnect} />
+                    </>
+                  ) : (
+                    today && (
+                      <span className={`dkChange ${today.change < 0 ? "loss" : today.change > 0 ? "gain" : ""}`}>
+                        {hidden ? `${signedPct(today.percent)} today` : `${today.change > 0 ? "+" : ""}${usd(today.change)} (${signedPct(today.percent)}) today`}
+                      </span>
+                    )
+                  )}
+                </>
+              )}
+            </div>
+            {narrow && (
+              <div className="dkTools">
+                <NymChip short />
+                {hideKey}
+              </div>
             )}
           </div>
-          <button className="dkRound" aria-label={hidden ? "Show balances" : "Hide balances"} aria-pressed={hidden} onClick={toggle}>
-            {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
-          </button>
-        </div>
-        <div className="dkActions">
-          {/* Live (testnet) this opens only the test-token faucet, so it says so; demo keeps "Buy" and its explanation. */}
-          <button onClick={() => open("Buy")}>
-            <CircleDollarSign size={20} />
-            {live ? "Get test tokens" : "Buy"}
-          </button>
-          <button onClick={() => open("Send")}>
-            <ArrowUpRight size={20} />
-            Send
-          </button>
-          <button onClick={() => open("Receive")}>
-            <ArrowDownLeft size={20} />
-            Receive
-          </button>
-          <button onClick={() => launch("snap-swap")}>
-            <ArrowLeftRight size={20} />
-            Swap
-          </button>
-        </div>
-        <GasRow refresh={refresh} changed={changed} ready={readPublic} />
-      </section>
+          {!loading && <BalanceSplit parts={parts} />}
+          <div className="dkActions">
+            <ToyKey cap="berry" icon={<ArrowUpRight />} onClick={() => open("Send")}>
+              Send
+            </ToyKey>
+            <ToyKey cap="mint" icon={<ArrowDownLeft />} onClick={() => open("Receive")}>
+              Receive
+            </ToyKey>
+            <ToyKey cap="lilac" icon={<ArrowLeftRight />} onClick={() => launch("snap-swap")}>
+              Swap
+            </ToyKey>
+            {/* Live (testnet) this opens only the test-token faucet, so it says so; demo keeps "Buy" and its explanation. */}
+            <ToyKey cap="butter" icon={live ? <Droplets /> : <Plus />} onClick={() => open("Buy")}>
+              {live ? "Get test tokens" : "Buy"}
+            </ToyKey>
+          </div>
+        </section>
+        <VaultPlate
+          privateUsd={privateUsd}
+          publicUsd={publicUsd}
+          address={mainAddress}
+          loading={loading}
+          publicKnown={!!publicMain}
+          compact={narrow}
+          onShield={() => open("Shield")}
+          onUnshield={() => open("Unshield")}
+        />
+      </div>
 
       {showFirstRun && (
         <FirstRunChecklist
@@ -768,7 +825,10 @@ function Home({
         )}
       </div>
 
-      <AccountsCard hidden={hidden} />
+      <div className="dkPair">
+        <AccountsCard hidden={hidden} fan={!narrow} />
+        <GasPlate refresh={refresh} changed={changed} ready={readPublic} compact={narrow} />
+      </div>
 
       {positions.length > 0 && (
         <NativePositions
@@ -824,11 +884,14 @@ function AccountNode({
   return (
     <div className={`acNode ${active ? "active" : ""}`}>
       <button className="acSelect" aria-current={active} onClick={select}>
-        {sub && source?.protocol && hasAppImage(source.protocol) ? (
-          <AppImage id={source.protocol} name={account.name} size={40} />
-        ) : (
-          <span className="dkAvatar">{account.name[0]}</span>
-        )}
+        {/* The account's card colour, as on Home and the Accounts page (main berry, the others by their index). The card
+            is decoration; the row's name still starts as it did with the old avatar (its letter, or the app's logo). */}
+        <MiniCard
+          color={cardColor(sub ? (source.subWallet ?? 0) + 1 : 0)}
+          logo={sub && source.protocol && hasAppImage(source.protocol) ? <AppImage id={source.protocol} name={account.name} size={18} /> : undefined}
+          letter={account.name[0]?.toUpperCase() ?? "A"}
+        />
+        <span className="srOnly">{sub && source.protocol && hasAppImage(source.protocol) ? account.name : account.name[0]}</span>
         <span className="dkAccText">
           <strong>{account.name}</strong>
           {/* A site's own account (made when a website connected) is marked as such, as on the Accounts page. On testnet
@@ -858,11 +921,12 @@ function PendingNode({ wallet }: { wallet: QuickWallet }) {
   return (
     <div className="acNode pending" aria-busy="true">
       <button className="acSelect" disabled title="Its balance is still being read">
-        {wallet.protocol && hasAppImage(wallet.protocol) ? (
-          <AppImage id={wallet.protocol} name={wallet.label} size={40} />
-        ) : (
-          <span className="dkAvatar">{wallet.label[0]}</span>
-        )}
+        <MiniCard
+          color={cardColor(wallet.index + 1)}
+          logo={wallet.protocol && hasAppImage(wallet.protocol) ? <AppImage id={wallet.protocol} name={wallet.label} size={18} /> : undefined}
+          letter={wallet.label[0]?.toUpperCase() ?? "A"}
+        />
+        <span className="srOnly">{wallet.protocol && hasAppImage(wallet.protocol) ? wallet.label : wallet.label[0]}</span>
         <span className="dkAccText">
           <strong>{wallet.label}</strong>
           <small>
@@ -1025,6 +1089,8 @@ export default function Desktop({
     pushBack(() => setPage("Home"));
   };
   const [launchApp, setLaunchApp] = useState<string | undefined>();
+  // Which tab the Shield page opens on: Home's Unshield opens it on Unshield.
+  const [shieldTab, setShieldTab] = useState<"shield" | "unshield">("shield");
   const [refresh, setRefresh] = useState(0);
   // What the Accounts page was opened for (accountsNav.ts): an account, its prefilled "Add funds", "Create account".
   const [accountsReq, setAccountsReq] = useState<AccountsRequest | null>(null);
@@ -1117,6 +1183,7 @@ export default function Desktop({
             </button>
           ))}
         </nav>
+        <NymCard />
         <div className="dkAddrRow">
           <CopyAddress account={account} className="dkSideAddr" />
           <ThemeToggle />
@@ -1130,7 +1197,13 @@ export default function Desktop({
             account={account}
             starred={starred}
             toggleStar={toggleStar}
-            open={(name) => (fullPages.includes(name) ? openFull(name as FullPage) : open(name))}
+            open={(name) => {
+              // Unshield is the Shield page on its other tab.
+              if (name === "Unshield" || name === "Shield") setShieldTab(name === "Unshield" ? "unshield" : "shield");
+              if (name === "Unshield") openFull("Shield");
+              else if (fullPages.includes(name)) openFull(name as FullPage);
+              else open(name);
+            }}
             refresh={refresh}
             compact={narrow && !isExtension()}
             collapsible={narrow && isExtension()}
@@ -1158,9 +1231,14 @@ export default function Desktop({
         )}
         <Suspense fallback={null}>
           {page === "Receive" && (
-            <ReceivePage back={() => goBack() || go("Home")} shield={() => openFull("Shield")} changed={reload} />
+            <ReceivePage back={() => goBack() || go("Home")} shield={() => {
+                setShieldTab("shield");
+                openFull("Shield");
+              }}
+              changed={reload}
+            />
           )}
-          {page === "Shield" && <ShieldPage back={() => goBack() || go("Home")} changed={reload} />}
+          {page === "Shield" && <ShieldPage key={shieldTab} initial={shieldTab} back={() => goBack() || go("Home")} changed={reload} />}
           {page === "Pay" && payLink && <PayPage key={payLink} link={payLink} back={() => goBack() || go("Home")} paid={reload} />}
         </Suspense>
         {page === "Apps" && (

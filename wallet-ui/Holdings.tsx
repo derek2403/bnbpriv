@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, SlidersHorizontal, Star } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronDown, ShieldCheck, SlidersHorizontal, Star } from "lucide-react";
 import { openAccounts } from "./accountsNav";
 import type { Balance } from "@snap/utils/mock";
 import { holdings, signedPct, tokens, usd, type Account } from "./data";
@@ -8,6 +8,7 @@ import LoadingNote from "./LoadingNote";
 import { coreMode, sourceOf } from "./snap";
 import { mask, useHideBalances } from "./privacy";
 import { PUBLIC_ROW, publicHoldings } from "./publicBalances";
+import { Chip } from "./Surfaces";
 
 // The same categories as the allocation chart, so "Tokens" means the same thing in both.
 const tokenGroups = ["Tokens", "Memecoins"];
@@ -19,8 +20,9 @@ function category(group: string) {
 }
 
 
-export function Coin({ symbol, color }: (typeof tokens)[number]) {
-  return <TokenIcon symbol={symbol} color={color} size={40} />;
+/** A coin; a private holding (encrypted) wears the mint lock (direction C). */
+export function Coin({ symbol, color, lock = false }: (typeof tokens)[number] & { lock?: boolean }) {
+  return <TokenIcon symbol={symbol} color={color} size={40} lock={lock} raised />;
 }
 
 const amount = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 5 });
@@ -107,7 +109,7 @@ export default function Holdings({
           Assets <span>{all.length}</span>
         </h2>
         <button
-          className="assetOptions"
+          className="key icon sm assetOptions"
           aria-label="List options"
           aria-expanded={options}
           onClick={() => setOptions(!options)}
@@ -128,7 +130,7 @@ export default function Holdings({
         </div>
       )}
       {present.length > 1 && (
-        <div className="assetChips" role="tablist" aria-label="Filter assets">
+        <div className="assetChips seg" role="tablist" aria-label="Filter assets">
           {["All", ...present].map((g) => (
             <button key={g} role="tab" aria-selected={filter === g} onClick={() => setFilter(g)}>
               {g}
@@ -152,7 +154,7 @@ export default function Holdings({
             return (
               <div className="assetRow" key={`${t.symbol}:${t.kind ?? ""}`} data-kind={t.kind}>
                 <button className="assetMain" onClick={() => open(t.kind === "public" ? `${t.name}${PUBLIC_ROW}` : t.name)}>
-                  <Coin {...t} />
+                  <Coin {...t} lock={t.kind === "private"} />
                   <span className="assetText">
                     <strong>{t.name}</strong>
                     <small>
@@ -160,8 +162,8 @@ export default function Holdings({
                       {t.kind && (
                         <>
                           {" "}
-                          <span className={`assetKind ${t.kind}`} title={t.kind === "public" ? "At your main address: anyone can see the amount" : "Encrypted: only you can see the amount"}>
-                            {t.kind === "public" ? "Public" : "Private"}
+                          <span className="assetKind" title={t.kind === "public" ? "At your main address: anyone can see the amount" : "Encrypted: only you can see the amount"}>
+                            <Chip kind={t.kind} />
                           </span>
                         </>
                       )}
@@ -169,7 +171,8 @@ export default function Holdings({
                   </span>
                 </button>
                 {t.kind === "public" && shield && (
-                  <button type="button" className="assetShield" aria-label={`Shield ${t.symbol}`} title={`Make your public ${t.symbol} private`} onClick={shield}>
+                  <button type="button" className="key sm assetShield" aria-label={`Shield ${t.symbol}`} title={`Make your public ${t.symbol} private`} onClick={shield}>
+                    <ShieldCheck size={15} aria-hidden />
                     Shield
                   </button>
                 )}
@@ -205,14 +208,14 @@ export default function Holdings({
           // Testnet: the next step for a new wallet, right where it sees it has nothing.
           <div className="assetEmpty">
             <p style={{ margin: "0 0 10px" }}>No assets yet. Get free test tokens to try private sends, swaps and apps. They take about 30 s.</p>
-            <button type="button" className="asSmallButton dark" onClick={() => open("Buy")}>
+            <button type="button" className="key sm primary" onClick={() => open("Buy")}>
               Get free test tokens
             </button>
           </div>
         ) : accountIndex !== undefined ? (
           <div className="assetEmpty">
             <p style={{ margin: "0 0 10px" }}>No assets in this account yet. Add funds from your private balance through the relay.</p>
-            <button type="button" className="asSmallButton dark" onClick={() => openAccounts({ account: accountIndex, fund: [{ asset: "USDC" }] })}>
+            <button type="button" className="key sm primary" onClick={() => openAccounts({ account: accountIndex, fund: [{ asset: "USDC" }] })}>
               Add funds
             </button>
           </div>
@@ -223,7 +226,7 @@ export default function Holdings({
       </div>
       {more && (
         <button
-          className="assetMore"
+          className="key icon sm assetMore"
           aria-label="Show more assets"
           onClick={() => scroller.current?.scrollBy({ top: scroller.current.clientHeight * 0.7, behavior: "smooth" })}
         >

@@ -10,9 +10,9 @@
   max-width: 520px;
   margin: 0 auto;
   padding: 14px 16px;
-  border-radius: 18px;
+  border-radius: var(--r-md);
   background: var(--subtle);
-  border: 1px solid var(--border);
+  box-shadow: var(--depth-well);
   text-align: left;
 }
 .lnNote.compact {
@@ -21,18 +21,20 @@
   border-radius: 14px;
 }
 .lnNote.failed {
-  background: var(--warn-soft);
-  border-color: var(--warn-line);
+  background: var(--butter-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--butter) 55%, transparent);
 }
+/* The icon sits on a small lilac cap (Nym's colour): the mixnet connection. */
 .lnIcon {
   display: grid;
   place-items: center;
   flex-shrink: 0;
   width: 32px;
   height: 32px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: 10px;
+  background: var(--lilac-soft);
+  color: var(--lilac-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--lilac) 40%, transparent);
 }
 .lnNote.compact .lnIcon {
   width: 26px;
@@ -88,17 +90,19 @@
 }
 .lnBar {
   display: block;
-  height: 4px;
-  margin-top: 6px;
+  height: 8px;
+  margin-top: 8px;
   border-radius: 999px;
-  background: var(--soft);
+  background: var(--key-well);
+  box-shadow: inset 0 1px 2px var(--sh-sunk);
   overflow: hidden;
 }
 .lnBar i {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--lilac);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), inset 0 -2px 0 rgb(0 0 0 / 0.18);
   transition: width 1s linear;
 }
 /* On a phone the button drops under the text instead of squeezing it. */
@@ -112,13 +116,13 @@
   flex-shrink: 0;
   align-self: center;
   margin-left: auto;
-  padding: 7px 12px;
-  border-radius: 999px;
-  background: var(--card);
-  border: 1px solid var(--warn-line);
+  min-height: 34px;
+  padding: 0 14px var(--wall);
+  border-radius: 11px;
+  background: var(--key-face);
   color: var(--ink);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 /* ---------------------------------------------------------------- FirstRunChecklist */
@@ -162,32 +166,38 @@
   border-radius: 14px;
   text-align: left;
 }
+.frRow:is(button):hover {
+  background: var(--subtle);
+}
 .frItem.next .frRow {
   background: var(--accent-soft);
 }
 .frItem.next .frRow:hover {
-  background: var(--soft-hover);
+  background: var(--key-well);
 }
+/* Each step's number is a small cap: berry for the next one, mint once done (direction C). */
 .frTick {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1.5px solid var(--line-strong);
+  width: 30px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--key-well);
   color: var(--muted);
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 750;
+  box-shadow: inset 0 1px 2px var(--sh-sunk);
 }
 .frItem.next .frTick {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--berry);
+  color: #fff;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.4), inset 0 -3px 0 rgb(0 0 0 / 0.22);
 }
 .frItem.done .frTick {
-  border-color: var(--up-solid);
-  background: var(--up-solid);
-  color: white;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 .frText {
   display: flex;
@@ -211,27 +221,25 @@
   font-size: 13px;
   line-height: 1.4;
 }
+/* "Start" / "Go": drawn as a small key (the whole row is the button). */
 .frGo {
   flex-shrink: 0;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--accent);
+  padding: 6px 12px 8px;
+  border-radius: 10px;
+  background: var(--key-face);
+  color: var(--plum);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
+  box-shadow: inset 0 1.5px 0.5px var(--key-bevel), inset 0 -3px 0.5px var(--key-side), 0 1px 2px var(--sh-near);
 }
 .frItem.next .frGo {
-  background: var(--primary);
-  color: white;
+  background: var(--berry);
+  color: #fff;
+  box-shadow: inset 0 1.5px 0.5px var(--key-solid-bevel), inset 0 -3px 0.5px var(--key-solid-side), 0 1px 2px var(--sh-near);
 }
 .frHide {
+  align-self: flex-end;
   margin: 10px 0 0 auto;
-  padding: 7px 14px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
 }
 
 /* ---------------------------------------------------------------- ProtocolPositions */

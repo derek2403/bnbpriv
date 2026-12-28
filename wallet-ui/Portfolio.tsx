@@ -14,37 +14,39 @@ import { coreMode } from "./snap";
 import { isPublicPart } from "./publicBalances";
 
 // Each category runs from its base to a deeper tone of the same colour. Symbol-specific shades keep stars
-// recognizable across account and filter changes.
+// recognizable across account and filter changes. Direction C: every category is a tone of the brand berry (the
+// meaning colours, mint private, butter public, lilac Nym, sky accounts, stay for those meanings), from pale pink
+// stablecoins to deep plum RWA; positions are the mauve grey of the ink.
 const palette = {
   Tokens: {
-    base: "#ded384",
-    deep: "#8f7c2a",
+    base: "#d0599f",
+    deep: "#9a2970",
     shades: {
-      ETH: "#cec272",
-      BTC: "#beb060",
-      BNB: "#af9f4e",
-      PEPE: "#9f8d3c",
-      SHIB: "#8f7c2a",
+      ETH: "#c9509a",
+      BTC: "#bd4690",
+      BNB: "#b13c86",
+      PEPE: "#a6337c",
+      SHIB: "#9a2970",
     },
   },
   RWA: {
-    base: "#84bdb3",
-    deep: "#2f7a6e",
+    base: "#8b306f",
+    deep: "#4d1240",
     // PAXG and Energy Fuels, then every SNAP! stock from the core's list, light to deep.
     shades: rwaShades(["PAXG", "UUUU", ...STOCK_SYMBOLS]),
   },
   Stablecoins: {
-    base: "#ac99c7",
-    deep: "#7a62a6",
-    shades: { USDC: "#937eb7", USDT: "#7a62a6" },
+    base: "#efb3d3",
+    deep: "#dc7fb3",
+    shades: { USDC: "#e79bc5", USDT: "#dc7fb3" },
   },
-  Positions: { base: "#9a3fa8", deep: "#5c1f66", shades: {} },
+  Positions: { base: "#b59aab", deep: "#7d6474", shades: {} },
 };
 
 /** One shade per symbol, evenly from the RWA base's first shade to its deepest. */
 function rwaShades(symbols: string[]): Record<string, string> {
   const unique = [...new Set(symbols)];
-  return Object.fromEntries(unique.map((s, i) => [s, mix("#6faca2", "#2f7a6e", unique.length > 1 ? i / (unique.length - 1) : 0)]));
+  return Object.fromEntries(unique.map((s, i) => [s, mix("#7d2a64", "#4d1240", unique.length > 1 ? i / (unique.length - 1) : 0)]));
 }
 
 function allocation(accounts: Account[], starred: ReadonlySet<string>) {
@@ -156,7 +158,7 @@ function QuotePanel({
       <h2>
         <i style={{ background: slice.fill }} />
         {slice.label ?? slice.name}
-        <span className="quoteShare">{slice.percent}</span>
+        <span className="quoteShare">{mask(hidden, slice.percent)}</span>
       </h2>
       <div className="quoteValue">{mask(hidden, usd(slice.value))}</div>
       <div className="quoteLine quoteLabels">
@@ -260,7 +262,10 @@ export default function Portfolio({
   const scoped = scope === "all" ? [] : positions.filter((p) => p.account === scope);
   const categories = [...new Map(all.slices.map((s) => [s.group, palette[s.group as keyof typeof palette].base])).entries()];
   const selected = slices.find((s) => s.name === (hover || pinned));
-  const focusShare = focus && all.total ? ((view.total / all.total) * 100).toFixed(1) + "% of funds" : "";
+  const focusShare = focus && all.total ? mask(hidden, ((view.total / all.total) * 100).toFixed(1) + "%") + " of funds" : "";
+  // While balances are hidden the ring is drawn as equal slabs, so it doesn't give away the split either (as Home's
+  // meter does); the shares are masked.
+  const drawn = hidden ? slices.map((s) => ({ ...s, value: 1 })) : slices;
   function clear() {
     setPinned("");
     setHover("");
@@ -334,7 +339,7 @@ export default function Portfolio({
                 value: c,
                 label: c,
                 swatch: color,
-                hint: all.total ? ((all.slices.filter((s) => s.group === c).reduce((n, s) => n + s.value, 0) / all.total) * 100).toFixed(0) + "%" : undefined,
+                hint: hidden ? undefined : all.total ? ((all.slices.filter((s) => s.group === c).reduce((n, s) => n + s.value, 0) / all.total) * 100).toFixed(0) + "%" : undefined,
               })),
             ]}
           />
@@ -349,17 +354,17 @@ export default function Portfolio({
               accessibilityLayer={false}
             >
               <Pie
-                data={slices}
+                data={drawn}
                 dataKey="value"
                 nameKey="name"
-                innerRadius="60%"
-                outerRadius="95%"
+                innerRadius="62%"
+                outerRadius="94%"
                 startAngle={90}
                 endAngle={-270}
-                // Outline each slice in its own color so antialiasing cannot
-                // leave a pale hairline where two neighbors meet.
+                // Each slice is a slab with rounded ends, apart from its neighbours by a gap in the card's colour.
+                cornerRadius={slices.length > 1 ? 6 : 0}
                 shape={(sector) => (
-                  <Sector {...sector} stroke={sector.fill} strokeWidth={1} />
+                  <Sector {...sector} stroke="var(--card)" strokeWidth={slices.length > 1 ? 3 : 0} />
                 )}
                 isAnimationActive={false}
                 onMouseEnter={(_, i) => setHover(slices[i]?.name ?? "")}
@@ -437,7 +442,7 @@ export default function Portfolio({
               onMouseLeave={() => setHover("")}
             >
               <i style={{ background: s.fill }} />
-              {s.name} <span>{s.percent}</span>
+              {s.name} <span>{mask(hidden, s.percent)}</span>
             </button>
           ))}
         </div>
@@ -455,7 +460,7 @@ export default function Portfolio({
                   onMouseLeave={() => setHover("")}
                 >
                   <i style={{ background: s.fill }} />
-                  {s.name} <span>{s.percent}</span>
+                  {s.name} <span>{mask(hidden, s.percent)}</span>
                 </button>
               ))}
           </div>

@@ -25,7 +25,7 @@ export default function Alerts() {
       <div className="alHead">
         <span className="dkLabel">Alerts</span>
         {permission === "default" && (
-          <button className="alNotify" onClick={() => void requestAlertPermission()}>
+          <button className="key sm alNotify" onClick={() => void requestAlertPermission()}>
             Notify me in this browser
           </button>
         )}
@@ -41,7 +41,7 @@ export default function Alerts() {
                 <TxLink hash={a.hash} before=" · " />
               </small>
             </span>
-            <button className="alDismiss" aria-label="Dismiss alert" title="Dismiss" onClick={() => dismissAlert(a.id)}>
+            <button className="key icon sm alDismiss" aria-label="Dismiss alert" title="Dismiss" onClick={() => dismissAlert(a.id)}>
               <X size={16} />
             </button>
           </li>

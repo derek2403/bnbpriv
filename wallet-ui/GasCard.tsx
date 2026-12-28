@@ -3,7 +3,7 @@
 // account when it runs low on BNB, and for an account when it holds no USDC, WBNB or BNB to pay with. Profile shows the whole card (balance, top-up, the automatic switch, history); Home
 // shows one row in the balance card that opens the top-up.
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
-import { Fuel, Info, LoaderCircle, Plus } from "lucide-react";
+import { Fuel, Info, LoaderCircle, Lock, Plus, Undo2 } from "lucide-react";
 import { ASSETS, formatAmount, parseAmount, type GasAccountView, type GasHistoryItem, type GasInfo, type GasTopUpResult, type Progress } from "@snap/utils/mock";
 
 import { isCancel } from "./ConfirmSheet";
@@ -11,6 +11,8 @@ import Dialog from "./Dialog";
 import Explain from "./Explain";
 import { usd } from "./data";
 import { errorText } from "./errors";
+import { TokenIcon } from "./Icons";
+import { Gauge } from "./Objects";
 import { autoGasEnabled, LOW_GAS_WEI, noteGasCredit, noteGasInfo, noteMainGas, setAutoGas } from "./gas";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, getSnap } from "./snap";
@@ -183,7 +185,7 @@ function afterTopUp(r: GasTopUpResult) {
  * The gas account's balance and info, from the one store. `error` is set when the station can't be reached. Nothing
  * is read until `ready` (Home holds it back until the private balance has answered, apps/pacing.ts).
  */
-function useGasAccount(refresh = 0, ready = true) {
+export function useGasAccount(refresh = 0, ready = true) {
   const s = useSyncExternalStore(subscribeGas, getGas, getServerGas);
   const load = useCallback(() => loadGas(), []);
   useEffect(() => {
@@ -200,6 +202,27 @@ function Updating() {
     <span className="gasUpdating" role="status" style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 6, fontSize: "0.85em", opacity: 0.75 }}>
       <LoaderCircle size={12} className="prSpin" aria-hidden /> Updating…
     </span>
+  );
+}
+
+/**
+ * The fuel gauge reads full at this much credit (the largest quick top-up): $2.40 shows a quarter, under $1.50 the
+ * reading turns coral. It is a picture of the credit next to the real number, never the number itself.
+ */
+const GAUGE_FULL_USD = 10;
+const gaugeFill = (usdCredit: number) => Math.max(0, Math.min(1, usdCredit / GAUGE_FULL_USD));
+
+/** The gas account as a fuel gauge (aria-hidden; the credit is plain text beside it). Off or unread: empty, no reading. */
+function GasGauge({ credit, available, size, sweep = true }: { credit: number | null; available: boolean; size: number; sweep?: boolean }) {
+  const shown = available && credit !== null;
+  return (
+    <Gauge
+      className="gasGauge"
+      size={size}
+      sweep={sweep}
+      value={shown ? gaugeFill(credit) : 0}
+      reading={!available ? "OFF" : credit === null ? "…" : usd(credit)}
+    />
   );
 }
 
@@ -358,7 +381,7 @@ function addedText(value: bigint, r: GasTopUpResult, beforeUsd: number | undefin
  * The top-up form: an amount of private USDC sent to the station. The amount, its unit and the quick amounts come first,
  * then one line each on what matters before the sheet, and one button that opens the sheet to review.
  */
-function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
+function TopUpForm({ info, perTx = null, done }: { info: GasInfo | null; perTx?: number | null; done: () => void }) {
   const { hidden } = useHideBalances();
   const [amount, setAmount] = useState("");
   const [available, setAvailable] = useState<bigint | null>(() => cachedBalances({ kind: "main", address: "0x" })?.find((b) => b.asset === "USDC")?.amount ?? null);
@@ -433,6 +456,10 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
     }
   }
 
+  // "≈ 44 more transactions": what the amount typed buys at the real per-transaction cost, when that is known.
+  const typed = Number(amount.trim().replace(/,/g, ""));
+  const more = perTx && Number.isFinite(typed) && typed > 0 ? Math.floor(typed / perTx) : 0;
+
   return (
     <form
       className="gasForm"
@@ -443,9 +470,11 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       }}
     >
       <div className="gasField">
-        <label htmlFor={amountId}>Top up with private USDC</label>
-        <div className="gasBox">
-          <div>
+        <label className="fieldLabel" htmlFor={amountId}>
+          Top up with private USDC
+        </label>
+        <div className="amountWell gasBox">
+          <div className="amountTop">
             <input
               id={amountId}
               className="gasAmount"
@@ -457,21 +486,34 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
               disabled={busy}
               aria-label="Amount of USDC for the gas account"
             />
-            <b>USDC</b>
+            <b className="gasUnit">
+              <span aria-hidden>
+                <TokenIcon symbol="USDC" size={26} />
+              </span>
+              USDC
+            </b>
           </div>
-          <div className="gasUnder">
-            <span>Private balance {available !== null ? mask(hidden, `${formatAmount(available, USDC.decimals, 2)} USDC`) : "…"}</span>
-            {available !== null && available > 0n && (
-              <button type="button" className="gasMax" onClick={() => setAmount(formatAmount(available, USDC.decimals, 6).replace(/,/g, ""))} disabled={busy}>
-                Max
-              </button>
-            )}
+          <div className="amountFoot gasUnder">
+            <span>{more > 0 ? `≈ ${more.toLocaleString("en-US")} more transaction${more === 1 ? "" : "s"}` : ""}</span>
+            <span className="gasAvail">
+              Private balance {available !== null ? mask(hidden, formatAmount(available, USDC.decimals, 2)) : "…"}
+              {available !== null && available > 0n && (
+                <button
+                  type="button"
+                  className="key sm gasMax"
+                  onClick={() => setAmount(formatAmount(available, USDC.decimals, 6).replace(/,/g, ""))}
+                  disabled={busy}
+                >
+                  Max
+                </button>
+              )}
+            </span>
           </div>
         </div>
       </div>
-      <div className="gasQuick" role="group" aria-label="Quick amounts">
+      <div className="seg full gasQuick" role="group" aria-label="Quick amounts">
         {["2", "5", "10"].map((v) => (
-          <button key={v} type="button" className="asSmallButton" aria-pressed={amount.trim() === v} onClick={() => setAmount(v)} disabled={busy}>
+          <button key={v} type="button" aria-pressed={amount.trim() === v} onClick={() => setAmount(v)} disabled={busy}>
             {v} USDC
           </button>
         ))}
@@ -479,17 +521,32 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
       {/* What matters before the sheet, one line each; the sheet then says the exact fee and who pays it. */}
       <dl className="gasFacts">
         <div>
-          <dt>Privacy</dt>
+          <dt>
+            <span className="ico mint" aria-hidden>
+              <Lock />
+            </span>
+            Privacy
+          </dt>
           <dd>Sent privately: the amount is encrypted</dd>
         </div>
         {info && (
           <div>
-            <dt>Station price</dt>
+            <dt>
+              <span className="ico butter" aria-hidden>
+                <Fuel />
+              </span>
+              Station price
+            </dt>
             <dd>BNB price plus {info.feeBps / 100}% on fees it pays</dd>
           </div>
         )}
         <div>
-          <dt>If you have no BNB</dt>
+          <dt>
+            <span className="ico sky" aria-hidden>
+              <Undo2 />
+            </span>
+            If you have no BNB
+          </dt>
           <dd>The station can advance up to {advanceText(info)} for this fee, repaid from this top-up</dd>
         </div>
       </dl>
@@ -516,10 +573,10 @@ function TopUpForm({ info, done }: { info: GasInfo | null; done: () => void }) {
         </p>
       )}
       {busy && <TxLink hash={pending} label="Sent: view it on BscScan" />}
-      <button type="submit" className="asSmallButton dark gasSubmit" disabled={busy || !amount.trim()}>
+      <button type="submit" className="key primary lg wide gasSubmit" disabled={busy || !amount.trim()}>
         {busy ? (
           <>
-            <LoaderCircle size={14} className="prSpin" /> {step || "Topping up…"}
+            <LoaderCircle size={16} className="prSpin" aria-hidden /> {step || "Topping up…"}
           </>
         ) : (
           "Review top-up"
@@ -569,11 +626,14 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
 
   return (
     <section id="gas-account" className="dkCard dkSettings gasCard" aria-label="Gas account">
-      <span className="dkLabel">Gas account</span>
+      <div className="gasHead">
+        <span className="dkLabel">Gas account</span>
+        <button type="button" className="key sm primary" onClick={() => setTopping((t) => !t)} disabled={!available} aria-expanded={topping}>
+          <Plus size={15} aria-hidden /> Top up
+        </button>
+      </div>
       <div className="gasTop">
-        <span className="gasIcon" aria-hidden>
-          <Fuel size={20} />
-        </span>
+        <GasGauge credit={account ? balance : null} available={available} size={0.82} />
         <span className="gasSummary">
           <strong className="gasBalance">{available ? (account ? mask(hidden, usd(balance)) : "…") : "Not available"}</strong>
           <small>
@@ -581,15 +641,13 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
               ? "The SNAP! gas station is off right now: accounts pay their network fees in USDC, WBNB or BNB; your main account in BNB"
               : awaitingCredit
                 ? "Credit: updating…"
-                : `Credit${cover ? ` · ${cover}` : ""}`}
+                : // "About 21 transactions" would give the credit away while balances are hidden.
+                  `Credit${cover && !hidden ? ` · ${cover}` : ""}`}
             {available && account && (updating || awaitingCredit) && <Updating />}
           </small>
         </span>
-        <button type="button" className="asSmallButton dark" onClick={() => setTopping((t) => !t)} disabled={!available} aria-expanded={topping}>
-          <Plus size={14} aria-hidden /> Top up
-        </button>
+        <GasSources bnb={bnb} bnbError={bnbError} credit={account ? mask(hidden, usd(balance)) : "…"} available={available} />
       </div>
-      <GasSources bnb={bnb} bnbError={bnbError} credit={account ? mask(hidden, usd(balance)) : "…"} available={available} />
       {error && <p className="asError" role="alert">{error}</p>}
       {account && account.pending > 0 && (
         <p className="gasHint" role="status">
@@ -605,13 +663,14 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
       )}
       {topping && (
         <div className="gasTopUp">
-          <TopUpForm info={info} done={() => changed?.()} />
+          <TopUpForm info={info} perTx={perTransactionUsd(history, info)} done={() => changed?.()} />
         </div>
       )}
       <button
         type="button"
         role="switch"
         aria-checked={auto}
+        className="gasSwitch"
         onClick={() => {
           const next = !auto;
           setAuto(next);
@@ -641,6 +700,9 @@ export default function GasCard({ refresh = 0, changed }: { refresh?: number; ch
               const t = historyText(h, who);
               return (
                 <li key={`${h.hash}:${h.at}`} data-kind={h.kind}>
+                  <span className={`gasHistIco${t.gain ? " gain" : ""}`} aria-hidden>
+                    {t.gain ? <Plus size={15} /> : <Fuel size={15} />}
+                  </span>
                   <span>
                     <b>{t.title}</b>
                     <small>
@@ -676,7 +738,7 @@ export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: numbe
   const credit = account ? mask(hidden, usd(account.balanceUsd)) : error ? null : "…";
   return (
     <div className="gasRow">
-      <Fuel size={16} aria-hidden />
+      <GasGauge credit={account ? account.balanceUsd : null} available={available} size={0.3} />
       <span>
         Gas
         {bnb !== undefined && (
@@ -697,13 +759,16 @@ export function GasRow({ refresh = 0, changed, ready = true }: { refresh?: numbe
         {/* Neither read yet. */}
         {bnb === undefined && !account && !error && " · …"}
       </span>
-      <button type="button" onClick={() => setOpen(true)}>
+      <button type="button" className="key sm" onClick={() => setOpen(true)}>
         {available ? "Top up" : "Details"}
       </button>
       {open && (
-        <Dialog title="Gas for network fees" close={() => setOpen(false)}>
-          <GasSources bnb={bnb} bnbError={bnbError} credit={credit ?? "…"} available={available} />
-          {available && <TopUpForm info={info} done={() => changed?.()} />}
+        <Dialog title="Gas for network fees" close={() => setOpen(false)} className="gasSheet">
+          <div className="gasPanel">
+            <GasGauge credit={account ? account.balanceUsd : null} available={available} size={0.66} />
+            <GasSources bnb={bnb} bnbError={bnbError} credit={credit ?? "…"} available={available} />
+          </div>
+          {available && <TopUpForm info={info} perTx={perTransactionUsd(account?.history ?? [], info)} done={() => changed?.()} />}
         </Dialog>
       )}
     </div>

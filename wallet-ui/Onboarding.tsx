@@ -7,6 +7,7 @@ import { WrongPasscodeError } from "@snap/utils/mock";
 
 import { autoLockMinutes, coreMode, getSnap, lockWallet, onLock, rememberUnlock, stillActive, walletState, type WalletState } from "./snap";
 import { errorText } from "./errors";
+import { Vault } from "./Objects";
 import { subscribeTransfers, transfersUnderWay } from "./relayWatcher";
 import {
   HOME_SCREEN_TEXT,
@@ -23,11 +24,20 @@ const plain = (e: unknown) => {
   return errorText(e);
 };
 
-function Logo() {
+function Logo({ small = false }: { small?: boolean }) {
   return (
-    <div className="obBrand">
-      <img src="/snap-logo.png" alt="" width={88} height={88} />
+    <div className={`obBrand${small ? " small" : ""}`}>
+      <img src="/snap-logo.png" alt="" width={small ? 48 : 88} height={small ? 48 : 88} />
       <span className="brand">Snap!</span>
+    </div>
+  );
+}
+
+/** The welcome's hero: the vault a private balance lives in, its display still encrypted (decorative). */
+function WelcomeVault() {
+  return (
+    <div className="obVault">
+      <Vault amount="" hidden size={0.78} />
     </div>
   );
 }
@@ -196,7 +206,8 @@ function Flow({ initial, ready }: { initial: "new" | "locked"; ready: (fresh: bo
       <div className="obCard">
         {step === "welcome" && (
           <>
-            <Logo />
+            <Logo small />
+            <WelcomeVault />
             <h1>A private wallet for BNB Chain</h1>
             <p className="obLead">Your balances, sends, swaps and positions stay hidden from everyone but you.</p>
             <button className="obPrimary" onClick={() => go("create-passcode")}>
