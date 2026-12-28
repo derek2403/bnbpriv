@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, Link2, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Link2, ShieldCheck, X } from "lucide-react";
 import { formatEther } from "viem";
 import { useAccountList } from "../accountStore";
 import { readableMessage } from "../connect/ConnectRequests";
@@ -47,13 +47,13 @@ export function WalletConnectCard() {
     <section className="dkCard wcCard" aria-label="WalletConnect">
       <div className="dkCardTop">
         <span className="dkLabel"><Link2 size={18} aria-hidden />WalletConnect</span>
-        {status !== "off" && <button className="cnSecondary cnSmall" onClick={() => void wc.stop()} disabled={busy}>Stop</button>}
+        {status !== "off" && <button className="key sm cnSmall" onClick={() => void wc.stop()} disabled={busy}>Stop</button>}
       </div>
       <p className="cnNote">{network}{demo && " · Offline demo"}</p>
       {status === "off" ? (
         demo ? <>
           <p>Connect a sample app and sign a fixed demo message locally. The signature stays on your device.</p>
-          <button className="cnPrimary" disabled={busy} onClick={() => void wc.startDemo()}>Try demo</button>
+          <button className="key primary cnPrimary" disabled={busy} onClick={() => void wc.startDemo()}>Try demo</button>
         </> : blocked ? (
           <p className="cnNote">{wc.RELAY_BLOCKED}</p>
         ) : <>
@@ -61,7 +61,7 @@ export function WalletConnectCard() {
           {!projectId && <label>WalletConnect project ID
             <input value={id} onChange={e => setId(e.target.value.trim())} autoComplete="off" spellCheck={false} placeholder="32 hexadecimal characters" />
           </label>}
-          <button className="cnPrimary" disabled={busy || !/^[a-f0-9]{32}$/i.test(id)} onClick={() => void wc.start(id)}>Allow direct connection</button>
+          <button className="key primary cnPrimary" disabled={busy || !/^[a-f0-9]{32}$/i.test(id)} onClick={() => void wc.start(id)}>Allow direct connection</button>
         </>
       ) : <>
         {status === "starting" && <p role="status">Starting WalletConnect…</p>}
@@ -76,7 +76,7 @@ export function WalletConnectCard() {
           <label>Pairing link
             <input ref={input} type="password" autoComplete="off" spellCheck={false} placeholder="Paste the wc: link from your app" required />
           </label>
-          <button className="cnPrimary" disabled={busy || !!pending}>Pair</button>
+          <button className="key primary cnPrimary" disabled={busy || !!pending}>Pair</button>
         </form>}
         {sessions.map(session => (
           <div className="wcSession" key={session.topic}>
@@ -84,13 +84,13 @@ export function WalletConnectCard() {
             <span className="cnNote">Account · Expires {new Date(session.expiry * 1000).toLocaleString()}</span>
             <Address value={session.address} />
             <span>{session.methods.map(describe).join(" · ")}</span>
-            <button className="cnSecondary cnSmall" disabled={busy} onClick={() => void wc.disconnect(session.topic)}>Disconnect</button>
+            <button className="key sm cnSmall" disabled={busy} onClick={() => void wc.disconnect(session.topic)}>Disconnect</button>
           </div>
         ))}
         <p className="cnNote">Keep SNAP! open and unlocked. Stopping ends all sessions. Your accounts and funds stay on the Accounts page.</p>
       </>}
       {notice && !error && !pending && <div className="wcVerified" role="status"><ShieldCheck size={18} aria-hidden />{notice}<TxLink hash={noticeHash} before=" " /></div>}
-      {error && !pending && <div role="alert" className="cnError">{error} <button className="cnSecondary cnSmall" onClick={wc.clearError}>Dismiss</button></div>}
+      {error && !pending && <div role="alert" className="cnError">{error} <button className="key sm cnSmall" onClick={wc.clearError}>Dismiss</button></div>}
     </section>
   );
 }
@@ -157,8 +157,12 @@ function Review({ item }: { item: Pending }) {
   const title = connect ? "Connect to this app?" : item.action.kind === "send" ? "Review transaction" : item.action.kind === "typed" ? "Review typed data" : "Review message";
   return (
     <dialog ref={ref} className="cnSheet wcReview" aria-label={title} onCancel={e => { e.preventDefault(); if (!busy) void wc.reject(); }}>
+      <span className="sheetGrab" aria-hidden />
       <article>
-        <div className="dialogTitle"><h2>{title}</h2></div>
+        <div className="dialogTitle">
+          <h2>{title}</h2>
+          <button className="key icon sm round" aria-label="Close" disabled={busy} onClick={() => void wc.reject()}><X size={18} /></button>
+        </div>
         <span className="cnNote">WalletConnect{coreMode() === "demo" && " · Offline demo"}</span>
         <Peer {...item} />
         <div className="cnBody">
@@ -171,8 +175,8 @@ function Review({ item }: { item: Pending }) {
         </div>
         {error && <p className="cnError" role="alert">{error}</p>}
         <div className="cnButtons">
-          <button className="cnSecondary" disabled={busy} onClick={() => void wc.reject()}>Reject</button>
-          <button className="cnPrimary" disabled={busy || armed !== item} onClick={() => void wc.approve(connect ? toChoice(account) : undefined)}>
+          <button className="key cnSecondary" disabled={busy} onClick={() => void wc.reject()}>Reject</button>
+          <button className="key primary cnPrimary armKey" disabled={busy || armed !== item} data-arming={!busy && armed !== item ? "" : undefined} onClick={() => void wc.approve(connect ? toChoice(account) : undefined)}>
             {busy ? "Working…" : connect ? "Connect" : "Continue"}
           </button>
         </div>

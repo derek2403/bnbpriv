@@ -14,7 +14,7 @@ import { formatAmount, type ActivityItem } from "@snap/utils/mock";
 import LoadingNote from "./LoadingNote";
 import { isGasStation, loadGasInfo } from "./gas";
 import { useNetworkMode } from "./nym/hooks";
-import { mask, useHideBalances } from "./privacy";
+import { mask, maskAmounts, useHideBalances } from "./privacy";
 import { coreMode, fetchVia, getSnap, isOwnAccount, RPC_URL } from "./snap";
 import { pollEvery, startPoll } from "./apps/pacing";
 import TxLink from "./TxLink";
@@ -179,11 +179,11 @@ export default function ActivityList({ refresh = 0 }: { refresh?: number }) {
               const counterparty = a.counterparty && !ZERO.test(a.counterparty) && !topUp ? a.counterparty : undefined;
               return (
                 <li key={a.id} className="actRow">
-                  <span className={`actIcon ${gift ? "receive" : topUp ? "gas" : a.kind}`}>
-                    <Icon size={17} />
+                  <span className={`actIcon ${gift ? "receive" : topUp ? "gas" : a.kind}`} aria-hidden>
+                    <Icon size={18} />
                   </span>
                   <span className="actText">
-                    <strong>{gift ? "Test tokens received" : topUp ? "Gas account top-up" : a.description}</strong>
+                    <strong>{gift ? "Test tokens received" : topUp ? "Gas account top-up" : maskAmounts(hidden, a.description)}</strong>
                     <small>
                       {when(a.at)}
                       {gift ? " · into your private balance" : counterparty && ` · ${counterparty.slice(0, 6)}…${counterparty.slice(-4)}`}

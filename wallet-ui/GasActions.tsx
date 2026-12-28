@@ -16,10 +16,10 @@ import { coreMode } from "./snap";
 export const mainGasHelp = (e: unknown): boolean => isNoMainGas(e) || isMainGasFailure(e);
 
 /** Buttons for a main-account fee nothing could pay. `className`: the screen's button style. */
-export function MainGasActions({ className = "asSmallButton" }: { className?: string }) {
+export function MainGasActions({ className = "key sm" }: { className?: string }) {
   const auto = autoGasEnabled();
   return (
-    <span className="gasActions" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+    <span className="gasActions">
       {coreMode() === "live" && (
         <button type="button" className={className} onClick={openTestTokens}>
           Get test tokens
@@ -54,7 +54,7 @@ export function accountFeeHelpText(name = "it"): string {
 export function AccountFeeActions({
   text,
   addUsdc,
-  className = "asSmallButton",
+  className = "key sm",
   icons = false,
   wrapClass = "acctNoticeButtons",
 }: {

@@ -57,7 +57,7 @@ function Site({ origin }: { origin: string }) {
         <strong>{hostOf(origin)}</strong>
         <small>{origin}</small>
       </span>
-      {insecure(origin) && <span className="cnTag">Not secure</span>}
+      {insecure(origin) && <span className="chip danger cnTag">Not secure</span>}
     </div>
   );
 }
@@ -383,10 +383,17 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
         if (!working) reject(ask.id);
       }}
     >
+      <span className="sheetGrab" aria-hidden />
       <article>
         <div className="dialogTitle">
           <h2>{TITLE[ask.kind]}</h2>
           {total > 1 && <span className="cnCount">{`${position} of ${total}`}</span>}
+          {/* Closing the sheet rejects the request, as Escape does (a failed one has its own Close key below). */}
+          {!failed && (
+            <button className="key icon sm round" aria-label="Close" disabled={working} onClick={() => reject(ask.id)}>
+              <X size={18} />
+            </button>
+          )}
         </div>
         <Site origin={ask.origin} />
         <div className="cnBody">
@@ -409,15 +416,20 @@ function Sheet({ ask, position, total }: { ask: Ask; position: number; total: nu
         )}
         <div className="cnButtons">
           {failed ? (
-            <button className="cnPrimary" onClick={() => reject(ask.id)}>
+            <button className="key primary cnPrimary" onClick={() => reject(ask.id)}>
               Close
             </button>
           ) : (
             <>
-              <button className="cnSecondary" onClick={() => reject(ask.id)} disabled={working}>
+              <button className="key cnSecondary" onClick={() => reject(ask.id)} disabled={working}>
                 Reject
               </button>
-              <button className="cnPrimary" onClick={() => void approve(ask.id, connectChoice(ask, choice))} disabled={working || !armed}>
+              <button
+                className="key primary cnPrimary armKey"
+                onClick={() => void approve(ask.id, connectChoice(ask, choice))}
+                disabled={working || !armed}
+                data-arming={!working && !armed ? "" : undefined}
+              >
                 {APPROVE[ask.kind]}
               </button>
             </>
@@ -466,7 +478,7 @@ export function ConnectedSites({ connections }: { connections: DappConnection[] 
             </small>
           </span>
           <button
-            className="cnSecondary cnSmall"
+            className="key sm cnSmall"
             disabled={busy === c.origin}
             onClick={() => {
               setBusy(c.origin);
@@ -542,7 +554,7 @@ export default function ConnectRequests() {
   return (
     <>
       {connections.length > 0 && !ask && (
-        <button className="cnChip" onClick={() => setSites(true)} aria-label={`Connected sites: ${connections.length}`} title="Connected sites">
+        <button className="key sm cnChip" onClick={() => setSites(true)} aria-label={`Connected sites: ${connections.length}`} title="Connected sites">
           <Link2 size={16} aria-hidden />
           {connections.length}
         </button>

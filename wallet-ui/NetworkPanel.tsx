@@ -113,7 +113,7 @@ export function NetworkModeSetting() {
                   <span className="netModeName" id={`${id}-${m}`}>
                     {MODE_NAME[m]}
                   </span>
-                  {m === "balanced" && <span className="netModeBadge">Recommended</span>}
+                  {m === "balanced" && <span className="chip private netModeBadge">Recommended</span>}
                   <small id={`${id}-${m}-text`}>{MODE_TEXT[m]}</small>
                   {m === "fast" && <FastWarning />}
                 </span>
@@ -124,10 +124,10 @@ export function NetworkModeSetting() {
             <div className="netModeConfirm" role="group" aria-label="Confirm the switch">
               <p>{`Switching to ${MODE_NAME[confirming]} reloads the wallet. It stays unlocked.`}</p>
               <span className="abButtons">
-                <button type="button" className="asSmallButton" onClick={() => (setConfirming(null), setError(""))}>
+                <button type="button" className="key sm" onClick={() => (setConfirming(null), setError(""))}>
                   Cancel
                 </button>
-                <button type="button" className="asSmallButton dark" onClick={confirm}>
+                <button type="button" className="key sm primary" onClick={confirm}>
                   Confirm
                 </button>
               </span>
@@ -208,7 +208,7 @@ function Connection({ tunnel: t }: { tunnel: TunnelState }) {
             {` · ${t.reconnects ? `switched exit ${t.reconnects}× in the background` : "no switch yet"}`}
           </small>
         </span>
-        <button className="nymAction" disabled={!!t.switching} onClick={() => switchExit()}>
+        <button className="key sm nymAction" disabled={!!t.switching} onClick={() => switchExit()}>
           {t.switching ? "Switching…" : "New exit"}
         </button>
       </div>
@@ -356,11 +356,11 @@ export default function NetworkPanel() {
             <small>{status.line}</small>
           </span>
           {tunnel.phase === "idle" ? (
-            <button className="nymAction" onClick={() => void ensureTunnel().catch(() => {})}>
+            <button className="key sm nymAction" onClick={() => void ensureTunnel().catch(() => {})}>
               Connect
             </button>
           ) : tunnel.phase === "failed" ? (
-            <button className="nymAction" onClick={reconnectTunnel}>
+            <button className="key sm nymAction" onClick={reconnectTunnel}>
               Reconnect
             </button>
           ) : (
@@ -416,7 +416,7 @@ export default function NetworkPanel() {
             <small>{test ? `Last run ${new Date(test.at).toLocaleTimeString()}` : "Checks that direct requests are blocked and the mixnet answers"}</small>
           </span>
           {test && !testing ? <VerdictBadge verdict={test.verdict} /> : null}
-          <button className="nymAction" disabled={testing} onClick={run}>
+          <button className="key sm nymAction" disabled={testing} onClick={run}>
             {testing ? "Testing…" : test ? "Run again" : "Run"}
           </button>
         </div>

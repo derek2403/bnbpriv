@@ -15,14 +15,15 @@
 }
 .txHash {
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--f-mono);
   font-size: 11px;
 }
 a.txLink {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: var(--accent);
+  color: var(--plum);
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
   text-decoration: none;
   white-space: nowrap;
@@ -41,7 +42,8 @@ a.txLink svg {
   margin-top: 4px;
 }
 /* Rows whose spans stack as columns (the gas account's history) keep the link on its line. */
-.gasHistory li span.txLinks {
+.gasHistory li span.txLinks,
+.gasHistory li > span:not(.gasHistIco) span.txLinks {
   display: inline-flex;
   flex-direction: row;
 }

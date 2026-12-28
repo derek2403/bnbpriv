@@ -36,6 +36,7 @@ function RevealPhrase({ close }: { close: () => void }) {
         </>
       ) : (
         <form
+          className="secReveal"
           onSubmit={async (e) => {
             e.preventDefault();
             setError("");
@@ -50,7 +51,7 @@ function RevealPhrase({ close }: { close: () => void }) {
           <p className="asNote">Enter your passcode to show the 12 words.</p>
           <input type="password" autoFocus autoComplete="current-password" aria-label="Passcode" value={passcode} onChange={(e) => setPasscode(e.target.value)} />
           {error && <p className="asError">{error}</p>}
-          <button className="primary" disabled={!passcode}>
+          <button className="key primary lg wide secShow" disabled={!passcode}>
             Show phrase
           </button>
         </form>
@@ -69,7 +70,7 @@ function RemoveWallet({ close }: { close: () => void }) {
         My recovery phrase is written down
       </label>
       <button
-        className="primary secDanger"
+        className="key danger lg wide secDanger"
         disabled={!sure}
         onClick={async () => {
           const snap = await getSnap();

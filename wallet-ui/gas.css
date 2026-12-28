@@ -1,104 +1,155 @@
-/* ---- Gas account (prefix gas, GasCard.tsx): Profile's card and Home's row ---- */
+/* ---- Gas account (prefix gas, GasCard.tsx): Profile's card, Home's row and its sheet, the ways out (GasActions.tsx),
+   and the top-up's own confirmation (GasTopUpSheet.tsx, .cfGas additions only). Direction C: the gas account is a
+   fuel gauge (objects.css, the one hero of the gas sheet and the card); every number is plain text beside it. ---- */
 
-.dkSettings > .gasTop {
+/* ==== Profile: the card ==== */
+.dkSettings > .gasHead {
+  align-items: center;
   gap: 12px;
-  padding: 12px 0 14px;
+  padding: 0;
+  border-top: 0;
 }
-.gasIcon {
+.gasHead .key {
+  flex: none;
+}
+/* The gauge, the credit and what pays fees, side by side where there is room. */
+.dkSettings > .gasTop {
   display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.35fr);
+  grid-template-areas: "gauge sum src";
+  align-items: center;
+  gap: 8px 24px;
+  margin-top: 4px;
+  padding: 4px 0 16px;
+  border-top: 0;
+}
+.gasTop > .gasGauge {
+  grid-area: gauge;
+  margin: -6px -4px -10px -10px;
+}
+.gasTop > .gasSummary {
+  grid-area: sum;
+}
+.gasTop > .gasSources {
+  grid-area: src;
+}
+@media (max-width: 1240px) {
+  .dkSettings > .gasTop {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "gauge sum" "src src";
+  }
 }
 .gasSummary {
   display: flex;
-  flex: 1;
   flex-direction: column;
   min-width: 0;
 }
 .gasBalance {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: var(--t-34);
+  font-weight: 790;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
+}
+.dk.narrow .gasBalance {
+  font-size: var(--t-26);
 }
 .gasSummary small,
 .gasSwitchText small {
   display: block;
-  margin-top: 2px;
+  margin-top: 4px;
   color: var(--muted);
   font-size: 13px;
-  line-height: 1.35;
-}
-.gasTop .asSmallButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  line-height: 1.4;
 }
 .dkSettings > .gasTopUp {
   display: block;
-  padding: 12px 0 14px;
+  padding: 16px 0 18px;
 }
+.dkSettings > .gasTopUp .gasForm {
+  max-width: 560px;
+}
+
+/* The automatic switch: the whole row is the switch (role="switch"); the drawn toggle is .dkSwitch (wallet.css). */
 .gasSwitchText {
   display: flex;
   flex-direction: column;
-  padding-right: 12px;
+  padding-right: 16px;
+  font-weight: 600;
+}
+.gasSwitchText small {
+  font-weight: 400;
 }
 .dkSettings > button[role="switch"] .dkSwitch {
   flex-shrink: 0;
 }
 
-/* The two things that pay fees, as two values side by side (GasSources): a label, the value, one line on what it
-   does. In Profile's wide card they keep to the form's width. */
+/* ==== The two things that pay fees (GasSources): a label and its value on one line, what it does under it ==== */
 .dkSettings > .gasSources {
   display: block;
-  padding: 12px 0 6px;
 }
 .gasStats {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  max-width: 520px;
+  gap: 0;
   margin: 0;
+  padding: 2px 14px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
 .gasStats > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
   min-width: 0;
-  padding: 10px 12px 11px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--subtle);
+  padding: 10px 0 11px;
+}
+.gasStats > div + div {
+  border-top: 1px solid var(--line);
 }
 .gasStats dt {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: baseline;
   color: var(--muted);
   font-size: 13px;
-  line-height: 1.3;
+  font-weight: 600;
+  line-height: 1.35;
 }
+/* The value sits on the label's line; its note runs under both. The dd spans the row on a subgrid, so the dt and dd
+   stay a real description pair. */
 .gasStats dd {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 3px 0 0;
+  display: grid;
+  grid-row: 1 / span 2;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  margin: 0;
 }
 .gasStats strong {
-  font-size: 19px;
-  font-weight: 700;
-  line-height: 1.2;
+  grid-row: 1;
+  grid-column: 2;
+  align-self: baseline;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 760;
+  line-height: 1.25;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+  text-align: right;
   overflow-wrap: anywhere;
 }
 .gasStats small {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  margin-top: 2px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 1.4;
 }
 .gasStats small.gasWarn {
-  color: var(--warn);
-  font-weight: 600;
+  color: var(--butter-ink);
+  font-weight: 650;
 }
 /* The ": " between a label and its value, for a screen reader and for copied text only. */
 .gasSaid {
@@ -110,139 +161,198 @@
   white-space: nowrap;
 }
 .gasSources .explain {
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
-/* The top-up form (in the card and in Home's dialog): the amount and its unit large, as on Send, the balance and Max
-   under it, the quick amounts as three even keys, then what matters before the sheet and the one button. */
+/* ==== Home: the gas row in the balance card (a small gauge, the two values, a key) ==== */
+.gasRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 4px 8px 4px 6px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 14px;
+  box-shadow: var(--depth-0);
+}
+.gasRow > .gasGauge {
+  flex: none;
+  margin: -4px -6px -6px -4px;
+}
+.gasRow > span {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.gasRow > span small {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.gasRow > .key {
+  flex: none;
+}
+.dk.narrow .gasRow {
+  gap: 8px;
+  font-size: 13px;
+}
+.dk.narrow .gasRow > span small {
+  display: none;
+}
+
+/* ==== The gas sheet ("Gas for network fees"): the gauge beside both values, then the top-up form ==== */
+.gasSheet .gasPanel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  margin: 2px 0 16px;
+}
+.gasPanel > .gasGauge {
+  margin: -8px -6px -10px -8px;
+}
+@media (max-width: 380px) {
+  .gasSheet .gasPanel {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+  .gasPanel > .gasSources {
+    justify-self: stretch;
+  }
+}
+
+/* The top-up form (in the card and in Home's sheet): the amount in a well, the quick amounts as a segmented control,
+   one line each on what matters before the sheet, and the one key that opens it. */
 .gasForm {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-width: 520px;
-}
-dialog .gasForm {
-  margin-top: 8px;
+  gap: 12px;
+  max-width: 560px;
 }
 .gasField {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
-dialog .gasField label,
-.gasField label {
-  display: block;
-  margin: 0;
+dialog .gasField .fieldLabel,
+.gasField .fieldLabel {
+  margin: 0 0 8px;
+  color: var(--ink);
   font-size: 14px;
-  font-weight: 600;
-}
-.gasBox {
-  padding: 14px 14px 10px 16px;
-  border-radius: 16px;
-  background: var(--soft);
-}
-/* The field's own ring shows where typing goes (the bare input has no outline). */
-.gasBox:focus-within {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-.gasBox > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.gasBox > div:first-child {
-  font-size: 32px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
+  font-weight: 650;
 }
 /* The shared rules give a dialog's inputs a border, a fill and 16px on a phone: this one is the bare, large number. */
-dialog .gasForm .gasBox input.gasAmount,
-.gasBox input.gasAmount {
-  flex: 1;
-  width: 100%;
-  min-width: 0;
+dialog .gasForm .amountTop > input.gasAmount,
+.gasForm .amountTop > input.gasAmount {
+  height: auto;
   margin: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
   outline: none;
   background: none;
-  font-size: 1em;
+  box-shadow: none;
+  font: 780 40px/1.1 var(--f-sans);
+  letter-spacing: -0.03em;
 }
-.gasBox input.gasAmount::placeholder {
-  color: var(--faint);
+.dk.narrow .gasForm .amountTop > input.gasAmount,
+.dk.narrow dialog .gasForm .amountTop > input.gasAmount {
+  font-size: 34px;
 }
-.gasBox b {
+/* The unit: the coin and its name on a raised chip (there is no other token to pick, so it is not a key). */
+.gasUnit {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 14px 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--card);
   color: var(--ink);
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0;
+  box-shadow: var(--depth-1);
+}
+.gasUnit > span {
+  display: inline-flex;
 }
 .gasUnder {
-  min-height: 32px;
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  min-height: 30px;
 }
-.gasMax {
-  flex: none;
-  min-height: 28px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 700;
-}
-.gasQuick {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+.gasAvail {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
-.gasQuick .asSmallButton {
-  min-height: 40px;
+:root .gasAvail .key.gasMax {
+  min-height: 30px;
+  padding: 0 11px var(--wall);
+  font-size: 13px;
+}
+.gasQuick > button {
+  min-height: 38px;
   font-size: 14px;
 }
-.gasQuick .asSmallButton[aria-pressed="true"] {
-  color: var(--accent);
+.gasQuick > button:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
 }
 
-/* What matters before the sheet: a label and one line each. */
+/* What matters before the sheet: an icon cap, a label and one line each, sunk into the plate. */
 .gasFacts {
-  margin: 2px 0 0;
-  padding: 2px 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  margin: 0;
+  padding: 4px 14px;
+  border-radius: var(--r-md);
   background: var(--subtle);
+  box-shadow: var(--depth-0);
 }
 .gasFacts > div {
   display: grid;
-  grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 10.5em) minmax(0, 1fr);
+  align-items: center;
   gap: 12px;
   padding: 9px 0;
   font-size: 13px;
   line-height: 1.4;
 }
 .gasFacts > div + div {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
 }
 .gasFacts dt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   color: var(--muted);
+  font-weight: 600;
+}
+.gasFacts dt .ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.gasFacts dt .ico > svg {
+  width: 15px;
+  height: 15px;
 }
 .gasFacts dd {
   margin: 0;
   color: var(--ink);
+  font-weight: 550;
   text-wrap: pretty;
 }
-@media (max-width: 360px) {
+@media (max-width: 480px) {
   .gasFacts > div {
     grid-template-columns: 1fr;
-    gap: 1px;
+    gap: 4px;
+  }
+  .gasFacts dd {
+    padding-left: 40px;
   }
 }
 .dkCard p.gasHint,
@@ -254,6 +364,9 @@ dialog .gasForm .gasBox input.gasAmount,
   font-size: 13px;
   line-height: 1.4;
 }
+.dkSettings > p.gasHint {
+  padding: 0 0 12px;
+}
 .gasHint svg {
   flex-shrink: 0;
   margin-top: 2px;
@@ -261,139 +374,148 @@ dialog .gasForm .gasBox input.gasAmount,
 .dkCard p.gasDone,
 .gasDone {
   margin: 0;
-  color: var(--up);
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
 }
-/* The one button: it opens the sheet to review. The wallet's main colour, as wide as the form. */
-.gasForm button.gasSubmit {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 52px;
+.gasForm .gasSubmit {
   margin-top: 2px;
-  padding: 0 18px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--primary);
-  color: white;
-  font-size: 16px;
-  font-weight: 700;
   white-space: normal;
 }
-.gasForm button.gasSubmit:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-.gasForm button.gasSubmit:disabled {
-  opacity: 0.55;
-}
-.gasForm button:focus-visible {
-  outline: 2px solid var(--select);
-  outline-offset: 2px;
+.gasForm .gasSubmit > svg.prSpin {
+  flex: none;
 }
 
-/* History */
+/* ==== History ==== */
 .dkSettings > .gasHistory {
   display: block;
-  padding: 12px 0 4px;
-  border-top: 1px solid var(--border);
+  padding: 4px 0 0;
+  border-top: 1px solid var(--line);
 }
 .gasHistory summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
   font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
+  list-style: none;
+}
+.gasHistory summary::-webkit-details-marker {
+  display: none;
+}
+/* A chevron that turns when open. */
+.gasHistory summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  rotate: 45deg;
+  translate: 0 -2px;
+  transition: rotate var(--dur-quick) var(--ease-out);
+}
+.gasHistory[open] summary::after {
+  rotate: 225deg;
+  translate: 0 2px;
 }
 .gasHistory ul {
-  margin: 8px 0 0;
+  margin: 0 0 4px;
   padding: 0;
   list-style: none;
 }
 .gasHistory li {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 8px 0;
+  padding: 10px 0;
 }
 .gasHistory li + li {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
 }
-.gasHistory li span {
+.gasHistory li > span:not(.gasHistIco) {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
+}
+.gasHistIco {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+}
+.gasHistIco.gain {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
 }
 .gasHistory li b {
   overflow: hidden;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .gasHistory li small {
   color: var(--muted);
   font-size: 12px;
+  line-height: 1.4;
 }
 .gasHistory li em {
   flex-shrink: 0;
   font-size: 14px;
   font-style: normal;
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .gasHistory li em.gain {
   color: var(--up);
 }
 .gasHistory .gasHint {
-  padding: 8px 0;
+  padding: 4px 0 12px;
 }
 
-/* Home: the gas account's row in the balance card */
-.gasRow {
+/* ==== The ways out when a fee can't be paid (GasActions.tsx), under a screen's error ==== */
+.gasActions {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 10px;
-  padding: 8px 8px 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--subtle);
-  color: var(--ink);
-  font-size: 14px;
 }
-.gasRow > svg {
-  flex-shrink: 0;
-  color: var(--accent);
+
+/* ==== The top-up's own confirmation (GasTopUpSheet.tsx): additions to confirm.css's .cfGas rules ==== */
+/* The fuel going in under the amount: one cell per dollar, bigger than the receipt's strip. */
+dialog.cfSheet.cfGas .cfGasHead h2 .orFuel {
+  gap: 3px;
+  margin: 2px 0 0;
 }
-.gasRow > span {
-  flex: 1;
-  min-width: 0;
-  line-height: 1.35;
-  font-variant-numeric: tabular-nums;
+dialog.cfSheet.cfGas .cfGasHead h2 .orFuel > i {
+  width: 16px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--line);
+  box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.06);
 }
-.gasRow > span small {
-  color: var(--muted);
-  font-size: 13px;
+dialog.cfSheet.cfGas .cfGasHead h2 .orFuel > i.on {
+  background: var(--mint);
+  box-shadow: inset 0 -2px 0 var(--mint-deep);
 }
-.gasRow > button {
-  flex-shrink: 0;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--border);
+dialog.cfSheet.cfGas .cfGasHead h2 .orFuel > i.half {
+  background: linear-gradient(90deg, var(--mint) 50%, var(--line) 50%);
 }
-.gasRow > button:hover {
-  background: var(--soft-hover);
-}
-.dk.narrow .gasRow {
-  padding: 6px 6px 6px 12px;
-  font-size: 13px;
-}
-.dk.narrow .gasRow > span small {
-  display: none;
+/* The gas mark is a fuel cap (butter, like the fee rows elsewhere). */
+dialog.cfSheet.cfGas .cfGasMark {
+  border-radius: 9px;
+  background: var(--butter);
+  color: #4a3200;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -2px 0 rgb(0 0 0 / 0.18);
 }

@@ -18,8 +18,9 @@
   font-weight: 600;
 }
 .wcVerified {
-  color: var(--up);
+  color: var(--mint-ink);
   font-size: 13px;
+  font-weight: 650;
 }
 .wcSession {
   border-top: 1px solid var(--line);
@@ -28,17 +29,37 @@
 .wcCard form { align-items: flex-end; }
 .wcCard label { flex: 1; }
 .wcCard input {
-  background: var(--soft);
+  background: var(--subtle);
   color: var(--ink);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  height: 46px;
+  border: 0;
+  border-radius: var(--r-key);
+  box-shadow: var(--depth-well);
+  height: 48px;
   width: 100%;
-  padding: 0 12px;
+  padding: 0 14px;
   font-size: 16px;
 }
+.wcCard input:focus {
+  box-shadow: var(--depth-well-focus);
+}
+.wcCard .key {
+  flex: none;
+  align-self: flex-start;
+}
+.wcCard form .key {
+  align-self: flex-end;
+}
 .wcCard .cnNote { font-size: 13px; }
-.wcCard .cnError { color: var(--down); }
+.wcCard .cnError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--down-soft);
+  color: var(--down-strong);
+}
 .wcReview code, .wcReview pre, .wcSession code {
   overflow-wrap: anywhere;
   font-size: 13px;

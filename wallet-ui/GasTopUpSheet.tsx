@@ -9,6 +9,8 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { Check, Copy, Eye, EyeOff, Fuel, LoaderCircle } from "lucide-react";
 import type { SignRequest } from "@snap/utils/mock";
 
+import { FuelStrip } from "./Objects";
+
 /** A top-up's request, read for this layout. */
 export interface GasTopUp {
   /** The title's words before the amount: "Top up your gas account with". */
@@ -59,6 +61,10 @@ export function GasTopUpHead({ topUp, titleId, titleRef, waiting }: { topUp: Gas
   const cut = topUp.amount.lastIndexOf(" ");
   const number = cut > 0 ? topUp.amount.slice(0, cut) : topUp.amount;
   const unit = cut > 0 ? topUp.amount.slice(cut + 1) : "";
+  // The fuel going in, one cell per dollar of USDC up to ten (decorative: the amount is the words above it). It has no
+  // text, so the heading still reads "Top up your gas account with 5 USDC".
+  const dollars = unit === "USDC" ? Number(number.replace(/,/g, "")) : NaN;
+  const cells = Number.isFinite(dollars) && dollars > 0 ? Math.min(10, Math.max(0.5, Math.round(dollars * 2) / 2)) : 0;
   return (
     <div className="dialogTitle cfHead cfGasHead">
       <h2 id={titleId} ref={titleRef} tabIndex={-1}>
@@ -77,6 +83,7 @@ export function GasTopUpHead({ topUp, titleId, titleRef, waiting }: { topUp: Gas
             </>
           )}
         </span>
+        {cells > 0 && <FuelStrip used={cells} />}
       </h2>
       {waiting > 0 && <span className="cfCount">{`${waiting} more waiting`}</span>}
     </div>

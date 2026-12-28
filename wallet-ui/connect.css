@@ -1,12 +1,11 @@
-/* ---- Website connections (prefix cn, wallet-ui/connect/ConnectRequests.tsx): the request sheet and connected sites ---- */
-dialog.cnSheet {
-  width: min(440px, 96%);
-}
+/* ---- Website connections (prefix cn, wallet-ui/connect/ConnectRequests.tsx): the request sheet and connected sites.
+   Direction C: the sheet is a plate, its buttons are keys (.key), the site is a paper card, raw data sits in a well.
+   WalletConnect (walletconnect/) uses the same classes. ---- */
+/* The sheet's size and its phone form (full width, grab bar, pinned title) come from wallet.css's dialog rules. */
 dialog.cnSheet article {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 20px;
 }
 dialog.cnSheet .dialogTitle {
   display: flex;
@@ -15,37 +14,44 @@ dialog.cnSheet .dialogTitle {
   margin-bottom: 0;
 }
 dialog.cnSheet .dialogTitle h2 {
+  flex: 1;
+  min-width: 0;
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 .cnCount {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--soft);
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 24px;
   white-space: nowrap;
+  box-shadow: var(--depth-well);
 }
 
 .cnSite {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
   background: var(--subtle);
+  box-shadow: var(--depth-0);
 }
+/* The site's mark: a small sky cap (another app, outside SNAP!). */
 .cnSiteIcon {
   display: grid;
   flex: none;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--sky);
+  color: #fff;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 .cnSiteText {
   display: flex;
@@ -82,13 +88,6 @@ dialog.cnSheet .dialogTitle h2 {
 }
 .cnTag {
   flex: none;
-  padding: 2px 8px;
-  border: 1px solid var(--warn-line);
-  border-radius: 999px;
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 12px;
-  font-weight: 600;
 }
 
 .cnBody {
@@ -103,12 +102,14 @@ dialog.cnSheet .dialogTitle h2 {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 0;
+  padding: 10px 0;
   border-bottom: 1px solid var(--line);
+  font-weight: 600;
 }
 .cnRow > span:first-child {
   flex: none;
   color: var(--muted);
+  font-weight: 500;
 }
 .cnRow > span:last-child {
   min-width: 0;
@@ -116,25 +117,30 @@ dialog.cnSheet .dialogTitle h2 {
   text-align: right;
 }
 .cnMono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--f-mono);
   font-size: 0.92em;
 }
 .cnMuted {
   color: var(--muted);
 }
 .cnLabel {
-  margin-top: 4px;
+  margin-top: 6px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
+/* A message or data to sign: sunk into the sheet, like a field you can't type in. */
 .cnText {
   max-height: 180px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 14px;
   overflow: auto;
-  border-radius: 12px;
-  background: var(--soft);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border-radius: var(--r-sm);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  font-family: var(--f-mono);
   font-size: 13px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -161,11 +167,11 @@ dialog .cnWarn,
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid var(--warn-line);
-  border-radius: 12px;
-  background: var(--warn-soft);
-  color: var(--warn);
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--butter) 55%, transparent);
 }
 .cnWarn svg {
   flex: none;
@@ -173,10 +179,10 @@ dialog .cnWarn,
 }
 dialog .cnError {
   margin: 0;
-  padding: 9px 11px;
-  border-radius: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
   background: var(--down-soft);
-  color: var(--down);
+  color: var(--down-strong);
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -197,46 +203,26 @@ dialog .cnProgress {
   }
 }
 
+/* Reject and approve: two keys, approve the wider. */
 .cnButtons {
   display: flex;
   gap: 10px;
-  margin-top: 4px;
+  margin-top: 6px;
 }
-.cnButtons button {
+.cnButtons .key {
   flex: 1;
+  min-height: 52px;
 }
-.cnPrimary,
-.cnSecondary {
-  height: 46px;
-  padding: 0 18px;
-  border-radius: 999px;
-  font-size: 16px;
-  font-weight: 600;
+.cnButtons .key.primary {
+  flex: 1.4;
 }
-.cnPrimary {
-  background: var(--primary);
-  color: white;
-}
-.cnPrimary:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-.cnSecondary {
-  background: var(--soft);
-  color: var(--ink);
-}
-.cnSecondary:hover:not(:disabled) {
-  background: var(--soft-hover);
-}
-.cnPrimary:disabled,
-.cnSecondary:disabled {
-  opacity: 0.55;
-  cursor: default;
+/* The shared "dialog .primary" rule (a full-width button with a top margin) is for older sheets. */
+dialog .cnButtons .key.primary {
+  width: auto;
+  margin-top: 0;
 }
 .cnSmall {
   flex: none;
-  height: 34px;
-  padding: 0 12px;
-  font-size: 13px;
 }
 
 .cnSites {
@@ -250,29 +236,22 @@ dialog .cnProgress {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.dkSettings .cnSites {
+  margin-top: 10px;
 }
 
 /* The way into the list: a small pill above the extension's docked tab bar, shown while a site is connected. */
-.cnChip {
+.key.cnChip {
   position: fixed;
   right: 12px;
   bottom: 74px;
   z-index: 20;
   gap: 5px;
-  height: 32px;
-  padding: 0 11px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
-}
-.cnChip:hover {
-  background: var(--soft-hover);
+  border-radius: var(--r-pill);
+  color: var(--plum);
 }
 /* Room so the pill never covers a page's last row. */
 [data-surface="extension"] body:has(.cnChip) .dk.narrow .dkStage {
@@ -286,11 +265,13 @@ dialog .cnProgress {
 .cnSelect {
   min-width: 0;
   max-width: 70%;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card);
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--subtle);
   color: var(--ink);
   font: inherit;
   font-size: 14px;
+  box-shadow: var(--depth-well);
 }
