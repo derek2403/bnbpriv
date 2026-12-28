@@ -1,41 +1,190 @@
-/* ---- Buttons with depth ----
+/* ---- Keys (depth-2): Hansen's five shadows, direction C's toy keys ----
    A button is a solid key: a smooth face, a lit bevel along its top edge, a side wall you can see under it, and a soft
    shadow on the page. There is no outline: the wall and the shadow draw its shape. Pressing it pushes the key down
    until the wall is gone. Every state is the same five shadows in the same order, so the browser can move between them
-   smoothly: bevel, wall, inner shade, contact shadow, soft shadow.
-   Sizes, corners and colours stay with each screen. Text links, list rows and content cards stay flat; so do disabled
-   buttons, so depth always means "press me". A new button style joins by adding its class to the lists below.
-   Home and the shell around it (the sidebar, a phone's top bar and tab bar) are left out: they keep the flat look they
-   have on snapwallet.xyz. Each list of keys is limited to what is outside them, or inside a dialog (the gas top-up and
-   a token's details open from Home and keep their keys). */
+   smoothly: 1 bevel, 2 wall, 3 inner shade, 4 contact shadow, 5 soft drop.
+
+   Depth means "press me": text links, list rows, content cards, chips and disabled buttons stay flat.
+
+   New markup uses the classes below (DESIGN.md has the full list):
+     .key                 secondary key (light face)          .key.primary   filled berry key
+     .key.ghost           no face until hovered               .key.danger    filled red key
+     .key.icon            round icon key (needs aria-label)   .key.sm / .lg  small / large
+     .key.wide            full width                          .key.is-loading or [aria-busy="true"] + <i class="spin">
+     .toyKey + .cap       Home's square action keys with a coloured cap (cap colours: berry, mint, lilac, butter, sky)
+     .seg                 segmented control: a sunk track, the chosen button is a raised key (aria-pressed)
+     .toggle              a switch (role="switch" aria-checked)
+   Older screens are mapped onto the same key in one table (the "bridge", further down) until they move to .key. */
 :root {
+  /* Old names for the key colours (wallet.css has the new --key-* tokens). */
+  --btn-face: var(--key-face);
+  --btn-face-hover: var(--key-face-hover);
+  --btn-well: var(--key-well);
+  --btn-bevel: var(--key-bevel);
+  --btn-side: var(--key-side);
+  --btn-solid-bevel: var(--key-solid-bevel);
+  --btn-solid-side: var(--key-solid-side);
+  --btn-near: var(--sh-near);
+  --btn-far: var(--sh-far);
+  --btn-sunk: var(--sh-sunk);
   --btn-ink: 74 20 58;
-  --btn-face: #fdf5fa;
-  --btn-face-hover: #fffafd;
-  --btn-well: #f0dfea;
-  --btn-bevel: #ffffff;
-  --btn-side: #e3c8d8;
-  --btn-solid-bevel: rgb(255 255 255 / 0.34);
-  --btn-solid-side: rgb(50 6 38 / 0.36);
-  --btn-near: rgb(var(--btn-ink) / 0.16);
-  --btn-far: rgb(var(--btn-ink) / 0.16);
-  --btn-sunk: rgb(var(--btn-ink) / 0.16);
-}
-:root[data-theme="dark"] {
-  --btn-face: #553950;
-  --btn-face-hover: #60425b;
-  --btn-well: #3a2338;
-  --btn-bevel: rgb(255 255 255 / 0.2);
-  --btn-side: #2a1728;
-  --btn-solid-bevel: rgb(255 255 255 / 0.3);
-  --btn-solid-side: rgb(24 0 18 / 0.46);
-  --btn-near: rgb(0 0 0 / 0.36);
-  --btn-far: rgb(0 0 0 / 0.34);
-  --btn-sunk: rgb(0 0 0 / 0.42);
 }
 
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
+/* ==== 1. The key ==== */
+.key {
+  --wall: 4px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 20px var(--wall);
+  border: 0;
+  border-radius: var(--r-key);
+  background: var(--key-face);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.key:hover:not(:disabled) {
+  background: var(--key-face-hover);
+}
+.key > svg {
+  flex: none;
+}
+.key.primary {
+  height: auto;
+  background: var(--berry);
+  color: #fff;
+  font-size: 15px;
+}
+.key.primary:hover:not(:disabled) {
+  background: var(--berry-hi);
+}
+.key.primary:active:not(:disabled),
+.key.primary.is-pressed {
+  background: var(--berry-press);
+}
+.key.danger {
+  background: var(--down-solid);
+  color: #fff;
+}
+.key.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--down-solid) 90%, #000);
+}
+.key.ghost {
+  background: transparent;
+  color: var(--plum);
+}
+.key.ghost:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+.key.ghost:active:not(:disabled) {
+  background: var(--key-well);
+}
+.key.icon {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 0 var(--wall);
+  border-radius: 50%;
+}
+.key.sm {
+  min-height: 36px;
+  padding: 0 14px var(--wall);
+  border-radius: 11px;
+  font-size: 13px;
+}
+.key.sm.icon {
+  width: 36px;
+  height: 36px;
+  padding: 0 0 var(--wall);
+  border-radius: 50%;
+}
+.key.lg {
+  min-height: 56px;
+  border-radius: var(--r-md);
+  font-size: 17px;
+}
+.key.wide {
+  display: flex;
+  width: 100%;
+}
+.key:disabled {
+  background: var(--subtle);
+  color: var(--faint);
+  cursor: not-allowed;
+}
+/* Disabled filled keys are flat and faded, but the label stays readable (3:1 or more) so people can see what the key
+   will do once it is enabled. Light: deep plum (about 3.6:1) on a berry tint; dark: pale pink (about 8:1). */
+.key.primary:disabled {
+  background: color-mix(in srgb, var(--berry) 30%, var(--subtle));
+  color: color-mix(in srgb, var(--berry-deep) 75%, var(--subtle));
+}
+:root[data-theme="dark"] .key.primary:disabled {
+  color: #f1d5e6;
+}
+/* Danger stays red when disabled (about 6.8:1 light, 8.5:1 dark). */
+.key.danger:disabled {
+  background: color-mix(in srgb, var(--down-solid) 25%, var(--subtle));
+  color: color-mix(in srgb, var(--down-solid) 60%, #000);
+}
+:root[data-theme="dark"] .key.danger:disabled {
+  background: color-mix(in srgb, var(--down-solid) 35%, var(--subtle));
+  color: #ffd5d8;
+}
+.key.ghost:disabled {
+  background: transparent;
+}
+/* Loading: the label stays (so the key keeps its width and its name) but is hidden; a spinner turns on the face. */
+.key:is(.is-loading, [aria-busy="true"]) {
+  pointer-events: none;
+}
+.key:is(.is-loading, [aria-busy="true"]) > :not(.spin) {
+  visibility: hidden;
+}
+.key .spin {
+  display: none;
+}
+.key:is(.is-loading, [aria-busy="true"]) .spin {
+  display: block;
+  position: absolute;
+  top: calc(50% - 9px - var(--wall) / 2);
+  left: calc(50% - 9px);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2.5px solid currentColor;
+  border-right-color: transparent;
+  animation: keySpin 0.8s linear infinite;
+}
+@keyframes keySpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==== 2. The key's shadows: one recipe for .key and for every older button class (the bridge) ====
+   The bridge is the one place older class names join, each once: the key list, the filled list, the thick list and
+   the chip list. When a screen moves its buttons to .key, delete its classes here. Home and the shell (sidebar, top
+   bar, tab bar) are keys too now; their rows (inactive pages, list rows, links) stay flat.
+   Specificity is fixed on purpose: every bridge rule starts with :root:root:root :is(button, a, label, summary) and
+   lists its classes in :where(), so each rule weighs (0,3,1) whatever is in the list, beats a screen's own
+   .screen .button rules, and later rules win over earlier ones by order. States are nested with :where() so they keep
+   that weight too.
+   Variables a key reads: --wall (2 to 5 px), --lit (bevel colour), --side (wall colour), --near, --far (shadows). */
+:root:root:root
+  :is(button, a, label, summary):where(
+    .key,
+    /* light keys */
     .acctCopy,
     .acctAction,
     .acctMax,
@@ -82,18 +231,20 @@
     .obBack,
     .dkFold,
     .nymAction,
-    .pmChips > button,
     .pmQuick > button,
-    .ppChips > button,
     .gasRow > button,
     .actions > button,
     .addWallet > button,
-    .appFilters > button,
-    .assetChips > button,
-    .wsFilters > button,
     .starKey > button,
     .dkActions > button,
     .pfTopics > button,
+    /* chips: light, the chosen one filled (below) */
+    .pmChips > button,
+    .ppChips > button,
+    .appFilters > button,
+    .assetChips > button,
+    .wsFilters > button,
+    /* filled keys */
     .primary,
     .prPrimary,
     .pmPrimary,
@@ -110,103 +261,90 @@
     .netPrimary,
     .sndTo,
     .obPrimary,
-    .secDanger
-  ),
-:root
-  :is(
-    .rcvTabs,
-    .shdSwitch,
-    .paneToggle,
-    .ppMiniSegment,
-    .ppSeg,
-    .swSide,
-    .ppSegment
-  )
-  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
-  --lit: var(--btn-bevel);
-  --side: var(--btn-side);
-  --wall: 2px;
+    .secDanger,
+    /* the shell: the chosen page in the sidebar and the tab bar */
+    .dkNav > button[aria-current="page"],
+    .dkTabs > button[aria-current="page"]
+  ) {
+  --lit: var(--key-bevel);
+  --side: var(--key-side);
+  --near: var(--sh-near);
+  --far: var(--sh-far);
+  --wall: 3px;
+  /* Screens paint their keys with --soft or --card: in here those mean the key's face. */
+  --soft: var(--key-face);
+  --soft-hover: var(--key-face-hover);
+  --card: var(--key-face);
   border-width: 0;
   box-shadow:
     inset 0 1.5px 0.5px var(--lit),
     inset 0 calc(-1 * var(--wall)) 0.5px var(--side),
     inset 0 0 0 transparent,
-    0 1px 2px var(--btn-near),
-    0 calc(2 * var(--wall)) calc(4 * var(--wall)) calc(-0.5 * var(--wall)) var(--btn-far);
+    0 1px 2px var(--near),
+    0 calc(2 * var(--wall)) calc(4 * var(--wall)) calc(-0.5 * var(--wall)) var(--far);
   transition:
-    box-shadow 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
-    translate 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
-    background-color 0.2s ease;
+    box-shadow var(--dur-base) var(--ease-out),
+    translate var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) ease,
+    color var(--dur-base) ease;
+
+  &:where(:hover:not(:disabled, [aria-disabled="true"])) {
+    translate: 0 -1px;
+    box-shadow:
+      inset 0 1.5px 0.5px var(--lit),
+      inset 0 calc(-1 * var(--wall)) 0.5px var(--side),
+      inset 0 0 0 transparent,
+      0 1px 2px var(--near),
+      0 calc(3 * var(--wall)) calc(5 * var(--wall)) calc(-0.5 * var(--wall)) var(--far);
+  }
+  /* A toggle that is on (balances hidden, a starred market, an open menu) stays down. */
+  &:where([aria-pressed="true"], [aria-checked="true"], .dropdownTrigger[aria-expanded="true"]) {
+    --soft: var(--key-well);
+    --soft-hover: var(--key-well);
+    --card: var(--key-well);
+    translate: 0 calc(var(--wall) - 1px);
+    box-shadow:
+      inset 0 1.5px 0.5px transparent,
+      inset 0 -1px 0.5px var(--key-bevel),
+      inset 0 2px 5px var(--sh-sunk),
+      0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+  /* Held down: the key sinks by its wall. */
+  &:where(:active, .is-pressed):where(:not(:disabled, [aria-disabled="true"])) {
+    --soft: var(--key-well);
+    --soft-hover: var(--key-well);
+    --card: var(--key-well);
+    translate: 0 calc(var(--wall) - 1px);
+    opacity: 1;
+    box-shadow:
+      inset 0 1.5px 0.5px transparent,
+      inset 0 -1px 0.5px var(--side),
+      inset 0 2px 5px var(--sh-sunk),
+      0 0 0 transparent,
+      0 0 0 0 transparent;
+    transition-duration: var(--dur-tap);
+  }
+  &:where(.key:is(:active, .is-pressed, [aria-pressed="true"], [aria-checked="true"]):not(.primary, .danger, .ghost, :disabled)) {
+    background: var(--key-well);
+  }
+  /* Disabled keys go flat. */
+  &:where(:disabled, [aria-disabled="true"]) {
+    translate: none;
+    cursor: not-allowed;
+    box-shadow:
+      inset 0 0 0 transparent,
+      inset 0 0 0 transparent,
+      inset 0 0 0 1px var(--line),
+      0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
 }
-/* Light faces. Screens paint them with --soft or --card, which mean the button's face in here. */
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
-    .acctCopy,
-    .acctAction,
-    .acctMax,
-    .acctRemove,
-    .pmChoiceBtn,
-    .ppSoft,
-    .pfPause,
-    .pfPill,
-    .pfRound,
-    .prGhost,
-    .prIcon,
-    .prMax,
-    .apBar,
-    .dropdownTrigger,
-    .swMax,
-    .swFlip,
-    .cfCancel,
-    .cnSecondary,
-    .cnChip,
-    .gasMax,
-    .cfGasCopy,
-    .lnRetry,
-    .frHide,
-    .scGhost,
-    .scDanger,
-    .rcvButton,
-    .reqSmall,
-    .sndToken,
-    .sndFlip,
-    .sndRow,
-    .round,
-    .assetShield,
-    .assetOptions,
-    .pfBig,
-    .pfSmall,
-    .wsBack,
-    .addrChip,
-    .dkRound,
-    .asSmallButton,
-    .asWide,
-    .themeToggle,
-    .assetMore,
-    .obSecondary,
-    .obBack,
-    .dkFold,
-    .nymAction,
-    .pmChips > button,
-    .pmQuick > button,
-    .ppChips > button,
-    .gasRow > button,
-    .actions > button,
-    .addWallet > button,
-    .appFilters > button,
-    .assetChips > button,
-    .wsFilters > button,
-    .starKey > button,
-    .dkActions > button,
-    .pfTopics > button
-  ) {
-  --soft: var(--btn-face);
-  --soft-hover: var(--btn-face-hover);
-  --card: var(--btn-face);
-}
-/* Filled ones, and the chosen chip, page or side: the same key in a colour. */
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
+/* Filled keys: the same key in a colour. */
+:root:root:root
+  :is(button, a, label, summary):where(
+    .key.primary,
+    .key.danger,
     .primary,
     .prPrimary,
     .pmPrimary,
@@ -227,23 +365,53 @@
     .asSmallButton.dark,
     .asSmallButton.abDanger,
     .dkActions > .accent,
-    .dkSide .addrChip
-  ),
-:root
-  :is(
-    .pmChips > button,
-    .ppChips > button,
-    .appFilters > button,
-    .assetChips > button,
-    .wsFilters > button
-  ):is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]),
-:root .ppSegment > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
-  --lit: var(--btn-solid-bevel);
-  --side: var(--btn-solid-side);
+    .dkSideAddr,
+    .dkNav > button[aria-current="page"],
+    .dkTabs > button[aria-current="page"]
+  ) {
+  --lit: var(--key-solid-bevel);
+  --side: var(--key-solid-side);
+  --far: var(--sh-solid);
+
+  /* A filled key that is disabled has no wall at all. */
+  &:where(:disabled, [aria-disabled="true"]) {
+    box-shadow: none;
+  }
+}
+:root:root:root :is(button, a, label, summary):where(.key.ghost) {
+  --lit: transparent;
+  --side: transparent;
+  --near: transparent;
+  --far: transparent;
+  box-shadow: none;
+  translate: none;
+
+  &:where(:active:not(:disabled)) {
+    translate: 0 1px;
+  }
+}
+/* A filter chip that is chosen is a filled key, not a sunk one. */
+:root:root:root
+  :is(button, a):where(.pmChips > button, .ppChips > button, .appFilters > button, .assetChips > button, .wsFilters > button):where(
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    [aria-checked="true"]
+  ) {
+  --lit: var(--key-solid-bevel);
+  --side: var(--key-solid-side);
+  --far: var(--sh-solid);
+  translate: none;
+  box-shadow:
+    inset 0 1.5px 0.5px var(--lit),
+    inset 0 calc(-1 * var(--wall)) 0.5px var(--side),
+    inset 0 0 0 transparent,
+    0 1px 2px var(--near),
+    0 calc(2 * var(--wall)) calc(4 * var(--wall)) calc(-0.5 * var(--wall)) var(--far);
 }
 /* Big keys are thicker. */
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
+:root:root:root
+  :is(button, a, label, summary):where(
+    .key,
     .dkActions > button,
     .actions > button,
     .asWide,
@@ -269,9 +437,15 @@
   ) {
   --wall: 4px;
 }
+:root:root:root :is(button, a, label, summary):where(.key.sm, .key.icon, .dkTabs > button) {
+  --wall: 3px;
+}
+:root:root:root :is(button, a, label, summary):where(.key.lg, .toyKey, .dkActions > button) {
+  --wall: 5px;
+}
 /* Labels sit in the middle of the face, not of the face and its wall. */
 :root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
+  :is(button, a):is(
     .primary,
     .prPrimary,
     .pmPrimary,
@@ -283,295 +457,29 @@
     .cnSecondary,
     .rcvButton,
     .prvCreate
-  ) {
+  ):not(.key) {
   padding-bottom: var(--wall);
 }
 /* On a phone Send's recipient field is a light one (wallet.css). */
 :root .dk.narrow button.sndTo.sndTo {
-  --soft: var(--btn-face);
-  --lit: var(--btn-bevel);
-  --side: var(--btn-side);
-}
-
-/* Held down: the key sinks by its wall. */
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
-    .acctCopy,
-    .acctAction,
-    .acctMax,
-    .acctRemove,
-    .pmChoiceBtn,
-    .ppSoft,
-    .pfPause,
-    .pfPill,
-    .pfRound,
-    .prGhost,
-    .prIcon,
-    .prMax,
-    .apBar,
-    .dropdownTrigger,
-    .swMax,
-    .swFlip,
-    .cfCancel,
-    .cnSecondary,
-    .cnChip,
-    .gasMax,
-    .cfGasCopy,
-    .lnRetry,
-    .frHide,
-    .scGhost,
-    .scDanger,
-    .rcvButton,
-    .reqSmall,
-    .sndToken,
-    .sndFlip,
-    .sndRow,
-    .round,
-    .assetShield,
-    .assetOptions,
-    .pfBig,
-    .pfSmall,
-    .wsBack,
-    .addrChip,
-    .dkRound,
-    .asSmallButton,
-    .asWide,
-    .themeToggle,
-    .assetMore,
-    .obSecondary,
-    .obBack,
-    .dkFold,
-    .nymAction,
-    .pmChips > button,
-    .pmQuick > button,
-    .ppChips > button,
-    .gasRow > button,
-    .actions > button,
-    .addWallet > button,
-    .appFilters > button,
-    .assetChips > button,
-    .wsFilters > button,
-    .starKey > button,
-    .dkActions > button,
-    .pfTopics > button,
-    .primary,
-    .prPrimary,
-    .pmPrimary,
-    .ppPrimary,
-    .ppOpen,
-    .ppDanger,
-    .swPrimary,
-    .swClaim,
-    .cfConfirm,
-    .cnPrimary,
-    .scContinue,
-    .prvCreate,
-    .prvMove,
-    .netPrimary,
-    .sndTo,
-    .obPrimary,
-    .secDanger
-  ):active:not(:disabled) {
-  --soft: var(--btn-well);
-  --soft-hover: var(--btn-well);
-  --card: var(--btn-well);
-  translate: 0 calc(var(--wall) - 1px);
-  opacity: 1;
-  box-shadow:
-    inset 0 1px 0.5px transparent,
-    inset 0 -1px 0.5px var(--side),
-    inset 0 2px 5px var(--btn-sunk),
-    0 0 1px var(--btn-near),
-    0 0 0 0 transparent;
-  transition-duration: 0.07s;
-}
-/* A light toggle that is on (balances hidden, a starred market, an open menu) stays down. */
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
-    .acctCopy,
-    .acctAction,
-    .acctMax,
-    .acctRemove,
-    .pmChoiceBtn,
-    .ppSoft,
-    .pfPause,
-    .pfPill,
-    .pfRound,
-    .prGhost,
-    .prIcon,
-    .prMax,
-    .apBar,
-    .dropdownTrigger,
-    .swMax,
-    .swFlip,
-    .cfCancel,
-    .cnSecondary,
-    .cnChip,
-    .gasMax,
-    .cfGasCopy,
-    .lnRetry,
-    .frHide,
-    .scGhost,
-    .scDanger,
-    .rcvButton,
-    .reqSmall,
-    .sndToken,
-    .sndFlip,
-    .sndRow,
-    .round,
-    .assetShield,
-    .assetOptions,
-    .pfBig,
-    .pfSmall,
-    .wsBack,
-    .addrChip,
-    .dkRound,
-    .asSmallButton,
-    .asWide,
-    .themeToggle,
-    .assetMore,
-    .obSecondary,
-    .obBack,
-    .dkFold,
-    .nymAction,
-    .pmQuick > button,
-    .gasRow > button,
-    .actions > button,
-    .addWallet > button,
-    .starKey > button,
-    .dkActions > button,
-    .pfTopics > button
-  ):is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], .dropdownTrigger[aria-expanded="true"]) {
-  --soft: var(--btn-well);
-  --card: var(--btn-well);
-  box-shadow:
-    inset 0 1px 0.5px transparent,
-    inset 0 -1px 0.5px var(--btn-bevel),
-    inset 0 2px 5px var(--btn-sunk),
-    0 0 1px transparent,
-    0 0 0 0 transparent;
-}
-:root
-  :is(button, a):is(:not(:is(.dkHome, .dkSide, .dkTop, .dkTabs) *), dialog *):is(
-    .acctCopy,
-    .acctAction,
-    .acctMax,
-    .acctRemove,
-    .pmChoiceBtn,
-    .ppSoft,
-    .pfPause,
-    .pfPill,
-    .pfRound,
-    .prGhost,
-    .prIcon,
-    .prMax,
-    .apBar,
-    .dropdownTrigger,
-    .swMax,
-    .swFlip,
-    .cfCancel,
-    .cnSecondary,
-    .cnChip,
-    .gasMax,
-    .cfGasCopy,
-    .lnRetry,
-    .frHide,
-    .scGhost,
-    .scDanger,
-    .rcvButton,
-    .reqSmall,
-    .sndToken,
-    .sndFlip,
-    .sndRow,
-    .round,
-    .assetShield,
-    .assetOptions,
-    .pfBig,
-    .pfSmall,
-    .wsBack,
-    .addrChip,
-    .dkRound,
-    .asSmallButton,
-    .asWide,
-    .themeToggle,
-    .assetMore,
-    .obSecondary,
-    .obBack,
-    .dkFold,
-    .nymAction,
-    .pmChips > button,
-    .pmQuick > button,
-    .ppChips > button,
-    .gasRow > button,
-    .actions > button,
-    .addWallet > button,
-    .appFilters > button,
-    .assetChips > button,
-    .wsFilters > button,
-    .starKey > button,
-    .dkActions > button,
-    .pfTopics > button,
-    .primary,
-    .prPrimary,
-    .pmPrimary,
-    .ppPrimary,
-    .ppOpen,
-    .ppDanger,
-    .swPrimary,
-    .swClaim,
-    .cfConfirm,
-    .cnPrimary,
-    .scContinue,
-    .prvCreate,
-    .prvMove,
-    .netPrimary,
-    .sndTo,
-    .obPrimary,
-    .secDanger
-  ):disabled {
-  box-shadow: none;
-}
-
-/* A toggle's chosen key has the button's face, so in the dark it is lighter than its track. */
-:root[data-theme="dark"]
-  :is(
-    .rcvTabs,
-    .shdSwitch,
-    .paneToggle,
-    .ppMiniSegment,
-    .ppSeg,
-    .swSide,
-    .ppSegment
-  )
-  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
-  --card: var(--btn-face);
-}
-.prGhost {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-/* Outlined icon buttons and topic chips get a face, to have something to raise. */
-:root .pr :is(.pfPause, .pfRound, .pfBar .prIcon, .pfTopics > button) {
-  background: var(--soft);
+  --soft: var(--key-face);
+  --lit: var(--key-bevel);
+  --side: var(--key-side);
+  --far: var(--sh-far);
 }
 /* Menus set as plain text ("Main account" under a title) have no surface. */
 :root .scopeDropdown button.dropdownTrigger.dropdownTrigger.dropdownTrigger {
   box-shadow: none;
   translate: none;
 }
-
-/* Toggles: the choice is a key in a shallow track. */
-.rcvTabs,
-.shdSwitch,
-.paneToggle,
-.ppMiniSegment,
-.ppSeg,
-.swSide,
-.ppSegment {
-  box-shadow: inset 0 1px 3px rgb(var(--btn-ink) / 0.12);
+.prGhost {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
-
+/* Outlined icon buttons and topic chips get a face, to have something to raise. */
+:root .pr :is(.pfPause, .pfRound, .pfBar .prIcon, .pfTopics > button) {
+  background: var(--soft);
+}
 /* Rows that scroll sideways cut off what sticks out: room for the shadow, without moving what is below. */
 :root .wsFilters.wsFilters {
   margin-bottom: -4px;
@@ -580,6 +488,249 @@
 :root :is(.pfTopics, .pfTicker) {
   margin-bottom: -10px;
   padding-bottom: 10px;
+}
+
+/* ==== 3. The shell: sidebar, top bar and tab bar ====
+   The chosen page is a filled berry key; the others are flat rows that tint on hover (a row is not a key). */
+:root .dkNav > button[aria-current="page"] {
+  background: var(--berry);
+  color: #fff;
+}
+:root .dkNav > button[aria-current="page"]:hover {
+  background: var(--berry-hi);
+}
+:root .dkNav > button:not([aria-current="page"]):hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+:root .dkTabs > button[aria-current="page"] {
+  --wall: 3px;
+  background: var(--berry);
+  color: #fff;
+}
+:root .dk.narrow .dkTabs > button[aria-current="page"] {
+  background: var(--berry);
+}
+:root .dkSideAddr {
+  --soft: var(--berry);
+  background: var(--berry);
+  color: #fff;
+}
+:root .dkSideAddr:hover {
+  background: var(--berry-hi);
+}
+:root .dkSideAddr svg {
+  color: rgb(255 255 255 / 0.8);
+}
+
+/* ==== 4. Toy action keys: a square key with a coloured cap on it; the cap is its own tiny key ====
+   <button class="key toyKey"><span class="cap berry"><Icon/></span>Send</button>
+   Cap colours follow meaning: berry sends, mint receives, lilac swaps, butter buys, sky accounts. Home's actions
+   (.dkActions) get the same look with their icon as the cap. */
+.toyKey,
+:root .dkActions > button {
+  flex-direction: column;
+  gap: 7px;
+  min-height: 84px;
+  padding: 10px 6px calc(var(--wall) + 6px);
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 650;
+}
+:root .dk.narrow .dkActions > button {
+  min-height: 80px;
+  padding: 10px 4px calc(var(--wall) + 6px);
+  border-radius: 18px;
+  font-size: 12px;
+}
+.toyKey .cap,
+:root .dkActions > button > svg {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 38px;
+  height: 34px;
+  border-radius: 11px;
+  color: #fff;
+  background: var(--c, var(--berry));
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.45),
+    inset 0 -3px 0 rgb(0 0 0 / 0.22),
+    0 2px 3px rgb(0 0 0 / 0.15);
+  transition:
+    translate var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+/* An icon drawn as the cap: the padding makes room for the cap around the glyph. */
+:root .dkActions > button > svg {
+  padding: 7px 9px 9px;
+  stroke-width: 2.3;
+}
+.toyKey .cap svg {
+  width: 19px;
+  height: 19px;
+  stroke-width: 2.4;
+}
+.toyKey:hover:not(:disabled) .cap,
+:root .dkActions > button:hover:not(:disabled) > svg {
+  translate: 0 -1px;
+}
+:is(.toyKey, .dkActions > button):is(:active, .is-pressed):not(:disabled) :is(.cap, :scope > svg) {
+  translate: 0 2px;
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.3),
+    inset 0 -1px 0 rgb(0 0 0 / 0.22),
+    0 0 0 transparent;
+}
+.cap.berry,
+:root .dkActions > button:nth-child(2) > svg {
+  --c: var(--berry);
+}
+.cap.mint,
+:root .dkActions > button:nth-child(3) > svg {
+  --c: var(--mint);
+  color: #053b28;
+}
+.cap.lilac,
+:root .dkActions > button:nth-child(4) > svg {
+  --c: var(--lilac);
+}
+.cap.butter,
+:root .dkActions > button:nth-child(1) > svg {
+  --c: var(--butter);
+  color: #4a3200;
+}
+.cap.sky {
+  --c: var(--sky);
+}
+.toyKey:disabled .cap,
+:root .dkActions > button:disabled > svg {
+  background: var(--line-strong);
+  box-shadow: none;
+}
+
+/* ==== 5. Segmented controls and tabs: a sunk track; the chosen button is a raised key ("up = chosen") ====
+   <div class="seg" role="group" aria-label="…"><button aria-pressed="true">All</button>…</div>
+   .seg.full stretches to the width. Older toggles join through the list. */
+.seg,
+.rcvTabs,
+.shdSwitch,
+.paneToggle,
+.ppMiniSegment,
+.ppSeg,
+.swSide,
+.ppSegment,
+.dkViewToggle {
+  box-shadow: inset 0 1px 3px var(--sh-sunk);
+}
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-key);
+  background: var(--key-well);
+}
+.seg.full {
+  display: flex;
+}
+.seg.full > button {
+  flex: 1;
+}
+.seg > button {
+  min-height: 34px;
+  padding: 0 14px 2px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.seg > button:hover {
+  background: transparent;
+  color: var(--ink);
+}
+:root .dkViewToggle {
+  background: var(--key-well);
+}
+:root
+  :is(.seg, .rcvTabs, .shdSwitch, .paneToggle, .ppMiniSegment, .ppSeg, .swSide, .ppSegment, .dkViewToggle)
+  > button {
+  --wall: 2px;
+  transition:
+    box-shadow var(--dur-base) var(--ease-out),
+    background-color var(--dur-base),
+    color var(--dur-base);
+}
+:root
+  :is(.seg, .rcvTabs, .shdSwitch, .paneToggle, .ppMiniSegment, .ppSeg, .swSide, .ppSegment, .dkViewToggle)
+  > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+  --card: var(--key-face);
+  border-width: 0;
+  color: var(--ink);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 calc(-1 * var(--wall)) 0.5px var(--key-side),
+    inset 0 0 0 transparent,
+    0 1px 2px var(--sh-near),
+    0 3px 6px -2px var(--sh-far);
+}
+:root :is(.seg, .dkViewToggle) > button:is([aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--key-face);
+}
+/* The colour-coded sides (buy and sell, long and short) keep their own face colour. */
+:root .ppSegment > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+  --key-bevel: var(--key-solid-bevel);
+  --key-side: var(--key-solid-side);
+}
+
+/* ==== 6. Switch: a key that slides in a sunk track ====
+   <button class="toggle" role="switch" aria-checked="true" aria-label="Hide balances"></button> */
+.toggle {
+  position: relative;
+  flex: none;
+  width: 54px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  box-shadow: var(--depth-well);
+  cursor: pointer;
+  transition: background-color var(--dur-base) ease;
+}
+.toggle:hover {
+  background: var(--key-well);
+}
+.toggle::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--key-face);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 4px 8px -2px var(--sh-far);
+  transition: translate var(--dur-flip) var(--ease-spring);
+}
+.toggle[aria-checked="true"],
+.toggle[aria-checked="true"]:hover {
+  background: var(--mint-deep);
+  box-shadow: inset 0 2px 4px rgb(0 60 40 / 0.35);
+}
+.toggle[aria-checked="true"]::after {
+  translate: 22px 0;
+  background: #fff;
+}
+.toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {

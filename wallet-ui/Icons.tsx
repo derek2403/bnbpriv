@@ -2,6 +2,7 @@
 // Round icons for coins and apps, from images.ts. If an image fails to load, a lettered circle in the given
 // colour takes its place, so a slow or blocked host never leaves a hole.
 import { useState } from "react";
+import { Lock } from "lucide-react";
 
 import { appImages, coinImages, type ImageAsset } from "./images";
 
@@ -38,10 +39,36 @@ function Round({
   );
 }
 
-/** A coin or token by ticker (BTC, USDC, NVDA…). */
-export function TokenIcon({ symbol, size = 36, color = "#686a6e" }: { symbol: string; size?: number; color?: string }) {
+/**
+ * A coin or token by ticker (BTC, USDC, NVDA…). `lock` adds the mint lock badge of a private (encrypted) balance;
+ * `raised` sits it on the page like a coin, with a small wall under it (direction C).
+ */
+export function TokenIcon({
+  symbol,
+  size = 36,
+  color = "#686a6e",
+  lock = false,
+  raised = false,
+}: {
+  symbol: string;
+  size?: number;
+  color?: string;
+  lock?: boolean;
+  raised?: boolean;
+}) {
   const s = symbol.split("-")[0]!.toUpperCase();
-  return <Round asset={coinImages[s]} size={size} fallback={s[0] ?? "?"} fallbackBg={color} label={s} />;
+  const icon = <Round asset={coinImages[s]} size={size} fallback={s[0] ?? "?"} fallbackBg={color} label={s} />;
+  if (!lock && !raised) return icon;
+  return (
+    <span className={`coinIcon${raised ? " raised" : ""}`} style={{ width: size, height: size }}>
+      {icon}
+      {lock && (
+        <span className="lockDot" aria-hidden>
+          <Lock size={11} strokeWidth={2.8} />
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** A protocol or app by its catalog id; `null` when there is no logo (the caller draws its own mark). */
