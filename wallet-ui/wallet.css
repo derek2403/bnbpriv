@@ -17,80 +17,259 @@
 @import "./explain.css";
 @import "./onboarding-help.css";
 @import "./accounts.css";
+@import "./surfaces.css";
+@import "./objects.css";
 @import "./buttons.css";
 /* One import per screen; the shared rules follow. */
 * {
   box-sizing: border-box;
 }
+/* ==== Design tokens: direction C "Toy objects" (wallet-ui/DESIGN.md) ====
+   Three materials: paper (depth-0, read-only), plates (depth-1, cards and sheets), keys (depth-2, anything you press)
+   and objects (depth-3, CSS 3D plate stacks, objects.css). The old Plum Smoke names (--soft, --border, --accent,
+   --primary, --warn, --fill…) still work: each one is mapped onto the new palette below, so every screen takes the new
+   look without changes. New code uses the new names. */
 :root {
-  --wallet-font: "Inter Variable", Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  /* Plum Smoke, light: a plum-tinted page, white cards, plum accents, a mulberry main button, pink selection. */
   color-scheme: light;
-  --bg: #faeff7;
+  /* Type */
+  --f-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --f-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --wallet-font: var(--f-sans);
+  --t-12: 12px;
+  --t-13: 13px;
+  --t-15: 15px;
+  --t-17: 17px;
+  --t-20: 20px;
+  --t-26: 26px;
+  --t-34: 34px;
+  --t-48: 48px;
+  --t-64: 64px;
+  /* Radii: keys 14, chips pill, cards 24, sheets 30. */
+  --r-xs: 8px;
+  --r-sm: 12px;
+  --r-key: 14px;
+  --r-md: 16px;
+  --r-lg: 24px;
+  --r-sheet: 30px;
+  --r-xl: 32px;
+  --r-pill: 999px;
+
+  /* Surfaces */
+  --bg: #f6eaf3;
+  --bg-deep: #eedbe9;
   --card: #ffffff;
-  --ink: #151319;
-  --muted: #695361;
-  --soft: #faeff7;
-  --soft-hover: #f3e2ed;
-  --border: #ebdde6;
-  --accent: #8b306f;
-  --accent-soft: #f6e4ef;
-  --primary: #99537d;
-  --primary-hover: #87496e;
+  --card-wall: #ead3e2;
+  --subtle: #fcf4f9;
+  --line: #ecdce7;
+  --line-strong: #dac7d4;
+  /* Ink */
+  --ink: #1b1120;
+  --muted: #69505f;
+  --faint: #a08b99;
+  /* Brand */
+  --plum: #8b306f;
+  --berry: #b02f7e;
+  --berry-hi: #c4428d;
+  --berry-press: #9a2970;
+  --berry-deep: #5e1a4c;
   --select: #ba3b98;
+  /* Focus ring: opaque so it keeps 3:1 against every surface it sits on (WCAG 1.4.11). 4.3:1 on --bg, 5:1 on --card. */
+  --focus: var(--select);
+  --accent-soft: #f7e2ef;
+  /* One colour per meaning, each with a face, a wall (deep), a soft tint and an ink for text on the tint.
+     mint = private, butter = public, lilac = Nym, sky = accounts, coral = empty or low. */
+  --mint: #2fb383;
+  --mint-deep: #157653;
+  --mint-soft: #ddf4e9;
+  --mint-ink: #0b5e42;
+  --butter: #f5c24f;
+  --butter-deep: #b98918;
+  --butter-soft: #fdf0cc;
+  --butter-ink: #664600;
+  --lilac: #8a6cf0;
+  --lilac-deep: #5a3fc0;
+  --lilac-soft: #ebe5fd;
+  --lilac-ink: #48309f;
+  --sky: #4f8ff0;
+  --sky-deep: #2a5fb8;
+  --sky-soft: #e2edfd;
+  --sky-ink: #1d4f9e;
+  --coral: #ff7a66;
+  --coral-deep: #c94a3a;
+  --up: #0f7754;
+  --down: #c62a3a;
+  /* Keys (Hansen's five-shadow stack, buttons.css) */
+  --key-face: #fff6fb;
+  --key-face-hover: #ffffff;
+  --key-well: #f0dde9;
+  --key-bevel: #ffffff;
+  --key-side: #e3c5d7;
+  --key-solid-bevel: rgb(255 255 255 / 0.38);
+  --key-solid-side: rgb(58 4 40 / 0.45);
+  --sh-near: rgb(74 20 58 / 0.16);
+  --sh-far: rgb(74 20 58 / 0.2);
+  --sh-sunk: rgb(74 20 58 / 0.18);
+  --sh-solid: rgb(120 20 90 / 0.35);
+  --ground: rgb(60 14 48 / 0.32);
+  /* Paper: receipts and tickets stay paper in both themes. */
+  --paper: #fffcf6;
+  --paper-ink: #2a1a26;
+  --paper-muted: #6b5866;
+  --paper-line: #e2d3dc;
+  /* LCD screens drawn on objects (always dark). */
+  --lcd: #1c0f1c;
+  --lcd-ring: #3a1f38;
+  --lcd-ink: #7af0bf;
+  --lcd-label: #e7bfdc;
+
+  /* Depth levels. 0 paper (never pressable), 1 plate (cards, sheets: a 4 px slab wall), 2 key (buttons.css .key),
+     3 object (objects.css). "well" is a sunk field. */
+  --depth-0: inset 0 0 0 1px var(--line);
+  --depth-1: inset 0 1px 0 rgb(255 255 255 / 0.75), 0 0 0 1px var(--line), 0 4px 0 var(--card-wall), 0 18px 30px -18px var(--sh-far);
+  --depth-1-hover: inset 0 1px 0 rgb(255 255 255 / 0.75), 0 0 0 1px var(--line), 0 6px 0 var(--card-wall), 0 26px 36px -20px var(--sh-far);
+  /* A key at rest with a 4 px wall (the .key class computes its own from --wall; use this only on things that are not
+     buttons but must look like a resting key, such as a demo swatch). */
+  --depth-2: inset 0 1.5px 0.5px var(--key-bevel), inset 0 -4px 0.5px var(--key-side), inset 0 0 0 transparent, 0 1px 2px var(--sh-near), 0 8px 16px -2px var(--sh-far);
+  --depth-well: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1px var(--line);
+  --depth-well-focus: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--select), 0 0 0 4px color-mix(in srgb, var(--select) 22%, transparent);
+  --depth-float: 0 0 0 1px var(--line), 0 4px 0 var(--card-wall), 0 20px 40px -14px rgb(40 10 32 / 0.4);
+  --depth-sheet: inset 0 2px 0 rgb(255 255 255 / 0.5), 0 -20px 50px -10px rgb(30 8 26 / 0.35);
+  /* Objects: a stack of plates in a preserve-3d parent, seen through this perspective. */
+  --obj-perspective: 900px;
+  --obj-step: 3px;
+
+  /* Motion. Short and physical: only "in progress" indicators loop. Under reduced motion every duration is 0. */
+  --dur-tap: 70ms;
+  --dur-quick: 160ms;
+  --dur-base: 240ms;
+  --dur-flip: 520ms;
+  --dur-sheet: 500ms;
+  --dur-ticket: 600ms;
+  --dur-assemble: 620ms;
+  --dur-print: 1500ms;
+  --dur-sweep: 1400ms;
+  --stagger-plate: 38ms;
+  --arm-delay: 800ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-pop: cubic-bezier(0.3, 1.6, 0.6, 1);
+  --ease-ticket: cubic-bezier(0.2, 0.9, 0.25, 1.15);
+  /* About 10% overshoot, settled by 66%. */
+  --ease-spring: linear(0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017 19.4%, 1.067, 1.099 24.3%, 1.108 26%, 1.103 27.6%, 1.065 32.6%, 1.016 39.4%, 0.993 44%, 0.982 49.4%, 1.001 66.2%, 1);
+
+  /* ---- Old names (Plum Smoke), kept so every screen keeps working ---- */
+  --soft: var(--bg);
+  --soft-hover: var(--key-well);
+  --border: var(--line);
+  --accent: var(--plum);
+  --primary: var(--berry);
+  --primary-hover: var(--berry-hi);
   /* Solid dark shapes that carry white text (avatars, settled tags). */
-  --fill: #151319;
-  --subtle: #fdf7fb;
-  --line: #dfd0da;
-  --line-strong: #d3c2cd;
-  --faint: #a8959f;
-  --up: #12805c;
-  --up-strong: #0b6648;
-  --up-soft: #e7f4ee;
+  --fill: #1b1120;
+  --up-strong: var(--mint-ink);
+  --up-soft: var(--mint-soft);
   --up-solid: #12805c;
-  --down: #d92d3a;
-  --down-strong: #b0222e;
+  --down-strong: #a8202c;
   --down-soft: #fdecee;
-  --down-solid: #d92d3a;
-  --warn: #775308;
-  --warn-soft: #fdf6e1;
-  --warn-line: #e3cf8c;
+  --down-solid: var(--down);
+  --warn: var(--butter-ink);
+  --warn-soft: var(--butter-soft);
+  --warn-line: #ecd58f;
   --pad: 20px;
   --small: 18px;
 }
-/* Plum Smoke, dark. Anything not listed (main button, selection, solid green and red) is the same in both. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #190f19;
-  --card: #311e30;
-  --ink: #f5e6ef;
-  --muted: #bba4b6;
-  --soft: #432b41;
-  --soft-hover: #523750;
-  --border: #4b3349;
-  --accent: #f3aee0;
-  --accent-soft: #4f2947;
-  --fill: #5d3c59;
-  --subtle: #3a2539;
-  --line: #5e415a;
-  --line-strong: #745370;
-  --faint: #a58ca0;
+  --bg: #160c16;
+  --bg-deep: #1d101c;
+  --card: #2a1829;
+  --card-wall: #120811;
+  --subtle: #331f32;
+  --line: #422b40;
+  --line-strong: #5a3d57;
+  --ink: #f8eaf3;
+  --muted: #c6aec1;
+  --faint: #9a8395;
+  --plum: #f3aee0;
+  /* About 9.5:1 on --card, 10.9:1 on --bg. */
+  --focus: #f3aee0;
+  --berry: #c03b8c;
+  --berry-hi: #c6448e;
+  --berry-press: #a5307a;
+  --berry-deep: #4d1240;
+  --accent-soft: #4a2643;
+  --mint-soft: #173e30;
+  --mint-ink: #8fe3c0;
+  --butter-soft: #433417;
+  --butter-ink: #f6d88c;
+  --lilac-soft: #2c2452;
+  --lilac-ink: #cbbdff;
+  --sky-soft: #1c2c4a;
+  --sky-ink: #b3cdfa;
   --up: #5ad1a0;
-  --up-strong: #8fe3c0;
-  --up-soft: #1f4238;
   --down: #ff8a92;
+  --key-face: #4f344b;
+  --key-face-hover: #5b3d56;
+  --key-well: #331e31;
+  --key-bevel: rgb(255 255 255 / 0.18);
+  --key-side: #1f101e;
+  --key-solid-bevel: rgb(255 255 255 / 0.3);
+  --key-solid-side: rgb(24 0 18 / 0.5);
+  --sh-near: rgb(0 0 0 / 0.4);
+  --sh-far: rgb(0 0 0 / 0.42);
+  --sh-sunk: rgb(0 0 0 / 0.45);
+  --sh-solid: rgb(0 0 0 / 0.45);
+  --ground: rgb(0 0 0 / 0.55);
+  --paper-line: #e2d3dc;
+  --depth-1: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--line), 0 4px 0 var(--card-wall), 0 18px 30px -16px rgb(0 0 0 / 0.6);
+  --depth-1-hover: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--line), 0 6px 0 var(--card-wall), 0 26px 36px -18px rgb(0 0 0 / 0.7);
+  --depth-float: 0 0 0 1px var(--line), 0 4px 0 var(--card-wall), 0 20px 40px -14px rgb(0 0 0 / 0.6);
+  --depth-sheet: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 -20px 50px -10px rgb(0 0 0 / 0.55);
+
+  --soft: #3b2539;
+  --soft-hover: #4a3047;
+  --fill: #5d3c59;
   --down-strong: #ffb0b5;
   --down-soft: #562631;
-  --warn: #f0cf7a;
-  --warn-soft: #473718;
+  --up-solid: #12805c;
+  --down-solid: #c62a3a;
   --warn-line: #6e5a2a;
+}
+/* Reduced motion: everything holds still and stays readable. Objects show assembled; durations become 0 for code
+   that reads the tokens. Something that must keep moving to make sense (a progress spinner) can opt out with
+   data-motion="essential". */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-tap: 0ms;
+    --dur-quick: 0ms;
+    --dur-base: 0ms;
+    --dur-flip: 0ms;
+    --dur-sheet: 0ms;
+    --dur-ticket: 0ms;
+    --dur-assemble: 0ms;
+    --dur-print: 0ms;
+    --dur-sweep: 0ms;
+    --stagger-plate: 0ms;
+  }
+  /* Small progress spinners keep turning. New spinners use data-motion="essential" (Key's does). The older spinner
+     classes listed here kept turning before this rule existed, so they still do (lnSpin slows to 2.4 s in its own
+     file); .cfSpin, .prvSpin, .reqSpin and the send terminal stop under reduced motion by their own files' rules. */
+  :where(*:not([data-motion="essential"], .cnSpin, .lnSpin, .prSpin, .ttSpin)),
+  :where(*:not([data-motion="essential"], .cnSpin, .lnSpin, .prSpin, .ttSpin))::before,
+  :where(*:not([data-motion="essential"], .cnSpin, .lnSpin, .prSpin, .ttSpin))::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 body {
   margin: 0;
   color: var(--ink);
   background: var(--bg);
-  font: 500 20px/1.4 var(--wallet-font);
+  font: 500 20px/1.4 var(--f-sans);
+  font-feature-settings: "cv11", "ss01";
   letter-spacing: 0;
+  transition: background-color 0.3s ease, color 0.3s ease;
 }
 button,
 input,
@@ -118,8 +297,24 @@ button:active {
   opacity: 0.72;
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: var(--f-mono);
+}
+/* Text only screen readers get (the plain-text twin of an object's drawn display, a live status). */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 svg {
   flex-shrink: 0;
@@ -958,17 +1153,36 @@ input::placeholder {
     width: 52px;
   }
 }
+/* Sheets (every <dialog>): a plate that pops in centred on wide screens and slides up from the bottom on a phone
+   (the max-width: 699px rules further down). Dialog.tsx adds the grab bar. */
 dialog {
   width: min(440px, 94%);
   padding: 0;
   border: none;
-  border-radius: 24px;
+  border-radius: var(--r-sheet);
   background: var(--card);
   color: var(--ink);
   max-height: 90dvh;
+  box-shadow: var(--depth-float);
+  animation: sheetPop var(--dur-sheet) var(--ease-spring);
+}
+dialog.wide {
+  width: min(560px, 94%);
 }
 dialog::backdrop {
-  background: #0a0c114f;
+  background: rgb(30 8 26 / 0.45);
+}
+[data-theme="dark"] dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+.sheetGrab {
+  display: none;
+}
+@keyframes sheetPop {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.96);
+  }
 }
 article {
   padding: 22px;
@@ -1909,7 +2123,7 @@ input[type="checkbox"] {
 .dropdownChevron {
   flex-shrink: 0;
   color: var(--muted);
-  transition: transform 0.15s ease;
+  transition: transform var(--dur-base) var(--ease-pop);
 }
 .dropdown .swatch {
   display: inline-block;
@@ -1925,11 +2139,11 @@ input[type="checkbox"] {
   min-width: 190px;
   max-width: min(280px, 90cqw);
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  border: 0;
+  border-radius: var(--r-md);
   background: var(--card);
-  box-shadow: 0 12px 32px #14151826, 0 2px 6px #1415180f;
-  animation: dropdownIn 0.12s ease-out;
+  box-shadow: var(--depth-float);
+  animation: dropdownIn var(--dur-quick) var(--ease-out);
 }
 .dropdownMenu.left {
   left: 0;
@@ -1959,11 +2173,16 @@ input[type="checkbox"] {
 }
 .dropdownMenu button:hover,
 .dropdownMenu button:focus-visible {
-  background: var(--soft);
+  background: var(--subtle);
   outline: none;
 }
+.dropdownMenu button:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
 .dropdownMenu button[aria-selected="true"] {
-  font-weight: 600;
+  background: var(--key-well);
+  box-shadow: inset 0 2px 4px var(--sh-sunk);
+  font-weight: 650;
 }
 .dropdownLabel {
   flex: 1;
@@ -4515,8 +4734,20 @@ a,
     max-width: 100%;
     max-height: 92dvh;
     margin: auto 0 0;
-    border-radius: 24px 24px 0 0;
-    animation: sheetUp 0.22s ease-out;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    box-shadow: var(--depth-sheet);
+    animation: sheetUp var(--dur-sheet) var(--ease-spring);
+  }
+  dialog .sheetGrab {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: block;
+    width: 44px;
+    height: 5px;
+    margin: 10px auto -15px;
+    border-radius: 3px;
+    background: var(--line-strong);
   }
   dialog article {
     padding-bottom: calc(22px + env(safe-area-inset-bottom));
@@ -4532,8 +4763,7 @@ a,
 }
 @keyframes sheetUp {
   from {
-    opacity: 0.6;
-    transform: translateY(32px);
+    transform: translateY(105%);
   }
 }
 /* Send: the recipient picker reads as a field; the accent is kept for the Send button. */

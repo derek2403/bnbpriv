@@ -1,6 +1,6 @@
 "use client";
-// Light or dark colours for the whole wallet, remembered on this device. wallet.css holds both sets; data-theme on
-// <html> picks one.
+// Light or dark colours for the whole wallet, remembered on this device. wallet.css holds both sets of tokens
+// (direction C, DESIGN.md); data-theme on <html> picks one. Objects keep their own material in both.
 import { useSyncExternalStore } from "react";
 import { Moon, Sun } from "lucide-react";
 
@@ -12,7 +12,14 @@ const event = "snap-theme";
 const current = (): Theme => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 function apply(theme: Theme) {
   document.documentElement.dataset.theme = theme;
+  paintBars();
   window.dispatchEvent(new Event(event));
+}
+/** The browser's own bars (a phone's status bar, an installed app's title bar) take the page colour of the theme. */
+function paintBars() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  if (!bg) return;
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => (m.content = bg));
 }
 function applySaved() {
   try {
@@ -41,9 +48,14 @@ function choose(theme: Theme) {
   apply(theme);
 }
 
+/** The theme in use, for code that has to draw something per theme (a chart's colours). */
+export function useTheme(): Theme {
+  return useSyncExternalStore(subscribe, current, () => "light");
+}
+
 /** One icon that switches between light and dark. It shows the mode a press will give. */
 export function ThemeToggle() {
-  const theme = useSyncExternalStore(subscribe, current, () => "light");
+  const theme = useTheme();
   const next = theme === "dark" ? "light" : "dark";
   const label = `Switch to ${next} mode`;
   return (
