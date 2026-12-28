@@ -1,4 +1,6 @@
-/* ---- Send page (prefix snd, SendPage.tsx) ---- */
+/* ---- Money movement pages (prefix snd, SendPage.tsx; Receive, Pay and Shield reuse the frame): direction C ----
+   A page is paper with keys on it: the back key, the recipient key (filled berry), the amount sunk into a well with
+   its token key, flat list rows, one primary key at the foot. Tokens and keys from wallet.css / buttons.css. */
 .snd {
   display: flex;
   justify-content: center;
@@ -17,164 +19,229 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 48px;
-  padding: 0 48px;
+  min-height: 52px;
+  padding: 0 52px;
   border: 0;
   text-align: center;
 }
 .sndHead h1 {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 780;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
 }
 .sndHead .dropdown {
   display: flex;
   justify-content: center;
+  margin-top: 2px;
+}
+.sndHead .scopeDropdown .dropdownTrigger {
+  font-size: 14px;
+  font-weight: 600;
 }
 .sndHead .dropdownMenu.left {
   left: 50%;
   translate: -50%;
 }
-.sndBack {
+:root .sndBack.sndBack {
   position: absolute;
   left: 0;
-  top: 4px;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
+  top: 6px;
 }
+/* Field labels and list headings: one quiet label style. */
 .sndBody h2 {
   margin: 22px 0 8px;
-  font-size: 15px;
-  font-weight: 600;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.sndBody h2.fieldLabel {
+  margin: 20px 0 8px;
 }
 
-/* Who it goes to: filled like the selected page in the menu */
-.sndTo {
+/* Who it goes to: a filled key with the person as its cap (wide and tall enough for a whole address). */
+:root .key.sndTo {
+  justify-content: flex-start;
   gap: 14px;
   width: 100%;
-  min-height: 56px;
-  padding: 10px 20px;
-  border-radius: 999px;
-  background: var(--select);
-  color: white;
-  text-align: left;
-}
-.sndTo:hover {
-  background: color-mix(in srgb, var(--select) 88%, black);
-}
-.sndTo b {
-  flex: 1;
+  min-height: 68px;
+  padding: 10px 16px calc(10px + var(--wall)) 10px;
+  border-radius: 20px;
   font-size: 16px;
-  font-weight: 600;
+  text-align: left;
+  white-space: normal;
+}
+.sndTo > b {
+  flex: 1;
+  padding-left: 2px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.sndTo > svg:last-child {
+  flex: none;
+  margin-left: auto;
 }
 .sndTo .sndPerson {
-  width: auto;
-  height: auto;
-  background: none;
-  color: inherit;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: rgb(255 255 255 / 0.18);
+  color: #fff;
+  font-size: 18px;
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.3),
+    inset 0 -3px 0 rgb(0 0 0 / 0.16);
+}
+.sndToText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sndToText small {
+  font-size: 13px;
+  font-weight: 650;
 }
 .sndTo .sndAddress {
   color: inherit;
+  font: 700 15px/1.35 var(--f-mono);
+  letter-spacing: -0.01em;
 }
+.sndTo .abWho strong {
+  font-size: 17px;
+  font-weight: 700;
+}
+.sndTo .abWho small {
+  color: inherit;
+  font-family: var(--f-mono);
+  font-weight: 650;
+}
+/* A letter (or person) on a coloured square, for contacts and recent addresses in lists. */
 .sndPerson {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--select);
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--berry);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.35),
+    inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 .sndAddress {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-family: var(--f-mono);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
-/* How much */
-.sndBox {
-  padding: 18px 16px 14px;
-  border-radius: 16px;
-  background: var(--soft);
-}
-.sndBox > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.sndAmount {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: baseline;
-  font-size: 34px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-.sndAmount input {
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  outline: none;
-  background: none;
-}
-.sndAmount input::placeholder {
-  color: var(--faint);
-}
-.sndAmount input[aria-invalid="true"] {
-  color: var(--down);
-}
-.sndBox:focus-within {
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-.sndToken {
-  flex-shrink: 0;
-  gap: 8px;
-  padding: 6px 12px 6px 7px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  font-size: 16px;
-  font-weight: 700;
-}
-.sndToken > svg {
+/* How much: the shared amount well (surfaces.css) with the dollar sign, the flip key and the balance's Max. */
+.sndCur {
   color: var(--muted);
+  font: 780 44px/1.1 var(--f-sans);
+  letter-spacing: -0.03em;
 }
-.sndUnder {
-  margin-top: 12px;
+.dk.narrow .sndCur {
+  font-size: 38px;
+}
+/* wallet.css keeps phone inputs at 16 px or more (0,5,1); the big amount is far over that. */
+:root:root .dk.narrow .snd .amountTop > input {
+  font-size: 38px;
+}
+.amountTop > .sndCur + input {
+  margin-left: -6px;
+}
+.sndToken .sndNet {
+  border-color: var(--key-face);
+}
+.sndToken > svg:last-child {
   color: var(--muted);
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
 }
 .sndUnder > span {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
-.sndFlip {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--card);
-  color: var(--ink);
+:root .key.icon.sm.sndFlip {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
 }
-.sndMax {
-  gap: 6px;
-  padding: 3px 6px;
+.sndBal {
+  justify-content: flex-end;
+}
+.sndBalLabel {
   color: var(--muted);
 }
-.sndMax:hover:not(:disabled) {
+/* The balance and its Max key are one button (its aria-label says both); the cap is drawn as a small key whose word
+   is CSS content, so the button's text stays the balance alone. */
+button.sndMax {
+  gap: 8px;
+  padding: 0;
+  border-radius: 10px;
+  background: none;
   color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+button.sndMax:hover,
+button.sndMax:active {
+  background: none;
+  opacity: 1;
+}
+.sndMaxKey {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 11px 3px;
+  border-radius: 10px;
+  background: var(--key-face);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 6px 12px -1.5px var(--sh-far);
+  transition:
+    translate var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+.sndMaxKey::after {
+  content: "Max";
+}
+.sndMax:hover:not(:disabled) .sndMaxKey {
+  translate: 0 -1px;
+}
+.sndMax:active:not(:disabled) .sndMaxKey {
+  translate: 0 2px;
+  background: var(--key-well);
+  box-shadow:
+    inset 0 -1px 0.5px var(--key-side),
+    inset 0 2px 5px var(--sh-sunk);
+  transition-duration: var(--dur-tap);
+}
+.sndMax:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.sndMax:disabled .sndMaxKey {
+  color: var(--faint);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 /* A token's icon with its network in the corner */
@@ -192,39 +259,81 @@
   border-radius: 50%;
 }
 
-/* The lists */
-.sndField {
-  width: 100%;
-  margin-top: 18px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  outline: none;
-  background: var(--soft);
-  font-size: 15px;
+/* "Private send": the privacy line as an info row with its chips. */
+.snd .sndPrivate {
+  margin-top: 16px;
 }
-.sndField:focus,
-.sndField:focus-within {
-  border-color: var(--accent);
-}
-.sndSearch {
+.sndChips {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--muted);
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
 }
-.sndSearch input {
-  flex: 1;
+
+/* Recent addresses: three small keys, while no recipient is chosen. */
+.sndBody h2.sndRecentLabel {
+  margin-top: 22px;
+}
+.sndRecent {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+:root .sndRecent > .key {
+  flex-direction: column;
+  gap: 6px;
+  min-height: 96px;
+  padding: 12px 8px calc(10px + var(--wall));
+  border-radius: 18px;
+  white-space: normal;
+}
+.sndRecent .key > span:last-child {
+  display: grid;
+  gap: 1px;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  outline: none;
-  background: none;
-  color: var(--ink);
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  text-overflow: ellipsis;
+}
+.sndRecent small {
+  color: var(--muted);
+  font: 650 12px var(--f-mono);
+}
+.sndAvatar {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--berry);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.35),
+    inset 0 -3px 0 rgb(0 0 0 / 0.2);
+}
+.sndAvatar[data-c="1"] {
+  background: var(--lilac-deep);
+}
+.sndAvatar[data-c="2"] {
+  background: var(--mint-deep);
+}
+
+/* The lists (recipient, token): a search well, then flat paper rows that tint on hover. */
+.snd .sndField {
+  margin-top: 18px;
 }
 .sndList {
   display: grid;
-  gap: 8px;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--depth-0);
 }
 .sndSearch + .sndList {
   margin-top: 14px;
@@ -233,18 +342,34 @@
   justify-content: flex-start;
   gap: 14px;
   width: 100%;
+  min-height: 64px;
   padding: 12px 16px;
-  border-radius: 16px;
-  background: var(--soft);
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
   text-align: left;
+  transition: background-color var(--dur-quick) ease;
+}
+.sndRow + .sndRow {
+  box-shadow: inset 0 1px 0 var(--line);
+}
+button.sndRow:hover {
+  background: var(--subtle);
+}
+button.sndRow:active {
+  opacity: 1;
+  background: var(--key-well);
+}
+button.sndRow:focus-visible {
+  outline-offset: -3px;
 }
 .sndRow .sndNet {
-  border-color: var(--soft);
+  border-color: var(--card);
 }
 .sndRow strong {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.35;
 }
 .sndRow small {
@@ -266,10 +391,10 @@
   font-weight: 500;
 }
 .sndWorth .up {
-  color: var(--up-strong);
+  color: var(--up);
 }
 .sndWorth .down {
-  color: var(--down-strong);
+  color: var(--down);
 }
 
 .snd p.sndError,
@@ -277,56 +402,36 @@
 .snd p.sndNote {
   margin: 10px 0 0;
   font-size: 14px;
+  line-height: 1.45;
 }
 .snd p.sndError,
 .snd div.sndError {
   color: var(--down);
+  font-weight: 550;
 }
-/* "Private send: …" under the form, so the privacy is clear before the confirmation sheet. */
-.snd p.sndPrivate {
+.snd p.sndLinkNote {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  margin: 16px 0 0;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.45;
-}
-.sndPrivate svg {
-  flex: none;
-  margin-top: 2px;
-  color: var(--accent);
 }
 
-/* The button: under the form on a wide screen, at the bottom of a phone's */
+/* The primary key: under the form on a wide screen, at the bottom of a phone's */
 .sndFoot {
-  margin-top: 28px;
-}
-.sndFoot .primary {
-  width: 100%;
-  height: 52px;
-  border-radius: 14px;
-  font-size: 16px;
-  font-weight: 600;
-}
-.sndFoot .primary:disabled {
-  background: var(--line);
-  color: var(--muted);
-  cursor: default;
-}
-.sndFoot .primary:disabled:active {
-  opacity: 1;
+  margin-top: 26px;
 }
 
+/* A finished action (Pay, Shield): a tick on a mint cap, the title, the notes, Done. */
 .sndDone {
   align-items: center;
-  padding-top: 72px;
+  padding-top: 64px;
   text-align: center;
 }
 .sndDone h1 {
   margin: 20px 0 8px;
-  font-size: 24px;
-  font-weight: 700;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 780;
+  letter-spacing: -0.025em;
 }
 .snd .sndDone p {
   flex: none;
@@ -335,17 +440,39 @@
 .sndDone .sndFoot {
   width: 100%;
 }
+.snd .sndDone p.sndAddress {
+  flex: none;
+  max-width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
 .sndTick {
   display: grid;
   place-items: center;
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  background: var(--up-soft);
-  color: var(--up);
+  width: 76px;
+  height: 76px;
+  border-radius: 24px;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow:
+    inset 0 2px 0 rgb(255 255 255 / 0.45),
+    inset 0 -6px 0 rgb(0 0 0 / 0.2),
+    0 14px 24px -12px var(--sh-far);
+  animation: sndTickIn var(--dur-ticket) var(--ease-pop) backwards;
+}
+.sndTick svg {
+  stroke-width: 3;
+}
+@keyframes sndTickIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.6);
+  }
 }
 
-/* ---- Sending and sent (prefix snm, SendMotion.tsx) ---- */
+/* ---- Sending and sent (prefix snm, SendMotion.tsx; the device is Objects.tsx Terminal) ---- */
 .snmSending {
   align-items: center;
   justify-content: center;
@@ -355,37 +482,107 @@
   /* Above the card as it slides in. */
   position: relative;
   z-index: 1;
-  margin: 12px 0 6px;
+  margin: 8px 0 4px;
+  color: var(--ink);
   font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 780;
+  letter-spacing: -0.025em;
 }
 .snmSending h1:focus,
 .snmSent h1:focus {
   outline: none;
 }
 .snmTo {
+  position: relative;
+  z-index: 1;
   color: var(--muted);
-  font-size: 16px;
+  font-size: 15px;
 }
 .snmTo b {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 650;
 }
 .snmMono,
 .snmEnd,
 .snmChip {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--f-mono);
+}
+.snmTo .snmMono {
+  font-weight: 700;
+}
+/* The three steps: a sunk pill waiting, a raised key with a blinking light running, mint when done. */
+.snmSteps {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+.snmStep {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px 2px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  box-shadow: inset 0 1px 3px var(--sh-sunk);
+  transition:
+    background-color var(--dur-base) ease,
+    color var(--dur-base) ease,
+    box-shadow var(--dur-base) ease;
+}
+.snmStep i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+}
+.snmStep.on {
+  background: var(--key-face);
+  color: var(--ink);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 6px 10px -2px var(--sh-far);
+}
+.snmStep.on i {
+  opacity: 1;
+  background: var(--butter);
+  box-shadow: 0 0 6px var(--butter);
+  animation: snmBlink 0.5s steps(2) infinite;
+}
+.snmStep.ok {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: none;
+}
+.snmStep.ok i {
+  opacity: 1;
+  background: var(--mint);
+}
+@keyframes snmBlink {
+  50% {
+    opacity: 0.35;
+  }
 }
 .snmStatus {
   min-height: 22px;
-  margin-top: 18px;
+  margin-top: 14px;
   color: var(--muted);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
-/* The terminal lies on a table, seen from above. No opacity or overflow on the 3D parents: they would flatten it. */
+/* The terminal lies on a table, seen from above. No opacity or overflow on the 3D parents: they would flatten it.
+   Objects keep their own material in both themes. */
 .snmScene {
   display: grid;
   place-items: center;
@@ -400,7 +597,7 @@
   margin-top: -36px;
   transform: rotateX(46deg) rotateZ(-24deg);
   transform-style: preserve-3d;
-  animation: snmLand 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation: snmLand 0.55s var(--ease-out) backwards;
 }
 .snmDevice > * {
   position: absolute;
@@ -408,13 +605,20 @@
 }
 .snmShadow {
   border-radius: 30px;
-  background: rgb(40 10 32 / 0.34);
+  background: var(--ground);
   filter: blur(16px);
   transform: translate3d(-12px, 16px, -2px);
 }
 .snmPlate {
   border-radius: 26px;
-  background: #b7a9b3;
+  background: #b8a6b6;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.04);
+  /* The plates drop into place one after another (Plates gives --z and --i). */
+  animation: snmPlateIn var(--dur-assemble) var(--ease-spring) backwards;
+  animation-delay: calc(var(--i, 0) * var(--stagger-plate));
+}
+.snmPlate:nth-child(2) {
+  background: #9c8a9a;
 }
 .snmFace {
   display: flex;
@@ -422,8 +626,25 @@
   gap: 14px;
   padding: 14px;
   border-radius: 26px;
-  background: linear-gradient(150deg, #f4edf2, #d9ccd5);
+  background: linear-gradient(150deg, #f7f0f5, #d9cbd6);
+  box-shadow:
+    inset 0 2px 0 #fff,
+    inset 0 -2px 0 rgb(0 0 0 / 0.08);
   transform: translateZ(28px);
+  animation: snmFaceIn var(--dur-assemble) var(--ease-spring) backwards;
+  animation-delay: calc(6 * var(--stagger-plate));
+}
+@keyframes snmPlateIn {
+  from {
+    opacity: 0;
+    transform: translateZ(calc(var(--z, 0) * 1px + 70px));
+  }
+}
+@keyframes snmFaceIn {
+  from {
+    opacity: 0;
+    transform: translateZ(100px);
+  }
 }
 .snmScreen {
   display: flex;
@@ -433,12 +654,12 @@
   gap: 8px;
   padding: 0 12px;
   border-radius: 16px;
-  background: #1f1420;
-  box-shadow: inset 0 0 0 2px #38263a;
+  background: var(--lcd);
+  box-shadow: inset 0 0 0 2px var(--lcd-ring);
   color: #fff;
   transition:
-    background 0.3s ease,
-    box-shadow 0.3s ease;
+    background var(--dur-base) ease,
+    box-shadow var(--dur-base) ease;
 }
 .approved .snmScreen {
   background: #0e3b2c;
@@ -449,9 +670,9 @@
   align-items: center;
   justify-content: space-between;
   min-height: 18px;
-  color: #dcc6d6;
+  color: var(--lcd-label);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 550;
 }
 .snmEnd {
   display: flex;
@@ -461,6 +682,7 @@
 }
 .snmEnd span {
   animation: snmDigit 0.3s ease-out backwards;
+  animation-delay: var(--d, 0ms);
 }
 .snmSpin {
   color: #f3aee0;
@@ -468,7 +690,7 @@
 }
 .snmOk {
   color: #5ad1a0;
-  animation: snmPop 0.35s cubic-bezier(0.3, 1.6, 0.6, 1) backwards;
+  animation: snmPop 0.35s var(--ease-pop) backwards;
 }
 .snmKeys {
   display: grid;
@@ -479,21 +701,33 @@
   height: 13px;
   border-radius: 5px;
   background: #fff;
-  box-shadow: 0 1px 0 #b7a9b3;
+  box-shadow: 0 1.5px 0 #b7a9b3;
 }
 .snmKeys i:last-child {
   background: var(--select);
+  box-shadow: 0 1.5px 0 #7a2463;
 }
 /* The card sits between two plates, so the part that is in the slot is hidden by the terminal itself. */
 .snmDevice > .snmCard {
   inset: auto 32px 0;
   height: 150px;
   border-radius: 12px;
-  background: linear-gradient(160deg, #ba3b98, #8b306f);
+  background: linear-gradient(160deg, #cf4b9b, #8b306f);
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.35);
   transform: translate3d(0, 78px, 12px);
   animation:
-    snmInsert 0.8s 0.25s cubic-bezier(0.3, 0.9, 0.3, 1) backwards,
-    snmNudge 2.4s 1.05s ease-in-out infinite;
+    snmInsert 0.8s 0.55s cubic-bezier(0.3, 0.9, 0.3, 1) backwards,
+    snmNudge 2.4s 1.4s ease-in-out infinite;
+}
+.snmCard::before {
+  content: "SNAP!";
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  color: #ffe3f3;
+  font-size: 15px;
+  font-weight: 850;
+  letter-spacing: -0.04em;
 }
 .snmCard i {
   position: absolute;
@@ -540,29 +774,29 @@
   }
 }
 
-/* What was sent, as a ticket. */
+/* What was sent, as a ticket: a plate with the coin going to the address, then the facts. */
 .snmSent {
   padding-top: 40px;
 }
 .snmSent h1 {
   margin-top: 0;
-  font-size: 26px;
-  letter-spacing: -0.02em;
 }
 .snmSub {
   color: var(--muted);
   font-size: 15px;
 }
 .snmTicket {
-  width: min(100%, 340px);
-  margin-top: 28px;
+  width: min(100%, 360px);
+  margin-top: 26px;
   padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 24px;
+  border-radius: var(--r-lg);
   background: var(--card);
-  box-shadow: 0 14px 34px rgb(40 10 32 / 0.14);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 4px 0 var(--card-wall),
+    0 18px 34px -14px var(--sh-far);
   text-align: left;
-  animation: snmTicket 0.6s cubic-bezier(0.2, 0.9, 0.25, 1.15) backwards;
+  animation: snmTicket var(--dur-ticket) var(--ease-ticket) backwards;
 }
 .snmRoute {
   position: relative;
@@ -570,11 +804,11 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  height: 168px;
-  padding-top: 20px;
+  height: 140px;
+  padding-top: 18px;
   border-radius: 16px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--plum);
 }
 .snmPill {
   position: absolute;
@@ -583,36 +817,47 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 10px;
-  border-radius: 999px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
   background: var(--card);
   color: var(--up);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
+  box-shadow: 0 2px 0 var(--card-wall);
 }
 .snmChip {
-  padding: 10px 14px;
+  padding: 9px 13px 11px;
   border-radius: 14px;
   background: var(--card);
   color: var(--ink);
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
+  box-shadow: 0 3px 0 var(--card-wall);
+}
+/* A word, not an address ("Private"): the sans face. */
+.snmChip.snmWord {
+  font-family: var(--f-sans);
 }
 .snmFacts {
   display: grid;
-  gap: 6px;
-  padding: 14px 6px 6px;
+  gap: 4px;
+  padding: 12px 6px 4px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .snmFacts strong {
   margin: 0;
   color: var(--ink);
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 650;
 }
+/* The full address breaks into even lines, not a line and a lone character or two. */
 .snmFacts .sndAddress {
+  text-wrap: balance;
   color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 @keyframes snmTicket {
   from {
@@ -624,7 +869,9 @@
   .snmDevice,
   .snmDevice *,
   .snmDevice > .snmCard,
-  .snmTicket {
+  .snmTicket,
+  .snmStep i,
+  .sndTick {
     animation: none;
   }
 }
@@ -644,15 +891,26 @@
 }
 .dk.narrow .sndFoot {
   position: sticky;
+  z-index: 2;
   bottom: 0;
   margin: auto -16px 0;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border);
-  background: var(--card);
+  padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, transparent, var(--card) 16px);
 }
 .dk.narrow .sndBody {
   padding-bottom: 0;
 }
 .dk.narrow .sndDone .sndFoot {
   width: calc(100% + 32px);
+}
+.dk.narrow .snmScene {
+  height: 270px;
+}
+@media (max-width: 380px) {
+  .sndRecent {
+    gap: 8px;
+  }
+  .sndHead h1 {
+    font-size: 22px;
+  }
 }

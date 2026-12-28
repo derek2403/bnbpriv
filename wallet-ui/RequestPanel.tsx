@@ -14,6 +14,7 @@ import { mask, useHideBalances } from "./privacy";
 import Qr from "./Qr";
 import { ShareButton, useCopy } from "./ReceivePage";
 import { coreMode, getSnap } from "./snap";
+import { Chip, Well } from "./Surfaces";
 import TxLink from "./TxLink";
 import { isCancel } from "./ConfirmSheet";
 import { ASSET_SYMBOLS, displayName } from "./stocks";
@@ -68,7 +69,7 @@ function LinkCard({ request, hidden }: { request: PaymentRequest; hidden: boolea
       </div>
       <p className="reqLinkText">{url}</p>
       <div className="rcvButtons">
-        <button type="button" className="rcvButton" onClick={() => void copy(url)}>
+        <button type="button" className="key rcvButton" onClick={() => void copy(url)}>
           {copied ? <Check size={17} /> : <Copy size={17} />}
           {copied ? "Copied" : "Copy link"}
         </button>
@@ -116,9 +117,11 @@ function RequestRow({
           </small>
         </span>
         {request.privateReceive && (
-          <span className="reqChip" title="Pays a one-time address">
-            <EyeOff size={13} />
-            Private
+          <span title="Pays a one-time address">
+            <Chip kind="private" icon={false} className="reqChip">
+              <EyeOff aria-hidden />
+              Private
+            </Chip>
           </span>
         )}
       </div>
@@ -138,11 +141,11 @@ function RequestRow({
         </p>
       )}
       <div className="reqRowButtons">
-        <button type="button" className="reqSmall" onClick={check} disabled={checking || busy}>
+        <button type="button" className="key sm reqSmall" onClick={check} disabled={checking || busy}>
           <RefreshCw size={15} className={checking ? "reqSpin" : undefined} />
           {checking ? "Checking…" : status ? "Check again" : "Check payment"}
         </button>
-        <button type="button" className="reqSmall" aria-expanded={showLink} onClick={() => setShowLink(!showLink)}>
+        <button type="button" className="key sm reqSmall" aria-expanded={showLink} onClick={() => setShowLink(!showLink)}>
           <QrCode size={15} />
           {showLink ? "Hide link" : "Show link"}
         </button>
@@ -267,8 +270,8 @@ export default function RequestPanel() {
     <div className="rcvPanel req">
       {created ? (
         <div className="reqResult" role="status">
-          <span className="reqResultTick">
-            <Check size={22} />
+          <span className="reqResultTick" aria-hidden>
+            <Check size={24} />
           </span>
           <h2 className="reqResultAmount">
             {mask(hidden, formatAmount(created.amount))} {created.asset}
@@ -285,7 +288,7 @@ export default function RequestPanel() {
             <p className="sndNote">Demo wallet: this link only opens in this browser until you reload, and no real funds move.</p>
           )}
           <TxLink hash={created.hash} label="Request on BscScan" className="txBlock" />
-          <button type="button" className="rcvLink" onClick={startOver}>
+          <button type="button" className="key ghost rcvLink" onClick={startOver}>
             New request
           </button>
         </div>
@@ -297,24 +300,24 @@ export default function RequestPanel() {
             void create();
           }}
         >
-          <h2 id="req-amount">Amount</h2>
-          <div className="sndBox">
-            <div>
-              <label className="sndAmount">
-                <input
-                  inputMode="decimal"
-                  aria-labelledby="req-amount"
-                  placeholder="0"
-                  autoComplete="off"
-                  value={text}
-                  disabled={!!progress}
-                  onChange={(e) => {
-                    const next = e.target.value.replace(/,/g, "");
-                    if (/^\d{0,12}(\.\d{0,6})?$/.test(next)) setText(next);
-                    setError("");
-                  }}
-                />
-              </label>
+          <h2 className="fieldLabel" id="req-amount">
+            Amount
+          </h2>
+          <div className="amountWell sndBox">
+            <div className="amountTop">
+              <input
+                inputMode="decimal"
+                aria-labelledby="req-amount"
+                placeholder="0"
+                autoComplete="off"
+                value={text}
+                disabled={!!progress}
+                onChange={(e) => {
+                  const next = e.target.value.replace(/,/g, "");
+                  if (/^\d{0,12}(\.\d{0,6})?$/.test(next)) setText(next);
+                  setError("");
+                }}
+              />
               <Dropdown
                 className="reqToken"
                 ariaLabel={`Token: ${asset}. Change`}
@@ -329,19 +332,20 @@ export default function RequestPanel() {
             </div>
           </div>
 
-          <h2>
+          <h2 className="fieldLabel">
             <label htmlFor="req-memo">Note (optional)</label>
           </h2>
-          <input
-            id="req-memo"
-            className="sndField reqMemo"
-            placeholder="What it's for, e.g. Dinner on Friday"
-            maxLength={MEMO_MAX}
-            autoComplete="off"
-            value={memo}
-            disabled={!!progress}
-            onChange={(e) => setMemo(e.target.value.slice(0, MEMO_MAX))}
-          />
+          <Well className="reqMemo">
+            <input
+              id="req-memo"
+              placeholder="What it's for, e.g. Dinner on Friday"
+              maxLength={MEMO_MAX}
+              autoComplete="off"
+              value={memo}
+              disabled={!!progress}
+              onChange={(e) => setMemo(e.target.value.slice(0, MEMO_MAX))}
+            />
+          </Well>
           <p className="reqHint">
             The note and the amount travel in the link: anyone with the link can read them.
             <span className="reqCount">
@@ -387,7 +391,7 @@ export default function RequestPanel() {
             </p>
           )}
           <footer className="sndFoot">
-            <button className="primary" disabled={!ready} aria-live="polite">
+            <button className="key primary lg wide" disabled={!ready} aria-live="polite">
               {progress || "Create request"}
             </button>
           </footer>

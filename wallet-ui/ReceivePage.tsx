@@ -8,6 +8,7 @@ import PrivateReceive from "./PrivateReceive";
 import Qr from "./Qr";
 import RequestPanel from "./RequestPanel";
 import { coreMode, getSnap } from "./snap";
+import { Chip } from "./Surfaces";
 
 export type ReceiveTab = "address" | "private" | "request";
 const tabs: { id: ReceiveTab; label: string }[] = [
@@ -48,7 +49,7 @@ export function useCopy() {
 export function ShareButton({ text, title, label = "Share" }: { text: string; title: string; label?: string }) {
   if (typeof navigator === "undefined" || !("share" in navigator)) return null;
   return (
-    <button type="button" className="rcvButton" onClick={() => void navigator.share({ title, text }).catch(() => {})}>
+    <button type="button" className="key rcvButton" onClick={() => void navigator.share({ title, text }).catch(() => {})}>
       <Share2 size={17} />
       {label}
     </button>
@@ -64,10 +65,16 @@ function AddressTab({ shield }: { shield: () => void }) {
   const live = coreMode() === "live";
   return (
     <div className="rcvPanel">
-      <div className="rcvQr">{address ? <Qr text={address} label="QR code of your address" /> : <span className="rcvQrWait" />}</div>
+      <div className="rcvQr">
+        <span className="rcvQrHead" aria-hidden>
+          <b>SNAP!</b>
+          <Chip kind="public">Public address</Chip>
+        </span>
+        {address ? <Qr text={address} label="QR code of your address" /> : <span className="rcvQrWait" />}
+      </div>
       {address ? <AddressText address={address} /> : <p className="rcvAddress">Loading…</p>}
       <div className="rcvButtons">
-        <button type="button" className="rcvButton" disabled={!address} onClick={() => void copy(address)}>
+        <button type="button" className="key rcvButton" disabled={!address} onClick={() => void copy(address)}>
           {copied ? <Check size={17} /> : <Copy size={17} />}
           {copied ? "Copied" : "Copy address"}
         </button>
@@ -78,7 +85,7 @@ function AddressTab({ shield }: { shield: () => void }) {
           ? "Your everyday address on BNB testnet. Anyone can see who pays it; private tokens keep the amount hidden. Public tokens sent here stay public until you make them private."
           : "Demo identifier only. This wallet can't receive funds in demo mode."}
       </p>
-      <button type="button" className="rcvLink" onClick={shield}>
+      <button type="button" className="key ghost rcvLink" onClick={shield}>
         <ShieldCheck size={17} />
         Make public tokens private
       </button>
@@ -104,8 +111,8 @@ export default function ReceivePage({
     <section className="dkCard snd">
       <div className="sndBody rcv">
         <header className="sndHead">
-          <button type="button" className="sndBack" aria-label="Back" onClick={back}>
-            <ArrowLeft size={22} />
+          <button type="button" className="key icon sm sndBack" aria-label="Back" onClick={back}>
+            <ArrowLeft size={20} />
           </button>
           <div>
             <h1>Receive</h1>

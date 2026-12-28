@@ -4,7 +4,7 @@
 // main account. Live: shielding BNB wraps native tBNB into WBNB first; unshielding ends with the SNAP! backend
 // releasing the public tokens a few minutes later (BNB comes back as WBNB, which the core counts in public BNB).
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, ChevronDown, Eye, RotateCw, Search, Wallet } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Eye, RotateCw, Search } from "lucide-react";
 import { ASSETS, formatAmount, parseAmount, type AssetSymbol, type Balance, type Progress, type SignIntent } from "@snap/utils/mock";
 
 import { goBack, pushBack } from "./backStack";
@@ -14,10 +14,12 @@ import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap, type AccountSource } from "./snap";
 import { isCancel } from "./ConfirmSheet";
 import TxLink from "./TxLink";
+import { DoneTicket } from "./SendMotion";
 import { ASSET_SYMBOLS } from "./stocks";
 import { errorText } from "./errors";
 import { autoGasEnabled, isNoMainGas, mainBnbReserve, mainFeePayer, usdcMaxKeep } from "./gas";
 import { MainGasActions, mainGasHelp } from "./GasActions";
+import { Chip, InfoRow, Well } from "./Surfaces";
 
 type Mode = "shield" | "unshield";
 /** Every asset the core knows (stocks included), from its asset list. */
@@ -134,8 +136,8 @@ function useBalances() {
 function Head({ title, back, disabled, children }: { title: string; back: () => void; disabled?: boolean; children?: ReactNode }) {
   return (
     <header className="sndHead">
-      <button type="button" className="sndBack" aria-label="Back" onClick={back} disabled={disabled}>
-        <ArrowLeft size={22} />
+      <button type="button" className="key icon sm sndBack" aria-label="Back" onClick={back} disabled={disabled}>
+        <ArrowLeft size={20} />
       </button>
       <div>
         <h1>{title}</h1>
@@ -174,10 +176,9 @@ function TokenList({ mode, pub, priv, choose, back }: { mode: Mode; pub: Side; p
   return (
     <div className="sndBody">
       <Head title="Select token" back={back} />
-      <label className="sndField sndSearch">
-        <Search size={18} />
+      <Well icon={<Search size={18} aria-hidden />} className="sndField sndSearch">
         <input type="search" aria-label="Search tokens" placeholder="Search token name" value={query} onChange={(e) => setQuery(e.target.value)} />
-      </label>
+      </Well>
       <div className="sndList shdTokens">
         {found.map((s) => (
           <button type="button" className="sndRow" key={s} onClick={() => choose(s)}>
@@ -221,7 +222,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
   const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
-  const [done, setDone] = useState<{ mode: Mode; symbol: AssetSymbol; amount: string; demo: boolean; hashes: string[] } | null>(null);
+  const [done, setDone] = useState<{ mode: Mode; symbol: AssetSymbol; amount: string; demo: boolean; hashes: string[]; at: number } | null>(null);
 
   const source = mode === "shield" ? pub : priv;
   const loaded = Array.isArray(source);
@@ -294,7 +295,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
     try {
       const snap = await getSnap();
       const r = mode === "shield" ? await snap.payments.shield(symbol, amount, { onProgress, intent }) : await snap.payments.unshield(symbol, amount, { onProgress, intent });
-      setDone({ mode, symbol, amount: fmt(symbol, amount), demo: snap.config.mode === "mock", hashes: [...sent, r.hash] });
+      setDone({ mode, symbol, amount: fmt(symbol, amount), demo: snap.config.mode === "mock", hashes: [...sent, r.hash], at: Date.now() });
       changed();
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
@@ -317,12 +318,18 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
     return (
       <section className="dkCard snd">
         <div className="sndBody sndDone" role="status">
-          <span className="sndTick">
-            <Check size={34} />
-          </span>
           <h1>
             {done.mode === "shield" ? "Shielded" : "Unshielded"} {done.amount} {done.symbol}
           </h1>
+          {/* The same ticket as a send's (SendMotion): the coin into the private balance, or out to the public one. */}
+          <DoneTicket
+            pill={done.mode === "shield" ? "Shielded" : "Unshielded"}
+            symbol={done.symbol}
+            lock={done.mode === "shield"}
+            end={done.mode === "shield" ? "Private" : "Public"}
+            title={done.mode === "shield" ? "Into your private balance" : "To your public balance"}
+            at={done.at}
+          />
           {done.mode === "shield" ? (
             <p className="sndNote">It’s in your private balance now. The amount you shielded is public on the chain.</p>
           ) : done.demo ? (
@@ -339,7 +346,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
           {done.demo && <p className="sndNote">This is the demo wallet, so no real funds moved.</p>}
           <TxLink hashes={done.hashes} showHash className="txBlock" />
           <footer className="sndFoot">
-            <button type="button" className="primary" onClick={back}>
+            <button type="button" className="key primary lg wide" onClick={back}>
               Done
             </button>
           </footer>
@@ -393,63 +400,66 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
             : "Move private tokens back to public ones at your address."}
         </p>
 
-        <h2 id="shd-amount">Amount</h2>
-        <div className="sndBox">
-          <div>
-            <label className="sndAmount">
-              <input
-                inputMode="decimal"
-                aria-labelledby="shd-amount"
-                placeholder="0"
-                autoComplete="off"
-                value={text}
-                disabled={!!progress}
-                aria-invalid={short}
-                onChange={(e) => {
-                  const next = e.target.value.replace(/,/g, "");
-                  if (new RegExp(`^\\d{0,12}(\\.\\d{0,${decimals}})?$`).test(next)) setText(next);
-                  // Keep the token the amount was typed for, even if fresher balances would pick another.
-                  if (!chosen && symbol) setChosen(symbol);
-                  setError("");
-                }}
-              />
-            </label>
+        <h2 className="fieldLabel" id="shd-amount">
+          Amount
+        </h2>
+        <div className="amountWell sndBox" data-invalid={short ? "true" : undefined}>
+          <div className="amountTop">
+            <input
+              inputMode="decimal"
+              aria-labelledby="shd-amount"
+              placeholder="0"
+              autoComplete="off"
+              value={text}
+              disabled={!!progress}
+              aria-invalid={short}
+              onChange={(e) => {
+                const next = e.target.value.replace(/,/g, "");
+                if (new RegExp(`^\\d{0,12}(\\.\\d{0,${decimals}})?$`).test(next)) setText(next);
+                // Keep the token the amount was typed for, even if fresher balances would pick another.
+                if (!chosen && symbol) setChosen(symbol);
+                setError("");
+              }}
+            />
             <button
               type="button"
-              className="sndToken"
+              className="key tokenPick sndToken"
               aria-label={`Token: ${symbol ?? "loading"}. Change`}
               onClick={openTokens}
               disabled={!!progress}
             >
               {symbol ? (
                 <>
-                  <NetworkIcon symbol={symbol} size={30} />
+                  <NetworkIcon symbol={symbol} size={28} />
                   {symbol}
                 </>
               ) : (
                 "Loading…"
               )}
-              <ChevronDown size={18} />
+              <ChevronDown size={16} aria-hidden />
             </button>
           </div>
-          <div className="sndUnder">
-            <span>{price ? usd(typed * price) : ""}</span>
+          <div className="amountFoot sndUnder">
+            <span>{price ? `≈ ${usd(typed * price)}` : ""}</span>
             {symbol && loaded ? (
-              <button
-                type="button"
-                className="sndMax"
-                title={mode === "shield" && symbol === "BNB" && reserve > 0n ? "Use all but 0.01 tBNB" : symbol === "USDC" && usdcKeep > 0n ? "Use all but 1 USDC" : "Use the whole balance"}
-                aria-label={`Available ${mask(hidden, fmt(symbol, max))} ${symbol}. Use all of it`}
-                disabled={!!progress || !max}
-                onClick={() => {
-                  setText(plain(symbol, max));
-                  setChosen(symbol);
-                  setError("");
-                }}
-              >
-                <Wallet size={15} />
-                {mask(hidden, fmt(symbol, max))}
-              </button>
+              <span className="sndBal">
+                <span className="sndBalLabel">{mode === "shield" ? "Public" : "Private"}</span>
+                <button
+                  type="button"
+                  className="sndMax"
+                  title={mode === "shield" && symbol === "BNB" && reserve > 0n ? "Use all but 0.01 tBNB" : symbol === "USDC" && usdcKeep > 0n ? "Use all but 1 USDC" : "Use the whole balance"}
+                  aria-label={`Available ${mask(hidden, fmt(symbol, max))} ${symbol}. Use all of it`}
+                  disabled={!!progress || !max}
+                  onClick={() => {
+                    setText(plain(symbol, max));
+                    setChosen(symbol);
+                    setError("");
+                  }}
+                >
+                  <span>{mask(hidden, fmt(symbol, max))}</span>
+                  <span className="sndMaxKey" aria-hidden />
+                </button>
+              </span>
             ) : (
               <span>{source === "error" ? "—" : "Loading…"}</span>
             )}
@@ -459,14 +469,16 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
         {symbol && (
           <div className="shdRoute" aria-label="Where it moves">
             <div>
-              <span>From {mode === "shield" ? "public" : "private"}</span>
+              <Chip kind={mode === "shield" ? "public" : "private"}>From {mode === "shield" ? "public" : "private"}</Chip>
               <b>
                 {sideText(fromSide, symbol, hidden)} {symbol}
               </b>
             </div>
-            <ArrowDown size={16} aria-hidden />
+            <span className="shdArrow" aria-hidden>
+              <ArrowDown size={16} />
+            </span>
             <div>
-              <span>To {mode === "shield" ? "private" : "public"}</span>
+              <Chip kind={mode === "shield" ? "private" : "public"}>To {mode === "shield" ? "private" : "public"}</Chip>
               <b>
                 {sideText(toSide, symbol, hidden)} {symbol}
               </b>
@@ -497,20 +509,17 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
         {failed && (
           <p className="sndError" role="alert">
             Couldn’t read all your balances.{" "}
-            <button type="button" className="shdRetry" onClick={retry} disabled={!!progress}>
+            <button type="button" className="key ghost sm shdRetry" onClick={retry} disabled={!!progress}>
               <RotateCw size={14} /> Try again
             </button>
           </p>
         )}
 
-        <p className="sndNote shdPublic">
-          <Eye size={15} aria-hidden />
-          <span>
-            {mode === "shield"
-              ? "The amount you shield is public as it crosses; what you do with it inside stays private."
-              : "Unshielded tokens are public at your address, and the amount is public."}
-          </span>
-        </p>
+        <InfoRow icon={<Eye />} tone="butter" className="shdPublic">
+          {mode === "shield"
+            ? "The amount you shield is public as it crosses; what you do with it inside stays private."
+            : "Unshielded tokens are public at your address, and the amount is public."}
+        </InfoRow>
         {mode === "shield" && symbol === "BNB" && reserve > 0n && (
           <p className="sndNote">Max leaves 0.01 tBNB at your address to pay network fees.</p>
         )}
@@ -528,7 +537,7 @@ export default function ShieldPage({ back, changed, initial }: { back: () => voi
 
         {progress && <TxLink hash={pending} label="Sent: view it on BscScan" className="txBlock" />}
         <footer className="sndFoot">
-          <button className="primary" disabled={!ready} aria-live="polite">
+          <button className="key primary lg wide" disabled={!ready} aria-live="polite">
             {progress || verb}
           </button>
         </footer>

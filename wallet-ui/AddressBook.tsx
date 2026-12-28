@@ -30,12 +30,12 @@ function ContactRow({ contact, book }: { contact: Contact; book: ReturnType<type
         }}
       >
         <input autoFocus aria-label={`New name for ${contact.name}`} value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} />
-        <button type="submit" className="asSmallButton dark" disabled={!name.trim()}>
+        <button type="submit" className="key sm primary" disabled={!name.trim()}>
           Save
         </button>
         <button
           type="button"
-          className="asSmallButton"
+          className="key sm"
           onClick={() => {
             setName(contact.name);
             setError("");
@@ -49,25 +49,28 @@ function ContactRow({ contact, book }: { contact: Contact; book: ReturnType<type
     );
   return (
     <div className="abRow">
+      <span className="sndPerson abAvatar" aria-hidden>
+        {contact.name[0]?.toUpperCase()}
+      </span>
       <span className="abWho" title={contact.address}>
         <strong>{contact.name}</strong>
         <small>{shortAddress(contact.address)}</small>
       </span>
       {mode === "delete" ? (
         <span className="abActions">
-          <button type="button" className="asSmallButton abDanger" onClick={() => book.remove(contact.address)}>
+          <button type="button" className="key sm danger" onClick={() => book.remove(contact.address)}>
             Delete
           </button>
-          <button type="button" className="asSmallButton" onClick={() => setMode("")}>
+          <button type="button" className="key sm" onClick={() => setMode("")}>
             Keep
           </button>
         </span>
       ) : (
         <span className="abActions">
-          <button type="button" className="abIcon" aria-label={`Rename ${contact.name}`} title="Rename" onClick={() => setMode("edit")}>
+          <button type="button" className="key icon sm ghost abIcon" aria-label={`Rename ${contact.name}`} title="Rename" onClick={() => setMode("edit")}>
             <Pencil size={16} />
           </button>
-          <button type="button" className="abIcon" aria-label={`Delete ${contact.name}`} title="Delete" onClick={() => setMode("delete")}>
+          <button type="button" className="key icon sm ghost abIcon" aria-label={`Delete ${contact.name}`} title="Delete" onClick={() => setMode("delete")}>
             <Trash2 size={16} />
           </button>
         </span>
@@ -83,7 +86,7 @@ function AddContact({ book }: { book: ReturnType<typeof useAddressBook> }) {
   const [error, setError] = useState("");
   if (!open)
     return (
-      <button type="button" className="abAdd" onClick={() => setOpen(true)} disabled={!book.ready}>
+      <button type="button" className="key ghost abAdd" onClick={() => setOpen(true)} disabled={!book.ready}>
         <Plus size={18} />
         Add contact
       </button>
@@ -120,12 +123,12 @@ function AddContact({ book }: { book: ReturnType<typeof useAddressBook> }) {
         spellCheck={false}
       />
       <span className="abButtons">
-        <button type="submit" className="asSmallButton dark" disabled={!name.trim() || !checkAddress(typed)}>
+        <button type="submit" className="key sm primary" disabled={!name.trim() || !checkAddress(typed)}>
           Save
         </button>
         <button
           type="button"
-          className="asSmallButton"
+          className="key sm"
           onClick={() => {
             setOpen(false);
             setError("");
@@ -165,7 +168,7 @@ export function SaveContact({ address }: { address: string }) {
   if (!book.ready || book.find(address)) return null;
   if (!open)
     return (
-      <button type="button" className="abSave" onClick={() => setOpen(true)}>
+      <button type="button" className="key ghost sm abSave" onClick={() => setOpen(true)}>
         <Plus size={16} />
         Save as contact
       </button>
@@ -195,10 +198,10 @@ export function SaveContact({ address }: { address: string }) {
           if (name.trim()) save();
         }}
       />
-      <button type="button" className="asSmallButton dark" disabled={!name.trim()} onClick={save}>
+      <button type="button" className="key sm primary" disabled={!name.trim()} onClick={save}>
         Save
       </button>
-      <button type="button" className="asSmallButton" onClick={() => setOpen(false)}>
+      <button type="button" className="key sm" onClick={() => setOpen(false)}>
         Cancel
       </button>
       {error && <p className="asError">{error}</p>}

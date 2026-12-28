@@ -3,7 +3,7 @@
 // Send. Shows what the request asks for, who gets it and what is public, then pays it from the main account's
 // private balance with the same spending limits as a private send.
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, EyeOff, Globe, Wallet } from "lucide-react";
+import { ArrowLeft, EyeOff, Globe, Wallet } from "lucide-react";
 import { formatAmount, type PaymentRequest, type SignIntent } from "@snap/utils/mock";
 
 import { tokens } from "./data";
@@ -12,6 +12,7 @@ import { checkOutgoing, recordSpend, worthOf } from "./limits";
 import { mask, useHideBalances } from "./privacy";
 import { cachedBalances, coreMode, getSnap } from "./snap";
 import TxLink from "./TxLink";
+import { DoneTicket, lastSix } from "./SendMotion";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { mainFeePayer } from "./gas";
@@ -56,8 +57,8 @@ function payIntent(r: PaymentRequest): SignIntent {
 function Head({ back, disabled }: { back: () => void; disabled?: boolean }) {
   return (
     <header className="sndHead">
-      <button type="button" className="sndBack" aria-label="Back" onClick={back} disabled={disabled}>
-        <ArrowLeft size={22} />
+      <button type="button" className="key icon sm sndBack" aria-label="Back" onClick={back} disabled={disabled}>
+        <ArrowLeft size={20} />
       </button>
       <div>
         <h1>Pay request</h1>
@@ -84,7 +85,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
   const [gasHelp, setGasHelp] = useState(false);
   /** A calm note, e.g. after the confirmation sheet was cancelled. */
   const [notice, setNotice] = useState("");
-  const [done, setDone] = useState<{ amount: string; to: string; hashes: string[] } | null>(null);
+  const [done, setDone] = useState<{ amount: string; symbol: string; to: string; hashes: string[]; at: number } | null>(null);
 
   // Read the link, then the balance: the cached one at once, the fresh one when it has decrypted.
   useEffect(() => {
@@ -159,7 +160,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
         intent: payIntent(request),
       });
       recordSpend(payer, dollars);
-      setDone({ amount: `${formatAmount(request.amount)} ${request.asset}`, to: request.payee, hashes: [...sent, r.hash] });
+      setDone({ amount: `${formatAmount(request.amount)} ${request.asset}`, symbol: request.asset, to: request.payee, hashes: [...sent, r.hash], at: Date.now() });
       paid();
     } catch (e) {
       // Cancelled in the confirmation sheet: nothing went out, and the page is ready to try again.
@@ -177,18 +178,16 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
     return (
       <section className="dkCard snd">
         <div className="sndBody sndDone" role="status">
-          <span className="sndTick">
-            <Check size={34} />
-          </span>
           <h1>Paid {done.amount}</h1>
-          <p className="sndAddress">{done.to}</p>
+          {/* The same ticket as a send's (SendMotion): the coin to the payee's address, then the facts. */}
+          <DoneTicket pill="Paid" symbol={done.symbol} lock end={`…${lastSix(done.to)}`} title="Request paid" detail={done.to} at={done.at} />
           <p className="sndNote">
             The amount stays hidden on-chain; your address shows as the sender.
             {demo && " This is the demo wallet, so no real funds moved."}
           </p>
           <TxLink hashes={done.hashes} showHash className="txBlock" />
           <footer className="sndFoot">
-            <button type="button" className="primary" onClick={back}>
+            <button type="button" className="key primary lg wide" onClick={back}>
               Done
             </button>
           </footer>
@@ -207,7 +206,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
             {demo && <p>The demo wallet only opens requests made in this browser since it was last loaded.</p>}
           </div>
           <footer className="sndFoot">
-            <button type="button" className="primary" onClick={back}>
+            <button type="button" className="key lg wide" onClick={back}>
               Back
             </button>
           </footer>
@@ -233,7 +232,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
         ) : (
           <>
             <div className="reqPayAmount">
-              <TokenIcon symbol={request.asset} size={44} color={color} />
+              <TokenIcon symbol={request.asset} size={52} color={color} raised />
               <strong>
                 {formatAmount(request.amount)} {request.asset}
               </strong>
@@ -242,7 +241,9 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
 
             <div className="sndList reqFacts">
               <div className="sndRow">
-                <span className="reqFactIcon">{request.privateReceive ? <EyeOff size={18} /> : <Globe size={18} />}</span>
+                <span className={`ico ${request.privateReceive ? "mint" : "butter"}`} aria-hidden>
+                  {request.privateReceive ? <EyeOff /> : <Globe />}
+                </span>
                 <span>
                   {/* In full: a shortened address is easy to fake with a look-alike one. */}
                   <strong>To</strong>
@@ -255,8 +256,8 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
                 </span>
               </div>
               <div className="sndRow">
-                <span className="reqFactIcon">
-                  <Wallet size={18} />
+                <span className="ico berry" aria-hidden>
+                  <Wallet />
                 </span>
                 <span>
                   <strong>From your main account{main ? ` · ${shortAddress(main)}` : ""}</strong>
@@ -300,7 +301,7 @@ export default function PayPage({ link, back, paid }: { link: string; back: () =
 
         {progress && <TxLink hash={pending} label="Sent: view it on BscScan" className="txBlock" />}
         <footer className="sndFoot">
-          <button className="primary" disabled={!ready} aria-live="polite">
+          <button className="key primary lg wide" disabled={!ready} aria-live="polite">
             {progress ||
               (!request
                 ? "Pay"

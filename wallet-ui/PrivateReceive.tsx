@@ -31,6 +31,7 @@ import { RelayTxLinks } from "./TxLink";
 import { isCancel } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { MainGasActions } from "./GasActions";
+import { Well } from "./Surfaces";
 
 /** The core's words when nothing can pay a main-account fee (NoMainGasError). */
 const MAIN_GAS_TEXT = /^Nothing can pay the (withdrawal's )?network fee|^Not enough BNB for the network fee/;
@@ -226,7 +227,7 @@ function Show({ address, live }: { address: ReceiveAddress; live: boolean }) {
       </div>
       <AddressText address={address.address} />
       <div className="rcvButtons">
-        <button type="button" className="rcvButton" onClick={() => void copy(address.address)}>
+        <button type="button" className="key rcvButton" onClick={() => void copy(address.address)}>
           {copied ? <Check size={17} /> : <Copy size={17} />}
           {copied ? "Copied" : "Copy"}
         </button>
@@ -539,7 +540,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
     return (
       <li key={a.index} className="prvItem" ref={isOpen ? openRef : undefined}>
         <button type="button" className="prvRow" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : a.index)}>
-          <span className="prvIcon">
+          <span className="prvIcon" aria-hidden>
             <QrCode size={18} />
           </span>
           <span className="prvText">
@@ -549,7 +550,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
               {amounts && ` · ${amounts}`}
             </small>
           </span>
-          <span className={`prvPill ${status}`}>{PILL[status]}</span>
+          <span className={`chip prvPill ${status}`}>{PILL[status]}</span>
         </button>
 
         {isOpen && <Show address={a} live={live} />}
@@ -558,7 +559,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
           <div className="prvMore">
             {movable.length > 0 ? (
               <>
-                <button type="button" className="prvMove" disabled={!!sweep} onClick={() => void move(a)} aria-live="polite">
+                <button type="button" className="key primary wide prvMove" disabled={!!sweep} onClick={() => void move(a)} aria-live="polite">
                   {sweeping ? sweep?.text : "Move to private balance"}
                 </button>
                 <p className="prvSmall">
@@ -627,7 +628,9 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
   return (
     <div className="rcvPanel prv">
       <div className="prvIntro">
-        <ShieldCheck size={20} />
+        <span className="ico mint" aria-hidden>
+          <ShieldCheck />
+        </span>
         {live ? (
           <div>
             <p>Give a payer a one-time address instead of your main one. Nothing on the chain links it to you.</p>
@@ -663,17 +666,18 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
       </div>
 
       <form className="prvNew" onSubmit={(e) => void create(e)}>
-        <input
-          className="prvInput"
-          aria-label="Label for the new address (optional, only you see it)"
-          placeholder="Label, only you see it (optional)"
-          maxLength={40}
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          disabled={creating}
-          autoComplete="off"
-        />
-        <button className="prvCreate" disabled={creating}>
+        <Well className="prvInput">
+          <input
+            aria-label="Label for the new address (optional, only you see it)"
+            placeholder="Label, only you see it (optional)"
+            maxLength={40}
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            disabled={creating}
+            autoComplete="off"
+          />
+        </Well>
+        <button className="key primary prvCreate" disabled={creating}>
           <Plus size={18} />
           {creating ? "Making it…" : "New one-time address"}
         </button>
@@ -686,7 +690,7 @@ export default function PrivateReceive({ changed }: { changed: () => void }) {
 
       <div className="prvHead">
         <h2>Your one-time addresses</h2>
-        <button type="button" className="prvRefresh" onClick={() => void load()} disabled={loading}>
+        <button type="button" className="key ghost sm prvRefresh" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={15} className={loading ? "prvSpin" : undefined} />
           {loading ? "Checking…" : "Refresh"}
         </button>

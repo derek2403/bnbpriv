@@ -1,4 +1,6 @@
-/* ---- Payment requests (prefix req): the Request tab of Receive (RequestPanel.tsx) and Pay request (PayPage.tsx) ---- */
+/* ---- Payment requests (prefix req): the Request tab of Receive (RequestPanel.tsx) and Pay request (PayPage.tsx).
+   Direction C: the amount in the shared amount well, the note in a well, the private switch as a sunk track with a
+   key, the request made on a plate with its QR plate, your requests as paper rows with small keys. ---- */
 
 /* The form */
 .req .reqForm {
@@ -13,24 +15,13 @@
 .reqToken {
   flex-shrink: 0;
 }
-.reqToken .dropdownTrigger {
-  gap: 8px;
-  padding: 6px 12px 6px 7px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  font-size: 16px;
+:root .reqToken .dropdownTrigger {
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 12px 3px 6px;
+  border-radius: var(--r-pill);
+  font-size: 15px;
   font-weight: 700;
-}
-.reqToken .dropdownTrigger:hover {
-  background: var(--soft-hover);
-}
-.snd .reqMemo {
-  margin-top: 0;
-  font-size: 16px; /* 16px or more, so phones don't zoom in */
-  color: var(--ink);
-}
-.snd .reqMemo:disabled {
-  opacity: 0.6;
 }
 .snd p.reqHint {
   display: flex;
@@ -47,20 +38,25 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The private receive switch */
+/* The private receive switch: a paper row (the whole row is the switch) with a key sliding in a sunk track. */
 .reqSwitchRow {
   justify-content: space-between;
   gap: 14px;
   width: 100%;
   margin-top: 18px;
   padding: 14px 16px;
-  border-radius: 16px;
-  background: var(--soft);
+  border-radius: 18px;
+  background: var(--subtle);
   color: var(--ink);
   text-align: left;
+  box-shadow: var(--depth-0);
+  transition: background-color var(--dur-quick) ease;
 }
 .reqSwitchRow:hover:not(:disabled) {
-  background: var(--soft-hover);
+  background: var(--key-face-hover);
+}
+button.reqSwitchRow:active {
+  opacity: 1;
 }
 .reqSwitchRow:disabled {
   cursor: default;
@@ -73,7 +69,7 @@
 }
 .reqSwitchRow strong {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
 }
 .reqSwitchRow small {
   color: var(--muted);
@@ -83,63 +79,90 @@
 .reqSwitch {
   position: relative;
   flex-shrink: 0;
-  width: 44px;
-  height: 26px;
-  border-radius: 999px;
-  background: var(--line);
-  transition: background 0.15s ease;
+  width: 54px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  box-shadow: var(--depth-well);
+  transition: background-color var(--dur-base) ease;
 }
 .reqSwitch::after {
   content: "";
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  background: white;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
-  transition: transform 0.15s ease;
+  background: var(--key-face);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 4px 8px -2px var(--sh-far);
+  transition: translate var(--dur-flip) var(--ease-spring);
 }
 .reqSwitch.on {
-  background: var(--accent);
+  background: var(--mint-deep);
+  box-shadow: inset 0 2px 4px rgb(0 60 40 / 0.35);
 }
 .reqSwitch.on::after {
-  transform: translateX(18px);
+  translate: 22px 0;
+  background: #fff;
 }
-.reqSwitchRow:disabled .reqSwitch {
+/* The row is the switch (one name with its explanation), so it draws Keys' Switch (buttons.css .toggle) itself: the same
+   track, knob and colours, the dark off knob included. Locked while a request is being made, an "on" switch keeps its
+   colour (it is on, not off); one that can't be used fades. */
+.reqSwitchRow:disabled .reqSwitch:not(.on) {
   opacity: 0.5;
 }
-.reqSwitchRow:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+:root[data-theme="dark"] .reqSwitch:not(.on) {
+  box-shadow: var(--depth-well), inset 0 0 0 1.5px var(--line-strong);
+}
+:root[data-theme="dark"] .reqSwitch:not(.on)::after {
+  background: #9c7b96;
 }
 
-/* The request just made */
+/* The request just made: a plate with a mint tick, the amount, its QR plate. */
 .reqResult {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-top: 14px;
-  padding: 20px 16px;
-  border: 1px solid var(--border);
-  border-radius: 20px;
+  margin-top: 16px;
+  padding: 22px 18px 18px;
+  border-radius: var(--r-lg);
+  background: var(--card);
   text-align: center;
+  box-shadow: var(--depth-1);
+  animation: reqLand var(--dur-ticket) var(--ease-ticket) backwards;
+}
+@keyframes reqLand {
+  from {
+    opacity: 0;
+    transform: translateY(30px) scale(0.96);
+  }
 }
 .reqResultTick {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--up-soft);
-  color: var(--up);
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.45),
+    inset 0 -4px 0 rgb(0 0 0 / 0.2);
+}
+.reqResultTick svg {
+  stroke-width: 3;
 }
 .snd h2.reqResultAmount {
   margin: 12px 0 0;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
 }
 .snd p.reqResultMemo {
@@ -164,25 +187,28 @@
 }
 .snd p.reqLinkText {
   max-width: 100%;
-  margin: 12px 0 0;
+  margin: 14px 0 0;
   overflow: hidden;
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--f-mono);
   font-size: 12px;
   line-height: 1.45;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* Your requests */
+/* Your requests: paper rows. */
 .reqList {
   margin-top: 26px;
 }
 .reqList ul {
   display: grid;
-  gap: 10px;
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--depth-0);
   list-style: none;
 }
 .req .reqList > p.sndNote,
@@ -191,8 +217,9 @@
 }
 .reqRow {
   padding: 14px 16px;
-  border-radius: 16px;
-  background: var(--soft);
+}
+.reqRow + .reqRow {
+  box-shadow: inset 0 1px 0 var(--line);
 }
 .reqRowTop {
   display: flex;
@@ -207,7 +234,7 @@
 }
 .reqRowMain strong {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
@@ -222,34 +249,28 @@
   overflow-wrap: anywhere;
 }
 .reqChip {
-  display: inline-flex;
   flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
 }
 .snd p.reqStatus {
   margin: 10px 0 0;
   padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--card);
+  border-radius: 12px;
+  background: var(--subtle);
   color: var(--muted);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 550;
   text-align: left;
+  box-shadow: var(--depth-well);
 }
 .snd p.reqStatus.part {
-  background: var(--warn-soft);
-  color: var(--warn);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+  box-shadow: none;
 }
 .snd p.reqStatus.full {
-  background: var(--up-soft);
-  color: var(--up);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: none;
 }
 .reqRow p.sndError {
   text-align: left;
@@ -260,28 +281,8 @@
   gap: 8px;
   margin-top: 12px;
 }
-.reqSmall {
-  gap: 6px;
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-}
-.reqSmall:hover:not(:disabled) {
-  background: var(--soft-hover);
-}
-.reqSmall:disabled {
-  color: var(--muted);
-  cursor: default;
-}
 .reqRow .reqLink {
   margin-top: 6px;
-}
-.reqRow .rcvButton {
-  background: var(--card);
 }
 .reqSpin {
   animation: reqSpin 1s linear infinite;
@@ -292,25 +293,27 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .reqSpin {
+  .reqSpin,
+  .reqResult {
     animation: none;
   }
 }
 
-/* Pay request */
+/* Pay request: the amount with its coin, then the facts as paper rows with coloured caps. */
 .reqPayAmount {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  margin: 26px 0 8px;
+  margin: 24px 0 6px;
   text-align: center;
 }
 .reqPayAmount strong {
-  font-size: 36px;
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-size: 40px;
+  font-weight: 820;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -328,18 +331,13 @@
   align-items: flex-start;
   cursor: default;
 }
-.reqFacts .sndRow:hover {
-  background: var(--soft);
-}
-.reqFactIcon {
+.reqFacts .sndRow > span:last-child {
   display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  gap: 2px;
+  min-width: 0;
+}
+.reqFacts .sndAddress {
+  font-size: 13px;
 }
 .snd p.reqWait {
   margin-top: 40px;
@@ -348,20 +346,21 @@
 .reqBad {
   margin-top: 28px;
   padding: 18px 16px;
-  border: 1px solid var(--down-soft);
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--down-soft);
   color: var(--ink);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--down) 30%, transparent);
 }
 .reqBad strong {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
 }
 .snd .reqBad p {
   margin: 6px 0 0;
   color: var(--ink);
   font-size: 14px;
   line-height: 1.45;
+  text-align: left;
 }
 
 /* On a phone the page has no bottom padding: keep the last request clear of the screen edge. */
@@ -371,7 +370,7 @@
 
 @media (max-width: 420px) {
   .reqPayAmount strong {
-    font-size: 30px;
+    font-size: 32px;
   }
   .reqResult {
     padding: 18px 12px;

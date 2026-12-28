@@ -44,38 +44,29 @@
   gap: 12px;
   padding: 10px 0;
 }
+.abRow > .abAvatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  font-size: 15px;
+}
 .abActions {
   display: flex;
   flex-shrink: 0;
   align-items: center;
   gap: 4px;
 }
-.abIcon {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
+.key.abIcon {
   color: var(--muted);
 }
-.abIcon:hover {
+.key.abIcon:hover:not(:disabled) {
   color: var(--ink);
 }
-.asSmallButton.abDanger {
-  border-color: var(--down);
-  background: var(--down);
-  color: white;
-}
-.dkSettings > .abAdd {
+:root .dkSettings > .key.abAdd {
   justify-content: flex-start;
-  gap: 10px;
-  color: var(--muted);
-}
-.dkSettings > .abAdd:hover:not(:disabled) {
-  background: none;
-  color: var(--ink);
-}
-.dkSettings > .abAdd:disabled {
-  opacity: 0.5;
-  cursor: default;
+  align-self: flex-start;
+  margin-top: 6px;
+  padding-left: 12px;
 }
 
 /* Adding, renaming, and saving from Send */
@@ -89,21 +80,26 @@
   padding: 10px 0;
   border-top: 1px solid var(--border);
 }
+/* The fields are wells (surfaces.css .well look, on the bare input). */
 .abForm input {
   flex: 1 1 160px;
   min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-sm);
   outline: none;
-  background: var(--soft);
+  background: var(--subtle);
+  color: var(--ink);
   font-size: 15px;
+  box-shadow: var(--depth-well);
+  transition: box-shadow var(--dur-base) var(--ease-out);
 }
 .abForm input:focus {
-  border-color: var(--accent);
+  box-shadow: var(--depth-well-focus);
 }
 .abForm input[aria-invalid="true"] {
-  border-color: var(--down);
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
 }
 .abNew input {
   flex-basis: 100%;
@@ -119,15 +115,10 @@
 .abInline {
   margin-top: 12px;
 }
-.abSave {
+:root .key.abSave {
   align-self: flex-start;
-  gap: 6px;
   margin-top: 10px;
-  padding: 6px 10px 6px 8px;
-  border-radius: 999px;
-  color: var(--select);
-  font-size: 14px;
-  font-weight: 600;
+  padding-left: 10px;
 }
 .snd p.abSaved {
   color: var(--up);

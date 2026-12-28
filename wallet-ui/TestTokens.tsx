@@ -128,7 +128,7 @@ export default function TestTokens({ done, close }: { done: () => void; /** Clos
       <ul className="ttList">
         {(status?.steps.length ? status.steps : PLACEHOLDER).map((s) => (
           <li key={s.label} data-state={s.state}>
-            <i>{s.state === "done" ? <Check size={13} strokeWidth={3} /> : s.state === "failed" ? <X size={13} strokeWidth={3} /> : s.state === "sending" ? <LoaderCircle size={13} className="ttSpin" /> : null}</i>
+            <i aria-hidden>{s.state === "done" ? <Check size={13} strokeWidth={3} /> : s.state === "failed" ? <X size={13} strokeWidth={3} /> : s.state === "sending" ? <LoaderCircle size={13} className="ttSpin" /> : null}</i>
             {friendly(s.label)}
             {/* The step's last transaction: the one that brought it into the wallet. */}
             <TxLink hash={status?.txs?.filter((t) => t.ok && "id" in s && t.step === s.id).at(-1)?.hash} className="ttTx" />
@@ -142,12 +142,12 @@ export default function TestTokens({ done, close }: { done: () => void; /** Clos
             Your balance updates in a few seconds. The test BNB stays at your address in the open, to pay network fees.
             {wait && ` You can get more from ${when(wait)}.`}
           </p>
-          <button className="primary" onClick={finish}>
+          <button className="key primary lg wide ttKey" onClick={finish}>
             Done
           </button>
         </>
       ) : (
-        <button className="primary" disabled={asking || running || !!wait || !address.current} onClick={claim}>
+        <button className="key primary lg wide ttKey" disabled={asking || running || !!wait || !address.current} onClick={claim}>
           {asking ? "Asking…" : running ? "Sending…" : wait ? `Again from ${when(wait)}` : "Get test tokens"}
         </button>
       )}

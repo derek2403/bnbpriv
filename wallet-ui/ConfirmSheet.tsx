@@ -4,11 +4,15 @@
 // who signs, the fee and how many signatures the action takes, and, under Details, the contract, function and
 // arguments as decoded from the call itself. Requests wait in a queue and show one at a time. A bottom sheet on
 // phones (and in the extension's side panel), a centered dialog on wide screens. Mounted once, in Wallet.tsx.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown, Eye, EyeOff, Info, LoaderCircle, TriangleAlert } from "lucide-react";
-import type { NetworkFee, SignRequest, SigningAccount } from "@snap/utils/mock";
+import { viaFor, type NetworkFee, type SignRequest, type SigningAccount, type Via } from "@snap/utils/mock";
+import { tokens } from "./data";
 import { mainFeePayer } from "./gas";
 import { GasTopUpBody, GasTopUpHead, gasTopUpOf } from "./GasTopUpSheet";
+import { TokenIcon } from "./Icons";
+import { networkMode } from "./nym/mode";
+import { Receipt, ReceiptAmount, ReceiptCut, ReceiptRow, cssVars, useArmed, useReducedMotion } from "./Objects";
 
 // ------------------------------------------------------------------ the queue the core's hook feeds
 
@@ -51,8 +55,21 @@ function answer(id: number, ok: boolean) {
 
 // ------------------------------------------------------------------ plain words
 
-/** How long after the sheet opens Confirm starts to work. */
+/** How long after the sheet opens Confirm starts to work: the safety wait, and under motion until the receipt is out. */
 const ARM_MS = 800;
+const PRINT_ARM_MS = 1600;
+/** When the receipt has finished printing, its stamp included (objects.css: --dur-print 1500 ms, stamp 50 ms + 400 ms). */
+const PRINT_MS = 1950;
+
+/**
+ * How an account's transactions travel in the current network mode (the rule in utils routing.ts): the main account
+ * through Nym only in Maximum, accounts in Balanced and Maximum, nothing in Fast. The demo follows the same rule, so it
+ * draws what the live wallet would do.
+ */
+export function signerVia(kind: SigningAccount["kind"]): Via {
+  if (typeof document === "undefined") return "direct";
+  return viaFor(networkMode(), kind === "main" ? "main" : "account");
+}
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const hostOf = (origin: string) => {
@@ -215,6 +232,90 @@ function batchText(r: SignRequest, fee?: NetworkFee): string | null {
   return `${count}: ${names.join(", then ")}${turnsOnCode(r) ? " (and turns on account code the first time)" : ""}`;
 }
 
+
+// ------------------------------------------------------------------ the receipt's parts
+
+const FULL_ADDRESS = /0x[0-9a-fA-F]{40}/;
+const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+/** A row's value: any full address in it is printed whole in mono under the words (or its short form), so it can be checked. */
+function printed(value: string): ReactNode {
+  const m = value.match(FULL_ADDRESS);
+  if (!m) return value;
+  const words = value.replace(m[0], "").replace(/\s*·\s*$/, "").replace(/^\s*·\s*/, "").trim();
+  return (
+    <>
+      {words || shortAddr(m[0])}
+      <span className="mono">{m[0]}</span>
+    </>
+  );
+}
+
+/** "25 DEC 2026 · 21:50", the receipt's time line. */
+function stampTime(d: Date) {
+  const day = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return `${day} · ${time}`;
+}
+
+/** What the receipt is for, in a word: the first word of the screen's title ("Send", "Pay"), else the kind. */
+function receiptWord(r: SignRequest) {
+  const first = r.intent?.title.split(" ")[0];
+  if (first) return first;
+  return { transaction: "Transaction", "typed-data": "Signature", message: "Message", authorization: "Authorization" }[r.kind];
+}
+
+/** The rubber stamp for the signatures row: "1 SIG / READY", "2 SIGS / READY", "UP TO / 3 SIGS" (two short lines fit the ring), "1 TX / READY". */
+function stampText(signatures: string) {
+  const tx = signatures.match(/^(One|\d+) transactions?/);
+  if (tx) return `${tx[1] === "One" ? 1 : tx[1]} TX\nREADY`;
+  const upTo = signatures.match(/^Up to (\d+)/);
+  if (upTo) return `UP TO\n${upTo[1]} SIGS`;
+  const n = signatures.match(/^(\d+) signature/);
+  if (n) return `${n[1]} SIG${n[1] === "1" ? "" : "S"}\nREADY`;
+  return "CHECK\nSTEP";
+}
+
+/** A token's coin for the big amount ("25 USDC" → USDC), when the amount names one. */
+function amountCoin(value: string) {
+  const symbol = value.trim().split(/\s+/).pop()?.toUpperCase();
+  const t = symbol ? tokens.find((x) => x.symbol === symbol) : undefined;
+  return t ? <TokenIcon symbol={t.symbol} size={32} color={t.color} raised /> : undefined;
+}
+
+/**
+ * The route strip's ends: who sends ("You" for the main account) and where it goes (the end of the recipient's address,
+ * else the contract). Only transactions travel anywhere.
+ */
+function routeOf(r: SignRequest): { from: string; to: string; nym: boolean } | null {
+  if (r.kind !== "transaction") return null;
+  const toRow = r.intent?.rows?.find((row) => row.label === "To" || row.label === "Paid to");
+  const toAddress = toRow?.value.match(FULL_ADDRESS)?.[0];
+  // An address in the To row is where it goes; otherwise the transaction goes to a contract (a balance named in the
+  // row, "Your private balance", is reached through that contract).
+  // A move into your own private balance (Shield) ends there, not at the token's contract.
+  const to = toAddress
+    ? `…${toAddress.slice(-6)}`
+    : toRow && /private balance/i.test(toRow.value)
+      ? "Private"
+      : (r.contract?.name ?? (r.contract ? `…${r.contract.address.slice(-6)}` : (toRow?.value ?? "BNB Chain")));
+  const from = r.account.kind === "main" ? "You" : accountName(r.account, r);
+  return { from, to, nym: signerVia(r.account.kind) === "nym" };
+}
+
+/** The strip when this account's transactions go direct in the current network mode: a plain line that says so. */
+function DirectRoute({ from, to }: { from: string; to: string }) {
+  return (
+    <div className="orRoute cfDirect" role="img" aria-label={`From ${from === "You" ? "you" : from} straight to ${to}, not through the Nym mixnet`}>
+      <b>{from}</b>
+      <u />
+      <small aria-hidden>direct</small>
+      <u />
+      <b>{to}</b>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ the sheet
 
 function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
@@ -225,16 +326,25 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
   const cancel = () => answer(pending.id, false);
 
   // Confirm works only after a moment: the sheet opens where the screen's own button was (Send and Pay sit at the
-  // bottom, like Confirm), so a double tap on that button must not confirm unseen.
-  const [armed, setArmed] = useState(false);
+  // bottom, like Confirm), so a double tap on that button must not confirm unseen. With motion, the receipt prints
+  // first and Confirm arms once the paper is out; under reduced motion the receipt is there at once and the safety
+  // wait stays.
+  const reduced = useReducedMotion();
+  const armMs = reduced ? ARM_MS : PRINT_ARM_MS;
+  const armed = useArmed(armMs, pending.id);
+  const [printing, setPrinting] = useState(!reduced);
+  const [printedAt] = useState(() => new Date());
   useEffect(() => {
     const d = ref.current;
     if (d && !d.open) d.showModal();
     // Focus goes to the title, not to Confirm: an Enter meant for the screen behind must not confirm.
     titleRef.current?.focus();
-    const t = setTimeout(() => setArmed(true), ARM_MS);
-    return () => clearTimeout(t);
   }, []);
+  useEffect(() => {
+    if (!printing) return;
+    const t = setTimeout(() => setPrinting(false), PRINT_MS);
+    return () => clearTimeout(t);
+  }, [printing]);
 
   // The fee estimate shows at once; the sponsor's quote replaces it while the sheet is open (never rejects).
   const [networkFee, setNetworkFee] = useState<NetworkFee | undefined>(r.networkFee);
@@ -265,6 +375,17 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
   // The gas top-up's own sheet has its own layout (GasTopUpSheet.tsx): the same words, the amount first.
   const topUp = gasTopUpOf(r);
 
+  // The receipt: the amount printed large (it leaves the rows), the route a transaction takes, then the rows.
+  const amountRow = intent?.rows?.find((row) => row.label === "Amount");
+  const rows = (intent?.rows ?? []).filter((row) => row !== amountRow);
+  const amountSub = pub.some((t) => /^the amount/i.test(t))
+    ? "The amount is public on-chain"
+    : priv.some((t) => /amount/i.test(t))
+      ? "The amount is encrypted on-chain"
+      : undefined;
+  const total = intent?.steps?.reduce((n, st) => n + (st.repeat ?? 1), 0) ?? 1;
+  const route = routeOf(r);
+
   return (
     <dialog
       ref={ref}
@@ -278,6 +399,7 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
         if (e.target === ref.current) cancel();
       }}
     >
+      <span className="sheetGrab" aria-hidden />
       <article>
         {topUp ? (
           <GasTopUpHead topUp={topUp} titleId={titleId} titleRef={titleRef} waiting={waiting} />
@@ -308,27 +430,31 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
             priv={priv}
           />
         ) : (
-          <>
-            {!!intent?.rows?.length && (
-              <dl className="cfRows">
-                {intent.rows.map((row) => (
-                  <div key={row.label}>
-                    <dt>{row.label}</dt>
-                    <dd>{row.value}</dd>
-                  </div>
-                ))}
-              </dl>
+          <Receipt
+            printing={printing && !reduced}
+            label={armed || reduced ? "Check, then confirm" : "Printing…"}
+            count={`${r.step} of ${Math.max(r.step, total)}`}
+            head={[`SNAP! · ${receiptWord(r)}`, stampTime(printedAt)]}
+            route={route?.nym ? { from: route.from, to: route.to } : false}
+          >
+            {route && !route.nym && <DirectRoute from={route.from} to={route.to} />}
+            {amountRow && (
+              <ReceiptAmount icon={amountCoin(amountRow.value)} sub={amountSub}>
+                {amountRow.value}
+              </ReceiptAmount>
             )}
-
-            <dl className="cfRows">
-              <div>
-                <dt>Signs with</dt>
-                <dd>
-                  {accountName(r.account, r)}
-                  <small className="cfMono">{r.account.address}</small>
-                </dd>
-              </div>
-              <div>
+            {(amountRow || route) && <ReceiptCut />}
+            <dl className="orRows cfRows">
+              {rows.map((row) => (
+                <ReceiptRow key={row.label} label={row.label}>
+                  {printed(row.value)}
+                </ReceiptRow>
+              ))}
+              <ReceiptRow label="Signs with">
+                {accountName(r.account, r)}
+                <span className="mono">{r.account.address}</span>
+              </ReceiptRow>
+              <div className="orRow">
                 <dt>Network fee</dt>
                 <dd className="cfFee" aria-busy={quoting}>
                   <span>
@@ -338,16 +464,15 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
                   {fee.payer && <small>{fee.payer}</small>}
                 </dd>
               </div>
-              <div>
-                <dt>Signatures</dt>
-                <dd>{signatures}</dd>
-              </div>
+              <ReceiptRow label="Signatures" stamp={stampText(signatures)}>
+                {signatures}
+              </ReceiptRow>
             </dl>
-
-            <div className="cfPrivacy">
-              <section>
+            <ReceiptCut />
+            <div className="orPriv cfPrivacy">
+              <section className="pub">
                 <h3>
-                  <Eye size={15} aria-hidden /> What&apos;s public
+                  <Eye aria-hidden /> What&apos;s public
                 </h3>
                 <ul>
                   {pub.map((t) => (
@@ -355,9 +480,9 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
                   ))}
                 </ul>
               </section>
-              <section>
+              <section className="prv">
                 <h3>
-                  <EyeOff size={15} aria-hidden /> What stays private
+                  <EyeOff aria-hidden /> What stays private
                 </h3>
                 {priv.length ? (
                   <ul>
@@ -370,7 +495,7 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
                 )}
               </section>
             </div>
-          </>
+          </Receipt>
         )}
 
         {!!r.later?.length && (
@@ -474,10 +599,18 @@ function Sheet({ pending, waiting }: { pending: Pending; waiting: number }) {
         </details>
 
         <div className="cfButtons">
-          <button type="button" className="cfCancel" onClick={cancel}>
+          <button type="button" className="key lg cfCancel" onClick={cancel}>
             Cancel
           </button>
-          <button type="button" className="cfConfirm" disabled={!armed} onClick={() => armed && answer(pending.id, true)}>
+          {/* aria-disabled, not disabled: it keeps its place in the tab order and says why it waits (the sweep). */}
+          <button
+            type="button"
+            className="key lg primary armKey cfConfirm"
+            data-arming={armed ? undefined : ""}
+            aria-disabled={!armed}
+            style={cssVars({ "--arm-ms": `${armMs}ms` })}
+            onClick={() => armed && answer(pending.id, true)}
+          >
             Confirm
           </button>
         </div>

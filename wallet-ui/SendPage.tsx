@@ -3,7 +3,7 @@
 // token opens a list in place of the form. Balances and the transfer come from the wallet core.
 import { goBack, pushBack } from "./backStack";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowDownUp, ArrowLeft, ChevronDown, ChevronRight, ReceiptText, Search, ShieldCheck, UserRound, Wallet } from "lucide-react";
+import { ArrowDownUp, ArrowLeft, ChevronDown, ChevronRight, Lock, ReceiptText, Search, UserRound } from "lucide-react";
 import { formatAmount, parseAmount, type AssetSymbol, type Progress } from "@snap/utils/mock";
 
 import { signedPct, tokens, usd, type Account } from "./data";
@@ -16,11 +16,12 @@ import { cachedBalances, coreMode, getSnap, sendIntent, sendPrivately, sourceOf 
 import { useQuotes } from "./useQuotes";
 import { SaveContact } from "./AddressBook.tsx";
 import { addressProblem, checkAddress, searchContacts, shortAddress, useAddressBook } from "./addressBook.ts";
-import { isCancel } from "./ConfirmSheet";
+import { isCancel, signerVia } from "./ConfirmSheet";
 import { errorText } from "./errors";
 import { isGasStation, isNoMainGas, loadGasInfo, usdcMaxKeep } from "./gas";
 import { MainGasActions, mainGasHelp } from "./GasActions";
-import { APPROVED_MS, SendingScene, SentTicket } from "./SendMotion";
+import { APPROVED_MS, SendingScene, SentTicket, type SendPhase } from "./SendMotion";
+import { Chip, InfoRow, Well } from "./Surfaces";
 
 interface Held {
   symbol: AssetSymbol;
@@ -63,6 +64,13 @@ function defaultToken(held: Held[]): Held | undefined {
 function stepText(p: Progress) {
   if (p.step === "encrypting") return "Hiding the amount…";
   return p.detail ?? `${p.step[0]!.toUpperCase()}${p.step.slice(1)}…`;
+}
+
+/** Which of the terminal's three steps a core step belongs to: hiding the amount, sending, confirming. */
+function phaseOf(p: Progress): SendPhase {
+  if (p.step === "encrypting") return 0;
+  if (p.step === "signing" || p.step === "sending") return 1;
+  return 2;
 }
 
 /** Seconds since `from`, ticking once a second while `from` is set. */
@@ -142,8 +150,8 @@ function NetworkIcon({ symbol, size }: { symbol: string; size: number }) {
 function Head({ title, back, disabled, children }: { title: string; back: () => void; disabled?: boolean; children?: ReactNode }) {
   return (
     <header className="sndHead">
-      <button type="button" className="sndBack" aria-label="Back" onClick={back} disabled={disabled}>
-        <ArrowLeft size={22} />
+      <button type="button" className="key icon sm sndBack" aria-label="Back" onClick={back} disabled={disabled}>
+        <ArrowLeft size={20} />
       </button>
       <div>
         <h1>{title}</h1>
@@ -189,18 +197,19 @@ function RecipientList({
       }}
     >
       <Head title="Select address" back={back} />
-      <input
-        className="sndField"
-        aria-label="Recipient: a contact's name or an address"
-        placeholder={payLink ? "Name, 0x address or payment link" : "Name or 0x address"}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onFocus={(e) => e.target.select()}
-        aria-invalid={wrong}
-        autoComplete="off"
-        spellCheck={false}
-        autoFocus
-      />
+      <Well icon={<Search size={18} aria-hidden />} invalid={wrong} className="sndField">
+        <input
+          aria-label="Recipient: a contact's name or an address"
+          placeholder={payLink ? "Name, 0x address or payment link" : "Name or 0x address"}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onFocus={(e) => e.target.select()}
+          aria-invalid={wrong}
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+        />
+      </Well>
       {wrong && (
         <p className="sndError" role="alert">
           {typo ? (
@@ -214,8 +223,8 @@ function RecipientList({
       )}
       {valid && <SaveContact key={address.toLowerCase()} address={address} />}
       {link && (
-        <p className="sndNote">
-          <ReceiptText size={15} /> A payment request. Open it to see what it asks for before you pay.
+        <p className="sndNote sndLinkNote">
+          <ReceiptText size={15} aria-hidden /> A payment request. Open it to see what it asks for before you pay.
         </p>
       )}
       {found.length > 0 && (
@@ -224,8 +233,8 @@ function RecipientList({
           <div className="sndList">
             {found.map((c) => (
               <button type="button" className="sndRow" key={c.address} onClick={() => choose(c.address)} title={c.address}>
-                <span className="sndPerson">
-                  <UserRound size={18} />
+                <span className="sndPerson" aria-hidden>
+                  {c.name[0]?.toUpperCase()}
                 </span>
                 <span className="abWho">
                   <strong>{c.name}</strong>
@@ -244,8 +253,8 @@ function RecipientList({
               const name = book.find(a)?.name;
               return (
                 <button type="button" className="sndRow" key={a} onClick={() => choose(a)} title={name ? a : undefined}>
-                  <span className="sndPerson">
-                    <UserRound size={18} />
+                  <span className="sndPerson" aria-hidden>
+                    {name ? name[0]?.toUpperCase() : <UserRound size={18} />}
                   </span>
                   {name ? (
                     <span className="abWho">
@@ -262,7 +271,7 @@ function RecipientList({
         </>
       )}
       <footer className="sndFoot">
-        <button className="primary" disabled={!valid && !link && !only}>
+        <button className="key primary lg wide" disabled={!valid && !link && !only}>
           {link ? "Open payment request" : only ? `Use ${only.name}` : "Use this address"}
         </button>
       </footer>
@@ -278,10 +287,9 @@ function TokenList({ held, quotes, choose, back }: { held: Held[]; quotes: Quote
   return (
     <div className="sndBody">
       <Head title="Select token" back={back} />
-      <label className="sndField sndSearch">
-        <Search size={18} />
+      <Well icon={<Search size={18} aria-hidden />} className="sndField sndSearch">
         <input type="search" aria-label="Search tokens" placeholder="Search token name" value={query} onChange={(e) => setQuery(e.target.value)} />
-      </label>
+      </Well>
       <div className="sndList">
         {found.map((h) => {
           const change = quotes?.[h.symbol]?.change;
@@ -359,6 +367,9 @@ export default function SendPage({
   const [approved, setApproved] = useState(false);
   const book = useAddressBook();
   const contact = to ? book.find(to) : undefined;
+  const recent = useRecent();
+  // Main-account sends go through the Nym mixnet only when the network mode routes them there (Maximum).
+  const viaNym = signerVia("main") === "nym";
 
   const token = (chosen && held?.find((h) => h.symbol === chosen)) || (held ? defaultToken(held) : undefined);
   const price = token?.price;
@@ -435,6 +446,8 @@ export default function SendPage({
           approved={approved}
           status={stepText(step.progress)}
           seconds={step.progress.step === "encrypting" ? seconds : undefined}
+          phase={phaseOf(step.progress)}
+          viaNym={viaNym}
         />
       </section>
     );
@@ -493,10 +506,10 @@ export default function SendPage({
           />
         </Head>
 
-        <h2>To</h2>
-        <button type="button" className="sndTo" onClick={() => openView("to")} disabled={!!progress}>
-          <span className="sndPerson">
-            <UserRound size={21} />
+        <h2 className="fieldLabel">To</h2>
+        <button type="button" className="key primary sndTo" onClick={() => openView("to")} disabled={!!progress}>
+          <span className="sndPerson" aria-hidden>
+            {contact ? contact.name[0]?.toUpperCase() : <UserRound size={20} />}
           </span>
           {contact ? (
             <span className="abWho" title={contact.address}>
@@ -504,38 +517,45 @@ export default function SendPage({
               <small>{shortAddress(contact.address)}</small>
             </span>
           ) : to ? (
-            <span className="sndAddress">{to}</span>
+            <span className="sndToText">
+              <small aria-hidden>Recipient</small>
+              <span className="sndAddress">{to}</span>
+            </span>
           ) : (
             <b>Select address</b>
           )}
-          <ChevronRight size={20} />
+          <ChevronRight size={20} aria-hidden />
         </button>
 
-        <h2 id="send-amount">Amount</h2>
-        <div className="sndBox">
-          <div>
-            <label className="sndAmount">
-              {inDollars && <span>$</span>}
-              <input
-                inputMode="decimal"
-                aria-labelledby="send-amount"
-                placeholder="0"
-                autoComplete="off"
-                value={text}
-                disabled={!!progress}
-                aria-invalid={short}
-                onChange={(e) => {
-                  const next = e.target.value.replace(/,/g, "");
-                  if ((inDollars ? /^\d{0,12}(\.\d{0,2})?$/ : /^\d{0,12}(\.\d{0,6})?$/).test(next)) setText(next);
-                  setError("");
-                  setNotice("");
-                }}
-              />
-            </label>
-            <button type="button" className="sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => openView("token")} disabled={!held?.length || !!progress}>
+        <h2 className="fieldLabel" id="send-amount">
+          Amount
+        </h2>
+        <div className="amountWell sndBox" data-invalid={short ? "true" : undefined}>
+          <div className="amountTop">
+            {inDollars && (
+              <span className="sndCur" aria-hidden>
+                $
+              </span>
+            )}
+            <input
+              inputMode="decimal"
+              aria-labelledby="send-amount"
+              placeholder="0"
+              autoComplete="off"
+              value={text}
+              disabled={!!progress}
+              aria-invalid={short}
+              onChange={(e) => {
+                const next = e.target.value.replace(/,/g, "");
+                if ((inDollars ? /^\d{0,12}(\.\d{0,2})?$/ : /^\d{0,12}(\.\d{0,6})?$/).test(next)) setText(next);
+                setError("");
+                setNotice("");
+              }}
+            />
+            <button type="button" className="key tokenPick sndToken" aria-label={`Token: ${token?.symbol ?? "loading"}. Change`} onClick={() => openView("token")} disabled={!held?.length || !!progress}>
               {token ? (
                 <>
-                  <NetworkIcon symbol={token.symbol} size={30} />
+                  <NetworkIcon symbol={token.symbol} size={28} />
                   {token.symbol}
                 </>
               ) : held ? (
@@ -543,15 +563,15 @@ export default function SendPage({
               ) : (
                 "Loading…"
               )}
-              <ChevronDown size={18} />
+              <ChevronDown size={16} aria-hidden />
             </button>
           </div>
-          <div className="sndUnder">
+          <div className="amountFoot sndUnder">
             <span>
-              {inDollars ? `${formatAmount(amount)} ${token?.symbol ?? ""}` : usd(typed * (price ?? 0))}
+              ≈ {inDollars ? `${formatAmount(amount)} ${token?.symbol ?? ""}` : usd(typed * (price ?? 0))}
               <button
                 type="button"
-                className="sndFlip"
+                className="key icon sm sndFlip"
                 aria-label={inDollars ? `Enter the amount in ${token?.symbol}` : "Enter the amount in dollars"}
                 title={inDollars ? `Enter the amount in ${token?.symbol}` : "Enter the amount in dollars"}
                 disabled={!price || !!progress}
@@ -560,24 +580,27 @@ export default function SendPage({
                   setInDollars(!inDollars);
                 }}
               >
-                <ArrowDownUp size={13} />
+                <ArrowDownUp size={14} />
               </button>
             </span>
             {token && (
-              <button
-                type="button"
-                className="sndMax"
-                title={keep > 0n ? "Use all but 1 USDC" : "Use the whole balance"}
-                aria-label={`Balance ${mask(hidden, formatAmount(token.amount))} ${token.symbol}. Use ${keep > 0n ? "all but 1 USDC" : "all of it"}`}
-                disabled={!!progress || !maxAmount}
-                onClick={() => {
-                  setInDollars(false);
-                  setText(formatAmount(maxAmount).replace(/,/g, ""));
-                }}
-              >
-                <Wallet size={15} />
-                {mask(hidden, formatAmount(token.amount))}
-              </button>
+              <span className="sndBal">
+                <span className="sndBalLabel">Private</span>
+                <button
+                  type="button"
+                  className="sndMax"
+                  title={keep > 0n ? "Use all but 1 USDC" : "Use the whole balance"}
+                  aria-label={`Balance ${mask(hidden, formatAmount(token.amount))} ${token.symbol}. Use ${keep > 0n ? "all but 1 USDC" : "all of it"}`}
+                  disabled={!!progress || !maxAmount}
+                  onClick={() => {
+                    setInDollars(false);
+                    setText(formatAmount(maxAmount).replace(/,/g, ""));
+                  }}
+                >
+                  <span>{mask(hidden, formatAmount(token.amount))}</span>
+                  <span className="sndMaxKey" aria-hidden />
+                </button>
+              </span>
             )}
           </div>
         </div>
@@ -602,17 +625,50 @@ export default function SendPage({
           <p className="sndNote">Accounts can’t send from here yet. Switch to your main account above.</p>
         )}
         {canSend && (
-          <p className="sndPrivate">
-            <ShieldCheck size={16} aria-hidden />
-            <span>
-              Private send: only you and the recipient can see the amount.
-              {live && " Hiding it takes about 20 s after you confirm."}
+          <InfoRow icon={<Lock />} tone="mint" className="sndPrivate">
+            <b>Private send:</b> only you and the recipient can see the amount.
+            {live && " Hiding it takes about 20 s after you confirm."}
+            <span className="sndChips">
+              <Chip kind="private" />
+              {viaNym && <Chip kind="nym" />}
             </span>
-          </p>
+          </InfoRow>
+        )}
+
+        {!to && recent.length > 0 && !progress && (
+          <>
+            <h2 className="fieldLabel sndRecentLabel">Recent</h2>
+            <div className="sndRecent">
+              {recent.slice(0, 3).map((a, i) => {
+                const name = book.find(a)?.name;
+                return (
+                  <button
+                    type="button"
+                    className="key"
+                    key={a}
+                    title={a}
+                    onClick={() => {
+                      setTo(a);
+                      setError("");
+                      setNotice("");
+                    }}
+                  >
+                    <span className="sndAvatar" data-c={i % 3} aria-hidden>
+                      {name ? name[0]?.toUpperCase() : <UserRound size={16} />}
+                    </span>
+                    <span>
+                      {name ?? "Address"}
+                      <small>…{a.slice(-4)}</small>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
         )}
 
         <footer className="sndFoot">
-          <button className="primary" disabled={!ready} aria-live="polite">
+          <button className="key primary lg wide" disabled={!ready} aria-live="polite">
             {progress || "Send"}
           </button>
         </footer>

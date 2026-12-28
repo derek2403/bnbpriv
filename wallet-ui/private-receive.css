@@ -1,4 +1,5 @@
-/* ---- Private receive (prefix prv, PrivateReceive.tsx): the Private tab of the Receive page ---- */
+/* ---- Private receive (prefix prv, PrivateReceive.tsx): the Private tab of the Receive page. Direction C: a mint
+   intro (private), the label in a well beside a primary key, the addresses as paper rows with meaning chips. ---- */
 .prv p {
   margin: 0;
   color: var(--ink);
@@ -22,15 +23,26 @@
 /* What it is */
 .prvIntro {
   display: flex;
+  align-items: flex-start;
   gap: 12px;
-  margin-top: 12px;
+  margin-top: 14px;
   padding: 14px 16px;
-  border-radius: 16px;
-  background: var(--accent-soft);
+  border-radius: 18px;
+  background: var(--mint-soft);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--mint) 35%, transparent);
 }
-.prvIntro > svg {
-  margin-top: 1px;
-  color: var(--accent);
+.prv .prvIntro p {
+  color: var(--mint-ink);
+}
+.prv .prvIntro p.prvSmall,
+.prv .prvIntro .rcvHow p {
+  color: var(--mint-ink);
+  opacity: 0.92;
+}
+.prvIntro .rcvHow summary {
+  color: var(--mint-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .prvIntro > div {
   display: grid;
@@ -48,39 +60,10 @@
 .prvInput {
   flex: 1 1 200px;
   min-width: 0;
-  height: 48px;
-  padding: 0 16px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  outline: none;
-  background: var(--soft);
-  font-size: 16px;
 }
-.prvInput:focus {
-  border-color: var(--accent);
-}
-.prvInput::placeholder {
-  color: var(--faint);
-}
-.prvCreate {
+:root .key.prvCreate {
   flex: 1 1 auto;
-  gap: 8px;
-  height: 48px;
-  padding: 0 18px;
-  border-radius: 14px;
-  background: var(--primary);
-  color: white;
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.prvCreate:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-.prvCreate:disabled {
-  background: var(--line);
-  color: var(--muted);
-  cursor: default;
+  min-height: 52px;
 }
 
 /* The list */
@@ -96,17 +79,8 @@
   font-size: 15px;
   font-weight: 600;
 }
-.prvRefresh {
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  color: var(--accent);
-  font-size: 14px;
-  font-weight: 600;
-}
 .prvRefresh:disabled {
   color: var(--muted);
-  cursor: default;
 }
 .prvSpin {
   animation: prvSpin 1s linear infinite;
@@ -126,49 +100,67 @@
   align-items: center;
   gap: 10px;
   padding: 16px;
-  border-radius: 16px;
-  background: var(--soft);
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--depth-0);
   color: var(--muted);
   font-size: 14px;
 }
 .prv .prvEmpty {
   padding: 16px;
-  border-radius: 16px;
-  background: var(--soft);
+  border-radius: var(--r-md);
+  background: var(--subtle);
   text-align: center;
+  box-shadow: var(--depth-well);
 }
 .prvList {
   display: grid;
-  gap: 8px;
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--depth-0);
   list-style: none;
 }
-.prvItem {
-  border-radius: 16px;
-  background: var(--soft);
-  overflow: hidden;
+.prvItem + .prvItem {
+  box-shadow: inset 0 1px 0 var(--line);
 }
 .prvRow {
   justify-content: flex-start;
   gap: 12px;
   width: 100%;
+  min-height: 64px;
   padding: 12px 14px;
-  border-radius: 16px;
+  border-radius: 0;
   text-align: left;
+  transition: background-color var(--dur-quick) ease;
+}
+.prvRow:hover {
+  background: var(--subtle);
+}
+button.prvRow:active {
+  opacity: 1;
+  background: var(--key-well);
+}
+.prvRow:focus-visible {
+  outline-offset: -3px;
 }
 .prvRow[aria-expanded="true"] {
-  border-radius: 16px 16px 0 0;
+  background: var(--subtle);
 }
 .prvIcon {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--card);
-  color: var(--accent);
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 0.45),
+    inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 .prvText {
   flex: 1;
@@ -194,49 +186,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Status pills */
-.prvPill {
+/* Status chips: waiting (sunk), paid (butter: it sits at a public one-time address), moving, arrived (mint: private). */
+.chip.prvPill {
   flex-shrink: 0;
-  padding: 3px 10px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
 }
-.prvPill.waiting {
-  border-color: var(--line);
-  background: var(--card);
+.chip.prvPill.waiting {
+  background: var(--key-well);
   color: var(--muted);
+  --chip-wall: transparent;
 }
-.prvPill.paid {
-  border-color: var(--warn-line);
-  background: var(--warn-soft);
-  color: var(--warn);
+.chip.prvPill.paid {
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+  --chip-wall: color-mix(in srgb, var(--butter) 60%, transparent);
 }
-.prvPill.moving {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.prvPill.arrived {
-  background: var(--up-soft);
-  color: var(--up);
+.chip.prvPill.arrived {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  --chip-wall: color-mix(in srgb, var(--mint) 45%, transparent);
 }
 
 /* An address in full, and what is happening to it */
 .prvShow {
   display: flex;
   flex-direction: column;
-  padding: 0 14px 16px;
+  padding: 4px 14px 18px;
+  background: var(--subtle);
 }
 .prvShow .rcvQr {
   margin-top: 8px;
-}
-.prvShow .rcvButton {
-  background: var(--card);
-}
-.prvShow .rcvButton:hover:not(:disabled) {
-  background: var(--soft-hover);
 }
 .prv .prvShow .prvSmall {
   margin-top: 12px;
@@ -245,28 +223,12 @@
   display: grid;
   gap: 8px;
   padding: 0 14px 14px;
+  background: var(--subtle);
 }
 .prvMore .prvError {
   margin-top: 0;
 }
-.prvMove {
-  width: 100%;
-  min-height: 46px;
-  padding: 8px 16px;
-  border-radius: 14px;
-  background: var(--primary);
-  color: white;
-  font-size: 15px;
-  font-weight: 600;
-}
-.prvMove:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-.prvMove:disabled {
-  background: var(--line);
-  color: var(--muted);
-  cursor: default;
-}
+
 .prvRelay {
   display: grid;
   gap: 6px;
@@ -275,19 +237,22 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+/* How full the relay batch is: a mint slab in a sunk track (its width is set by the page; no transition on it). */
 .prvBar {
   display: block;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--line);
+  height: 10px;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  box-shadow: inset 0 1px 2px var(--sh-sunk);
   overflow: hidden;
 }
 .prvBar i {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
-  transition: width 0.4s;
+  background: var(--mint);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45);
 }
 .prvLink {
   justify-self: start;
@@ -307,9 +272,8 @@
   display: grid;
   gap: 10px;
   padding: 12px;
-  border: 1px solid var(--warn-line);
-  border-radius: 12px;
-  background: var(--warn-soft);
+  border-radius: 14px;
+  background: var(--butter-soft);
 }
 .prv .prvWarn p {
   color: var(--warn);
@@ -344,7 +308,7 @@
 }
 
 @media (max-width: 420px) {
-  .prvCreate {
+  :root .key.prvCreate {
     flex-basis: 100%;
   }
 }
