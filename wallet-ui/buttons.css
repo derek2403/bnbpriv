@@ -118,19 +118,33 @@
   display: flex;
   width: 100%;
 }
+/* Disabled keys, filled or not, are one flat sunk slab (--key-well) with an AA label (--muted, about 5.6:1 light and
+   7.5:1 dark), so people can still read what the key will do once it is enabled. */
 .key:disabled {
-  background: var(--subtle);
-  color: var(--faint);
+  background: var(--key-well);
+  color: var(--muted);
   cursor: not-allowed;
 }
-/* Disabled filled keys are flat and faded, but the label stays readable (3:1 or more) so people can see what the key
-   will do once it is enabled. Light: deep plum (about 3.6:1) on a berry tint; dark: pale pink (about 8:1). */
 .key.primary:disabled {
-  background: color-mix(in srgb, var(--berry) 30%, var(--subtle));
-  color: color-mix(in srgb, var(--berry-deep) 75%, var(--subtle));
+  background: var(--key-well);
+  color: var(--muted);
 }
-:root[data-theme="dark"] .key.primary:disabled {
-  color: #f1d5e6;
+/* Arming (objects.css .armKey, data-arming): the key is about to be live, not off. It keeps a slightly dimmed berry
+   face and its white label (4.7:1 light, 5.9:1 dark), whether it waits with disabled or aria-disabled. */
+.key.primary.armKey[data-arming] {
+  background: color-mix(in srgb, var(--berry) 88%, var(--card));
+  color: #fff;
+}
+:root[data-theme="dark"] .key.primary.armKey[data-arming] {
+  background: color-mix(in srgb, var(--berry) 85%, var(--card));
+}
+/* Wide and large keys can carry a sentence (progress text from the core, a long label): they wrap, balanced and
+   centred, instead of running off the edges. */
+.key:is(.wide, .lg) {
+  white-space: normal;
+  text-wrap: balance;
+  text-align: center;
+  padding-block: 8px calc(8px + var(--wall));
 }
 /* Danger stays red when disabled (about 6.8:1 light, 8.5:1 dark). */
 .key.danger:disabled {
@@ -185,83 +199,39 @@
   :is(button, a, label, summary):where(
     .key,
     /* light keys */
-    .acctCopy,
-    .acctAction,
-    .acctMax,
-    .acctRemove,
     .pmChoiceBtn,
-    .ppSoft,
     .pfPause,
     .pfPill,
     .pfRound,
     .prGhost,
-    .prIcon,
-    .prMax,
     .apBar,
     .dropdownTrigger,
-    .swMax,
-    .swFlip,
-    .cfCancel,
-    .cnSecondary,
-    .cnChip,
-    .gasMax,
     .cfGasCopy,
     .lnRetry,
-    .frHide,
     .scGhost,
     .scDanger,
-    .rcvButton,
-    .reqSmall,
-    .sndToken,
-    .sndFlip,
-    .sndRow,
     .round,
-    .assetShield,
-    .assetOptions,
     .pfBig,
     .pfSmall,
-    .wsBack,
     .addrChip,
-    .dkRound,
     .asSmallButton,
     .asWide,
     .themeToggle,
-    .assetMore,
     .obSecondary,
     .obBack,
-    .dkFold,
-    .nymAction,
     .pmQuick > button,
-    .gasRow > button,
     .actions > button,
     .addWallet > button,
     .starKey > button,
-    .dkActions > button,
     .pfTopics > button,
     /* chips: light, the chosen one filled (below) */
-    .pmChips > button,
     .ppChips > button,
     .appFilters > button,
-    .assetChips > button,
-    .wsFilters > button,
     /* filled keys */
     .primary,
-    .prPrimary,
-    .pmPrimary,
-    .ppPrimary,
-    .ppOpen,
-    .ppDanger,
-    .swPrimary,
-    .swClaim,
-    .cfConfirm,
-    .cnPrimary,
     .scContinue,
-    .prvCreate,
-    .prvMove,
     .netPrimary,
-    .sndTo,
     .obPrimary,
-    .secDanger,
     /* the shell: the chosen page in the sidebar and the tab bar */
     .dkNav > button[aria-current="page"],
     .dkTabs > button[aria-current="page"]
@@ -346,25 +316,10 @@
     .key.primary,
     .key.danger,
     .primary,
-    .prPrimary,
-    .pmPrimary,
-    .ppPrimary,
-    .ppOpen,
-    .ppDanger,
-    .swPrimary,
-    .swClaim,
-    .cfConfirm,
-    .cnPrimary,
     .scContinue,
-    .prvCreate,
-    .prvMove,
     .netPrimary,
-    .sndTo,
     .obPrimary,
-    .secDanger,
     .asSmallButton.dark,
-    .asSmallButton.abDanger,
-    .dkActions > .accent,
     .dkSideAddr,
     .dkNav > button[aria-current="page"],
     .dkTabs > button[aria-current="page"]
@@ -373,8 +328,9 @@
   --side: var(--key-solid-side);
   --far: var(--sh-solid);
 
-  /* A filled key that is disabled has no wall at all. */
-  &:where(:disabled, [aria-disabled="true"]) {
+  /* Disabled, a filled key is the same flat slab as any other key (the rule above). Arming isn't off: it keeps its
+     face, without the wall. */
+  &:where([data-arming]) {
     box-shadow: none;
   }
 }
@@ -392,7 +348,7 @@
 }
 /* A filter chip that is chosen is a filled key, not a sunk one. */
 :root:root:root
-  :is(button, a):where(.pmChips > button, .ppChips > button, .appFilters > button, .assetChips > button, .wsFilters > button):where(
+  :is(button, a):where(.ppChips > button, .appFilters > button):where(
     [aria-pressed="true"],
     [aria-selected="true"],
     [aria-checked="true"]
@@ -412,27 +368,12 @@
 :root:root:root
   :is(button, a, label, summary):where(
     .key,
-    .dkActions > button,
     .actions > button,
     .asWide,
     .obSecondary,
-    .cfCancel,
-    .cnSecondary,
-    .rcvButton,
     .pmChoiceBtn,
     .pfBig,
-    .sndRow,
     .primary,
-    .prPrimary,
-    .pmPrimary,
-    .ppPrimary,
-    .ppOpen,
-    .swPrimary,
-    .cfConfirm,
-    .cnPrimary,
-    .prvCreate,
-    .prvMove,
-    .sndTo,
     .obPrimary
   ) {
   --wall: 4px;
@@ -440,32 +381,13 @@
 :root:root:root :is(button, a, label, summary):where(.key.sm, .key.icon, .dkTabs > button) {
   --wall: 3px;
 }
-:root:root:root :is(button, a, label, summary):where(.key.lg, .toyKey, .dkActions > button) {
+:root:root:root :is(button, a, label, summary):where(.key.lg, .toyKey) {
   --wall: 5px;
 }
 /* Labels sit in the middle of the face, not of the face and its wall. */
 :root
-  :is(button, a):is(
-    .primary,
-    .prPrimary,
-    .pmPrimary,
-    .ppPrimary,
-    .swPrimary,
-    .cfConfirm,
-    .cfCancel,
-    .cnPrimary,
-    .cnSecondary,
-    .rcvButton,
-    .prvCreate
-  ):not(.key) {
+  :is(button, a):is(.primary):not(.key) {
   padding-bottom: var(--wall);
-}
-/* On a phone Send's recipient field is a light one (wallet.css). */
-:root .dk.narrow button.sndTo.sndTo {
-  --soft: var(--key-face);
-  --lit: var(--key-bevel);
-  --side: var(--key-side);
-  --far: var(--sh-far);
 }
 /* Menus set as plain text ("Main account" under a title) have no surface. */
 :root .scopeDropdown button.dropdownTrigger.dropdownTrigger.dropdownTrigger {
@@ -477,14 +399,10 @@
   white-space: nowrap;
 }
 /* Outlined icon buttons and topic chips get a face, to have something to raise. */
-:root .pr :is(.pfPause, .pfRound, .pfBar .prIcon, .pfTopics > button) {
+:root .pr :is(.pfPause, .pfRound, .pfTopics > button) {
   background: var(--soft);
 }
 /* Rows that scroll sideways cut off what sticks out: room for the shadow, without moving what is below. */
-:root .wsFilters.wsFilters {
-  margin-bottom: -4px;
-  padding-bottom: 10px;
-}
 :root :is(.pfTopics, .pfTicker) {
   margin-bottom: -10px;
   padding-bottom: 10px;
@@ -525,10 +443,9 @@
 
 /* ==== 4. Toy action keys: a square key with a coloured cap on it; the cap is its own tiny key ====
    <button class="key toyKey"><span class="cap berry"><Icon/></span>Send</button>
-   Cap colours follow meaning: berry sends, mint receives, lilac swaps, butter buys, sky accounts. Home's actions
-   (.dkActions) get the same look with their icon as the cap. */
-.toyKey,
-:root .dkActions > button {
+   Cap colours follow meaning: berry sends, mint receives, lilac swaps, butter buys, sky accounts. Home's actions are
+   ToyKeys (Desktop.tsx .dkActions). */
+.toyKey {
   flex-direction: column;
   gap: 7px;
   min-height: 84px;
@@ -537,14 +454,7 @@
   font-size: 13px;
   font-weight: 650;
 }
-:root .dk.narrow .dkActions > button {
-  min-height: 80px;
-  padding: 10px 4px calc(var(--wall) + 6px);
-  border-radius: 18px;
-  font-size: 12px;
-}
-.toyKey .cap,
-:root .dkActions > button > svg {
+.toyKey .cap {
   display: grid;
   place-items: center;
   box-sizing: border-box;
@@ -561,50 +471,39 @@
     translate var(--dur-base) var(--ease-out),
     box-shadow var(--dur-base) var(--ease-out);
 }
-/* An icon drawn as the cap: the padding makes room for the cap around the glyph. */
-:root .dkActions > button > svg {
-  padding: 7px 9px 9px;
-  stroke-width: 2.3;
-}
 .toyKey .cap svg {
   width: 19px;
   height: 19px;
   stroke-width: 2.4;
 }
-.toyKey:hover:not(:disabled) .cap,
-:root .dkActions > button:hover:not(:disabled) > svg {
+.toyKey:hover:not(:disabled) .cap {
   translate: 0 -1px;
 }
-:is(.toyKey, .dkActions > button):is(:active, .is-pressed):not(:disabled) :is(.cap, :scope > svg) {
+.toyKey:is(:active, .is-pressed):not(:disabled) .cap {
   translate: 0 2px;
   box-shadow:
     inset 0 1.5px 0 rgb(255 255 255 / 0.3),
     inset 0 -1px 0 rgb(0 0 0 / 0.22),
     0 0 0 transparent;
 }
-.cap.berry,
-:root .dkActions > button:nth-child(2) > svg {
+.cap.berry {
   --c: var(--berry);
 }
-.cap.mint,
-:root .dkActions > button:nth-child(3) > svg {
+.cap.mint {
   --c: var(--mint);
   color: #053b28;
 }
-.cap.lilac,
-:root .dkActions > button:nth-child(4) > svg {
+.cap.lilac {
   --c: var(--lilac);
 }
-.cap.butter,
-:root .dkActions > button:nth-child(1) > svg {
+.cap.butter {
   --c: var(--butter);
   color: #4a3200;
 }
 .cap.sky {
   --c: var(--sky);
 }
-.toyKey:disabled .cap,
-:root .dkActions > button:disabled > svg {
+.toyKey:disabled .cap {
   background: var(--line-strong);
   box-shadow: none;
 }
@@ -719,18 +618,27 @@
     0 4px 8px -2px var(--sh-far);
   transition: translate var(--dur-flip) var(--ease-spring);
 }
-.toggle[aria-checked="true"],
-.toggle[aria-checked="true"]:hover {
+/* On: aria-checked on the switch itself, or .on on a drawn one inside a row that is the switch (AccountSettings). */
+.toggle:is([aria-checked="true"], .on),
+.toggle:is([aria-checked="true"], .on):hover {
   background: var(--mint-deep);
   box-shadow: inset 0 2px 4px rgb(0 60 40 / 0.35);
 }
-.toggle[aria-checked="true"]::after {
+.toggle:is([aria-checked="true"], .on)::after {
   translate: 22px 0;
   background: #fff;
 }
 .toggle:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+/* Dark: the off knob is a lighter key (about 4:1 on the track) and the track has a visible edge, so the control reads
+   at 3:1 or more (the near-black face on the near-black well didn't). Light keeps its white knob with its shadow. */
+:root[data-theme="dark"] .toggle:not([aria-checked="true"], .on) {
+  box-shadow: var(--depth-well), inset 0 0 0 1.5px var(--line-strong);
+}
+:root[data-theme="dark"] .toggle:not([aria-checked="true"], .on)::after {
+  background: #9c7b96;
 }
 
 @media (prefers-reduced-motion: reduce) {

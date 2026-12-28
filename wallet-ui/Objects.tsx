@@ -418,8 +418,9 @@ export const CARD_COLORS = {
   butter: { cg: "linear-gradient(140deg, #ffd76a, #f0a92a)", ce: "#a8700c", darkInk: true },
 } as const;
 export type CardColor = keyof typeof CARD_COLORS;
-const CARD_ORDER: CardColor[] = ["coral", "teal", "lilac", "sky", "butter", "mint"];
-/** The main account is berry; the others take the colours in turn by their index. */
+// Mint is left out of the cycle: mint means private (DESIGN.md), and an account's card is not a private balance.
+const CARD_ORDER: CardColor[] = ["coral", "teal", "lilac", "sky", "butter"];
+/** The main account is berry; the others take the colours in turn by their index (never mint). */
 export const cardColor = (index: number): CardColor => (index <= 0 ? "berry" : CARD_ORDER[(index - 1) % CARD_ORDER.length]!);
 const colorVars = (c: CardColor) => cssVars({ "--cg": CARD_COLORS[c].cg, "--ce": CARD_COLORS[c].ce });
 const darkInk = (c: CardColor) => "darkInk" in CARD_COLORS[c];

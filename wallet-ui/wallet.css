@@ -20,6 +20,7 @@
 @import "./surfaces.css";
 @import "./objects.css";
 @import "./buttons.css";
+@import "./home.css";
 /* One import per screen; the shared rules follow. */
 * {
   box-sizing: border-box;
@@ -543,7 +544,8 @@ strong {
   font-weight: 500;
   margin-top: 5px;
 }
-.primary {
+/* The old filled button, for markup not moved to .key yet (.key.primary has its own shape in buttons.css). */
+.primary:where(:not(.key)) {
   background: var(--primary);
   color: white;
   border-radius: 40px;
@@ -551,7 +553,7 @@ strong {
   padding: 0 20px;
   height: 50px;
 }
-.primary:hover {
+.primary:where(:not(.key)):hover {
   background: var(--primary-hover);
 }
 .holdings {
@@ -1194,7 +1196,7 @@ article {
 dialog p {
   text-align: left;
 }
-dialog .primary {
+dialog .primary:where(:not(.key)) {
   width: 100%;
   margin-top: 20px;
 }
@@ -1266,7 +1268,7 @@ input[type="checkbox"] {
     font-size: 24px;
     margin-top: 3px;
   }
-  .primary {
+  .primary:where(:not(.key)) {
     height: 42px;
     font-size: 16px;
   }
@@ -1464,6 +1466,13 @@ input[type="checkbox"] {
   width: min(100%, clamp(268px, 100dvh - 500px, 410px));
   margin: 2px auto;
 }
+/* The ring stands on the card like a plate: a 4 px wall under every slab (a hard shadow, no blur). */
+.fundPie .recharts-pie-sector {
+  filter: drop-shadow(0 4px 0 rgb(94 26 76 / 0.26));
+}
+[data-theme="dark"] .fundPie .recharts-pie-sector {
+  filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.5));
+}
 .fundPie .recharts-sector {
   cursor: pointer;
   transition: filter 0.12s ease;
@@ -1487,9 +1496,6 @@ input[type="checkbox"] {
   fill: var(--muted);
   font-size: clamp(13px, 4.6cqi, 17px);
   font-weight: 480;
-}
-:root[data-theme="dark"] .pieName {
-  fill: #c6e278;
 }
 .fundTotal i,
 .quotePanel i {
@@ -1923,17 +1929,6 @@ input[type="checkbox"] {
   color: var(--muted);
   font-weight: 500;
 }
-.assetOptions {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--soft);
-  color: var(--muted);
-  cursor: pointer;
-}
 .assetMenu {
   display: flex;
   gap: 14px;
@@ -1951,28 +1946,6 @@ input[type="checkbox"] {
   background: none;
   padding: 0;
   cursor: pointer;
-}
-.assetChips {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.assetChips button {
-  flex-shrink: 0;
-  padding: 6px 14px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 14px;
-  cursor: pointer;
-}
-.assetChips button[aria-selected="true"] {
-  border-color: var(--select);
-  background: var(--select);
-  color: white;
 }
 .groupLabel {
   display: flex;
@@ -2053,40 +2026,11 @@ input[type="checkbox"] {
     opacity: 0.45;
   }
 }
-/* Private (encrypted) or Public (at the main address): a small tag after the amount. */
+/* Private (encrypted) or Public (at the main address): a chip after the amount (Surfaces.tsx Chip). */
 .assetKind {
-  display: inline-block;
+  display: inline-flex;
   margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 17px;
-  vertical-align: 1px;
-}
-.assetKind.private {
-  background: var(--soft);
-  color: var(--muted);
-}
-.assetKind.public {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-.assetShield {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.assetShield:hover {
-  background: var(--soft-hover);
+  vertical-align: middle;
 }
 .assetEmpty {
   color: var(--muted);
@@ -2368,249 +2312,8 @@ input[type="checkbox"] {
   container: workspace / inline-size;
   font-size: 15px;
 }
-.wsGallery {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 34px 40px 56px;
-}
-.wsHead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-}
-.wsHead h1 {
-  margin: 0;
-  font-size: 30px;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-}
-.wsHead p {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 15px;
-}
-.wsSearch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: min(320px, 40%);
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--muted);
-}
-.wsSearch input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: none;
-  font-size: 14px;
-}
-.wsFilters {
-  display: flex;
-  gap: 8px;
-  margin: 22px 0 6px;
-}
-.wsFilters button {
-  padding: 7px 16px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 14px;
-  cursor: pointer;
-}
-.wsFilters button[aria-selected="true"] {
-  border-color: var(--select);
-  background: var(--select);
-  color: white;
-}
-.wsSection {
-  margin-top: 28px;
-}
-.wsSectionHead {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.wsSectionHead h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-}
-.wsSectionHead span {
-  color: var(--muted);
-  font-size: 13px;
-}
-.wsFeatured {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 14px;
-}
-.wsGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
-}
-.wsCard {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
-}
-.wsCard:hover {
-  transform: translateY(-2px);
-  border-color: var(--line);
-  box-shadow: 0 10px 28px #14151814;
-}
-.wsCard.featured {
-  padding: 20px;
-  background: linear-gradient(160deg, color-mix(in srgb, var(--tint) 55%, var(--card)) 0%, var(--card) 62%);
-}
-.wsMark {
-  flex-shrink: 0;
-  border-radius: 14px;
-}
-.wsCardText {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.wsCardText strong {
-  font-size: 16px;
-  font-weight: 700;
-}
-.wsCardText small {
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-.wsCardFoot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  margin-top: auto;
-  gap: 8px;
-}
-.wsBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.wsBadge.native {
-  background: var(--up-soft);
-  color: var(--up);
-}
-.wsBadge.shielded {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.wsNet,
-.wsCat {
-  color: var(--muted);
-  font-size: 12px;
-}
-.wsEmpty {
-  margin-top: 40px;
-  color: var(--muted);
-}
+
 /* A launched app */
-.wsApp {
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
-}
-.wsAppBar {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 32px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 93%, transparent);
-  backdrop-filter: blur(8px);
-}
-.wsBack {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px 7px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.wsAppTitle {
-  display: flex;
-  flex-direction: column;
-}
-.wsAppTitle h1 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 700;
-}
-.wsAppTitle span {
-  color: var(--muted);
-  font-size: 12px;
-}
-.wsOpen {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 13px;
-  text-decoration: none;
-}
-.wsAppBody {
-  flex: 1;
-  width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 24px 32px 48px;
-}
-.wsLoading {
-  color: var(--muted);
-}
-@container workspace (max-width: 720px) {
-  .wsGallery {
-    padding: 22px 20px 40px;
-  }
-  .wsHead {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .wsSearch {
-    width: 100%;
-  }
-  .wsAppBar,
-  .wsAppBody {
-    padding-left: 18px;
-    padding-right: 18px;
-  }
-}
 
 /* ---- Desktop shell: sidebar and one page at a time ---- */
 .dk {
@@ -2787,53 +2490,6 @@ input[type="checkbox"] {
   display: block;
   margin-top: 4px;
 }
-/* What the total balance is made of: "Private $1,007.62 · Public $17.31 · Accounts $40.00". */
-.dkBreakdown {
-  display: block;
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.dkRound {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  flex: none;
-  height: 42px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--soft);
-  color: var(--ink);
-  cursor: pointer;
-}
-.dkActions {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  margin-top: 22px;
-}
-.dkActions button {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 16px 0;
-  border: 0;
-  border-radius: 18px;
-  background: var(--soft);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.dkActions button:hover {
-  background: var(--soft-hover);
-}
-.dkActions button.accent {
-  background: var(--fill);
-  color: white;
-}
 .dkColumns {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
@@ -2936,17 +2592,450 @@ input[type="checkbox"] {
 .dkApps {
   padding: 0;
   min-height: 100%;
-  overflow: hidden;
   container: workspace / inline-size;
 }
-/* Inside the desktop's Apps card the gallery and app bar sit on white. */
-.dkApps .wsAppBar {
-  background: color-mix(in srgb, var(--card) 93%, transparent);
+
+/* ---- Apps (Workspace.tsx, prefix ws): the gallery as toy tiles, and a launched app under its bar ----
+   The Apps page has no card of its own: tiles and an app's plates sit on the page (--bg) like Home's cards, so their
+   walls read. A tile is a plate that lifts on hover and sinks when pressed; its mark is a little block with a wall.
+   No hero object here (a list screen). */
+:root .dk .dkCard.dkApps {
+  overflow: visible;
+  overflow-x: clip;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.wsGallery {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 8px 4px 48px;
+}
+.wsHead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+.wsHead h1 {
+  margin: 0;
+  font-size: var(--t-34);
+  font-weight: 780;
+  letter-spacing: -0.03em;
+}
+.wsHead p {
+  max-width: 640px;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: var(--t-15);
+  line-height: 1.45;
+  text-align: left;
+}
+:root .wsSearch {
+  flex: none;
+  width: min(320px, 40%);
+  min-height: 48px;
+}
+.wsSearch input[type="search"]::-webkit-search-cancel-button {
+  cursor: pointer;
+}
+:root .wsFilters {
+  display: inline-flex;
+  margin: 22px 0 4px;
+}
+.wsFilters > button {
+  min-height: 36px;
+  padding: 0 18px 2px;
+  font-size: 14px;
+}
+.wsSection {
+  margin-top: 30px;
+}
+.wsSectionHead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 2px 14px;
+}
+.wsSectionHead h2 {
+  margin: 0;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
+}
+.wsSectionHead span {
+  color: var(--muted);
+  font-size: var(--t-13);
+}
+.wsFeatured,
+.wsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 18px 16px;
+}
+.wsFeatured {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+
+/* The tile: a plate you can press. */
+.wsTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  min-width: 0;
+  margin: 0 0 4px;
+  padding: 18px 18px 16px;
+  border: 0;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--depth-1);
+  transition:
+    translate var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out),
+    background-color var(--dur-base);
+  -webkit-tap-highlight-color: transparent;
+}
+.wsTile:hover {
+  translate: 0 -2px;
+  box-shadow: var(--depth-1-hover);
+}
+.wsTile:active {
+  translate: 0 3px;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.5),
+    0 0 0 1px var(--line),
+    0 1px 0 var(--card-wall),
+    0 6px 12px -8px var(--sh-far);
+  transition-duration: var(--dur-tap);
+}
+/* SNAP!'s own apps: the face takes a wash of the app's colour from the top. */
+.wsTile.featured {
+  padding: 20px 20px 16px;
+  background:
+    linear-gradient(170deg, color-mix(in srgb, var(--tint) 62%, var(--card)) 0%, color-mix(in srgb, var(--tint) 18%, var(--card)) 46%, var(--card) 78%);
+}
+:root[data-theme="dark"] .wsTile.featured {
+  background:
+    linear-gradient(170deg, color-mix(in srgb, var(--tint) 22%, var(--card)) 0%, color-mix(in srgb, var(--tint) 7%, var(--card)) 50%, var(--card) 80%);
+}
+.wsTileTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.wsTileGo {
+  margin-top: 2px;
+  color: var(--faint);
+  transition:
+    translate var(--dur-base) var(--ease-out),
+    color var(--dur-base);
+}
+.wsTile:hover .wsTileGo {
+  translate: 3px 0;
+  color: var(--plum);
+}
+/* The mark as a block: the logo on a square with a wall under it and a lit top edge. */
+.wsBlock {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--block, var(--subtle));
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.06),
+    0 4px 0 color-mix(in srgb, var(--block, var(--line-strong)) 55%, #3a1030),
+    0 9px 14px -6px var(--sh-far);
+  transition: translate var(--dur-base) var(--ease-out);
+}
+.wsBlock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -2px 0 rgb(0 0 0 / 0.12);
+  pointer-events: none;
+}
+.wsBlock > :is(svg, .roundIcon) {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0;
+}
+.wsTile:hover .wsBlock {
+  translate: 0 -1px;
+}
+.wsMark {
+  flex-shrink: 0;
+  border-radius: 14px;
+}
+.wsCardText {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.wsCardText strong {
+  font-size: var(--t-17);
+  font-weight: 760;
+  letter-spacing: -0.015em;
+}
+.wsCardText small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-13);
+  line-height: 1.42;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.wsTileFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+.wsNet,
+.wsCat {
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-weight: 600;
+}
+/* Can't be used here yet: a paper tile, its block greyed. */
+.wsMainnet .wsTile {
+  background: var(--subtle);
+}
+.wsMainnet .wsBlock {
+  filter: saturate(0.35);
+  opacity: 0.75;
+}
+.wsEmpty {
+  margin: 40px 2px 0;
+  color: var(--muted);
+}
+
+/* A launched app: its bar (back key, block, name, chip, site) pinned on the page while the app scrolls. */
+.wsApp {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.wsAppBar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 28px 16px;
+  background: var(--bg);
+}
+.wsAppBar::after {
+  content: "";
+  position: absolute;
+  right: 28px;
+  bottom: 0;
+  left: 28px;
+  height: 1px;
+  background: var(--line);
+}
+:root .wsBack {
+  flex: none;
+  gap: 6px;
+  padding-left: 10px;
+}
+.wsAppBar .wsBlock {
+  border-radius: 12px;
+}
+.wsAppTitle {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.wsAppTitle h1 {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsAppTitle span {
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-weight: 600;
+}
+:root .wsOpen {
+  margin-left: auto;
+  color: var(--muted);
+}
+:root .wsOpen:hover {
+  color: var(--plum);
+}
+.wsAppBody {
+  flex: 1;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 4px 4px 48px;
+}
+.wsLoading {
+  padding: 24px 28px;
+  color: var(--muted);
 }
 .wsAppBody .swHead,
 .wsAppBody .pmHead {
   display: none;
 }
+
+/* Narrow (a phone, the extension's side panel, a narrow window): two tiles a row for SNAP!'s own apps, rows of tiles
+   below them; the bar keeps the round back key and the name. */
+@container workspace (max-width: 720px) {
+  .wsHead {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  :root .wsSearch {
+    width: 100%;
+  }
+  .wsAppBar {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .wsAppBar::after {
+    right: 0;
+    left: 0;
+  }
+}
+@container workspace (max-width: 560px) {
+  .wsGallery {
+    padding: 14px 14px 28px;
+  }
+  .wsHead h1 {
+    font-size: var(--t-26);
+  }
+  .wsHead p {
+    font-size: var(--t-13);
+  }
+  :root .wsFilters {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-top: 16px;
+  }
+  .wsFilters > button {
+    flex: 1 0 auto;
+    padding: 0 12px 2px;
+  }
+  .wsSection {
+    margin-top: 22px;
+  }
+  .wsSectionHead {
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: 12px;
+  }
+  .wsSectionHead h2 {
+    font-size: var(--t-17);
+  }
+  .wsFeatured {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 12px;
+  }
+  .wsFeatured .wsTile {
+    gap: 10px;
+    padding: 14px 14px 12px;
+    border-radius: 20px;
+  }
+  .wsFeatured .wsBlock {
+    width: 44px !important;
+    height: 44px !important;
+    border-radius: 12px;
+  }
+  .wsFeatured .wsCardText small {
+    -webkit-line-clamp: 2;
+    font-size: var(--t-12);
+  }
+  .wsFeatured .wsTileFoot .wsNet {
+    display: none;
+  }
+  /* Accounts' apps: one tile a row, the block on the left. */
+  .wsGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .wsGrid .wsTile {
+    display: grid;
+    grid-template: "block text" auto "block foot" auto / 44px minmax(0, 1fr);
+    gap: 6px 14px;
+    padding: 14px 14px 12px;
+    border-radius: 20px;
+  }
+  .wsGrid .wsTileTop {
+    grid-area: block;
+  }
+  .wsGrid .wsTileGo {
+    display: none;
+  }
+  .wsGrid .wsBlock {
+    width: 44px !important;
+    height: 44px !important;
+    border-radius: 12px;
+  }
+  .wsGrid .wsCardText {
+    grid-area: text;
+  }
+  .wsGrid .wsTileFoot {
+    grid-area: foot;
+    justify-content: flex-start;
+  }
+  .wsCardText strong {
+    font-size: var(--t-15);
+  }
+  .wsCardText small {
+    -webkit-line-clamp: 2;
+  }
+  .wsAppBar {
+    gap: 10px;
+    padding: 8px 14px 10px;
+  }
+  :root .wsBack {
+    width: 40px;
+    min-height: 40px;
+    padding: 0 0 var(--wall);
+    border-radius: 50%;
+  }
+  .wsBack span,
+  .wsOpen,
+  .wsAppBar .wsBadge {
+    display: none;
+  }
+  .wsAppBar .wsBlock {
+    width: 34px !important;
+    height: 34px !important;
+    border-radius: 10px;
+  }
+  .wsAppTitle h1 {
+    font-size: var(--t-17);
+  }
+  .wsAppBody {
+    padding: 12px 0 28px;
+  }
+}
+/* Inside the desktop's Apps card the gallery and app bar sit on white. */
+
 /* Profile */
 .dkActive {
   display: flex;
@@ -3001,17 +3090,22 @@ input[type="checkbox"] {
 .dkCheck {
   color: var(--accent);
 }
+/* Settings cards (Profile: gas, privacy, connections, security, advanced): rows on paper inside the plate. A row that
+   opens something tints on hover (a row, not a key); the switch drawn at its end is the toggle's key. */
 .dkSettings > button,
 .dkSettings > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   width: 100%;
   padding: 14px 0;
   border: 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
   background: none;
+  color: var(--ink);
   font-size: 15px;
+  font-weight: 600;
   text-align: left;
 }
 .dkSettings > span + * {
@@ -3019,82 +3113,99 @@ input[type="checkbox"] {
   border-top: 0;
 }
 .dkSettings > button {
+  position: relative;
+  border-radius: 0;
   cursor: pointer;
+  transition: background-color var(--dur-quick) ease;
 }
+/* The row's tint reaches a little past the text, inside the plate's padding. */
+.dkSettings > button::before {
+  content: "";
+  position: absolute;
+  inset: 3px -12px;
+  z-index: -1;
+  border-radius: var(--r-sm);
+  background: transparent;
+  transition: background-color var(--dur-quick) ease;
+}
+.dkSettings > button:hover::before {
+  background: var(--accent-soft);
+}
+.dkSettings > button:focus-visible {
+  outline-offset: 0;
+  border-radius: var(--r-xs);
+}
+.dkSettings {
+  isolation: isolate;
+}
+.dkSettings > button .dkMuted {
+  margin-left: auto;
+  font-weight: 500;
+  text-align: right;
+}
+/* A row that opens a panel (Network privacy) carries a chevron that turns when open. */
+.dkSettings > button[aria-expanded]::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 6px 0 -4px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  rotate: 45deg;
+  translate: 0 -2px;
+  transition: rotate var(--dur-quick) var(--ease-out);
+}
+.dkSettings > button[aria-expanded="true"]::after {
+  rotate: 225deg;
+  translate: 0 2px;
+}
+/* The switch drawn inside a row (the row itself is the button): a key sliding in a sunk track, as .toggle. */
 .dkSwitch {
   position: relative;
-  width: 40px;
-  height: 24px;
-  border-radius: 999px;
-  background: var(--line);
-  transition: background 0.15s ease;
+  flex: none;
+  width: 54px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  /* The track's edge keeps 3:1 against the plate in both themes (a well alone almost vanishes in dark). */
+  box-shadow: var(--depth-well), inset 0 0 0 1.5px color-mix(in srgb, var(--muted) 55%, transparent);
+  transition: background-color var(--dur-base) ease;
 }
 .dkSwitch::after {
   content: "";
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 18px;
-  height: 18px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  background: white;
-  transition: transform 0.15s ease;
+  background: var(--key-face);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 4px 8px -2px var(--sh-far);
+  transition: translate var(--dur-flip) var(--ease-spring);
+}
+/* Dark: a lighter off knob (about 4:1 on the track), as buttons.css .toggle. */
+:root[data-theme="dark"] .dkSwitch:not(.on)::after {
+  background: #9c7b96;
 }
 .dkSwitch.on {
-  background: var(--primary);
+  background: var(--mint-deep);
+  box-shadow: inset 0 2px 4px rgb(0 60 40 / 0.35);
 }
 .dkSwitch.on::after {
-  transform: translateX(16px);
+  translate: 22px 0;
+  background: #fff;
 }
 
 /* ---- Apps gallery as rows (one app per line, big mark), like a store list. Plain until hovered; the rows reach
    past the text column so their icons line up with the headings. ---- */
-.wsFeatured,
-.wsGrid {
-  grid-template-columns: 1fr;
-  gap: 4px;
-  margin: 0 -13px;
-}
-.wsCard,
-.wsCard.featured {
-  flex-direction: row;
-  align-items: center;
-  gap: 16px;
-  padding: 12px;
-  border-radius: 20px;
-  background: none;
-  border-color: transparent;
-}
-.wsCard:hover {
-  transform: none;
-  background: var(--soft);
-  border-color: transparent;
-  box-shadow: none;
-}
-.wsCard .wsMark {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-}
-.wsCardText {
-  flex: 1;
-  min-width: 0;
-}
-.wsCardText strong {
-  font-size: 17px;
-}
-.wsCardText small {
-  font-size: 14px;
-}
-.wsCardFoot {
-  width: auto;
-  margin: 0;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-}
 
-/* ---- Activity ---- */
+/* ---- Activity: a list screen, so no hero object. Rows on paper; each kind has a small coloured cap by meaning
+   (berry send, mint receive and private, butter public and gas, lilac swaps and the relay, sky accounts' apps). ---- */
 .actList {
   margin: 0;
   padding: 0;
@@ -3105,20 +3216,50 @@ input[type="checkbox"] {
   align-items: center;
   gap: 14px;
   padding: 12px 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
 }
 .actRow:first-child {
   border-top: 0;
 }
 .actIcon {
+  --c: var(--key-face);
   display: grid;
   place-items: center;
   width: 40px;
   height: 40px;
   flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--soft);
+  border-radius: 12px;
+  background: var(--c);
   color: var(--ink);
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.4), inset 0 -3px 0 rgb(0 0 0 / 0.18);
+}
+.actIcon > svg {
+  stroke-width: 2.3;
+}
+.actIcon.send {
+  --c: var(--berry);
+  color: #fff;
+}
+.actIcon.receive,
+.actIcon.shield {
+  --c: var(--mint);
+  color: #053b28;
+}
+.actIcon.unshield,
+.actIcon.gas {
+  --c: var(--butter);
+  color: #4a3200;
+}
+.actIcon.swap,
+.actIcon.relay {
+  --c: var(--lilac);
+  color: #fff;
+}
+.actIcon.perp,
+.actIcon.prediction,
+.actIcon.request {
+  --c: var(--sky);
+  color: #fff;
 }
 .actText {
   display: flex;
@@ -3135,7 +3276,7 @@ input[type="checkbox"] {
   font-size: 13px;
 }
 .actAmount {
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -3194,10 +3335,12 @@ p.actEmpty {
   font-weight: 700;
 }
 .actMonth {
-  margin: 20px 0 6px;
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
+  margin: 22px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
 }
 .actMonths section:first-child .actMonth {
   margin-top: 0;
@@ -3238,14 +3381,6 @@ p.actEmpty {
   color: var(--ink);
   font-size: 15px;
   font-weight: 600;
-}
-.dkAssets .assetChips {
-  margin: 18px 0 4px;
-}
-.dkAssets .assetChips button {
-  padding: 6px 14px;
-  font-size: 13px;
-  font-weight: 500;
 }
 .dkAssets .groupLabel {
   margin-top: 18px;
@@ -3373,15 +3508,6 @@ button.dkPosition:disabled {
 .dk.narrow .dkTotal {
   font-size: 34px;
 }
-.dk.narrow .dkActions {
-  gap: 8px;
-  margin-top: 16px;
-}
-.dk.narrow .dkActions button {
-  padding: 12px 0;
-  border-radius: 14px;
-  font-size: 12px;
-}
 .dk.narrow .dkColumns {
   grid-template-columns: 1fr;
   gap: 12px;
@@ -3399,48 +3525,7 @@ button.dkPosition:disabled {
   border-radius: 0;
   box-shadow: none;
 }
-.dk.narrow .wsAppBar {
-  gap: 10px;
-  padding: 10px 14px;
-}
-.dk.narrow .wsOpen,
-.dk.narrow .wsAppBar .wsBadge {
-  display: none;
-}
-.dk.narrow .wsAppTitle h1 {
-  font-size: 16px;
-}
-.dk.narrow .wsGallery {
-  padding: 16px 14px 28px;
-}
-.dk.narrow .wsHead h1 {
-  font-size: 24px;
-}
-.dk.narrow .wsSectionHead {
-  flex-direction: column;
-  gap: 2px;
-}
-.dk.narrow .wsCard .wsMark {
-  width: 48px;
-  height: 48px;
-  border-radius: 13px;
-}
-.dk.narrow .wsCardFoot {
-  display: none;
-}
-.dk.narrow .wsCardText strong {
-  font-size: 15px;
-}
-.dk.narrow .wsCardText small {
-  font-size: 13px;
-}
-.dk.narrow .wsFilters {
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.dk.narrow .wsFilters button {
-  flex-shrink: 0;
-}
+
 .dkTabs {
   display: flex;
   border-top: 1px solid var(--border);
@@ -3471,8 +3556,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-.dkTitle,
-.wsHead h1 {
+.dkTitle {
   font-weight: 700;
   letter-spacing: -0.025em;
 }
@@ -3491,14 +3575,10 @@ body {
   letter-spacing: -0.04em;
 }
 .dkNav button,
-.dkTabs button,
-.dkActions button {
+.dkTabs button {
   letter-spacing: -0.005em;
 }
-.wsSectionHead h2,
-.wsCardText strong {
-  letter-spacing: -0.01em;
-}
+
 .allocationScope h2 {
   color: var(--ink);
   font-weight: 600;
@@ -3537,10 +3617,7 @@ body {
   line-height: 1;
 }
 /* App logos in the gallery are rounded squares, like app icons. */
-.wsCard .roundIcon,
-.wsAppBar .roundIcon {
-  border-radius: 14px;
-}
+
 .ppMarket {
   gap: 10px;
 }
@@ -3989,6 +4066,184 @@ dialog .asPair select {
 .asSub {
   margin-top: 8px;
 }
+/* Account settings, direction C: the account as its card on top (it turns over for the address and QR code), each
+   section a paper block, every action a key, switches the toy switch. Scoped to the sheet (.asDialog): other screens
+   share .asNote, .asItem and the like. */
+.asDialog .asCardStage {
+  display: grid;
+  place-items: center;
+  margin: -4px 0 16px;
+  padding: 6px 0 10px;
+  perspective: 1000px;
+}
+.asDialog .asCardStage .objCard {
+  cursor: pointer;
+  animation: asCardIn var(--dur-assemble) var(--ease-spring) both;
+}
+@keyframes asCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) rotateX(18deg);
+  }
+}
+.asDialog .asHead {
+  align-items: flex-start;
+}
+.asDialog .asHeadText small {
+  line-height: 1.4;
+}
+.asDialog .asName,
+.asDialog input.asName {
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.02em;
+}
+.asDialog input.asName {
+  margin: -4px 0 0 -8px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  box-shadow: none;
+}
+.asDialog input.asName:hover {
+  border: 0;
+  background: var(--subtle);
+}
+.asDialog input.asName:focus {
+  border: 0;
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+}
+.asDialog .asAddressRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+.asDialog .asAddressRow .asAddress {
+  margin: 0;
+}
+.asDialog .asSection {
+  margin-top: 14px;
+  padding: 16px 16px 14px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: var(--depth-0);
+}
+.asDialog .asSection h3 {
+  font-size: 15px;
+  font-weight: 720;
+  letter-spacing: -0.01em;
+}
+.asDialog .asLimit,
+.asDialog .asItem {
+  border-color: var(--line);
+}
+.asDialog .asItem + .asItem {
+  border-top: 1px solid var(--line);
+}
+.asDialog .asCoin {
+  justify-content: flex-start;
+}
+.asDialog .asCoin .asItemText {
+  flex: 1;
+}
+.asDialog .asItemText strong,
+.asDialog .asLimitText strong {
+  font-weight: 650;
+}
+.asDialog label.asMoney {
+  margin-top: 10px;
+  min-height: 48px;
+  border: 0;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  font-weight: 650;
+}
+.asDialog label.asMoney:focus-within {
+  box-shadow: var(--depth-well-focus);
+}
+.asDialog label.asMoney input {
+  box-shadow: none;
+  font-weight: 650;
+}
+.asDialog label.asMoney input:focus-visible {
+  outline: none;
+}
+.asDialog .asGrant input,
+.asDialog .asGrant select,
+.asDialog .asPair select {
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--r-key);
+  background-color: var(--subtle);
+  box-shadow: var(--depth-well);
+}
+.asDialog .asGrant {
+  align-items: center;
+}
+.asDialog .asMoveKeys {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.asDialog .asMoveKeys > .key {
+  margin: 0;
+}
+.asDialog .asSection > .key.wide {
+  margin-top: 12px;
+}
+.asDialog .asFee {
+  margin-top: 10px;
+}
+.asDialog .asKeyActions {
+  flex-wrap: wrap;
+}
+/* The switch rows' switch is drawn (the row is the role="switch" button): the toy switch, on when .on. */
+.asDialog .asSwitchRow {
+  padding: 10px 0;
+  font-weight: 600;
+}
+.asDialog .asSwitchRow .toggle {
+  pointer-events: none;
+}
+.asDialog .asSwitchRow .toggle.on {
+  background: var(--mint-deep);
+  box-shadow: inset 0 2px 4px rgb(0 60 40 / 0.35);
+}
+.asDialog .asSwitchRow .toggle.on::after {
+  translate: 22px 0;
+  background: #fff;
+}
+.asDialog .asSwitchRow:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+.asDialog .asStatus {
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  font-weight: 700;
+}
+.asDialog .asStatus.arrived {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+}
+.asDialog .asKey {
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  font-family: var(--f-mono);
+}
+@media (max-width: 699px) {
+  .asDialog .asSection {
+    padding: 14px 14px 12px;
+  }
+}
 .acNew {
   justify-content: flex-start;
 }
@@ -4040,10 +4295,11 @@ dialog .asPair select {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* The day's % change: a chip in the gain or loss tone (surfaces.css .chip: a tint, its ink, a 2 px wall). */
 .lqBadge {
   grid-area: badge;
-  padding: 6px 0;
-  border-radius: 8px;
+  padding: 5px 0;
+  border-radius: var(--r-pill);
   text-align: center;
   font-size: 13px;
   font-weight: 600;
@@ -4066,14 +4322,19 @@ dialog .asPair select {
 .lqBadge.up,
 .lqBadge.down,
 .lqBadge.flat {
-  background: #695361;
-  color: white;
+  background: var(--key-well);
+  color: var(--muted);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--select) 25%, transparent);
 }
 .lqBadge.up {
-  background: var(--up-solid);
+  background: var(--up-soft);
+  color: var(--up-strong);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 .lqBadge.down {
-  background: var(--down-solid);
+  background: var(--down-soft);
+  color: var(--down-strong);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--down) 35%, transparent);
 }
 .lqHead {
   padding: 8px 0;
@@ -4202,39 +4463,6 @@ dialog .asPair select {
   background: linear-gradient(to bottom, transparent, var(--card));
   pointer-events: none;
 }
-.assetMore {
-  position: absolute;
-  bottom: 4px;
-  left: 50%;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--card);
-  color: var(--ink);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
-  transform: translateX(-50%);
-  cursor: pointer;
-}
-.assetMore:hover {
-  background: var(--soft);
-}
-.assetMore svg {
-  margin: 0;
-}
-/* The chip row scrolls sideways, which clipped the focus ring: give it room, and draw the ring inside the edge. */
-.dkAssets .assetChips {
-  margin: 15px -4px 1px;
-  padding: 3px 4px;
-}
-.assetChips button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
 .dk.narrow .dkAssets {
   height: 440px;
 }
@@ -4262,7 +4490,9 @@ dialog .asPair select {
   }
 }
 
-/* ---- Getting in: welcome, create (passcode, phrase, check), restore and unlock (Onboarding.tsx) ---- */
+/* ---- Getting in: welcome, create (passcode, phrase, check), restore and unlock (Onboarding.tsx) ----
+   Direction C: the card is a plate on the page, the buttons are keys (buttons.css bridge: .obPrimary, .obSecondary,
+   .obBack), the fields are wells and the recovery words are small paper tiles. The welcome's hero is the vault. */
 .ob {
   display: grid;
   place-items: center;
@@ -4278,12 +4508,12 @@ dialog .asPair select {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: min(420px, 100%);
+  width: min(440px, 100%);
   box-sizing: border-box;
-  padding: 32px 24px 28px;
-  border-radius: 28px;
+  padding: 32px 28px 28px;
+  border-radius: var(--r-xl);
   background: var(--card);
-  box-shadow: 0 10px 40px rgb(40 10 40 / 8%);
+  box-shadow: var(--depth-1);
 }
 @media (max-width: 520px) {
   .ob {
@@ -4294,6 +4524,7 @@ dialog .asPair select {
     min-height: 100dvh;
     padding: calc(28px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
     border-radius: 0;
+    background: var(--bg);
     box-shadow: none;
   }
 }
@@ -4304,18 +4535,35 @@ dialog .asPair select {
   gap: 4px;
   margin: 4px 0 6px;
 }
+.obBrand.small {
+  flex-direction: row;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+}
 .obBrand img {
   display: block;
 }
 .obBrand .brand {
   padding: 0;
   font-size: 34px;
+  font-weight: 820;
+  letter-spacing: -0.035em;
+}
+.obBrand.small .brand {
+  font-size: 28px;
+}
+/* The vault, standing on the card (decorative; tap it to spin the dial). */
+.obVault {
+  display: grid;
+  place-items: center;
+  margin: 2px 0 4px;
 }
 .obCard h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 26px;
+  font-weight: 790;
+  letter-spacing: -0.03em;
   line-height: 1.2;
 }
 .obBrand ~ h1,
@@ -4335,31 +4583,37 @@ dialog .asPair select {
   justify-content: center;
   gap: 8px;
   width: 100%;
-  min-height: 52px;
+  min-height: 56px;
+  padding: 0 20px var(--wall);
   border: 0;
   border-radius: 16px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
   cursor: pointer;
 }
 .obPrimary {
-  background: var(--primary);
-  color: white;
+  background: var(--berry);
+  color: #fff;
 }
-.obPrimary:hover {
-  background: var(--primary-hover);
+.obPrimary:hover:not(:disabled) {
+  background: var(--berry-hi);
 }
 .obSecondary {
-  background: var(--soft);
+  background: var(--key-face);
   color: var(--ink);
 }
-.obSecondary:hover {
-  background: var(--soft-hover);
+.obSecondary:hover:not(:disabled) {
+  background: var(--key-face-hover);
 }
-.obPrimary:disabled,
+/* Disabled keys go flat (buttons.css); they keep AA text, so no fading. */
+.obPrimary:disabled {
+  background: var(--key-well);
+  color: var(--muted);
+  cursor: not-allowed;
+}
 .obSecondary:disabled {
-  opacity: 0.45;
-  cursor: default;
+  color: var(--muted);
+  cursor: not-allowed;
 }
 .obPrimary svg,
 .obSecondary svg {
@@ -4371,12 +4625,12 @@ dialog .asPair select {
   left: 16px;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  padding: 0;
+  width: 42px;
+  height: 42px;
+  padding: 0 0 var(--wall);
   border: 0;
   border-radius: 50%;
-  background: var(--soft);
+  background: var(--key-face);
   color: var(--ink);
   cursor: pointer;
 }
@@ -4384,7 +4638,7 @@ dialog .asPair select {
   margin: 0;
 }
 .obBack + h1 {
-  margin-top: 44px;
+  margin-top: 48px;
 }
 @media (max-width: 520px) {
   .obBack {
@@ -4402,36 +4656,49 @@ dialog .asPair select {
   flex-direction: column;
   gap: 6px;
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 650;
 }
+/* Fields are wells sunk into the card. */
 .ob input:not([type="checkbox"]),
 .ob textarea {
   width: 100%;
   box-sizing: border-box;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--soft);
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
   color: var(--ink);
   font: inherit;
   font-size: 16px;
-  font-weight: 400;
+  font-weight: 500;
+  transition: box-shadow var(--dur-quick);
+}
+.ob input:not([type="checkbox"]):focus,
+.ob textarea:focus {
+  outline: none;
+  box-shadow: var(--depth-well-focus);
+}
+.ob input:not([type="checkbox"]):focus-visible,
+.ob textarea:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
 }
 .ob textarea {
   resize: none;
   line-height: 1.5;
 }
 .ob input.bad {
-  border-color: var(--down);
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
 }
 .ob input.good {
-  border-color: var(--up);
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--up);
 }
 .obPhrase small {
   color: var(--muted);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
 }
 .obHint {
   margin: 0;
@@ -4443,16 +4710,26 @@ dialog .asPair select {
 }
 .obWords {
   position: relative;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
+.ob .obWords ol {
+  background: none;
+  box-shadow: none;
+}
+/* The recovery words: paper tiles in a sunk tray. A tile is wide enough for the longest word (8 letters in mono, its
+   number and 10 px on each side), so a narrow screen gets 2 columns, not 3 clipped ones. */
 .obWords ol,
 .secWords {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   gap: 8px;
   margin: 0;
   padding: 12px;
-  border-radius: 16px;
-  background: var(--soft);
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
   list-style: none;
 }
 .obWords li,
@@ -4463,19 +4740,22 @@ dialog .asPair select {
   padding: 9px 10px;
   border-radius: 10px;
   background: var(--card);
-  font-size: 15px;
-  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--line), 0 2px 0 var(--card-wall);
+  font-family: var(--f-mono);
+  font-size: 14px;
+  font-weight: 700;
 }
 .obWords li span,
 .secWords li span {
   min-width: 16px;
   color: var(--muted);
+  font-family: var(--f-sans);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.obWords.hidden ol {
-  filter: blur(7px);
+.obWords.hidden li {
+  filter: blur(6px);
   user-select: none;
 }
 .obReveal {
@@ -4488,11 +4768,11 @@ dialog .asPair select {
   gap: 8px;
   padding: 20px;
   border: 0;
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--card) 35%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--card) 40%, transparent);
   color: var(--ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
   text-align: center;
   cursor: pointer;
 }
@@ -4513,10 +4793,11 @@ dialog .asPair select {
 .secCheck input {
   flex-shrink: 0;
   margin: 0;
+  accent-color: var(--berry);
 }
 .obFoot {
   margin: 4px 0 0;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 12px;
   text-align: center;
 }
@@ -4525,9 +4806,9 @@ dialog .asPair select {
   padding: 8px;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--plum);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
   cursor: pointer;
 }
 .obWarn {
@@ -4535,15 +4816,16 @@ dialog .asPair select {
   flex-direction: column;
   gap: 10px;
   padding: 14px;
-  border: 1px solid var(--warn-line);
-  border-radius: 14px;
-  background: var(--warn-soft);
+  border-radius: var(--r-md);
+  background: var(--butter-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--butter) 55%, transparent);
 }
 .obWarn p {
   margin: 0;
-  color: var(--warn);
+  color: var(--butter-ink);
   font-size: 13px;
   line-height: 1.45;
+  text-align: left;
 }
 .obError {
   margin: 0;
@@ -4612,12 +4894,29 @@ dialog .secWords {
 dialog .secCheck {
   margin-top: 14px;
 }
-.secDanger {
-  background: var(--down);
-  color: white;
+dialog .secDanger,
+dialog .secShow {
+  margin-top: 16px;
+}
+/* The passcode sits in a well, as every field (wells: surfaces.css). */
+dialog .secReveal input {
+  min-height: 52px;
+  margin-top: 10px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  outline: none;
+}
+dialog .secReveal input:focus-visible {
+  box-shadow: var(--depth-well-focus);
 }
 .dkSettings > .secDangerRow {
   color: var(--down);
+}
+.dkSettings > .secDangerRow:hover::before {
+  background: var(--down-soft);
 }
 .obCard .obLead,
 .obCard .obHint,
@@ -4641,27 +4940,7 @@ dialog .secCheck {
   padding: 0;
   overflow: clip;
 }
-.dk.narrow .wsAppBody {
-  padding: 12px 0 28px;
-}
-.dk.narrow .wsAppBar {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  gap: 10px;
-  padding: 8px 14px;
-  background: var(--card);
-}
-.dk.narrow .wsBack {
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border-radius: 50%;
-}
-.dk.narrow .wsBack span {
-  display: none;
-}
+
 .dk.narrow .dkColumns {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -4766,15 +5045,6 @@ a,
     transform: translateY(105%);
   }
 }
-/* Send: the recipient picker reads as a field; the accent is kept for the Send button. */
-.dk.narrow .sndTo {
-  border: 1px solid var(--border);
-  background: var(--soft);
-  color: var(--ink);
-}
-.dk.narrow .sndTo:hover {
-  background: var(--soft-hover);
-}
 @media (max-width: 699px) {
   dialog p {
     font-size: 15px;
@@ -4822,11 +5092,12 @@ dialog .asWarn,
   min-height: 0;
   container-type: size;
 }
+/* At most 270 px: the vault is Home's hero, the ring is a chart beside the list. */
 .dk:not(.narrow) .dkAllocation .pieArea {
-  width: min(100cqw, 100cqh - 64px, 410px);
+  width: min(100cqw, 100cqh - 64px, 270px);
 }
 .dk:not(.narrow) .dkAllocation .portfolio:has(.starKey) .pieArea {
-  width: min(100cqw, 100cqh - 64px - 50px, 410px);
+  width: min(100cqw, 100cqh - 64px - 50px, 270px);
 }
 /* More room between the address pill and the light/dark button. */
 .dkAddrRow {
@@ -4888,11 +5159,11 @@ dialog .asWarn,
   container-type: size;
 }
 .dk.narrow .dkAllocation .pieArea {
-  width: min(100cqw, 100cqh - 64px, 300px);
+  width: min(100cqw, 100cqh - 64px, 270px);
   margin: auto;
 }
 .dk.narrow .dkAllocation .portfolio:has(.starKey) .pieArea {
-  width: min(100cqw, 100cqh - 64px - 50px, 300px);
+  width: min(100cqw, 100cqh - 64px - 50px, 270px);
 }
 /* Chart view on a phone: the title stays on one line beside the toggle; the category menu goes under it. */
 .dk.narrow .dkAllocation:has(.dkViewToggle) .fundTotal {
@@ -4908,10 +5179,10 @@ dialog .asWarn,
   white-space: nowrap;
 }
 .dk.narrow .dkAllocation .pieArea {
-  width: min(100cqw, 100cqh - 112px, 300px);
+  width: min(100cqw, 100cqh - 112px, 260px);
 }
 .dk.narrow .dkAllocation .portfolio:has(.starKey) .pieArea {
-  width: min(100cqw, 100cqh - 112px - 50px, 300px);
+  width: min(100cqw, 100cqh - 112px - 50px, 260px);
 }
 /* Phones: no sort/filter options button on the assets card. */
 .dk.narrow .dkAssets .assetHead {
@@ -5000,10 +5271,6 @@ dialog .asWarn,
   color: var(--ink);
   cursor: pointer;
 }
-.dkFold svg {
-  margin: 0;
-  transition: transform 0.18s ease;
-}
 .dkFold[aria-expanded="false"] svg {
   transform: rotate(-90deg);
 }
@@ -5059,12 +5326,21 @@ dialog .asPair select {
   color: var(--muted);
   font-size: 13px;
 }
+.secAutoLock > span {
+  font-weight: 600;
+}
+.secAutoLock small,
+.secStore small {
+  font-weight: 400;
+}
 .secAutoLock select {
   flex-shrink: 0;
-  padding: 9px 38px 9px 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background-color: var(--soft);
+  min-height: 44px;
+  padding: 9px 38px 9px 14px;
+  border: 0;
+  border-radius: var(--r-key);
+  background-color: var(--subtle);
+  box-shadow: var(--depth-well);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23695361' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-position: right 12px center;
   background-repeat: no-repeat;
@@ -5146,7 +5422,7 @@ dialog .asPair select {
   background: var(--down);
 }
 .nymState.busy i {
-  background: var(--primary);
+  background: var(--lilac);
   animation: nymPulse 1.2s ease-in-out infinite;
 }
 @keyframes nymPulse {
@@ -5154,37 +5430,26 @@ dialog .asPair select {
     opacity: 0.3;
   }
 }
-button.nymAction {
+.nymRow > .key {
   flex-shrink: 0;
-  padding: 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--soft);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-}
-button.nymAction:hover {
-  background: var(--soft-hover);
-}
-button.nymAction:disabled {
-  color: var(--muted);
-  cursor: default;
 }
 .nymVerdict {
   flex-shrink: 0;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 600;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 24px;
 }
 .nymVerdict.pass {
-  background: var(--up-soft);
-  color: var(--up);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 .nymVerdict.fail {
   background: var(--down-soft);
-  color: var(--down);
+  color: var(--down-strong);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--down) 35%, transparent);
 }
 .dkCard .nymNote,
 .dkCard .nymEmpty {
@@ -5200,8 +5465,11 @@ button.nymAction:disabled {
 }
 .nymBlock h4 {
   margin: 0 0 8px;
-  font-size: 15px;
-  font-weight: 600;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
 }
 .nymBlock .nymEmpty {
   margin: 0;
@@ -5245,10 +5513,11 @@ button.nymAction:disabled {
   font-size: 13px;
 }
 .nymVia.mixnet {
-  color: var(--up);
+  color: var(--lilac-ink);
+  font-weight: 650;
 }
 .nymVia.direct {
-  color: var(--warn);
+  color: var(--butter-ink);
 }
 .nymVia.blocked {
   color: var(--down);
@@ -5277,7 +5546,7 @@ button.nymAction:disabled {
 }
 .nymTable td {
   padding: 7px 8px 7px 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
 }
 .nymTable th:last-child,
 .nymTable td:last-child {
@@ -5287,38 +5556,54 @@ button.nymAction:disabled {
 .dk.narrow .nymTable td:nth-child(5) {
   display: none;
 }
-/* Buy on testnet: the faucet's steps */
+/* Buy on testnet: the faucet's steps (TestTokens.tsx, prefix tt): paper rows, each with a light that goes mint. */
 .ttList {
   display: grid;
-  gap: 8px;
   margin: 14px 0 4px;
   padding: 0;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--depth-0);
   list-style: none;
 }
 .ttList li {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 14px;
   font-size: 15px;
+}
+.ttList li + li {
+  box-shadow: inset 0 1px 0 var(--line);
 }
 .ttList i {
   display: grid;
+  flex: none;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  border: 1.5px solid var(--border);
-  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--key-well);
   color: var(--muted);
+  box-shadow: inset 0 1px 3px var(--sh-sunk);
+}
+.ttList li[data-state="sending"] i {
+  background: var(--butter-soft);
+  color: var(--butter-ink);
 }
 .ttList li[data-state="done"] i {
-  border-color: var(--up);
-  background: var(--up);
-  color: white;
+  background: var(--mint);
+  color: #053b28;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    inset 0 -2px 0 rgb(0 0 0 / 0.2);
 }
 .ttList li[data-state="failed"] i {
-  border-color: var(--down);
-  background: var(--down);
-  color: white;
+  background: var(--down-solid);
+  color: #fff;
+  box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.2);
 }
 .ttList i svg {
   margin: 0;
@@ -5334,7 +5619,10 @@ button.nymAction:disabled {
 dialog .ttDone {
   margin-top: 16px;
   color: var(--up);
-  font-weight: 600;
+  font-weight: 650;
+}
+:root dialog .key.ttKey {
+  margin-top: 18px;
 }
 /* Alerts on Home, and liquidation protection in account settings (Alerts.tsx, protection.ts) */
 .alCard {
@@ -5347,11 +5635,7 @@ dialog .ttDone {
   gap: 12px;
 }
 .alNotify {
-  padding: 5px 10px;
-  border-radius: 999px;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--plum);
 }
 .alList {
   display: flex;
@@ -5372,14 +5656,15 @@ dialog .ttDone {
 }
 .alDot {
   flex-shrink: 0;
-  width: 8px;
-  height: 8px;
-  margin-top: 7px;
-  border-radius: 50%;
-  background: var(--accent);
+  width: 12px;
+  height: 12px;
+  margin-top: 5px;
+  border-radius: 4px;
+  background: var(--plum);
+  box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.22);
 }
 .alItem.warning .alDot {
-  background: var(--warn);
+  background: var(--butter);
 }
 .alItem.danger .alDot {
   background: var(--down);
@@ -5399,9 +5684,6 @@ dialog .ttDone {
 }
 .alDismiss {
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
   color: var(--muted);
 }
 dialog .prNote {
@@ -5433,23 +5715,59 @@ dialog .prNote {
   display: grid;
   gap: 8px;
 }
+/* The three modes: paper cards; the chosen one is a raised plate with a lilac (Nym) wall. The radio is a sunk well
+   with a raised dot when chosen. */
 .netModeOption {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--depth-0);
   cursor: pointer;
+  transition:
+    box-shadow var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) ease;
+}
+.netModeOption:hover {
+  background: var(--subtle);
 }
 .netModeOption.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  background: var(--card);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.6),
+    0 0 0 2px var(--lilac),
+    0 4px 0 var(--lilac-deep),
+    0 14px 24px -16px var(--sh-far);
 }
-.netModeOption input {
+.netModeOption input[type="radio"] {
   flex: none;
-  margin: 3px 0 0;
-  accent-color: var(--accent);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--key-well);
+  box-shadow: var(--depth-well), inset 0 0 0 1.5px color-mix(in srgb, var(--muted) 55%, transparent);
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+.netModeOption input[type="radio"]::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--lilac);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), inset 0 -2px 0 rgb(0 0 0 / 0.2);
+  scale: 0;
+  transition: scale var(--dur-base) var(--ease-pop);
+}
+.netModeOption input[type="radio"]:checked::after {
+  scale: 1;
 }
 .netModeText {
   display: flex;
@@ -5463,13 +5781,8 @@ dialog .prNote {
   font-size: 15px;
   font-weight: 600;
 }
-.netModeBadge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--up-soft);
-  color: var(--up);
-  font-size: 12px;
-  font-weight: 600;
+.netModeName + .netModeBadge {
+  height: 22px;
 }
 .netModeText small {
   flex-basis: 100%;
@@ -5477,26 +5790,28 @@ dialog .prNote {
   font-size: 13px;
   line-height: 1.45;
 }
-.netModeWarn {
+.netModeWarn,
+.dkCard p.netModeWarn {
   display: flex;
   flex-basis: 100%;
   align-items: flex-start;
   gap: 8px;
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   padding: 10px 12px;
-  border: 1px solid var(--warn-line);
-  border-radius: 12px;
-  background: var(--warn-soft);
-  color: var(--warn);
+  border-radius: var(--r-sm);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
   font-size: 13px;
   line-height: 1.45;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--butter) 55%, transparent);
 }
 .netModeWarn svg {
   flex: none;
   margin-top: 1px;
 }
 .netModeWarn strong {
-  font-weight: 650;
+  font-size: inherit;
+  font-weight: 700;
 }
 .nymPanel > .netModeWarn {
   margin: 8px 0 12px;
@@ -5507,19 +5822,26 @@ dialog .prNote {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  margin-top: 10px;
+  margin-top: 12px;
   padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--soft);
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
 .netModeConfirm p {
   margin: 0;
   font-size: 14px;
 }
-.netModeNote {
-  margin: 10px 0 0;
+.netModeNote,
+.dkCard p.netModeNote {
+  margin: 12px 0 0;
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.45;
+}
+.netModeNote + .netModeNote,
+.dkCard p.netModeNote + p.netModeNote {
+  margin-top: 4px;
 }
 .netModeRule {
   display: grid;
@@ -5549,8 +5871,8 @@ dialog .prNote {
   font-size: 12px;
 }
 .netModeClass.account {
-  background: var(--up-soft);
-  color: var(--up);
+  background: var(--sky-soft);
+  color: var(--sky-ink);
 }
 .netBanner.netModeNotice {
   border-color: var(--border);
@@ -5565,12 +5887,12 @@ dialog .prNote {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--up-soft);
-  color: var(--up);
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--lilac-soft);
+  color: var(--lilac-ink);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 18px;
   vertical-align: middle;
   white-space: nowrap;

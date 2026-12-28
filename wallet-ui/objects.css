@@ -823,27 +823,45 @@
 .objReceipt.bare .orClip {
   margin: 0;
 }
+/* Printing: the paper feeds a little out of the slot while a cover in the colour behind it (--or-behind, the sheet's
+   --card) slides off downwards in steps, so the receipt shows top first, header leading, as a printer writes it. The
+   cover rests below the paper (masked away), so with no animation (reduced motion) nothing is hidden. */
 .orPrinting .orPaper {
+  animation: orPrintFeed var(--dur-print) var(--ease-out) backwards;
+}
+.orPrinting .orPaper::after {
+  content: "";
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  background: var(--or-behind, var(--card));
+  transform: translateY(101%);
   animation: orPrintOut var(--dur-print) var(--ease-out) backwards;
+  pointer-events: none;
+}
+@keyframes orPrintFeed {
+  0% {
+    transform: translateY(-12px);
+  }
 }
 @keyframes orPrintOut {
   0% {
-    transform: translateY(-100%);
+    transform: translateY(0);
   }
   18%,
   24% {
-    transform: translateY(-80%);
+    transform: translateY(20%);
   }
   44%,
   50% {
-    transform: translateY(-54%);
+    transform: translateY(46%);
   }
   70%,
   76% {
-    transform: translateY(-26%);
+    transform: translateY(74%);
   }
   100% {
-    transform: translateY(0);
+    transform: translateY(101%);
   }
 }
 .orHead {
