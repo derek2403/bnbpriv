@@ -3,7 +3,7 @@
 // stays on the left the whole time, so balances update as you trade.
 import { goBack, pushBack } from "./backStack";
 import { lazy, Suspense, useState, type ComponentType } from "react";
-import { AppWindow, ArrowLeft, ExternalLink, Globe, Lock, Search, Shield, WalletCards } from "lucide-react";
+import { AppWindow, ArrowLeft, ChevronRight, ExternalLink, Globe, Lock, Search, Shield, WalletCards } from "lucide-react";
 import type { Protocol } from "@snap/utils/mock";
 
 import { appsOf } from "./AccountPicker";
@@ -43,33 +43,67 @@ function Mark({ app, size = 48 }: { app: AppEntry; size?: number }) {
   );
 }
 
-function Badge({ app }: { app: AppEntry }) {
-  return mainnetOnly(app) ? (
-    <span className="wsBadge mainnet" title="Works only on BNB Chain mainnet; SNAP! runs on BNB testnet for now">
-      <Globe size={12} /> Mainnet only
-    </span>
-  ) : app.kind === "native" ? (
-    <span className="wsBadge native">
-      <Lock size={12} /> Private
-    </span>
-  ) : app.integrated ? (
-    <span className="wsBadge integrated" title="Used inside SNAP! from one of your accounts">
-      <AppWindow size={12} /> In app
-    </span>
-  ) : (
-    <span className="wsBadge shielded">
-      <Shield size={12} /> Account
+/** An app's mark as a little toy block: the logo on a raised square with a wall under it (decorative). */
+function Block({ app, size = 48 }: { app: AppEntry; size?: number }) {
+  const c = categoryOf(app);
+  return (
+    <span className="wsBlock" aria-hidden style={{ ["--block" as string]: c.background, width: size, height: size }}>
+      <Mark app={app} size={size} />
     </span>
   );
 }
 
-/** The badge and network, inside the card's text: on a phone the card's right-hand foot is hidden. */
-function Tags({ app }: { app: AppEntry }) {
-  return (
-    <span className="wsTags">
-      <Badge app={app} />
-      {!mainnetOnly(app) && <span className="wsNet">{app.network}</span>}
+/** What an app is, as a chip: Private (SNAP!'s own), In app (used here from an account), Account, Mainnet only. */
+function Badge({ app }: { app: AppEntry }) {
+  return mainnetOnly(app) ? (
+    <span className="chip wsBadge mainnet" title="Works only on BNB Chain mainnet; SNAP! runs on BNB testnet for now">
+      <Globe aria-hidden /> Mainnet only
     </span>
+  ) : app.kind === "native" ? (
+    <span className="chip private wsBadge native">
+      <Lock aria-hidden /> Private
+    </span>
+  ) : app.integrated ? (
+    <span className="chip accounts wsBadge integrated" title="Used inside SNAP! from one of your accounts">
+      <AppWindow aria-hidden /> In app
+    </span>
+  ) : (
+    <span className="chip wsBadge shielded">
+      <Shield aria-hidden /> Account
+    </span>
+  );
+}
+
+/** A tile's wash: the category's colour, or lilac (the colour of swapping) when the category's colour is dark. */
+function washOf(app: AppEntry) {
+  const hex = categoryOf(app).background.replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) || 0);
+  return 0.299 * r! + 0.587 * g! + 0.114 * b! < 128 ? "var(--lilac-soft)" : categoryOf(app).background;
+}
+
+/** One app in the gallery: a toy tile (a plate that lifts on hover and sinks when pressed). */
+function Tile({ app, open, featured = false }: { app: AppEntry; open: (a: AppEntry) => void; featured?: boolean }) {
+  return (
+    <button
+      type="button"
+      className={`wsTile${featured ? " featured" : ""}`}
+      onClick={() => open(app)}
+      style={featured ? { ["--tint" as string]: washOf(app) } : undefined}
+      {...(mainnetOnly(app) ? {} : warm(app))}
+    >
+      <span className="wsTileTop">
+        <Block app={app} size={featured ? 52 : 46} />
+        <ChevronRight className="wsTileGo" size={18} aria-hidden />
+      </span>
+      <span className="wsCardText">
+        <strong>{app.name}</strong>
+        <small>{app.description}</small>
+      </span>
+      <span className="wsTileFoot">
+        <Badge app={app} />
+        {mainnetOnly(app) ? <span className="wsCat">{app.category}</span> : <span className="wsNet">{app.network}</span>}
+      </span>
+    </button>
   );
 }
 
@@ -84,7 +118,7 @@ function MainnetOnlyApp({ app }: AppViewProps) {
   const host = app.url ? new URL(app.url).hostname.replace(/^www\./, "") : "";
   return (
     <div className="pr">
-    <section className="wsMainnetPage" aria-label={`${app.name} works only on mainnet`}>
+    <section className="plate wsMainnetPage" aria-label={`${app.name} works only on mainnet`}>
       <span className="wsMainnetIcon" aria-hidden>
         <Globe size={22} />
       </span>
@@ -96,7 +130,7 @@ function MainnetOnlyApp({ app }: AppViewProps) {
       </p>
       {app.url && (
         <>
-          <a className="prGhost wsMainnetLink" href={app.url} target="_blank" rel="noopener noreferrer">
+          <a className="key sm wsMainnetLink" href={app.url} target="_blank" rel="noopener noreferrer">
             Look around {host} <ExternalLink size={14} />
           </a>
           <small>Opens their site. Anything you connect there is public.</small>
@@ -108,7 +142,7 @@ function MainnetOnlyApp({ app }: AppViewProps) {
             You used {earlier === 1 ? "an account" : `${earlier} accounts`} with {app.name} earlier. Manage {earlier === 1 ? "it" : "them"} on the
             Accounts page.
           </span>
-          <button type="button" className="prGhost" onClick={() => openAccounts({ from: { appId: app.id, appName: app.name } })}>
+          <button type="button" className="key sm" onClick={() => openAccounts({ from: { appId: app.id, appName: app.name } })}>
             <WalletCards size={14} aria-hidden /> Open Accounts
           </button>
         </div>
@@ -137,10 +171,10 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
     return (
       <div className="wsApp">
         <div className="wsAppBar">
-          <button className="wsBack" aria-label="Back to apps" onClick={() => goBack() || setActive(null)}>
-            <ArrowLeft size={18} /> <span>Apps</span>
+          <button type="button" className="key sm wsBack" aria-label="Back to apps" onClick={() => goBack() || setActive(null)}>
+            <ArrowLeft size={18} aria-hidden /> <span>Apps</span>
           </button>
-          <Mark app={active} size={34} />
+          <Block app={active} size={38} />
           <div className="wsAppTitle">
             <h1>{active.name}</h1>
             <span>
@@ -149,7 +183,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <Badge app={active} />
           {active.url && (
-            <a className="wsOpen" href={active.url} target="_blank" rel="noopener noreferrer">
+            <a className="key ghost sm wsOpen" href={active.url} target="_blank" rel="noopener noreferrer">
               {new URL(active.url).hostname.replace(/^www\./, "")} <ExternalLink size={14} />
             </a>
           )}
@@ -180,14 +214,14 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           <h1>Apps</h1>
           <p>Trade, predict and earn: privately in SNAP!&apos;s own apps, or from accounts that nothing on-chain links to you.</p>
         </div>
-        <label className="wsSearch">
-          <Search size={17} />
+        <label className="well wsSearch">
+          <Search size={18} aria-hidden />
           <input type="search" placeholder="Search apps" aria-label="Search apps" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
       </div>
-      <div className="wsFilters" role="tablist" aria-label="Filter apps">
+      <div className="seg wsFilters" role="tablist" aria-label="Filter apps">
         {filters.map((f) => (
-          <button key={f} role="tab" aria-selected={filter === f} onClick={() => setFilter(f)}>
+          <button key={f} type="button" role="tab" aria-selected={filter === f} onClick={() => setFilter(f)}>
             {f}
           </button>
         ))}
@@ -201,18 +235,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <div className="wsFeatured">
             {native.map((a) => (
-              <button key={a.id} className="wsCard featured" onClick={() => open(a)} style={{ ["--tint" as string]: categoryOf(a).background }}>
-                <Mark app={a} size={44} />
-                <span className="wsCardText">
-                  <strong>{a.name}</strong>
-                  <small>{a.description}</small>
-                  <Tags app={a} />
-                </span>
-                <span className="wsCardFoot">
-                  <Badge app={a} />
-                  <span className="wsNet">{a.network}</span>
-                </span>
-              </button>
+              <Tile key={a.id} app={a} open={open} featured />
             ))}
           </div>
         </section>
@@ -226,18 +249,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <div className="wsGrid">
             {shielded.map((a) => (
-              <button key={a.id} className="wsCard" onClick={() => open(a)} {...warm(a)}>
-                <Mark app={a} size={44} />
-                <span className="wsCardText">
-                  <strong>{a.name}</strong>
-                  <small>{a.description}</small>
-                  <Tags app={a} />
-                </span>
-                <span className="wsCardFoot">
-                  {a.integrated ? <Badge app={a} /> : <span className="wsCat">{a.category}</span>}
-                  <span className="wsNet">{a.network}</span>
-                </span>
-              </button>
+              <Tile key={a.id} app={a} open={open} />
             ))}
           </div>
         </section>
@@ -251,18 +263,7 @@ export default function Workspace({ changed, launch }: { changed: () => void; la
           </div>
           <div className="wsGrid">
             {mainnet.map((a) => (
-              <button key={a.id} className="wsCard" onClick={() => open(a)}>
-                <Mark app={a} size={44} />
-                <span className="wsCardText">
-                  <strong>{a.name}</strong>
-                  <small>{a.description}</small>
-                  <Tags app={a} />
-                </span>
-                <span className="wsCardFoot">
-                  <Badge app={a} />
-                  <span className="wsCat">{a.category}</span>
-                </span>
-              </button>
+              <Tile key={a.id} app={a} open={open} />
             ))}
           </div>
         </section>

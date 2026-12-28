@@ -652,10 +652,10 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
               )}
               {tokens && (
                 <div className="ppPositionActions">
-                  <button type="button" className="prGhost" onClick={() => void moreFromBoard()} disabled={!!moreLoading || boardNext === null}>
+                  <button type="button" className="key sm" onClick={() => void moreFromBoard()} disabled={!!moreLoading || boardNext === null}>
                     {moreLoading === "board" ? "Loading…" : boardNext === null ? "End of Flap's board" : "More from Flap's board"}
                   </button>
-                  <button type="button" className="prGhost" onClick={() => void olderActivity()} disabled={!!moreLoading || olderNext === null}>
+                  <button type="button" className="key sm" onClick={() => void olderActivity()} disabled={!!moreLoading || olderNext === null}>
                     {moreLoading === "older" ? "Reading older blocks…" : olderNext === null ? "No older activity" : "Older activity"}
                   </button>
                 </div>
@@ -665,7 +665,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                 <span className="prLabel">Or paste a Flap token address</span>
                 <div className="prAmount">
                   <input value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="0x…7777" aria-label="Flap token address" spellCheck={false} />
-                  <button type="button" className="prMax" onClick={() => void lookUp()} disabled={!paste.trim()} aria-label="Look up token">
+                  <button type="button" className="key sm prMax" onClick={() => void lookUp()} disabled={!paste.trim()} aria-label="Look up token">
                     <Search size={14} />
                   </button>
                 </div>
@@ -751,7 +751,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                       hidden={hidden}
                     />
                   )}
-                  <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !amount.trim() || missing > 0n}>
+                  <button type="button" className="key primary" onClick={() => void submit()} disabled={busy || !amount.trim() || missing > 0n}>
                     {action.busy === "buy" ? "Buying…" : action.busy === "sell" ? "Selling…" : side === "buy" ? `Buy ${selected.symbol}` : `Sell ${selected.symbol}`}
                   </button>
                   {side === "sell" && receive === "USDC" && <p className="prHint">USDC and BNB from a sale stay in this account. Move them back to your private balance on the Accounts page.</p>}
@@ -824,10 +824,10 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                         ]}
                       />
                       <div className="ppPositionActions">
-                        <button type="button" className="prGhost" onClick={() => void claim(dividends.token)} disabled={busy || (dividends.pending === 0n && dividends.waiting === 0n)}>
+                        <button type="button" className="key sm" onClick={() => void claim(dividends.token)} disabled={busy || (dividends.pending === 0n && dividends.waiting === 0n)}>
                           {action.busy === "claim" ? "Claiming…" : "Claim dividends"}
                         </button>
-                        <button type="button" className="prGhost" onClick={() => void distribute(dividends.token)} disabled={busy || dividends.waiting === 0n}>
+                        <button type="button" className="key sm" onClick={() => void distribute(dividends.token)} disabled={busy || dividends.waiting === 0n}>
                           {action.busy === "distribute" ? "Passing on…" : "Pass on the tax"}
                         </button>
                       </div>
@@ -856,7 +856,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                 </ul>
               )}
               {history && history.trades.length > 8 && (
-                <button type="button" className="prGhost" onClick={() => setAllTrades((v) => !v)}>
+                <button type="button" className="key sm" onClick={() => setAllTrades((v) => !v)}>
                   {allTrades ? "Show fewer" : `Show all ${history.trades.length} trades`}
                 </button>
               )}
@@ -877,11 +877,11 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                   empty="No Flap tokens in this account yet."
                   action={(p) => (
                     <>
-                      <button type="button" className="prGhost" onClick={() => void pick(p.id, "sell")}>
+                      <button type="button" className="key sm" onClick={() => void pick(p.id, "sell")}>
                         Sell
                       </button>
                       {p.rows.some((r) => r.label === "Dividends to claim") && (
-                        <button type="button" className="prGhost" onClick={() => void claim(p.id)} disabled={busy}>
+                        <button type="button" className="key sm" onClick={() => void claim(p.id)} disabled={busy}>
                           Claim dividends
                         </button>
                       )}
@@ -985,11 +985,11 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
             <ErrorText text={planError} />
             {status}
             {lastLaunch && !busy && (
-              <button type="button" className="prGhost" onClick={() => void pick(lastLaunch)}>
+              <button type="button" className="key sm" onClick={() => void pick(lastLaunch)}>
                 Trade {short(lastLaunch)}
               </button>
             )}
-            <button type="button" className="prPrimary" onClick={() => void launch()} disabled={busy || !lName.trim() || !lSymbol.trim() || !!planError}>
+            <button type="button" className="key primary" onClick={() => void launch()} disabled={busy || !lName.trim() || !lSymbol.trim() || !!planError}>
               {action.busy === "launch" ? "Launching…" : `Launch ${lSymbol.trim() || "token"}`}
             </button>
           </div>
@@ -1039,11 +1039,11 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                     ))}
                   </dl>
                   <div className="ppPositionActions">
-                    <button type="button" className="prGhost" onClick={() => void pick(l.token.address)}>
+                    <button type="button" className="key sm" onClick={() => void pick(l.token.address)}>
                       Trade
                     </button>
                     {l.token.version === 6 && (
-                      <button type="button" className="prGhost" onClick={() => void distribute(l.token.address)} disabled={busy}>
+                      <button type="button" className="key sm" onClick={() => void distribute(l.token.address)} disabled={busy}>
                         Pass on the tax
                       </button>
                     )}
@@ -1095,7 +1095,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                       <TextField label="Released each time %" value={kEach} onChange={setKEach} inputMode="decimal" disabled={busy} />
                     </div>
                   )}
-                  <button type="button" className="prPrimary" onClick={() => void lockNow()} disabled={busy || !kAmount.trim() || !kToken}>
+                  <button type="button" className="key primary" onClick={() => void lockNow()} disabled={busy || !kAmount.trim() || !kToken}>
                     {action.busy === "lock" ? "Locking…" : "Lock tokens"}
                   </button>
                 </>
@@ -1136,18 +1136,18 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                       ))}
                     </dl>
                     <div className="ppPositionActions">
-                      <button type="button" className="prGhost" onClick={() => void lockAction("claim", l.id)} disabled={busy || l.claimable === 0n}>
+                      <button type="button" className="key sm" onClick={() => void lockAction("claim", l.id)} disabled={busy || l.claimable === 0n}>
                         Claim
                       </button>
-                      <button type="button" className="prGhost" onClick={() => void lockAction("collect", l.id)} disabled={busy || l.pendingDividends === 0n}>
+                      <button type="button" className="key sm" onClick={() => void lockAction("collect", l.id)} disabled={busy || l.pendingDividends === 0n}>
                         Collect dividends
                       </button>
                       {l.transferable && (
-                        <button type="button" className="prGhost" onClick={() => setHandOver(handOver?.id === l.id ? null : { id: l.id, to: "" })} disabled={busy}>
+                        <button type="button" className="key sm" onClick={() => setHandOver(handOver?.id === l.id ? null : { id: l.id, to: "" })} disabled={busy}>
                           Hand over
                         </button>
                       )}
-                      <button type="button" className="prGhost" onClick={() => void lockAction("renounce", l.id)} disabled={busy}>
+                      <button type="button" className="key sm" onClick={() => void lockAction("renounce", l.id)} disabled={busy}>
                         Burn
                       </button>
                     </div>
@@ -1156,7 +1156,7 @@ export default function FlapPanel({ subWallet, wallet, changed, hidden, app, mod
                         <span className="prLabel">New beneficiary (links this account to that address in public)</span>
                         <div className="prAmount">
                           <input value={handOver.to} onChange={(e) => setHandOver({ id: l.id, to: e.target.value })} placeholder="0x…" aria-label="New beneficiary address" spellCheck={false} />
-                          <button type="button" className="prMax" onClick={() => void lockAction("transfer", l.id, handOver.to)} disabled={busy || !handOver.to.trim()}>
+                          <button type="button" className="key sm prMax" onClick={() => void lockAction("transfer", l.id, handOver.to)} disabled={busy || !handOver.to.trim()}>
                             Hand over
                           </button>
                         </div>

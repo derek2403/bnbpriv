@@ -368,7 +368,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
     : [];
 
   return (
-    <Card title={wrap ? (from === "BNB" ? "Wrap BNB" : "Unwrap WBNB") : "Swap"} extra={<button type="button" className="prGhost" onClick={() => setShowSettings((s) => !s)} aria-expanded={showSettings}>Settings</button>}>
+    <Card title={wrap ? (from === "BNB" ? "Wrap BNB" : "Unwrap WBNB") : "Swap"} extra={<button type="button" className="key sm" onClick={() => setShowSettings((s) => !s)} aria-expanded={showSettings}>Settings</button>}>
       <div className="prForm">
         {showSettings && (
           <div className="prField" role="group" aria-label="Swap settings">
@@ -398,7 +398,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
           token={<TokenSelect compact ariaLabel="Token to pay" value={from} options={options} onChange={pickFrom} />}
         />
         <div style={{ display: "flex", justifyContent: "center" }}>
-          <button type="button" className="prIcon" onClick={flip} aria-label="Swap the two tokens" disabled={!!action.busy}>
+          <button type="button" className="key sm icon" onClick={flip} aria-label="Swap the two tokens" disabled={!!action.busy}>
             <ArrowDownUp size={16} />
           </button>
         </div>
@@ -451,7 +451,7 @@ function SwapCard({ subWallet, wallet, hidden, tokens, options, balanceOf, setti
         {action.busy === "swap" ? (
           <ProgressSteps progress={action.progress} />
         ) : (
-          <button type="button" className="prPrimary" onClick={swap} disabled={!canSwap}>
+          <button type="button" className="key primary" onClick={swap} disabled={!canSwap}>
             {wrap ? (from === "BNB" ? "Wrap" : "Unwrap") : quote?.needsApproval && !checking ? `Allow ${quote.fromToken.symbol} and swap` : "Swap"}
           </button>
         )}
@@ -481,7 +481,7 @@ function PasteToken({ onAdded }: { onAdded: (id: string) => Promise<void> }) {
   const [error, setError] = useState("");
   if (!open) {
     return (
-      <button type="button" className="prGhost" onClick={() => setOpen(true)}>
+      <button type="button" className="key sm" onClick={() => setOpen(true)}>
         <Search size={13} /> Add a token by address
       </button>
     );
@@ -503,7 +503,7 @@ function PasteToken({ onAdded }: { onAdded: (id: string) => Promise<void> }) {
       <span className="prLabel">Token address</span>
       <div className="prAmount">
         <input placeholder="0x…" value={text} onChange={(e) => setText(e.target.value)} aria-label="Token contract address" spellCheck={false} />
-        <button type="button" className="prMax" onClick={() => void find()} disabled={busy || !text.trim()}>
+        <button type="button" className="key sm prMax" onClick={() => void find()} disabled={busy || !text.trim()}>
           {busy ? <LoaderCircle size={13} className="prSpin" /> : "Find"}
         </button>
       </div>
@@ -518,7 +518,7 @@ function PasteToken({ onAdded }: { onAdded: (id: string) => Promise<void> }) {
           ))}
           <button
             type="button"
-            className="prGhost"
+            className="key sm"
             onClick={() =>
               void (async () => {
                 await (await adapterOf("pancakeswap")).actions.saveToken(found.token);
@@ -545,7 +545,7 @@ function ToUsdc({ subWallet, wallet, settings, refresh }: { subWallet: number; w
       {action.busy ? (
         <ProgressSteps progress={action.progress} />
       ) : (
-        <button type="button" className="prGhost" onClick={() => void action.run("usdc", async (opts) => (await adapterOf("pancakeswap")).actions.toUsdc(subWallet, { slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, walletLabel: wallet.label }, opts), (r) => `${r.detail}${r.skipped.length ? `. Left as they are: ${r.skipped.join(", ")}` : ""}`)}>
+        <button type="button" className="key sm" onClick={() => void action.run("usdc", async (opts) => (await adapterOf("pancakeswap")).actions.toUsdc(subWallet, { slippageBps: settings.slippageBps, deadlineMin: settings.deadlineMin, walletLabel: wallet.label }, opts), (r) => `${r.detail}${r.skipped.length ? `. Left as they are: ${r.skipped.join(", ")}` : ""}`)}>
           Swap all to USDC
         </button>
       )}
@@ -759,11 +759,11 @@ function LiquidityCard({ subWallet, wallet, hidden, tokens, options, balanceOf, 
         {action.busy && action.busy !== "import" ? (
           <ProgressSteps progress={action.progress} />
         ) : mode === "import" ? (
-          <button type="button" className="prPrimary" onClick={importPool} disabled={!!action.busy || a === b}>
+          <button type="button" className="key primary" onClick={importPool} disabled={!!action.busy || a === b}>
             Find my liquidity
           </button>
         ) : (
-          <button type="button" className="prPrimary" onClick={mode === "v2" ? addV2 : addV3} disabled={!canAdd || !!action.busy}>
+          <button type="button" className="key primary" onClick={mode === "v2" ? addV2 : addV3} disabled={!canAdd || !!action.busy}>
             {mode === "v2" ? "Add liquidity" : "Add v3 position"}
           </button>
         )}
@@ -824,7 +824,7 @@ function LiquidityPositions({ subWallet, wallet, hidden, settings, refresh, over
             const ida = idOf(l.tokenA);
             const idb = idOf(l.tokenB);
             return [25, 50, 100].map((n) => (
-              <button key={n} type="button" className="prGhost" disabled={busy} onClick={() => void action.run(`rm:${p.id}`, async (o) => (await adapterOf("pancakeswap")).actions.removeLiquidity(subWallet, { a: ida, b: idb, percent: n, ...opts }, o), (r) => r.detail)} aria-label={`Remove ${n}% of ${symbol(l.tokenA, true)}-${symbol(l.tokenB, true)} liquidity`}>
+              <button key={n} type="button" className="key sm" disabled={busy} onClick={() => void action.run(`rm:${p.id}`, async (o) => (await adapterOf("pancakeswap")).actions.removeLiquidity(subWallet, { a: ida, b: idb, percent: n, ...opts }, o), (r) => r.detail)} aria-label={`Remove ${n}% of ${symbol(l.tokenA, true)}-${symbol(l.tokenB, true)} liquidity`}>
                 Remove {n}%
               </button>
             ));
@@ -833,11 +833,11 @@ function LiquidityPositions({ subWallet, wallet, hidden, settings, refresh, over
           const run = (name: string, fn: (o: Parameters<A["collectV3"]>[2]) => Promise<{ detail?: string }>) => void action.run(`${name}:${p.id}`, async (o) => fn(o), (r) => r.detail);
           return (
             <>
-              <button type="button" className="prGhost" disabled={busy} onClick={() => run("collect", async (o) => (await adapterOf("pancakeswap")).actions.collectV3(subWallet, v.tokenId, o))}>
+              <button type="button" className="key sm" disabled={busy} onClick={() => run("collect", async (o) => (await adapterOf("pancakeswap")).actions.collectV3(subWallet, v.tokenId, o))}>
                 Collect fees
               </button>
               {[50, 100].map((n) => (
-                <button key={n} type="button" className="prGhost" disabled={busy} onClick={() => run("rm", async (o) => (await adapterOf("pancakeswap")).actions.removeV3(subWallet, { tokenId: v.tokenId, percent: n, ...opts }, o))}>
+                <button key={n} type="button" className="key sm" disabled={busy} onClick={() => run("rm", async (o) => (await adapterOf("pancakeswap")).actions.removeV3(subWallet, { tokenId: v.tokenId, percent: n, ...opts }, o))}>
                   Remove {n}%
                 </button>
               ))}
@@ -887,13 +887,13 @@ function FarmsCard({ subWallet, hidden, refresh, overview, overviewError }: Comm
                 const busy = !!action.busy;
                 return (
                   <>
-                    <button type="button" className="prGhost" disabled={busy || f.lp === 0n} onClick={() => run(`stake:${f.pid}`, async (o) => (await pcs()).actions.stakeLp(subWallet, f.pid, f.lp, o))}>
+                    <button type="button" className="key sm" disabled={busy || f.lp === 0n} onClick={() => run(`stake:${f.pid}`, async (o) => (await pcs()).actions.stakeLp(subWallet, f.pid, f.lp, o))}>
                       Stake all
                     </button>
-                    <button type="button" className="prGhost" disabled={busy || f.staked === 0n} onClick={() => run(`harvest:${f.pid}`, async (o) => (await pcs()).actions.harvestLp(subWallet, f.pid, o))}>
+                    <button type="button" className="key sm" disabled={busy || f.staked === 0n} onClick={() => run(`harvest:${f.pid}`, async (o) => (await pcs()).actions.harvestLp(subWallet, f.pid, o))}>
                       Harvest
                     </button>
-                    <button type="button" className="prGhost" disabled={busy || f.staked === 0n} onClick={() => run(`unstake:${f.pid}`, async (o) => (await pcs()).actions.unstakeLp(subWallet, f.pid, f.staked, o))}>
+                    <button type="button" className="key sm" disabled={busy || f.staked === 0n} onClick={() => run(`unstake:${f.pid}`, async (o) => (await pcs()).actions.unstakeLp(subWallet, f.pid, f.staked, o))}>
                       Unstake all
                     </button>
                   </>
@@ -920,15 +920,15 @@ function FarmsCard({ subWallet, hidden, refresh, overview, overviewError }: Comm
                 const busy = !!action.busy;
                 return v.staked ? (
                   <>
-                    <button type="button" className="prGhost" disabled={busy} onClick={() => run(`h3:${v.tokenId}`, async (o) => (await pcs()).actions.harvestV3(subWallet, v.tokenId, o))}>
+                    <button type="button" className="key sm" disabled={busy} onClick={() => run(`h3:${v.tokenId}`, async (o) => (await pcs()).actions.harvestV3(subWallet, v.tokenId, o))}>
                       Harvest
                     </button>
-                    <button type="button" className="prGhost" disabled={busy} onClick={() => run(`u3:${v.tokenId}`, async (o) => (await pcs()).actions.unstakeV3(subWallet, v.tokenId, o))}>
+                    <button type="button" className="key sm" disabled={busy} onClick={() => run(`u3:${v.tokenId}`, async (o) => (await pcs()).actions.unstakeV3(subWallet, v.tokenId, o))}>
                       Unstake
                     </button>
                   </>
                 ) : (
-                  <button type="button" className="prGhost" disabled={busy || v.liquidity === 0n} onClick={() => run(`s3:${v.tokenId}`, async (o) => (await pcs()).actions.stakeV3(subWallet, v.tokenId, o))}>
+                  <button type="button" className="key sm" disabled={busy || v.liquidity === 0n} onClick={() => run(`s3:${v.tokenId}`, async (o) => (await pcs()).actions.stakeV3(subWallet, v.tokenId, o))}>
                     Stake
                   </button>
                 );
@@ -990,7 +990,7 @@ function ApprovalsCard({ subWallet, refresh }: Common) {
             action={(p) => {
               const r = rows.find((x) => `${x.token.address}:${x.spender}` === p.id)!;
               return (
-                <button type="button" className="prGhost" disabled={!!action.busy} onClick={() => void action.run(`revoke:${p.id}`, async (o) => (await adapterOf("pancakeswap")).actions.revoke(subWallet, r.token.address!, r.spender, o), (x) => x.detail)}>
+                <button type="button" className="key sm" disabled={!!action.busy} onClick={() => void action.run(`revoke:${p.id}`, async (o) => (await adapterOf("pancakeswap")).actions.revoke(subWallet, r.token.address!, r.spender, o), (x) => x.detail)}>
                   Revoke
                 </button>
               );

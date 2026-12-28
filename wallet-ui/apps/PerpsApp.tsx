@@ -381,9 +381,9 @@ export default function PerpsApp({ changed }: AppViewProps) {
       </p>
 
       {loadError && !markets && (
-        <div className="ppCard ppLoadError">
+        <div className="plate ppCard ppLoadError">
           <p>Couldn&apos;t load the markets: {loadError}</p>
-          <button type="button" className="ppSoft" onClick={() => void load()}>
+          <button type="button" className="key sm ppSoft" onClick={() => void load()}>
             <RefreshCw size={14} /> Try again
           </button>
         </div>
@@ -391,7 +391,7 @@ export default function PerpsApp({ changed }: AppViewProps) {
 
       <div className="ppGrid">
         <aside className="ppSide">
-          <section className="ppCard ppMarkets" aria-label="Markets">
+          <section className="plate ppCard ppMarkets" aria-label="Markets">
             <h2 className="ppLabel">Markets</h2>
             {!markets && !loadError && <p className="ppMuted ppPad">Loading markets…</p>}
             <div className="ppMarketList">
@@ -422,7 +422,7 @@ export default function PerpsApp({ changed }: AppViewProps) {
             </div>
           </section>
 
-          <section className="ppCard ppAccount" aria-label="Your perps account">
+          <section className="plate ppCard ppAccount" aria-label="Your perps account">
             <h2 className="ppLabel">Your account</h2>
             <dl>
               <div>
@@ -444,7 +444,7 @@ export default function PerpsApp({ changed }: AppViewProps) {
         {market ? (
           <Ticket market={market} balance={balance} hidden={hidden} after={after} />
         ) : (
-          <section className="ppCard ppTicket ppEmptyTicket">
+          <section className="plate ppCard ppTicket ppEmptyTicket">
             <p className="ppMuted">{loadError ? "No markets to show." : "Loading the order ticket…"}</p>
           </section>
         )}
@@ -573,7 +573,7 @@ function Ticket({
   };
 
   return (
-    <section className={`ppCard ppTicket ${sideClass(side)}`} aria-label="Order ticket">
+    <section className={`plate ppCard ppTicket ${sideClass(side)}`} aria-label="Order ticket">
       <header className="ppMarketHead">
         <TokenIcon symbol={market.symbol} size={44} />
         <div>
@@ -767,7 +767,7 @@ function Ticket({
 
           <button
             type="button"
-            className={`ppOpen ${sideClass(side)}`}
+            className={`key lg wide ppOpen ${sideClass(side)}`}
             disabled={action.busy || !!missing || invalid}
             onClick={open}
           >
@@ -843,7 +843,7 @@ function Positions({
   const columns = 9;
 
   return (
-    <section className="ppCard ppPositions" aria-label="Positions">
+    <section className="plate ppCard ppPositions" aria-label="Positions">
       <header className="ppPositionsHead">
         <h2>
           Positions {positions && positions.length > 0 && <span>{positions.length}</span>}
@@ -952,10 +952,10 @@ function Positions({
                       <div className="ppActions">
                         {confirming === p.id ? (
                           <>
-                            <button type="button" className="ppDanger" disabled={action.busy} onClick={() => close(p)}>
+                            <button type="button" className="key danger sm ppDanger" disabled={action.busy} onClick={() => close(p)}>
                               Confirm close
                             </button>
-                            <button type="button" className="ppIcon" aria-label="Keep it open" onClick={() => setConfirming(null)}>
+                            <button type="button" className="key sm icon ppIcon" aria-label="Keep it open" onClick={() => setConfirming(null)}>
                               <X size={15} />
                             </button>
                           </>
@@ -963,7 +963,7 @@ function Positions({
                           <>
                             <button
                               type="button"
-                              className="ppSoft"
+                              className="key sm ppSoft"
                               disabled={action.busy || mark === undefined}
                               aria-expanded={isEditing}
                               onClick={() => {
@@ -979,7 +979,7 @@ function Positions({
                             </button>
                             <button
                               type="button"
-                              className="ppSoft"
+                              className="key sm ppSoft"
                               disabled={action.busy}
                               onClick={() => {
                                 action.clear();
@@ -1083,10 +1083,10 @@ function RulesForm({
           {errors.tp && <p className="ppFieldError">{errors.tp}</p>}
         </div>
         <div className="ppRulesButtons">
-          <button type="submit" className="ppPrimary" disabled={busy || unchanged || !!errors.sl || !!errors.tp}>
+          <button type="submit" className="key primary sm ppPrimary" disabled={busy || unchanged || !!errors.sl || !!errors.tp}>
             Save
           </button>
-          <button type="button" className="ppSoft" disabled={busy} onClick={onCancel}>
+          <button type="button" className="key sm ppSoft" disabled={busy} onClick={onCancel}>
             Cancel
           </button>
         </div>

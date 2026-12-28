@@ -2,8 +2,8 @@
 .pr {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 24px 28px 32px;
+  gap: 18px;
+  padding: 18px 24px 32px;
   color: var(--ink);
   font: 500 14px/1.45 var(--wallet-font);
 }
@@ -22,34 +22,30 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
 }
-.pr button:disabled {
+/* Older buttons that aren't keys fade when disabled; keys go flat and stay readable (buttons.css). */
+.pr button:disabled:not(.key, .seg > button, .dropdownTrigger) {
   cursor: default;
   opacity: 0.45;
 }
-.pr button:disabled:active {
-  opacity: 0.45;
-}
 
-/* Cards */
+/* Cards: each is a plate (shared.tsx Card adds .plate; surfaces.css draws the slab). */
 .prCard {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
+  gap: 14px;
+  min-width: 0;
 }
 .prCardHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 30px;
+  min-height: 32px;
 }
 .prCardHead h3 {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--t-17);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
 .prLabel {
   display: flex;
@@ -58,14 +54,15 @@
   gap: 8px;
   color: var(--muted);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 650;
 }
 .prLabel em {
   font-style: normal;
-  font-weight: 500;
+  font-weight: 550;
   letter-spacing: 0;
   text-transform: none;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .prHint {
   display: flex;
@@ -73,6 +70,7 @@
   gap: 6px;
 }
 .prHint svg {
+  flex: none;
   margin-top: 2px;
 }
 /* A hint without a leading icon is plain text: inline <b>, <code> and <br> flow as in a paragraph. */
@@ -84,72 +82,41 @@
   font-size: 13px;
 }
 
-/* Buttons */
-.pr .prPrimary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 44px;
-  padding: 0 20px;
-  border-radius: 999px;
-  background: var(--primary);
-  color: white;
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-}
-.pr .prPrimary:hover {
-  background: var(--primary-hover);
-}
-.pr .prPrimary.off {
-  opacity: 0.45;
-  cursor: default;
-  pointer-events: none;
-}
+/* Keys: the panels use .key (buttons.css). AccountPicker's own small keys still use .prGhost (bridge). */
 .pr .prGhost {
   gap: 4px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  background: var(--soft);
+  height: 32px;
+  padding: 0 12px var(--wall);
+  border-radius: 11px;
   font-size: 13px;
-  font-weight: 600;
-}
-.pr .prGhost:hover {
-  background: var(--soft-hover);
+  font-weight: 650;
 }
 .pr .prLink {
   gap: 5px;
   padding: 4px 6px;
   margin-left: -6px;
   border-radius: 8px;
-  color: var(--ink);
+  color: var(--plum);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
 }
-.pr .prIcon {
-  flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: var(--soft);
-  color: var(--ink);
+.pr .key:not(.icon) > svg {
+  flex: none;
 }
-.pr .prIcon:hover {
-  background: var(--soft-hover);
+.pr .key.primary {
+  min-height: 50px;
+  font-size: 15px;
 }
-
-/* Messages */
+/* Messages: a line on a tint with its icon (done mint, error red). */
 .prNotice,
 .prError {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-key);
   font-size: 13px;
+  line-height: 1.45;
 }
 .prNotice svg,
 .prError svg {
@@ -157,24 +124,27 @@
   margin-top: 1px;
 }
 .prNotice {
-  background: var(--up-soft);
-  color: var(--up-strong);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mint) 30%, transparent);
 }
 .prError {
   background: var(--down-soft);
   color: var(--down-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--down) 28%, transparent);
 }
 .prEmpty {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 24px 12px;
-  border-radius: 12px;
-  background: var(--soft);
+  padding: 26px 14px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
   color: var(--muted);
   font-size: 13px;
   text-align: center;
+  box-shadow: var(--depth-well);
 }
 .prEmpty.column {
   flex-direction: column;
@@ -184,7 +154,7 @@
   font-size: 12px;
 }
 
-/* Lists */
+/* Lists: paper rows; the chosen one is outlined in the selection colour. */
 .prList {
   display: flex;
   flex-direction: column;
@@ -196,15 +166,16 @@
 .prList > li {
   /* In a scrolling list (max-height) the rows keep their height instead of shrinking and clipping their text. */
   flex: none;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-key);
   overflow: hidden;
+  background: var(--card);
+  box-shadow: var(--depth-0);
 }
 .prList > li:has([aria-selected="true"]) {
-  border-color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--select);
 }
 
-/* Action progress: encrypt, sign, send, confirm */
+/* Action progress: sign, send, confirm, as chips (the current one berry, done ones mint) */
 .prSteps {
   display: flex;
   flex-direction: column;
@@ -215,38 +186,43 @@
   flex-wrap: wrap;
   gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: 0 0 2px;
   list-style: none;
 }
 .prSteps li {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px 3px 4px;
-  border-radius: 999px;
-  background: var(--soft);
+  height: 26px;
+  padding: 0 10px 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--subtle);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .prSteps li i {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
   background: var(--card);
 }
 .prSteps li.done {
-  color: var(--up);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 .prSteps li.done i {
-  background: var(--up-solid);
+  background: var(--mint-deep);
   color: white;
 }
 .prSteps li.now {
-  background: var(--select);
+  background: var(--berry);
   color: white;
+  box-shadow: 0 2px 0 var(--berry-deep);
 }
 .prSteps li.now i {
   background: none;
@@ -256,22 +232,23 @@
   font-size: 12px;
 }
 
-/* Fund form */
+/* Forms: wells sunk into the plate */
 .prForm {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 .prField {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .prDropdown .dropdownTrigger {
   width: 100%;
   justify-content: space-between;
-  padding: 11px 14px;
-  border-radius: 12px;
+  min-height: 48px;
+  padding: 0 14px var(--wall, 0);
+  border-radius: var(--r-key);
 }
 .prDropdown .dropdownMenu {
   width: 100%;
@@ -280,43 +257,52 @@
 .prAmount {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 6px 4px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  gap: 8px;
+  min-height: 56px;
+  padding: 6px 8px 6px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  transition: box-shadow var(--dur-base) var(--ease-out);
 }
 .prAmount:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
+  box-shadow: var(--depth-well-focus);
 }
 .prAmount input {
   flex: 1;
   min-width: 0;
-  height: 36px;
+  height: 40px;
   padding: 0;
   border: 0;
   outline: none;
   background: none;
-  font-size: 18px;
-  font-weight: 600;
+  color: var(--ink);
+  font: 720 22px/1.1 var(--f-sans);
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
-.pr .prMax {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: var(--card);
-  font-size: 12px;
-  font-weight: 600;
+.prAmount input::placeholder {
+  color: var(--faint);
+  opacity: 1;
 }
-.pr .prMax:hover {
-  background: var(--soft-hover);
+.prAmount input:disabled {
+  color: var(--muted);
+}
+:root .prAmount > .key.sm {
+  min-height: 32px;
+  padding: 0 12px var(--wall);
+  font-size: 12px;
 }
 .prAsset {
   padding: 0 6px;
   color: var(--muted);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
+}
+/* A token picker inside a well is a small key. */
+.prAmount :is(.ppTokenSelect, .prDropdown) .dropdownTrigger {
+  min-height: 36px;
+  border-radius: var(--r-pill);
 }
 
 .prSpin {
@@ -348,53 +334,58 @@
   align-items: flex-start;
   gap: 6px;
 }
+/* The picker is a key with the account drawn as a little card (sky; butter for the main account in public). */
 .pr .apBar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   max-width: 100%;
-  min-height: 40px;
-  padding: 5px 12px 5px 5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  min-height: 48px;
+  padding: 0 14px var(--wall) 8px;
+  border-radius: var(--r-key);
   background: var(--card);
   color: var(--ink);
   font: inherit;
-  font-size: 14px;
+  font-size: 15px;
   cursor: pointer;
-}
-.pr .apBar:hover:not(:disabled) {
-  background: var(--soft);
 }
 .pr .apBar:disabled {
   opacity: 1;
   cursor: default;
 }
-.apPicker.public .apBar {
-  border-color: var(--warn-line);
-  background: var(--warn-soft);
+.pr .apPicker.public .apBar {
+  --soft: var(--butter-soft);
+  --card: var(--butter-soft);
+  background: var(--butter-soft);
 }
 .apAvatar {
+  position: relative;
   display: grid;
   flex-shrink: 0;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--up-soft);
-  color: var(--up);
-  font-size: 13px;
-  font-weight: 700;
+  width: 36px;
+  height: 25px;
+  border-radius: 6px;
+  background: linear-gradient(150deg, color-mix(in srgb, var(--sky) 80%, #fff), var(--sky) 60%);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    0 2px 0 var(--sky-deep);
 }
 .apAvatar.public,
 .apPicker.public .apBar .apAvatar {
-  background: var(--warn-soft);
-  color: var(--warn);
+  background: linear-gradient(150deg, color-mix(in srgb, var(--butter) 75%, #fff), var(--butter) 60%);
+  color: #4a3200;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.5),
+    0 2px 0 var(--butter-deep);
 }
 .apName {
   min-width: 0;
   overflow: hidden;
-  font-weight: 600;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -429,15 +420,14 @@
 }
 .apPop {
   position: absolute;
-  top: 46px;
+  top: 56px;
   left: 0;
   z-index: 40;
   width: min(360px, calc(100cqw - 8px), calc(100vw - 32px));
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--r-md);
   background: var(--card);
-  box-shadow: 0 12px 32px #14151826, 0 2px 6px #1415180f;
+  box-shadow: var(--depth-float);
   animation: dropdownIn 0.12s ease-out;
 }
 .apPicker:has(.apAsk) .apPop {
@@ -471,10 +461,13 @@
   text-align: left;
   cursor: pointer;
 }
-.pr .apMenu button:hover,
+.pr .apMenu button:hover {
+  background: var(--subtle);
+}
 .pr .apMenu button:focus-visible {
-  background: var(--soft);
-  outline: none;
+  background: var(--subtle);
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
 }
 .apOpt {
   display: flex;
@@ -520,9 +513,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--soft);
+  padding: 10px 10px 10px 14px;
+  border-radius: var(--r-key);
+  background: var(--sky-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sky) 25%, transparent);
   color: var(--ink);
   font-size: 13px;
 }

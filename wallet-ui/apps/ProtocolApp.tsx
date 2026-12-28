@@ -139,7 +139,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       {listError && accounts === null && (
         <div className="prError" role="alert">
           <CircleAlert size={15} /> Couldn&apos;t read your accounts.
-          <button type="button" className="prGhost" onClick={() => void reloadList()}>
+          <button type="button" className="key sm" onClick={() => void reloadList()}>
             <RefreshCw size={14} /> Try again
           </button>
         </div>
@@ -147,7 +147,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       {isMain && mainError && (
         <div className="prError" role="alert">
           <CircleAlert size={15} /> {mainError}
-          <button type="button" className="prGhost" onClick={() => void loadMain()}>
+          <button type="button" className="key sm" onClick={() => void loadMain()}>
             <RefreshCw size={14} /> Try again
           </button>
         </div>
@@ -156,7 +156,7 @@ export default function ProtocolApp({ app, changed }: AppViewProps) {
       {meta === null ? (
         <div className="prEmpty column">
           <span>{app.name} isn&apos;t used inside SNAP! yet. Your accounts are on the Accounts page.</span>
-          <button type="button" className="prGhost" onClick={() => openAccounts({ from: { appId: app.id, appName: app.name } })}>
+          <button type="button" className="key sm" onClick={() => openAccounts({ from: { appId: app.id, appName: app.name } })}>
             <WalletCards size={15} /> Open Accounts
           </button>
         </div>

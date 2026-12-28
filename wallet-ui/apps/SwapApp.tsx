@@ -509,7 +509,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
         )}
 
         {/* ------------------------------------------------------------ the form */}
-        <section ref={formRef} className="swCard swForm" aria-label={stocks ? `${side === "buy" ? "Buy" : "Sell"} ${stock}` : "Swap form"}>
+        <section ref={formRef} className="plate swCard swForm" aria-label={stocks ? `${side === "buy" ? "Buy" : "Sell"} ${stock}` : "Swap form"}>
           {stocks && (
             <StockHead
               symbol={stock}
@@ -528,7 +528,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
                 <span className="swBalLabel">Private balance</span> <b>{balanceText(from)}</b>
                 <button
                   type="button"
-                  className="swMax"
+                  className="key sm swMax"
                   disabled={!balance || running}
                   onClick={() => {
                     setMessage(null);
@@ -580,7 +580,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
           <div className="swFlipRow">
             <button
               type="button"
-              className="swFlip"
+              className="key sm icon swFlip"
               aria-label="Swap the two assets"
               title="Swap the two assets"
               disabled={running || !hasPair(to, from)}
@@ -664,7 +664,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
             </span>
           </div>
 
-          <button type="button" className="swPrimary" disabled={!ready} onClick={() => void submit()}>
+          <button type="button" className="key primary lg wide swPrimary" disabled={!ready} onClick={() => void submit()}>
             {running && <LoaderCircle size={18} className="swSpin" />}
             {label}
           </button>
@@ -703,7 +703,7 @@ export default function SwapApp({ app, changed }: AppViewProps) {
         </section>
 
         {/* ------------------------------------------------------------ history */}
-        <section className="swCard swHistory" aria-label="Your swaps">
+        <section className="plate swCard swHistory" aria-label="Your swaps">
           <div className="swHistHead">
             <h2>Your swaps</h2>
             {inProgress > 0 && (
@@ -814,7 +814,7 @@ function StockHead({
           {q && <small className={direction(q.change)}>{signedPct(q.change)}</small>}
         </div>
       </div>
-      <div className="swSide" role="group" aria-label="Buy or sell">
+      <div className="seg full swSide" role="group" aria-label="Buy or sell">
         <button type="button" aria-pressed={side === "buy"} disabled={disabled || !canBuy} onClick={() => pickSide("buy")}>
           Buy
         </button>
@@ -865,7 +865,7 @@ function StockList({
     .filter((s) => `${s} ${displayName(s)}`.toLowerCase().includes(words));
 
   return (
-    <section className="swCard swStocks" aria-label="Stocks">
+    <section className="plate swCard swStocks" aria-label="Stocks">
       <div className="swHistHead">
         <h2>Stocks</h2>
         <span className="swHoldTotal">
@@ -881,7 +881,7 @@ function StockList({
         </span>
       </div>
 
-      <label className="swSearch">
+      <label className="well swSearch">
         <Search size={16} aria-hidden />
         <input
           type="search"
@@ -893,7 +893,7 @@ function StockList({
         />
       </label>
 
-      <div className="swSide swFilter" role="group" aria-label="Which stocks">
+      <div className="seg full swSide swFilter" role="group" aria-label="Which stocks">
         <button type="button" aria-pressed={!mine} onClick={() => setMine(false)}>
           All {symbols.length}
         </button>
@@ -1043,7 +1043,7 @@ function TicketRow({
           </span>
         )}
         {!auto && (s === "settled" || s === "cancelled") && (
-          <button type="button" className="swClaim" disabled={claiming} onClick={claim}>
+          <button type="button" className="key primary sm swClaim" disabled={claiming} onClick={claim}>
             {claiming && <LoaderCircle size={14} className="swSpin" />}
             {s === "settled" ? "Claim" : "Claim refund"}
           </button>

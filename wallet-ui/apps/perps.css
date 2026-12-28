@@ -26,11 +26,9 @@
   padding: 0;
   border-bottom: 0;
 }
-.pp button:disabled {
+/* Older buttons fade when disabled; keys go flat and stay readable (buttons.css). */
+.pp button:disabled:not(.key) {
   cursor: default;
-  opacity: 0.45;
-}
-.pp button:disabled:active {
   opacity: 0.45;
 }
 .ppUp {
@@ -55,12 +53,12 @@
 .ppTest {
   display: inline-block;
   margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--warn-soft);
-  color: var(--warn);
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   vertical-align: 2px;
 }
 .ppSpin {
@@ -73,29 +71,39 @@
 }
 
 /* ------------------------------------------------------------ privacy note and cards */
+/* What stays private: an info row with a mint lock cap. */
 .ppPrivacy {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--card);
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.45;
+  box-shadow: var(--depth-0);
 }
-.ppPrivacy svg {
-  color: var(--ink);
+.ppPrivacy > svg:first-child {
+  box-sizing: border-box;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 9px;
+  border-radius: 11px;
+  background: var(--mint);
+  color: #053b28;
+  stroke-width: 2.3;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 .ppPrivacy b {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 650;
 }
-.ppCard {
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
-  padding: 16px;
+/* Cards are plates (.plate in the markup); these set their insides. */
+:root .pp .plate.ppCard {
   min-width: 0;
+  padding: 18px;
 }
 .ppLoadError {
   display: flex;
@@ -118,8 +126,8 @@
 }
 
 /* ------------------------------------------------------------ markets */
-.ppMarkets {
-  padding: 14px 8px 8px;
+:root .pp .plate.ppMarkets {
+  padding: 16px 10px 10px;
 }
 .ppMarkets > .ppLabel,
 .ppMarkets > .ppPad {
@@ -132,31 +140,27 @@
   gap: 2px;
   margin-top: 8px;
 }
+/* A market is a row; the chosen one is outlined in the selection colour on a tint. */
 .pp .ppMarket {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px;
-  border-radius: 10px;
+  padding: 10px 10px;
+  border: 0;
+  border-radius: var(--r-key);
+  background: none;
+  color: var(--ink);
   text-align: left;
+  transition: background-color var(--dur-quick);
 }
 .pp .ppMarket:hover {
-  background: var(--soft);
+  background: var(--subtle);
 }
 .pp .ppMarket[aria-pressed="true"] {
-  background: var(--fill);
-  color: white;
-}
-.ppMarket[aria-pressed="true"] small:not(.ppUp):not(.ppDown) {
-  color: #d3c2cd;
-}
-.ppMarket[aria-pressed="true"] .ppUp {
-  color: #6fe0b0;
-}
-.ppMarket[aria-pressed="true"] .ppDown {
-  color: #ff8f98;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--select);
 }
 .ppMarketName,
 .ppMarketPrice {
@@ -195,8 +199,8 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
-  padding: 8px 0;
-  border-top: 1px solid var(--border);
+  padding: 9px 0;
+  border-top: 1px dashed var(--line);
 }
 .ppAccount dl > div:first-child {
   border-top: 0;
@@ -213,11 +217,10 @@
 }
 
 /* ------------------------------------------------------------ ticket */
-.ppTicket {
+:root .pp .plate.ppTicket {
   padding: 0;
-  overflow: hidden;
 }
-.ppEmptyTicket {
+:root .pp .plate.ppEmptyTicket {
   padding: 40px 16px;
   text-align: center;
 }
@@ -225,8 +228,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--line);
 }
 .ppSymbol {
   display: grid;
@@ -241,8 +244,9 @@
   font-weight: 700;
 }
 .ppMarketHead h2 {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
 .ppHeadPrice {
   display: flex;
@@ -251,9 +255,10 @@
   margin-left: auto;
 }
 .ppHeadPrice b {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: var(--t-26);
+  font-weight: 790;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
 }
 .ppHeadPrice span {
   font-size: 13px;
@@ -263,7 +268,7 @@
   display: grid;
   grid-template-columns: 1fr;
   gap: 18px;
-  padding: 16px 18px 18px;
+  padding: 18px 20px 20px;
 }
 .ppCol {
   display: flex;
@@ -271,23 +276,26 @@
   gap: 18px;
   min-width: 0;
 }
+/* Long or Short: a sunk track; the chosen side is a raised key in its colour (buttons.css seg list). */
 .ppSegment {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
   padding: 4px;
-  border-radius: 12px;
-  background: var(--soft);
+  border-radius: var(--r-key);
+  background: var(--key-well);
 }
 .pp .ppSegment button {
-  height: 38px;
-  border-radius: 9px;
+  height: 42px;
+  padding-bottom: 2px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
   color: var(--muted);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .pp .ppSegment button:hover {
-  background: var(--soft-hover);
   color: var(--ink);
 }
 .pp .ppSegment button.ppLong[aria-checked="true"] {
@@ -319,22 +327,23 @@
   font-size: 12px;
   text-align: right;
 }
+/* Fields are wells sunk into the plate. */
 .ppInput {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  transition: border-color 0.12s ease;
+  height: 50px;
+  padding: 0 14px;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  transition: box-shadow var(--dur-base) var(--ease-out);
 }
 .ppInput:focus-within {
-  border-color: var(--ink);
+  box-shadow: var(--depth-well-focus);
 }
 .ppInput.ppInvalid {
-  border-color: var(--pp-down);
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
 }
 .ppInput input {
   flex: 1;
@@ -343,8 +352,10 @@
   border: 0;
   outline: 0;
   background: none;
-  font-size: 16px;
-  font-weight: 600;
+  color: var(--ink);
+  font: 720 18px var(--f-sans);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 .ppInput input::placeholder {
   color: var(--faint);
@@ -375,32 +386,29 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+/* Quick picks (25%, 2x…): small keys; the chosen one is a filled berry key (bridge chip list). */
 .pp .ppChips button {
-  min-width: 44px;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-.pp .ppChips button:hover {
-  border-color: var(--line-strong);
+  min-width: 46px;
+  min-height: 32px;
+  padding: 0 11px var(--wall);
+  border-radius: 10px;
   background: var(--card);
   color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
 }
 .pp .ppChips button[aria-pressed="true"] {
-  border-color: var(--select);
-  background: var(--select);
+  background: var(--berry);
   color: white;
 }
 .ppLeverage {
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: var(--soft);
+  padding: 3px 11px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--plum);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 760;
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--select) 30%, transparent);
 }
 
 /* Leverage slider: the filled part takes the side's colour. */
@@ -417,39 +425,53 @@
 .ppTicket.ppShort .ppRange {
   --pp-accent: var(--pp-down);
 }
+/* The slider: a sunk groove filled in the side's colour, and a knob that is a little key. */
+.ppRange {
+  height: 28px;
+}
 .ppRange::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 999px;
-  background: linear-gradient(to right, var(--pp-accent) var(--pp-fill, 0%), var(--soft) var(--pp-fill, 0%));
+  height: 10px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(to right, var(--pp-accent) var(--pp-fill, 0%), var(--key-well) var(--pp-fill, 0%));
+  box-shadow: inset 0 1px 3px var(--sh-sunk);
 }
 .ppRange::-moz-range-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--soft);
+  height: 10px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  box-shadow: inset 0 1px 3px var(--sh-sunk);
 }
 .ppRange::-moz-range-progress {
-  height: 6px;
-  border-radius: 999px;
+  height: 10px;
+  border-radius: var(--r-pill);
   background: var(--pp-accent);
 }
 .ppRange::-webkit-slider-thumb {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   margin-top: -7px;
-  border: 2px solid var(--card);
+  border: 0;
   border-radius: 50%;
-  background: var(--ink);
-  box-shadow: 0 1px 4px #1415183d;
+  background: var(--key-face);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 4px 8px -2px var(--sh-far);
   -webkit-appearance: none;
   appearance: none;
 }
 .ppRange::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--card);
+  width: 22px;
+  height: 22px;
+  border: 0;
   border-radius: 50%;
-  background: var(--ink);
-  box-shadow: 0 1px 4px #1415183d;
+  background: var(--key-face);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--key-bevel),
+    inset 0 -3px 0.5px var(--key-side),
+    0 1px 2px var(--sh-near),
+    0 4px 8px -2px var(--sh-far);
 }
 .ppRange:disabled {
   cursor: default;
@@ -460,24 +482,25 @@
   display: flex;
   gap: 2px;
   padding: 3px;
-  border-radius: 999px;
-  background: var(--soft);
+  border-radius: 12px;
+  background: var(--key-well);
 }
 .pp .ppMiniSegment button {
-  padding: 3px 12px;
-  border-radius: 999px;
+  min-height: 30px;
+  padding: 0 12px 2px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 650;
 }
 .pp .ppMiniSegment button:hover {
-  background: none;
   color: var(--ink);
 }
 .pp .ppMiniSegment button[aria-checked="true"] {
-  background: var(--card);
+  background: var(--key-face);
   color: var(--ink);
-  box-shadow: 0 1px 3px #14151824;
 }
 .ppPair {
   display: grid;
@@ -496,17 +519,18 @@
 
 .ppSummary {
   margin: 0;
-  padding: 4px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  padding: 4px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
 .ppSummary > div {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
   gap: 10px;
-  padding: 8px 0;
-  border-top: 1px solid var(--soft-hover);
+  padding: 9px 0;
+  border-top: 1px dashed var(--line);
 }
 .ppSummary > div:first-child {
   border-top: 0;
@@ -528,31 +552,24 @@
   font-weight: 500;
 }
 
-.pp .ppOpen {
-  gap: 8px;
-  width: 100%;
-  height: 48px;
-  border-radius: 999px;
+/* Open: a large key in the side's colour (a filled key's bevel and wall). */
+:root .pp .key.ppOpen:not(:disabled) {
+  --lit: var(--key-solid-bevel);
+  --side: var(--key-solid-side);
+  --far: var(--sh-solid);
   color: white;
-  font-size: 15px;
-  font-weight: 700;
 }
-.pp .ppOpen.ppLong {
+:root .pp .key.ppOpen.ppLong:not(:disabled) {
   background: var(--up-solid);
 }
-.pp .ppOpen.ppShort {
+:root .pp .key.ppOpen.ppShort:not(:disabled) {
   background: var(--down-solid);
 }
-.pp .ppOpen.ppLong:hover:not(:disabled) {
+:root .pp .key.ppOpen.ppLong:hover:not(:disabled) {
   background: #0e6d4e;
 }
-.pp .ppOpen.ppShort:hover:not(:disabled) {
+:root .pp .key.ppOpen.ppShort:hover:not(:disabled) {
   background: #bf2330;
-}
-.pp .ppOpen:disabled {
-  background: var(--line);
-  color: var(--muted);
-  opacity: 1;
 }
 .ppFoot {
   color: var(--muted);
@@ -614,8 +631,8 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-key);
   font-size: 13px;
 }
 .ppNotice svg {
@@ -624,18 +641,20 @@
 .ppNoticeError {
   background: var(--pp-down-soft);
   color: var(--down-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--down) 28%, transparent);
 }
 .ppNoticeDone {
-  background: var(--pp-up-soft);
-  color: var(--up-strong);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mint) 30%, transparent);
 }
 
 /* ------------------------------------------------------------ positions */
-.ppPositions {
+:root .pp .plate.ppPositions {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 0 6px;
+  padding: 18px 0 8px;
 }
 .ppPositions > .ppNotice,
 .ppPositions > .ppPad,
@@ -650,8 +669,9 @@
   padding: 0 16px;
 }
 .ppPositionsHead h2 {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
 .ppPositionsHead h2 span {
   margin-left: 4px;
@@ -735,19 +755,21 @@
   font-size: 14px;
   font-weight: 700;
 }
-.ppSide {
-  padding: 1px 7px;
-  border-radius: 6px;
+span.ppSide {
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 760;
 }
-.ppSide.ppLong {
-  background: var(--pp-up-soft);
-  color: var(--pp-up);
+span.ppSide.ppLong {
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 1.5px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
-.ppSide.ppShort {
+span.ppSide.ppShort {
   background: var(--pp-down-soft);
-  color: var(--pp-down);
+  color: var(--down-strong);
+  box-shadow: 0 1.5px 0 color-mix(in srgb, var(--down) 35%, transparent);
 }
 .ppRules {
   display: flex;
@@ -764,7 +786,7 @@
   font-weight: 600;
 }
 .ppRules em {
-  color: var(--faint);
+  color: var(--muted);
   font-style: normal;
   font-weight: 500;
 }
@@ -776,9 +798,11 @@
 }
 .ppRiskBar {
   display: block;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--soft);
+  height: 8px;
+  padding: 1.5px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  box-shadow: inset 0 1px 2px var(--sh-sunk);
   overflow: hidden;
 }
 .ppRiskBar span {
@@ -790,7 +814,7 @@
   background: var(--up-solid);
 }
 .ppRisk.ppMedium .ppRiskBar span {
-  background: #e0a100;
+  background: var(--butter);
 }
 .ppRisk.ppHigh .ppRiskBar span {
   background: var(--down-solid);
@@ -807,50 +831,14 @@
   justify-content: flex-end;
   gap: 6px;
 }
-.pp .ppSoft {
-  gap: 5px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--ink);
+/* Row actions are small keys (.key.sm, .key.danger, .key.icon). */
+:root .pp .ppActions .key.sm {
+  min-height: 32px;
   font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
 }
-.pp .ppSoft:hover:not(:disabled) {
-  background: var(--soft-hover);
-}
-.pp .ppDanger {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  background: var(--down-solid);
-  color: white;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.pp .ppDanger:hover:not(:disabled) {
-  background: #bf2330;
-}
-.pp .ppIcon {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  color: var(--muted);
-}
-.pp .ppPrimary {
-  height: 44px;
-  padding: 0 18px;
-  border-radius: 999px;
-  background: var(--primary);
-  color: white;
-  font-size: 13px;
-  font-weight: 700;
-}
-.pp .ppPrimary:hover:not(:disabled) {
-  background: var(--primary-hover);
+:root .pp .ppActions .key.sm.icon {
+  width: 32px;
+  height: 32px;
 }
 .ppTable tr.ppExtra td {
   padding: 0 16px 14px;
@@ -860,9 +848,10 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-0);
 }
 .ppRulesFields {
   display: grid;
@@ -890,8 +879,8 @@
   align-self: start;
   padding-top: 21px;
 }
-.pp .ppRulesButtons .ppSoft {
-  height: 44px;
+:root .pp .ppRulesButtons .key {
+  min-height: 46px;
 }
 
 /* ------------------------------------------------------------ widths */
@@ -919,7 +908,7 @@
     flex: 0 0 auto;
     width: auto;
     min-width: 150px;
-    border: 1px solid var(--border);
+    box-shadow: var(--depth-0);
   }
   .ppAccount dl {
     display: grid;
@@ -928,6 +917,8 @@
   }
   .ppAccount dl > div {
     flex-direction: column;
+    /* Top-aligned: a value that wraps (2,477.65 USDC) doesn't push the others down to the foot. */
+    justify-content: flex-start;
     align-items: flex-start;
     border-top: 0;
     padding: 0;

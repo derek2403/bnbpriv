@@ -7,7 +7,7 @@
   gap: 12px;
   min-width: 0;
   padding: 12px 0;
-  border-block: 1px solid var(--border);
+  border-block: 1px dashed var(--line);
 }
 .pr .pfWeekly h3 {
   flex-shrink: 0;
@@ -18,9 +18,9 @@
 }
 .pr .pfPause {
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--border);
+  width: 30px;
+  height: 30px;
+  padding-bottom: var(--wall);
   border-radius: 50%;
   color: var(--muted);
 }
@@ -54,19 +54,14 @@
 }
 .pr .pfPill {
   gap: 8px;
-  height: 36px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  height: 38px;
+  padding: 0 14px var(--wall);
+  border-radius: var(--r-pill);
   background: var(--card);
   color: var(--ink);
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-.pr .pfPill:hover {
-  border-color: var(--line-strong);
-  background: var(--subtle);
 }
 .pfPill b {
   max-width: 260px;
@@ -115,19 +110,13 @@
 }
 .pr .pfBar h3 {
   margin-right: auto;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
-.pr .pfBar .prIcon {
-  background: none;
-}
-.pr .pfBar .prIcon:hover,
-.pr .pfBar .prIcon[aria-pressed="true"],
-.pr .pfBar .prIcon[aria-expanded="true"] {
-  background: var(--soft);
-}
-.pr .pfBar .prIcon[aria-pressed="true"] {
-  color: var(--accent);
+/* Search, sort and starred are small round keys; on, they stay pressed in. */
+.pr .pfBar .key.icon[aria-pressed="true"] {
+  color: var(--plum);
 }
 .pfTopics {
   display: flex;
@@ -135,16 +124,19 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.pfTopics {
+  padding-top: 2px;
+}
 .pr .pfTopics button {
   flex-shrink: 0;
   height: 36px;
-  padding: 0 14px;
+  padding: 0 14px var(--wall);
+  border-radius: var(--r-pill);
   color: var(--muted);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
 }
 .pr .pfTopics button[aria-checked="true"] {
-  background: var(--soft);
   color: var(--ink);
 }
 
@@ -152,7 +144,7 @@
 .pfGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
-  gap: 12px;
+  gap: 18px 14px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -164,21 +156,21 @@
   gap: 12px;
   min-width: 0;
   min-height: 208px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
+  padding: 16px;
+  border-radius: var(--r-lg);
   background: var(--card);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.04);
+  box-shadow: var(--depth-1);
 }
-.pfCard:hover {
-  border-color: var(--line-strong);
-}
+/* The market a link opened: ringed in the selection colour. */
 .pfCard.linked {
-  border-color: var(--select);
-  box-shadow: 0 0 0 1px var(--select);
+  box-shadow:
+    inset 0 0 0 2px var(--select),
+    0 0 0 1px var(--line),
+    0 4px 0 color-mix(in srgb, var(--select) 45%, var(--card-wall)),
+    0 18px 30px -18px var(--sh-far);
 }
 .pfWait {
-  background: var(--soft);
+  background: var(--subtle);
   animation: pfWait 1.4s ease-in-out infinite alternate;
 }
 @keyframes pfWait {
@@ -196,31 +188,33 @@
   align-items: center;
   gap: 10px;
 }
+/* The topic's icon as a little block with a wall. */
 .pfIcon {
   display: grid;
   flex-shrink: 0;
   place-items: center;
   width: 44px;
   height: 44px;
-  border-radius: 10px;
-  background: var(--soft);
-  color: var(--accent);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--plum);
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.1), 0 2px 4px -1px var(--sh-near);
 }
 .pfIcon.gold {
-  background: var(--warn-soft);
-  color: var(--warn);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
 }
 .pfIcon.green {
-  background: var(--up-soft);
-  color: var(--up);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
 }
 .pfIcon.blue {
-  background: color-mix(in srgb, #3b6fe0 16%, var(--card));
-  color: color-mix(in srgb, #3b6fe0 70%, var(--ink));
+  background: var(--sky-soft);
+  color: var(--sky-ink);
 }
 .pfIcon.violet {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--lilac-soft);
+  color: var(--lilac-ink);
 }
 .pr .pfHead h4 {
   display: -webkit-box;
@@ -243,9 +237,9 @@
 .pr .pfRound {
   width: 34px;
   height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  color: var(--accent);
+  padding-bottom: var(--wall);
+  border-radius: 11px;
+  color: var(--plum);
 }
 
 /* The chance, as a half ring */
@@ -260,18 +254,18 @@
 }
 .pfGauge path {
   fill: none;
-  stroke: var(--line);
+  stroke: var(--key-well);
   stroke-linecap: round;
-  stroke-width: 5;
+  stroke-width: 7;
 }
 .pfGauge .pfArc {
-  stroke: var(--up-solid);
+  stroke: var(--mint);
 }
 .pfGauge.low .pfArc {
   stroke: var(--down-solid);
 }
 .pfGauge.mid .pfArc {
-  stroke: #e0a72e;
+  stroke: var(--butter);
 }
 .pfGauge b {
   margin-top: -24px;
@@ -300,16 +294,17 @@
   font-weight: 650;
 }
 .pr .pfBig {
-  height: 44px;
-  padding: 0 10px;
+  height: 46px;
+  padding: 0 10px var(--wall);
+  border-radius: var(--r-key);
   font-size: 15px;
 }
 .pr .pfSmall {
   min-width: 42px;
   max-width: 84px;
-  height: 32px;
-  padding: 0 9px;
-  border-radius: 8px;
+  height: 34px;
+  padding: 0 9px var(--wall);
+  border-radius: 10px;
   font-size: 13px;
 }
 .pfBig span,
@@ -319,8 +314,8 @@
   white-space: nowrap;
 }
 .pr .pfCard .yes {
-  background: var(--up-soft);
-  color: var(--up-strong);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
 }
 .pr .pfCard .no {
   background: var(--down-soft);
@@ -378,7 +373,7 @@
   height: 24px;
   margin-left: auto;
   padding: 0 8px;
-  color: var(--accent);
+  color: var(--plum);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -395,10 +390,10 @@
   border-radius: 50%;
   background: var(--down-solid);
 }
-.pr .pfLoadMore {
+:root .pr .pfLoadMore {
   align-self: center;
-  height: 36px;
-  padding: 0 18px;
+  min-height: 40px;
+  padding: 0 20px var(--wall);
 }
 
 /* The bet ticket and "Your bets", in dialogs */
@@ -414,10 +409,12 @@
   gap: 14px;
   font: 500 14px/1.45 var(--wallet-font);
 }
-.pfDialog .prCard {
+/* In a dialog the card is the sheet's content: no plate of its own. */
+:root .pfDialog .plate.prCard {
   padding: 0;
-  border: 0;
   border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .pfDialog .prAmount input {
   margin: 0;
@@ -435,7 +432,7 @@
   margin: 0;
 }
 .pfDialog > details {
-  border-top: 1px solid var(--border);
+  border-top: 1px dashed var(--line);
 }
 .pfDialog > details > summary {
   padding: 12px 0;

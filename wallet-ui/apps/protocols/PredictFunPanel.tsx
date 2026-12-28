@@ -558,7 +558,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
           <h3>All markets</h3>
           <button
             type="button"
-            className="prGhost"
+            className="key sm"
             onClick={() => {
               action.clear();
               setDialog("bets");
@@ -566,13 +566,13 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
           >
             Your bets
           </button>
-          <button type="button" className="prIcon" aria-label="Search markets" aria-expanded={tools === "search"} onClick={() => setTools((t) => (t === "search" ? null : "search"))}>
+          <button type="button" className="key sm icon" aria-label="Search markets" aria-expanded={tools === "search"} onClick={() => setTools((t) => (t === "search" ? null : "search"))}>
             <Search size={18} />
           </button>
-          <button type="button" className="prIcon" aria-label="Sort markets" aria-expanded={tools === "sort"} onClick={() => setTools((t) => (t === "sort" ? null : "sort"))}>
+          <button type="button" className="key sm icon" aria-label="Sort markets" aria-expanded={tools === "sort"} onClick={() => setTools((t) => (t === "sort" ? null : "sort"))}>
             <SlidersHorizontal size={18} />
           </button>
-          <button type="button" className="prIcon" aria-label="Starred markets" aria-pressed={onlyStarred} onClick={() => setOnlyStarred((x) => !x)}>
+          <button type="button" className="key sm icon" aria-label="Starred markets" aria-pressed={onlyStarred} onClick={() => setOnlyStarred((x) => !x)}>
             <Star size={18} fill={onlyStarred ? "currentColor" : "none"} />
           </button>
           <Reload onClick={() => void loadMarkets(search.trim() || undefined)} loading={listLoading} />
@@ -587,7 +587,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
               placeholder="Search markets"
               aria-label="Search for a market"
             />
-            <button type="button" className="prMax" onClick={() => void loadMarkets(search.trim() || undefined)}>
+            <button type="button" className="key sm prMax" onClick={() => void loadMarkets(search.trim() || undefined)}>
               Search
             </button>
           </div>
@@ -615,7 +615,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
           </ul>
         )}
         {cursor && !onlyStarred && cards.length > 0 && (
-          <button type="button" className="prGhost pfLoadMore" onClick={() => void loadMarkets(search.trim() || undefined, cursor)} disabled={listLoading}>
+          <button type="button" className="key sm pfLoadMore" onClick={() => void loadMarkets(search.trim() || undefined, cursor)} disabled={listLoading}>
             {listLoading ? "Loading…" : "Show more markets"}
           </button>
         )}
@@ -708,7 +708,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
               {usdtBalance === 0n && side === "buy" && state && (
                 <div className="ppNeed">
                   <span>This account has no test USDT yet. Predict&apos;s faucet is free and public.</span>
-                  <button type="button" className="prGhost" onClick={() => void run("mint", (a, opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts))} disabled={busy}>
+                  <button type="button" className="key sm" onClick={() => void run("mint", (a, opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts))} disabled={busy}>
                     {action.busy === "mint" ? "Getting test USDT…" : "Get 100 test USDT"}
                   </button>
                 </div>
@@ -719,7 +719,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
                 </p>
               )}
               {busy && action.busy === "order" && <ProgressSteps progress={action.progress} />}
-              <button type="button" className="prPrimary" onClick={() => void submit()} disabled={busy || !input || !quote || accountBlocked}>
+              <button type="button" className="key primary" onClick={() => void submit()} disabled={busy || !input || !quote || accountBlocked}>
                 {action.busy === "order" ? "Placing…" : side === "buy" ? `Buy ${o.name}` : `Sell ${o.name}`}
               </button>
               {loggedIn === false && <p className="prHint">Your first order also logs this account in to Predict.fun (a signed message, on the same sheet).</p>}
@@ -823,7 +823,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
             max={shareOp === "merge" && mergeMost > 0 ? String(Math.floor(mergeMost * 100) / 100) : undefined}
             disabled={busy}
           />
-          <button type="button" className="prPrimary" onClick={() => void shares()} disabled={busy || !shareAmount.trim() || (shareOp === "convert" && picked.length === 0)}>
+          <button type="button" className="key primary" onClick={() => void shares()} disabled={busy || !shareAmount.trim() || (shareOp === "convert" && picked.length === 0)}>
             {action.busy === "shares" ? "Working…" : shareOp === "split" ? "Split" : shareOp === "merge" ? "Merge" : shareOp === "convert" ? "Convert" : SET_LABELS[setOp]}
           </button>
         </Card>
@@ -850,30 +850,30 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
               </p>
             )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
-              <button type="button" className="prGhost" onClick={() => void run("mint", (a, opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts))} disabled={busy}>
+              <button type="button" className="key sm" onClick={() => void run("mint", (a, opts) => a.actions.getTestUsdt(subWallet, 100n * E18, opts))} disabled={busy}>
                 {action.busy === "mint" ? "Getting test USDT…" : "Get 100 test USDT"}
               </button>
               {loggedIn ? (
-                <button type="button" className="prGhost" onClick={() => void logout()} disabled={busy}>
+                <button type="button" className="key sm" onClick={() => void logout()} disabled={busy}>
                   <LogOut size={14} /> Log out of Predict.fun
                 </button>
               ) : (
-                <button type="button" className="prGhost" onClick={() => void run("login", (a, opts) => a.actions.login(subWallet, opts))} disabled={busy}>
+                <button type="button" className="key sm" onClick={() => void run("login", (a, opts) => a.actions.login(subWallet, opts))} disabled={busy}>
                   <LogIn size={14} /> {action.busy === "login" ? "Logging in…" : "Log in to Predict.fun"}
                 </button>
               )}
               {wonAny && (
-                <button type="button" className="prGhost" onClick={() => void run("redeemAll", (a, opts) => a.actions.redeemAll(subWallet, opts))} disabled={busy}>
+                <button type="button" className="key sm" onClick={() => void run("redeemAll", (a, opts) => a.actions.redeemAll(subWallet, opts))} disabled={busy}>
                   {action.busy === "redeemAll" ? "Redeeming…" : "Redeem everything that won"}
                 </button>
               )}
               {orders.length > 1 && (
-                <button type="button" className="prGhost" onClick={() => void run("cancelAll", (a, opts) => a.actions.cancelOrders(subWallet, orders.map(orderOf), opts))} disabled={busy}>
+                <button type="button" className="key sm" onClick={() => void run("cancelAll", (a, opts) => a.actions.cancelOrders(subWallet, orders.map(orderOf), opts))} disabled={busy}>
                   {action.busy === "cancelAll" ? "Cancelling…" : "Cancel all orders"}
                 </button>
               )}
               {legacyOrders.length > 0 && (
-                <button type="button" className="prGhost" onClick={() => void run("nonce", (a, opts) => a.actions.cancelAllLegacyOnChain(subWallet, opts))} disabled={busy}>
+                <button type="button" className="key sm" onClick={() => void run("nonce", (a, opts) => a.actions.cancelAllLegacyOnChain(subWallet, opts))} disabled={busy}>
                   {action.busy === "nonce" ? "Cancelling…" : "Cancel every legacy order on-chain"}
                 </button>
               )}
@@ -887,21 +887,21 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
               action={(p) =>
                 p.kind === "order" ? (
                   <>
-                    <button type="button" className="prGhost" onClick={() => void run("cancel", (a, opts) => a.actions.cancelOrder(subWallet, orderOf(p), opts))} disabled={busy}>
+                    <button type="button" className="key sm" onClick={() => void run("cancel", (a, opts) => a.actions.cancelOrder(subWallet, orderOf(p), opts))} disabled={busy}>
                       {action.busy === "cancel" ? "Cancelling…" : "Cancel"}
                     </button>
                     {signed.includes(orderOf(p).hash) && (
-                      <button type="button" className="prGhost" onClick={() => void run("cancelChain", (a, opts) => a.actions.cancelOnChain(subWallet, [orderOf(p).hash], opts))} disabled={busy} title="Makes its signature unusable for good; one transaction, with a small network fee">
+                      <button type="button" className="key sm" onClick={() => void run("cancelChain", (a, opts) => a.actions.cancelOnChain(subWallet, [orderOf(p).hash], opts))} disabled={busy} title="Makes its signature unusable for good; one transaction, with a small network fee">
                         {action.busy === "cancelChain" ? "Cancelling…" : "Cancel on-chain"}
                       </button>
                     )}
                   </>
                 ) : p.rows.some((r) => r.label === "Status" && r.value.startsWith("Won")) ? (
-                  <button type="button" className="prGhost" onClick={() => void redeem(p)} disabled={busy}>
+                  <button type="button" className="key sm" onClick={() => void redeem(p)} disabled={busy}>
                     {action.busy === "redeem" ? "Redeeming…" : "Redeem"}
                   </button>
                 ) : p.rows.some((r) => r.label === "Status" && r.value === "Open") ? (
-                  <button type="button" className="prGhost" onClick={() => void sellFrom(p)} disabled={busy}>
+                  <button type="button" className="key sm" onClick={() => void sellFrom(p)} disabled={busy}>
                     Sell
                   </button>
                 ) : null
@@ -918,7 +918,7 @@ export default function PredictFunPanel({ subWallet, wallet, changed, hidden, mo
                 </p>
                 <button
                   type="button"
-                  className="prGhost"
+                  className="key sm"
                   onClick={() => void run("exclude", (a, opts) => (exclusion.active || exclusion.pending ? a.actions.cancelSelfExclusion(subWallet, opts) : a.actions.selfExclude(subWallet, opts)))}
                   disabled={busy}
                 >

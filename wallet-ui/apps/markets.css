@@ -4,7 +4,7 @@
   --pm-yes-soft: var(--up-soft);
   --pm-no: var(--down);
   --pm-no-soft: var(--down-soft);
-  padding: 24px 28px 40px;
+  padding: 18px 24px 40px;
   color: var(--ink);
   font: 500 14px/1.45 var(--wallet-font);
 }
@@ -49,8 +49,8 @@
 .pmNet {
   flex-shrink: 0;
   padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
@@ -60,12 +60,12 @@
 .pmGrid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
-  gap: 20px;
+  gap: 20px 18px;
   align-items: start;
 }
 .pmSide {
   display: grid;
-  gap: 16px;
+  gap: 20px;
   min-width: 0;
 }
 .pmBar {
@@ -76,14 +76,15 @@
   margin-bottom: 12px;
 }
 .pmBar h2 {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
 .pmLabel {
   display: block;
   color: var(--muted);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 650;
 }
 .pmEmpty {
   padding: 18px 0;
@@ -92,55 +93,53 @@
   text-align: center;
 }
 
-/* Filter chips */
-.pmChips {
-  display: flex;
+/* Filter: a segmented control (.seg), each option with its count. */
+.pm .pmChips > button {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-}
-.pm .pmChips button {
-  gap: 6px;
-  padding: 5px 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 13px;
 }
 .pm .pmChips button span {
   color: inherit;
   font-size: 12px;
-  opacity: 0.7;
-}
-.pm .pmChips button[aria-selected="true"] {
-  border-color: var(--select);
-  background: var(--select);
-  color: white;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Market cards */
+/* Market cards: plates you press to pick (lift on hover); the picked one is ringed in the selection colour. */
 .pmList {
   display: grid;
-  gap: 10px;
+  gap: 16px;
 }
 .pm .pmCard {
   display: block;
   width: 100%;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
+  margin-bottom: 4px;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: var(--r-lg);
   background: var(--card);
+  color: var(--ink);
   text-align: left;
+  box-shadow: var(--depth-1);
   transition:
-    border-color 0.12s ease,
-    box-shadow 0.12s ease;
+    translate var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
 }
-.pm .pmCard:hover {
-  background: var(--card);
-  border-color: var(--line-strong);
+.pm .pmCard:hover:not(:disabled) {
+  translate: 0 -2px;
+  box-shadow: var(--depth-1-hover);
+}
+.pm .pmCard:active:not(:disabled) {
+  translate: 0 3px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.5), 0 0 0 1px var(--line), 0 1px 0 var(--card-wall);
+  transition-duration: var(--dur-tap);
 }
 .pm .pmCard[aria-pressed="true"] {
-  border-color: var(--ink);
-  box-shadow: 0 0 0 1px var(--ink);
+  box-shadow:
+    inset 0 0 0 2px var(--select),
+    0 0 0 1px var(--line),
+    0 4px 0 color-mix(in srgb, var(--select) 45%, var(--card-wall)),
+    0 18px 30px -18px var(--sh-far);
 }
 .pm .pmCard:disabled {
   cursor: default;
@@ -148,12 +147,11 @@
 }
 .pmSkeleton {
   height: 132px;
-  background: linear-gradient(90deg, var(--soft), var(--subtle), var(--soft)) 0 0 / 200% 100%;
-  animation: pmShimmer 1.2s linear infinite;
+  animation: pmPulse 1.2s ease-in-out infinite;
 }
-@keyframes pmShimmer {
-  to {
-    background-position: -200% 0;
+@keyframes pmPulse {
+  50% {
+    opacity: 0.55;
   }
 }
 .pmCardTop {
@@ -162,29 +160,36 @@
   gap: 8px;
   margin-bottom: 8px;
 }
+/* Status and "You staked" are chips. */
 .pmStatus,
 .pmYours {
-  padding: 2px 8px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
 }
 .pmStatus.open {
-  background: var(--pm-yes-soft);
-  color: var(--pm-yes);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 .pmStatus.closed {
-  background: var(--soft);
+  background: var(--key-well);
   color: var(--muted);
 }
 .pmStatus.resolved {
   background: var(--fill);
   color: white;
+  box-shadow: 0 2px 0 rgb(0 0 0 / 0.3);
 }
 .pmYours {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--plum);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--select) 30%, transparent);
 }
 .pmWhen {
   display: flex;
@@ -197,9 +202,10 @@
 }
 .pmQuestion {
   display: block;
-  margin-bottom: 12px;
-  font-size: 16px;
-  font-weight: 600;
+  margin: 2px 0 14px;
+  font-size: var(--t-17);
+  font-weight: 700;
+  letter-spacing: -0.01em;
   line-height: 1.35;
 }
 .pmOutcomes {
@@ -207,13 +213,15 @@
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 8px;
 }
+/* Each outcome a sunk well. */
 .pmOutcome {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--soft);
+  padding: 10px 12px;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
 .pmOutcomeName {
   display: flex;
@@ -236,8 +244,8 @@
   font-variant-numeric: tabular-nums;
 }
 .pmOutcome.won {
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px currentColor;
+  background: var(--mint-soft);
+  box-shadow: inset 0 0 0 1.5px currentColor;
 }
 .pmOutcome.won.yes {
   color: var(--pm-yes);
@@ -245,8 +253,15 @@
 .pmOutcome.won.no {
   color: var(--pm-no);
 }
-.pmOutcome.lost {
-  opacity: 0.6;
+/* The losing side of a settled market: muted text (AA) and a neutral bar, not a faded block. */
+.pmOutcome.lost .pmOutcomeName,
+.pmOutcome.lost .pmOutcomeName em,
+.pmOutcome.lost .pmOutcomeTotal {
+  color: var(--muted);
+}
+.pmOutcome.lost.lost .pmShareBar i {
+  background: var(--line-strong);
+  box-shadow: none;
 }
 .pmOutcomeTotal {
   color: var(--ink);
@@ -255,17 +270,20 @@
 }
 .pmShareBar {
   display: block;
-  height: 4px;
-  margin-top: 2px;
-  border-radius: 2px;
-  background: var(--border);
+  height: 8px;
+  margin-top: 4px;
+  padding: 1.5px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
+  box-shadow: inset 0 1px 2px var(--sh-sunk);
   overflow: hidden;
 }
 .pmShareBar i {
   display: block;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--r-pill);
   background: var(--ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4);
 }
 .pmOutcome.yes .pmShareBar i {
   background: var(--up-solid);
@@ -281,18 +299,12 @@
   font-size: 12px;
 }
 
-/* Stake panel */
-.pmPanel,
-.pmStakes {
-  padding: 18px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
-}
+/* Stake panel and your stakes: plates (.plate in the markup). */
 .pmPanelQuestion {
   margin-top: 4px;
-  font-size: 17px;
-  font-weight: 700;
+  font-size: var(--t-20);
+  font-weight: 760;
+  letter-spacing: -0.015em;
   line-height: 1.3;
 }
 .pmPanelWhen {
@@ -303,25 +315,30 @@
   color: var(--muted);
   font-size: 12px;
 }
+/* Room between the "Closes in" line and the Yes / No keys under it (their walls and shadows). */
+.pmPanelWhen + .pmChoice {
+  margin-top: 12px;
+}
 .pmChoice {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 10px;
   margin-bottom: 16px;
 }
+/* Yes / No: big keys; the picked one stays pressed in, on its colour's tint, ringed. */
 .pm .pmChoiceBtn {
   flex-direction: column;
   gap: 2px;
-  min-height: 78px;
-  padding: 12px;
-  border: 1.5px solid var(--border);
-  border-radius: 14px;
+  min-height: 84px;
+  padding: 12px 12px calc(12px + var(--wall));
+  border: 0;
+  border-radius: var(--r-md);
   background: var(--card);
 }
 .pm .pmChoiceBtn b {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: var(--t-26);
+  font-weight: 790;
+  letter-spacing: -0.02em;
 }
 .pm .pmChoiceBtn small {
   color: var(--muted);
@@ -333,20 +350,16 @@
 .pm .pmChoiceBtn.no b {
   color: var(--pm-no);
 }
-.pm .pmChoiceBtn:hover {
-  background: var(--soft);
-}
 .pm .pmChoiceBtn[aria-checked="true"] {
-  border-color: var(--ink);
-  background: var(--soft);
+  background: var(--key-well);
 }
-.pm .pmChoiceBtn.yes[aria-checked="true"] {
-  border-color: var(--pm-yes);
+:root .pm .pmChoiceBtn.yes[aria-checked="true"] {
   background: var(--pm-yes-soft);
+  box-shadow: inset 0 2px 5px var(--sh-sunk), inset 0 0 0 2px var(--pm-yes);
 }
-.pm .pmChoiceBtn.no[aria-checked="true"] {
-  border-color: var(--pm-no);
+:root .pm .pmChoiceBtn.no[aria-checked="true"] {
   background: var(--pm-no-soft);
+  box-shadow: inset 0 2px 5px var(--sh-sunk), inset 0 0 0 2px var(--pm-no);
 }
 .pm .pmChoiceBtn[aria-checked="true"] small {
   color: inherit;
@@ -365,34 +378,38 @@
 .pmField {
   display: block;
 }
+/* The amount: a well. */
 .pmInput {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--soft);
-  transition: border-color 0.12s ease;
+  margin-top: 8px;
+  padding: 4px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
+  transition: box-shadow var(--dur-base) var(--ease-out);
 }
 .pmInput:focus-within {
-  border-color: var(--ink);
-  background: var(--card);
+  box-shadow: var(--depth-well-focus);
 }
 .pmInput.invalid {
-  border-color: var(--pm-no);
+  box-shadow: inset 0 2px 4px var(--sh-sunk), inset 0 0 0 1.5px var(--down);
 }
 .pmInput input {
   flex: 1;
   min-width: 0;
-  height: 48px;
+  height: 52px;
   border: 0;
   outline: none;
   background: none;
-  font-size: 20px;
-  font-weight: 600;
+  color: var(--ink);
+  font: 760 26px var(--f-sans);
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+}
+.pmInput input::placeholder {
+  color: var(--faint);
 }
 .pmInput > span {
   color: var(--muted);
@@ -414,63 +431,59 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* Quick amounts: small keys (bridge). */
 .pmQuick {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 3px;
 }
 .pm .pmQuick button {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--soft);
+  min-width: 40px;
+  min-height: 32px;
+  padding: 0 10px var(--wall);
+  border-radius: 10px;
+  background: var(--card);
   color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-}
-.pm .pmQuick button:hover {
-  background: var(--soft-hover);
+  font-size: 13px;
+  font-weight: 650;
 }
 .pm .pmQuick button:disabled {
   cursor: default;
-  opacity: 0.5;
 }
 .pmFieldError {
   margin-top: 6px;
   color: var(--pm-no);
   font-size: 12px;
 }
+/* What stays private: an info row with a mint lock cap. */
 .pmPrivacy {
   display: flex;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   margin: 16px 0;
   padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  border-radius: 18px;
+  background: var(--subtle);
   color: var(--muted);
   font-size: 13px;
   line-height: 1.45;
+  box-shadow: var(--depth-0);
 }
-.pmPrivacy svg {
-  margin-top: 1px;
-  color: var(--ink);
+.pmPrivacy > svg:first-child {
+  box-sizing: border-box;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 9px;
+  border-radius: 11px;
+  background: var(--mint);
+  color: #053b28;
+  stroke-width: 2.3;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 .pm .pmPrimary {
   gap: 8px;
-  width: 100%;
-  height: 48px;
-  padding: 0 20px;
-  border-radius: 40px;
-  background: var(--primary);
-  color: white;
-  font-size: 15px;
-  font-weight: 600;
-}
-.pm .pmPrimary:hover {
-  background: var(--primary-hover);
-}
-.pm .pmPrimary:disabled {
-  background: var(--line-strong);
-  cursor: default;
-  opacity: 1;
 }
 .pmHint {
   margin-top: 8px;
@@ -484,8 +497,9 @@
   align-items: flex-start;
   margin-bottom: 16px;
   padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-0);
 }
 .pmWinner span {
   display: flex;
@@ -507,8 +521,9 @@
   gap: 8px;
   margin: 14px 0 0;
   padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-0);
   list-style: none;
   font-size: 13px;
 }
@@ -562,28 +577,31 @@
   align-items: flex-start;
   gap: 8px;
   margin-top: 14px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--soft);
+  padding: 12px 14px;
+  border-radius: var(--r-key);
+  background: var(--subtle);
   color: var(--muted);
   font-size: 13px;
+  box-shadow: var(--depth-0);
 }
 .pmNotice svg {
   margin-top: 1px;
 }
 .pmNotice.error {
   background: var(--pm-no-soft);
-  color: var(--pm-no);
+  color: var(--down-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--down) 28%, transparent);
 }
 .pmNotice.success {
-  background: var(--pm-yes-soft);
-  color: var(--pm-yes);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mint) 30%, transparent);
 }
 
 /* Your stakes */
 .pmTotal {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--t-20);
+  font-weight: 780;
   font-variant-numeric: tabular-nums;
 }
 .pmSub {
@@ -600,7 +618,7 @@
   list-style: none;
 }
 .pmStakeList li + li {
-  border-top: 1px solid var(--border);
+  border-top: 1px dashed var(--line);
 }
 .pm .pmStake {
   display: grid;
@@ -616,7 +634,7 @@
   text-align: left;
 }
 .pm .pmStake:hover {
-  background: var(--soft);
+  background: var(--subtle);
 }
 .pm .pmStake:disabled {
   cursor: default;
@@ -641,19 +659,21 @@
 }
 .pmSidePill,
 .pmResult {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--soft);
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--key-well);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .pmSidePill.yes {
-  background: var(--pm-yes-soft);
-  color: var(--pm-yes);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 1.5px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 .pmSidePill.no {
   background: var(--pm-no-soft);
-  color: var(--pm-no);
+  color: var(--down-strong);
+  box-shadow: 0 1.5px 0 color-mix(in srgb, var(--down) 35%, transparent);
 }
 .pmResult {
   color: var(--muted);

@@ -248,7 +248,7 @@ function Setup({ account, action, subWallet, claimed, ownFunds }: { account: Acc
       {ownFunds && !cooldown && <p className="prHint asterStart">{ownFunds} Adding funds from SNAP! is optional.</p>}
       {account.accountOpen && <p className="prHint">This account already has an Aster account. Approving this device's trading key reconnects it.</p>}
       {cooldown && account.faucet?.nextAt && <p className="prHint">The faucet opens again at {clock(account.faucet.nextAt)}. You can approve the key now.</p>}
-      <button type="button" className="prPrimary" onClick={() => void start()} disabled={busy}>
+      <button type="button" className="key primary" onClick={() => void start()} disabled={busy}>
         {action.busy === "setup" ? <LoaderCircle size={15} className="prSpin" /> : null}
         {cooldown ? "Approve trading key" : "Get test margin"}
       </button>
@@ -309,7 +309,7 @@ function Margin({ account, action, hidden, subWallet, claim: arriving, claimed }
       )}
       <div className="prForm">
         {claimable ? (
-          <button type="button" className="prGhost" onClick={() => void claim()} disabled={action.busy !== null}>
+          <button type="button" className="key sm" onClick={() => void claim()} disabled={action.busy !== null}>
             {action.busy === "claim" ? <LoaderCircle size={15} className="prSpin" /> : null}
             Claim {f!.usdt.toLocaleString("en-US")} test USDT
           </button>
@@ -504,7 +504,7 @@ function Ticket({ aster, markets, account, action, subWallet, hidden, claim, sta
         ) : (
           <p className="prHint">{"error" in check ? check.error : ""}</p>
         )}
-        <button type="button" className="prPrimary" onClick={submit} disabled={busy || !("plan" in check)}>
+        <button type="button" className="key primary" onClick={submit} disabled={busy || !("plan" in check)}>
           {action.busy === "order" ? <LoaderCircle size={15} className="prSpin" /> : null}
           {side === "long" ? "Long" : "Short"} {m.base}
         </button>
@@ -571,21 +571,21 @@ function Book({ aster, account, markets, action, subWallet, hidden }: { aster: A
       const pos = account.positions.find((x) => `${x.symbol}:${x.side}` === p.id);
       return (
         <>
-          <button type="button" className="prGhost" onClick={() => void run(`close:${p.id}`, (o) => aster.actions.closePosition(subWallet, p.id, o))} disabled={busy}>
+          <button type="button" className="key sm" onClick={() => void run(`close:${p.id}`, (o) => aster.actions.closePosition(subWallet, p.id, o))} disabled={busy}>
             {action.busy === `close:${p.id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Close at market
           </button>
           {pos?.marginType === "isolated" && (
-            <button type="button" className="prGhost" onClick={() => setMarginFor(marginFor === p.id ? null : p.id)} disabled={busy}>
+            <button type="button" className="key sm" onClick={() => setMarginFor(marginFor === p.id ? null : p.id)} disabled={busy}>
               Position margin
             </button>
           )}
           {marginFor === p.id && pos && (
             <div className="prForm">
               <AmountInput label="Amount" symbol="USDT" value={marginAmount} onChange={setMarginAmount} disabled={busy} ariaLabel={`Margin amount for ${symbol}`} />
-              <button type="button" className="prGhost" disabled={busy} onClick={() => void run(`margin:${p.id}`, (o) => aster.actions.adjustMargin(subWallet, symbol, clean(marginAmount), "add", pos.side, o))}>
+              <button type="button" className="key sm" disabled={busy} onClick={() => void run(`margin:${p.id}`, (o) => aster.actions.adjustMargin(subWallet, symbol, clean(marginAmount), "add", pos.side, o))}>
                 Add
               </button>
-              <button type="button" className="prGhost" disabled={busy} onClick={() => void run(`margin:${p.id}`, (o) => aster.actions.adjustMargin(subWallet, symbol, clean(marginAmount), "remove", pos.side, o))}>
+              <button type="button" className="key sm" disabled={busy} onClick={() => void run(`margin:${p.id}`, (o) => aster.actions.adjustMargin(subWallet, symbol, clean(marginAmount), "remove", pos.side, o))}>
                 Remove
               </button>
             </div>
@@ -600,13 +600,13 @@ function Book({ aster, account, markets, action, subWallet, hidden }: { aster: A
       const m = markets.find((x) => x.symbol === o.symbol);
       return (
         <>
-          <button type="button" className="prGhost" onClick={() => void run(`cancel:${id}`, (opts) => aster.actions.cancelOrder(subWallet, o.symbol, id, opts))} disabled={busy}>
+          <button type="button" className="key sm" onClick={() => void run(`cancel:${id}`, (opts) => aster.actions.cancelOrder(subWallet, o.symbol, id, opts))} disabled={busy}>
             {action.busy === `cancel:${id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Cancel
           </button>
           {o.type === "LIMIT" && (
             <button
               type="button"
-              className="prGhost"
+              className="key sm"
               disabled={busy}
               onClick={() => {
                 setEditing(editing === id ? null : id);
@@ -621,7 +621,7 @@ function Book({ aster, account, markets, action, subWallet, hidden }: { aster: A
             <div className="prForm">
               <AmountInput label="New price" symbol="USDT" value={editPrice} onChange={setEditPrice} disabled={busy} ariaLabel={`New price for order ${id}`} />
               <AmountInput label="New size" symbol={base(o.symbol)} value={editSize} onChange={setEditSize} disabled={busy} ariaLabel={`New size for order ${id}`} />
-              <button type="button" className="prGhost" disabled={busy} onClick={() => void run(`edit:${id}`, (opts) => aster.actions.modifyOrder(subWallet, o.symbol, id, { price: clean(editPrice), quantity: clean(editSize) }, opts)).then(() => setEditing(null))}>
+              <button type="button" className="key sm" disabled={busy} onClick={() => void run(`edit:${id}`, (opts) => aster.actions.modifyOrder(subWallet, o.symbol, id, { price: clean(editPrice), quantity: clean(editSize) }, opts)).then(() => setEditing(null))}>
                 Save
               </button>
             </div>
@@ -637,7 +637,7 @@ function Book({ aster, account, markets, action, subWallet, hidden }: { aster: A
       {symbolsWithOrders.length > 0 && (
         <div className="prForm">
           {symbolsWithOrders.map((s) => (
-            <button key={s} type="button" className="prGhost" onClick={() => void run(`cancelAll:${s}`, (o) => aster.actions.cancelAll(subWallet, s, o))} disabled={busy}>
+            <button key={s} type="button" className="key sm" onClick={() => void run(`cancelAll:${s}`, (o) => aster.actions.cancelAll(subWallet, s, o))} disabled={busy}>
               {action.busy === `cancelAll:${s}` ? <LoaderCircle size={14} className="prSpin" /> : null} Cancel all {base(s)} orders
             </button>
           ))}
@@ -738,7 +738,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
     return (
       <Card title="Spot">
         <p className="prHint">This account's trading key was approved for perps only. One signature lets it trade spot too (it still can't withdraw).</p>
-        <button type="button" className="prPrimary" disabled={busy} onClick={() => void action.run("enable", (opts) => aster.actions.enableSpot(subWallet, opts), (r) => r.detail)}>
+        <button type="button" className="key primary" disabled={busy} onClick={() => void action.run("enable", (opts) => aster.actions.enableSpot(subWallet, opts), (r) => r.detail)}>
           {action.busy === "enable" ? <LoaderCircle size={15} className="prSpin" /> : null} Enable spot
         </button>
         <ErrorText text={action.error} />
@@ -779,7 +779,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
           ) : (
             <p className="prHint">{"error" in check ? check.error : ""}</p>
           )}
-          <button type="button" className="prPrimary" disabled={busy || !("plan" in check)} onClick={() => input && void action.run("spot", (opts) => aster.actions.spotOrder(subWallet, input, opts), (r) => r.detail)}>
+          <button type="button" className="key primary" disabled={busy || !("plan" in check)} onClick={() => input && void action.run("spot", (opts) => aster.actions.spotOrder(subWallet, input, opts), (r) => r.detail)}>
             {action.busy === "spot" ? <LoaderCircle size={15} className="prSpin" /> : null}
             {side === "buy" ? "Buy" : "Sell"} {m.base} on spot
           </button>
@@ -802,7 +802,7 @@ function Spot({ aster, subWallet, hidden, after, changed }: { aster: Aster; subW
             valueUsd: o.price * o.quantity || null,
           }))}
           action={(p) => (
-            <button type="button" className="prGhost" disabled={busy} onClick={() => void action.run(`spotCancel:${p.id}`, (opts) => aster.actions.spotCancel(subWallet, acct.orders.find((o) => o.orderId === p.id)!.symbol, p.id, opts), (r) => r.detail)}>
+            <button type="button" className="key sm" disabled={busy} onClick={() => void action.run(`spotCancel:${p.id}`, (opts) => aster.actions.spotCancel(subWallet, acct.orders.find((o) => o.orderId === p.id)!.symbol, p.id, opts), (r) => r.detail)}>
               {action.busy === `spotCancel:${p.id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Cancel
             </button>
           )}
@@ -878,7 +878,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
                 token={<TokenSelect compact ariaLabel="Transfer asset" value={tAssets.includes(tAsset) ? tAsset : tAssets[0]!} onChange={setTAsset} options={tAssets.map((a) => ({ value: a, label: a }))} />}
                 ariaLabel="Transfer amount"
               />
-              <button type="button" className="prGhost" disabled={busy} onClick={() => void action.run("transfer", (opts) => aster.actions.transfer(subWallet, tAssets.includes(tAsset) ? tAsset : tAssets[0]!, clean(tAmount), tDir, opts), (r) => r.detail)}>
+              <button type="button" className="key sm" disabled={busy} onClick={() => void action.run("transfer", (opts) => aster.actions.transfer(subWallet, tAssets.includes(tAsset) ? tAsset : tAssets[0]!, clean(tAmount), tDir, opts), (r) => r.detail)}>
                 {action.busy === "transfer" ? <LoaderCircle size={14} className="prSpin" /> : null} Move
               </button>
             </>
@@ -916,7 +916,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
                   ]}
                 />
               )}
-              <button type="button" className="prGhost" disabled={busy || !w || !(Number(clean(wAmount)) > w.fee)} onClick={() => void action.run("withdraw", (opts) => aster.actions.withdraw(subWallet, w!.asset, clean(wAmount), opts), (r) => r.detail)}>
+              <button type="button" className="key sm" disabled={busy || !w || !(Number(clean(wAmount)) > w.fee)} onClick={() => void action.run("withdraw", (opts) => aster.actions.withdraw(subWallet, w!.asset, clean(wAmount), opts), (r) => r.detail)}>
                 {action.busy === "withdraw" ? <LoaderCircle size={14} className="prSpin" /> : null} Withdraw to this account
               </button>
             </>
@@ -941,7 +941,7 @@ function Funds({ aster, account, subWallet, hidden, after, changed }: { aster: A
                 token={<TokenSelect compact ariaLabel="Deposit asset" value={dAsset} onChange={setDAsset} options={chain.map((c) => ({ value: c.asset, label: c.asset }))} />}
                 ariaLabel="Deposit amount"
               />
-              <button type="button" className="prGhost" disabled={busy || !(Number(clean(dAmount)) > 0)} onClick={() => void action.run("deposit", (opts) => aster.actions.deposit(subWallet, dAsset, clean(dAmount), opts), (r) => r.detail)}>
+              <button type="button" className="key sm" disabled={busy || !(Number(clean(dAmount)) > 0)} onClick={() => void action.run("deposit", (opts) => aster.actions.deposit(subWallet, dAsset, clean(dAmount), opts), (r) => r.detail)}>
                 {action.busy === "deposit" ? <LoaderCircle size={14} className="prSpin" /> : null} Deposit to Aster
               </button>
             </>
@@ -1096,7 +1096,7 @@ function SettingsCard({ aster, account, markets, subWallet, after, changed }: { 
                 options={[{ value: "cross", label: "Cross" }, { value: "isolated", label: "Isolated" }]}
               />
               <AmountInput label="Leverage" symbol="x" value={lev} onChange={setLev} disabled={busy} ariaLabel={`Leverage for ${symbol}`} />
-              <button type="button" className="prGhost" disabled={busy || Number(lev) === sym.leverage} onClick={() => void action.run("leverage", (opts) => aster.actions.setLeverage(subWallet, symbol, Number(clean(lev)), opts), (r) => r.detail)}>
+              <button type="button" className="key sm" disabled={busy || Number(lev) === sym.leverage} onClick={() => void action.run("leverage", (opts) => aster.actions.setLeverage(subWallet, symbol, Number(clean(lev)), opts), (r) => r.detail)}>
                 Set leverage
               </button>
             </>
@@ -1124,13 +1124,13 @@ function SettingsCard({ aster, account, markets, subWallet, after, changed }: { 
               ],
             }))}
             action={(p) => (
-              <button type="button" className="prGhost" disabled={busy} onClick={() => void action.run(`revoke:${p.id}`, (opts) => aster.actions.revokeAgent(subWallet, p.id as `0x${string}`, opts), (r) => r.detail)}>
+              <button type="button" className="key sm" disabled={busy} onClick={() => void action.run(`revoke:${p.id}`, (opts) => aster.actions.revokeAgent(subWallet, p.id as `0x${string}`, opts), (r) => r.detail)}>
                 {action.busy === `revoke:${p.id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Revoke
               </button>
             )}
           />
           {!s.spotEnabled && (
-            <button type="button" className="prGhost" disabled={busy} onClick={() => void action.run("enableSpot", (opts) => aster.actions.enableSpot(subWallet, opts), (r) => r.detail)}>
+            <button type="button" className="key sm" disabled={busy} onClick={() => void action.run("enableSpot", (opts) => aster.actions.enableSpot(subWallet, opts), (r) => r.detail)}>
               Let this device's key trade spot
             </button>
           )}

@@ -21,12 +21,24 @@ type Interest = Awaited<ReturnType<Venus["actions"]["history"]>>[number];
 
 export const healthText = (h: number) => (Number.isFinite(h) ? h.toFixed(2) : "No debt");
 
-/** A radio group that wraps onto more lines (the shared Segmented keeps one row). */
+/**
+ * One of many (Venus markets, vaults): a single row of chip keys that scrolls sideways (the shared Segmented is for a
+ * few options in one track). The chosen one is a filled berry key and is kept in view.
+ */
 export function Chips<T extends string>({ value, options, onChange, ariaLabel, disabled }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; ariaLabel: string; disabled?: boolean }) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Sideways only: the page itself never scrolls to the row.
+    const el = row.current;
+    const chosen = el?.querySelector<HTMLElement>('[aria-checked="true"]');
+    if (!el || !chosen) return;
+    const left = chosen.offsetLeft - el.offsetLeft;
+    if (left < el.scrollLeft || left + chosen.offsetWidth > el.scrollLeft + el.clientWidth) el.scrollLeft = left - 8;
+  }, [value]);
   return (
-    <div className="ppSeg" role="radiogroup" aria-label={ariaLabel} style={{ display: "flex", flexWrap: "wrap" }}>
+    <div ref={row} className="ppChips ppChipRow" role="radiogroup" aria-label={ariaLabel}>
       {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)} disabled={disabled} style={{ flex: "1 0 auto", minWidth: 58, padding: "0 10px" }}>
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)} disabled={disabled}>
           {o.label}
         </button>
       ))}
@@ -135,11 +147,11 @@ export function EModeCard({ account: a, subWallet, after, hidden }: { account: A
               {!on && p?.refusal && <p className="prHint">{p.refusal}</p>}
               <div className="ppPositionActions">
                 {on ? (
-                  <button type="button" className="prGhost" onClick={() => void set(0)} disabled={action.busy !== null || !!adapter?.actions.preview(a, { kind: "emode", group: 0 }).refusal}>
+                  <button type="button" className="key sm" onClick={() => void set(0)} disabled={action.busy !== null || !!adapter?.actions.preview(a, { kind: "emode", group: 0 }).refusal}>
                     {action.busy === "emode:0" ? <LoaderCircle size={14} className="prSpin" /> : null} Leave E-mode
                   </button>
                 ) : (
-                  <button type="button" className="prGhost" onClick={() => void set(g.id)} disabled={action.busy !== null || !!p?.refusal}>
+                  <button type="button" className="key sm" onClick={() => void set(g.id)} disabled={action.busy !== null || !!p?.refusal}>
                     {action.busy === `emode:${g.id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Turn on {g.label}
                   </button>
                 )}
@@ -171,7 +183,7 @@ export function RewardsCard({ pool, subWallet, after, tick }: { pool: PoolId; su
           <Rows rows={data.items.map((x) => ({ label: x.symbol, value: `${small(x.amount, x.decimals)}${x.amount > 0n && !x.funded ? " (Venus's testnet pot is empty: pays nothing now)" : ""}` }))} />
           {data.items.length === 0 && <p className="prHint">This pool pays no extra rewards.</p>}
           {pool !== "core" && <p className="prHint">On testnet these pools' reward programs have ended, so little or nothing accrues.</p>}
-          <button type="button" className="prGhost" onClick={() => void claim()} disabled={action.busy !== null || due.length === 0}>
+          <button type="button" className="key sm" onClick={() => void claim()} disabled={action.busy !== null || due.length === 0}>
             {action.busy ? <LoaderCircle size={14} className="prSpin" /> : <Gift size={14} />} Claim rewards
           </button>
         </>
@@ -276,7 +288,7 @@ export function VaiCard({ account: a, subWallet, after, hidden, tick }: { accoun
               <ShieldAlert size={15} /> {refusal}
             </div>
           )}
-          <button type="button" className="prPrimary" onClick={submit} disabled={action.busy !== null || !amount || !!refusal}>
+          <button type="button" className="key primary" onClick={submit} disabled={action.busy !== null || !amount || !!refusal}>
             {action.busy ? <LoaderCircle size={15} className="prSpin" /> : null} {label}
           </button>
           <p className="prHint">Minted VAI is debt against your core pool collateral and lowers the health factor. Swaps at the module are public, like any transaction.</p>
@@ -293,7 +305,7 @@ export function VaiCard({ account: a, subWallet, after, hidden, tick }: { accoun
 export function VaultsCard({ subWallet, address, after, hidden, tick }: { subWallet: number; address: `0x${string}`; after: () => Promise<void>; hidden: boolean; tick: number }) {
   const [open, setOpen] = useState(false);
   return (
-    <Card title="Vaults, Prime and voting" extra={<button type="button" className="prGhost" onClick={() => setOpen((x) => !x)} aria-expanded={open}>{open ? "Hide" : "Show"}</button>}>
+    <Card title="Vaults, Prime and voting" extra={<button type="button" className="key sm" onClick={() => setOpen((x) => !x)} aria-expanded={open}>{open ? "Hide" : "Show"}</button>}>
       {!open ? <p className="prHint">Stake VAI or XVS for XVS, claim Prime, delegate and vote. Opens with about 20 reads{routeVia(subWallet < 0 ? "main" : "account") === "nym" ? " through the mixnet" : ""}.</p> : <VaultsBody subWallet={subWallet} address={address} after={after} hidden={hidden} tick={tick} />}
     </Card>
   );
@@ -374,14 +386,14 @@ function VaultForm({ vault: x, subWallet, after, hidden }: { vault: Vault; subWa
         </div>
       )}
       <div className="ppPositionActions" style={{ flexWrap: "wrap" }}>
-        <button type="button" className="prPrimary" disabled={action.busy !== null || !amount || !!refusal} onClick={() => void go("vault", (v, o) => (mode === "stake" ? v.vaultStake(subWallet, { vault: x.id, amount: amount! }, o) : v.vaultWithdraw(subWallet, { vault: x.id, amount: amount! }, o)))}>
+        <button type="button" className="key primary" disabled={action.busy !== null || !amount || !!refusal} onClick={() => void go("vault", (v, o) => (mode === "stake" ? v.vaultStake(subWallet, { vault: x.id, amount: amount! }, o) : v.vaultWithdraw(subWallet, { vault: x.id, amount: amount! }, o)))}>
           {mode === "stake" ? "Stake" : xvsVault ? "Request withdrawal" : "Withdraw"}
         </button>
-        <button type="button" className="prGhost" disabled={action.busy !== null || x.pending === 0n} onClick={() => void go("claim", (v, o) => v.vaultClaim(subWallet, { vault: x.id }, o))}>
+        <button type="button" className="key sm" disabled={action.busy !== null || x.pending === 0n} onClick={() => void go("claim", (v, o) => v.vaultClaim(subWallet, { vault: x.id }, o))}>
           Claim XVS
         </button>
         {xvsVault && (
-          <button type="button" className="prGhost" disabled={action.busy !== null || x.withdrawable === 0n} onClick={() => void go("execute", (v, o) => v.vaultExecute(subWallet, { vault: x.id }, o))}>
+          <button type="button" className="key sm" disabled={action.busy !== null || x.withdrawable === 0n} onClick={() => void go("execute", (v, o) => v.vaultExecute(subWallet, { vault: x.id }, o))}>
             Withdraw unlocked {x.withdrawable > 0n ? mask(hidden, fmtUnits(x.withdrawable, x.token.decimals)) : ""}
           </button>
         )}
@@ -411,17 +423,17 @@ function PrimeBox({ data, subWallet, after, hidden }: { data: Vaults; subWallet:
       {!enough && !p.holder && <p className="prHint">Testnet XVS can't be minted or borrowed (Venus's cap is reached), so 1,000 XVS isn't reachable here; the countdown and claim work once it is.</p>}
       <div className="ppPositionActions" style={{ flexWrap: "wrap" }}>
         {!p.holder && !p.stakedAt && (
-          <button type="button" className="prGhost" disabled={action.busy !== null || !enough || p.paused} onClick={() => void go("start", (v, o) => v.primeStart(subWallet, o))}>
+          <button type="button" className="key sm" disabled={action.busy !== null || !enough || p.paused} onClick={() => void go("start", (v, o) => v.primeStart(subWallet, o))}>
             Start the countdown
           </button>
         )}
         {!p.holder && p.stakedAt > 0 && (
-          <button type="button" className="prGhost" disabled={action.busy !== null || p.remaining > 0} onClick={() => void go("claim", (v, o) => v.primeClaim(subWallet, o))}>
+          <button type="button" className="key sm" disabled={action.busy !== null || p.remaining > 0} onClick={() => void go("claim", (v, o) => v.primeClaim(subWallet, o))}>
             Claim Prime
           </button>
         )}
         {p.pending.map((r) => (
-          <button key={r.vToken} type="button" className="prGhost" disabled={action.busy !== null} onClick={() => void go("interest", (v, o) => v.primeClaimInterest(subWallet, { vToken: r.vToken }, o))}>
+          <button key={r.vToken} type="button" className="key sm" disabled={action.busy !== null} onClick={() => void go("interest", (v, o) => v.primeClaimInterest(subWallet, { vToken: r.vToken }, o))}>
             Claim {r.symbol} interest
           </button>
         ))}
@@ -451,7 +463,7 @@ function Governance({ data, subWallet, address, after, hidden, tick }: { data: V
       <TextField label="Delegate to (empty: this account)" value={to} onChange={setTo} placeholder="0x…" disabled={action.busy !== null} />
       <button
         type="button"
-        className="prGhost"
+        className="key sm"
         disabled={action.busy !== null || (target !== "" && !isAddress(target, { strict: false }))}
         onClick={() => void go("delegate", (v, o) => v.delegateVotes(subWallet, { to: (target || address) as `0x${string}` }, o))}
       >
@@ -474,7 +486,7 @@ function Governance({ data, subWallet, address, after, hidden, tick }: { data: V
                   {(["For", "Against", "Abstain"] as const).map((c) => {
                     const support = ({ Against: 0, For: 1, Abstain: 2 } as const)[c];
                     return (
-                      <button key={c} type="button" className="prGhost" disabled={action.busy !== null} onClick={() => void go(`vote:${p.id}`, (v, o) => v.vote(subWallet, { proposalId: p.id, support }, o))}>
+                      <button key={c} type="button" className="key sm" disabled={action.busy !== null} onClick={() => void go(`vote:${p.id}`, (v, o) => v.vote(subWallet, { proposalId: p.id, support }, o))}>
                         Vote {c}
                       </button>
                     );
@@ -548,7 +560,7 @@ export function BoostCard({ account: a, subWallet, after, hidden }: { account: A
         </div>
       )}
       {!p?.refusal && p?.warning && <p className="prHint">{p.warning}</p>}
-      <button type="button" className="prPrimary" disabled={action.busy !== null || !p || !!p.refusal} onClick={() => void go("boost", (v, o) => v.boost(subWallet, { asset: m.id, seed: seed ?? 0n, flash: flash! }, o))}>
+      <button type="button" className="key primary" disabled={action.busy !== null || !p || !!p.refusal} onClick={() => void go("boost", (v, o) => v.boost(subWallet, { asset: m.id, seed: seed ?? 0n, flash: flash! }, o))}>
         {action.busy === "boost" ? <LoaderCircle size={15} className="prSpin" /> : null} Boost {m.symbol}
       </button>
       {boosted.length > 0 && (
@@ -556,7 +568,7 @@ export function BoostCard({ account: a, subWallet, after, hidden }: { account: A
           {boosted.map((x) => {
             const r = adapter?.actions.previewUnboost(a, x.id).refusal;
             return (
-              <button key={x.id} type="button" className="prGhost" title={r ?? undefined} disabled={action.busy !== null || !!r} onClick={() => void go("unboost", (v, o) => v.unboost(subWallet, { asset: x.id }, o))}>
+              <button key={x.id} type="button" className="key sm" title={r ?? undefined} disabled={action.busy !== null || !!r} onClick={() => void go("unboost", (v, o) => v.unboost(subWallet, { asset: x.id }, o))}>
                 Close {x.symbol} Boost (repay {mask(hidden, fmtUnits(x.borrowed, x.decimals))} from the supply)
               </button>
             );
@@ -566,7 +578,7 @@ export function BoostCard({ account: a, subWallet, after, hidden }: { account: A
       {perms.data && (perms.data.leverage || perms.data.gateway) && (
         <p className="prHint">
           Venus helpers that can act for this account: {[perms.data.leverage && "the leverage manager", perms.data.gateway && "the Collateral Gateway"].filter(Boolean).join(" and ")}.{" "}
-          <button type="button" className="prGhost" disabled={action.busy !== null} onClick={() => void go("revoke", (v, o) => v.revokePermissions(subWallet, o))}>
+          <button type="button" className="key sm" disabled={action.busy !== null} onClick={() => void go("revoke", (v, o) => v.revokePermissions(subWallet, o))}>
             Revoke
           </button>
         </p>
@@ -632,7 +644,7 @@ export function HubCard({ account: a, subWallet, after, hidden }: { account: Acc
           <ShieldAlert size={15} /> {refusal}
         </div>
       )}
-      <button type="button" className="prPrimary" onClick={submit} disabled={action.busy !== null || !amount || !!refusal}>
+      <button type="button" className="key primary" onClick={submit} disabled={action.busy !== null || !amount || !!refusal}>
         {action.busy ? <LoaderCircle size={15} className="prSpin" /> : null} {mode === "in" ? `Put ${h.symbol} in` : `Take ${h.symbol} out`}
       </button>
       <Feedback action={action} />

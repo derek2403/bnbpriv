@@ -296,13 +296,13 @@ function MarketsCard({ account: a, subWallet, action, hidden, onPick }: { accoun
   const used = a.markets.filter((m) => m.supplied > 0n || m.borrowed > 0n || m.collateral || m.wallet > 0n);
   const shown = all ? a.markets : used.length ? used : a.markets.slice(0, 3);
   return (
-    <Card title="Markets" extra={<button type="button" className="prGhost" onClick={() => setAll((x) => !x)}>{all ? "Only mine" : `All ${a.markets.length}`}</button>}>
+    <Card title="Markets" extra={<button type="button" className="key sm" onClick={() => setAll((x) => !x)}>{all ? "Only mine" : `All ${a.markets.length}`}</button>}>
       <ul className="ppPositions" style={{ listStyle: "none", padding: 0, margin: 0 }}>
         {shown.map((m) => (
           <li key={m.id} className="ppPosition">
             <div className="ppPositionHead">
               <b>
-                <button type="button" className="prGhost" onClick={() => onPick(m.id)} aria-label={`Use ${m.symbol} in the form`} style={{ padding: 0, border: 0 }}>
+                <button type="button" className="key sm" onClick={() => onPick(m.id)} aria-label={`Use ${m.symbol} in the form`} style={{ padding: 0, border: 0 }}>
                   {m.symbol}
                 </button>
                 {m.faucet && <em className="ppTest">test</em>}
@@ -343,7 +343,7 @@ function MarketsCard({ account: a, subWallet, action, hidden, onPick }: { accoun
             </dl>
             {(m.supplied > 0n || m.collateral) && (
               <div className="ppPositionActions">
-                <button type="button" className="prGhost" onClick={() => void toggle(m)} disabled={busy} aria-pressed={m.collateral}>
+                <button type="button" className="key sm" onClick={() => void toggle(m)} disabled={busy} aria-pressed={m.collateral}>
                   {action.busy === `collateral:${m.id}` ? <LoaderCircle size={14} className="prSpin" /> : null}
                   {m.collateral ? "Stop using as collateral" : "Use as collateral"}
                 </button>
@@ -383,14 +383,14 @@ function Faucet({ account: a, subWallet, action, hidden, asset }: { account: Acc
             const m = a.markets.find((x) => x.id === id)!;
             const amount = adapter.actions.faucetAmount(m);
             return (
-              <button key={id} type="button" className="prGhost" onClick={() => void get(m, amount)} disabled={busy}>
+              <button key={id} type="button" className="key sm" onClick={() => void get(m, amount)} disabled={busy}>
                 {action.busy === `faucet:${id}` ? <LoaderCircle size={14} className="prSpin" /> : null} Get {fmtUnits(amount, m.decimals)} {m.symbol}
                 <small> (have {mask(hidden, fmtUnits(m.wallet, m.decimals, 2))})</small>
               </button>
             );
           })}
         {wbnb && wbnb.wallet > 0n && (
-          <button type="button" className="prGhost" onClick={() => void unwrap(wbnb.wallet)} disabled={busy}>
+          <button type="button" className="key sm" onClick={() => void unwrap(wbnb.wallet)} disabled={busy}>
             {action.busy === "unwrap" ? <LoaderCircle size={14} className="prSpin" /> : null} Unwrap {mask(hidden, fmtUnits(wbnb.wallet, 18))} WBNB to BNB
           </button>
         )}
@@ -568,7 +568,7 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
       {(mode === "supply" || mode === "repay") && (
         <button
           type="button"
-          className="prGhost"
+          className="key sm"
           aria-pressed={forOther}
           onClick={() => {
             setForOther((x) => !x);
@@ -625,7 +625,7 @@ function Act({ account: a, subWallet, action, hidden, asset, setAsset }: { accou
         </div>
       )}
       {!refusal && check?.warning && <p className="prHint">{check.warning}</p>}
-      <button type="button" className="prPrimary" onClick={submit} disabled={busy || !amount || !!refusal || !adapter}>
+      <button type="button" className="key primary" onClick={submit} disabled={busy || !amount || !!refusal || !adapter}>
         {action.busy?.startsWith("act:") ? <LoaderCircle size={15} className="prSpin" /> : null} {label}
         {amount ? ` ${fmtUnits(amount, m.decimals)} ${m.symbol}` : ""}
       </button>

@@ -1,7 +1,7 @@
 /* ---- Private swap / SNAP! stocks app (prefix sw) ---- */
 .swApp {
   min-height: 100%;
-  padding: 24px 28px 32px;
+  padding: 18px 24px 32px;
   color: var(--ink);
   font: 500 14px/1.4 var(--wallet-font);
 }
@@ -48,38 +48,42 @@
 }
 .swBadge {
   padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--muted);
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--plum);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .swBadge.warn {
-  border-color: var(--warn-line);
-  background: var(--warn-soft);
-  color: var(--warn);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
 }
 
 /* Two columns: form, then history */
 .swGrid {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 20px;
+  gap: 20px 18px;
   align-items: start;
 }
+/* Each column is a plate (.plate in the markup). */
 .swCard {
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
-  padding: 18px;
+  min-width: 0;
 }
 
-/* Pay / receive boxes */
+/* Pay / receive: amount wells sunk into the plate */
 .swBox {
   padding: 14px 16px 12px;
-  border-radius: 14px;
-  background: var(--soft);
+  border-radius: 20px;
+  background: var(--subtle);
+  box-shadow: inset 0 2px 5px var(--sh-sunk), inset 0 0 0 1px var(--line);
+  transition: box-shadow var(--dur-base) var(--ease-out);
+}
+.swBox:focus-within {
+  box-shadow:
+    inset 0 2px 5px var(--sh-sunk),
+    inset 0 0 0 1.5px var(--select),
+    0 0 0 4px color-mix(in srgb, var(--select) 22%, transparent);
 }
 .swBoxTop,
 .swBoxFoot {
@@ -92,7 +96,7 @@
 }
 .swLabel {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 650;
 }
 .swBal {
   display: flex;
@@ -106,22 +110,11 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.swApp .swMax {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  color: var(--ink);
+:root .swApp .swMax {
+  min-height: 30px;
+  padding: 0 11px var(--wall);
+  border-radius: 10px;
   font-size: 12px;
-  font-weight: 600;
-}
-.swApp .swMax:hover:not(:disabled) {
-  background: var(--fill);
-  border-color: var(--ink);
-  color: white;
-}
-.swApp .swMax:disabled {
-  opacity: 0.4;
 }
 .swBoxMain {
   display: flex;
@@ -137,8 +130,8 @@
   outline: none;
   background: none;
   color: var(--ink);
-  font: 600 30px/1.2 var(--wallet-font);
-  letter-spacing: -0.02em;
+  font: 780 38px/1.15 var(--f-sans);
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -161,18 +154,14 @@
 }
 
 /* Token pickers */
+/* The token picker is a pill key with its coin (like the amount well's token key). */
 .swToken .dropdownTrigger {
   gap: 8px;
-  padding: 6px 10px 6px 6px;
-  background: var(--card);
-  border: 1px solid var(--border);
+  min-height: 42px;
+  padding: 0 12px var(--wall, 3px) 6px;
+  border-radius: var(--r-pill);
   font-size: 15px;
   font-weight: 700;
-  box-shadow: 0 1px 2px #1415180d;
-}
-.swToken .dropdownTrigger:hover {
-  background: var(--card);
-  border-color: var(--line-strong);
 }
 .swDot {
   display: inline-grid;
@@ -193,22 +182,16 @@
   position: relative;
   z-index: 1;
 }
-.swApp .swFlip {
-  width: 36px;
-  height: 36px;
-  margin-top: -14px;
-  border: 4px solid var(--card);
+/* The flip key sits on the seam between the two wells. */
+:root .swApp .swFlip {
+  margin-top: -16px;
   border-radius: 12px;
-  background: var(--soft);
-  color: var(--ink);
-  transition: transform 0.2s ease;
 }
-.swApp .swFlip:hover:not(:disabled) {
-  background: var(--soft-hover);
+.swApp .swFlip svg {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.swApp .swFlip:hover:not(:disabled) svg {
   transform: rotate(180deg);
-}
-.swApp .swFlip:disabled {
-  color: var(--faint);
 }
 
 /* Quote details */
@@ -255,46 +238,43 @@
 }
 
 /* Privacy note */
+/* Privacy note: an info row with a mint lock cap (the amount stays private). */
 .swNote {
   display: flex;
-  gap: 10px;
-  margin: 16px 0 14px;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0 16px;
   padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: 18px;
+  background: var(--subtle);
+  color: var(--muted);
   font-size: 13px;
+  line-height: 1.45;
+  box-shadow: var(--depth-0);
 }
-.swNote svg {
-  margin-top: 1px;
+.swNote > svg:first-child {
+  box-sizing: border-box;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 9px;
+  border-radius: 11px;
+  background: var(--mint);
+  color: #053b28;
+  stroke-width: 2.3;
+  box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.45), inset 0 -3px 0 rgb(0 0 0 / 0.2);
 }
 
-/* Primary action */
-.swApp .swPrimary {
-  gap: 8px;
-  width: 100%;
-  height: 50px;
-  border-radius: 999px;
-  background: var(--primary);
-  color: white;
-  font-size: 16px;
-  font-weight: 600;
-}
-.swApp .swPrimary:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-.swApp .swPrimary:disabled {
-  background: var(--line);
-  color: var(--muted);
-}
+/* Primary action: a large berry key (.key.primary.lg.wide). */
 
 /* Steps while the swap runs */
 .swSteps {
   list-style: none;
   margin: 14px 0 0;
   padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-key);
+  background: var(--subtle);
+  box-shadow: var(--depth-0);
   display: grid;
   gap: 10px;
 }
@@ -327,8 +307,8 @@
   color: var(--ink);
 }
 .swSteps li[data-state="done"] > i {
-  border-color: var(--up-solid);
-  background: var(--up-solid);
+  border-color: var(--mint-deep);
+  background: var(--mint-deep);
   color: white;
 }
 .swSteps li[data-state="now"] {
@@ -346,20 +326,22 @@
   gap: 8px;
   align-items: flex-start;
   margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-key);
   font-size: 13px;
 }
 .swAlert svg {
   margin-top: 1px;
 }
 .swAlert.ok {
-  background: var(--up-soft);
-  color: var(--up-strong);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mint) 30%, transparent);
 }
 .swAlert.error {
   background: var(--down-soft);
   color: var(--down-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--down) 28%, transparent);
 }
 .swHead + .swAlert {
   margin: 0 0 16px;
@@ -374,14 +356,15 @@
 }
 .swHistHead h2 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--t-17);
+  font-weight: 760;
+  letter-spacing: -0.015em;
 }
 .swLive {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: var(--accent);
+  color: var(--plum);
   font-size: 12px;
   font-weight: 600;
 }
@@ -393,12 +376,13 @@
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 32px 16px;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
+  padding: 30px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
   color: var(--muted);
   text-align: center;
   font-size: 13px;
+  box-shadow: var(--depth-well);
 }
 .swEmpty b {
   color: var(--ink);
@@ -414,10 +398,12 @@
   max-height: 560px;
   overflow-y: auto;
 }
+/* A swap in the history: a paper ticket. */
 .swTicket {
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-0);
 }
 .swTicketTop {
   display: flex;
@@ -457,34 +443,39 @@
   color: var(--muted);
   font-size: 12px;
 }
+/* The ticket's state as a chip. */
 .swState {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   margin-left: auto;
   flex-shrink: 0;
-  padding: 3px 9px;
-  border-radius: 999px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
   font-size: 12px;
-  font-weight: 600;
-  background: var(--soft);
+  font-weight: 700;
+  background: var(--key-well);
   color: var(--muted);
 }
 .swState.dispatched {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--lilac-soft);
+  color: var(--lilac-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--lilac) 45%, transparent);
 }
 .swState.settled {
-  background: var(--warn-soft);
-  color: var(--warn);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--butter) 60%, transparent);
 }
 .swState.claimed {
-  background: var(--up-soft);
-  color: var(--up);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 .swState.cancelled {
   background: var(--down-soft);
-  color: var(--down);
+  color: var(--down-strong);
 }
 
 /* Three-stage timeline */
@@ -529,19 +520,19 @@
   color: var(--ink);
 }
 .swTrack li[data-state="done"] > i {
-  border-color: var(--up-solid);
-  background: var(--up-solid);
+  border-color: var(--mint-deep);
+  background: var(--mint);
 }
 .swTrack li[data-state="done"]::before,
 .swTrack li[data-state="now"]::before,
 .swTrack li[data-state="bad"]::before {
-  background: var(--up-solid);
+  background: var(--mint);
 }
 .swTrack li[data-state="now"] {
-  color: var(--accent);
+  color: var(--plum);
 }
 .swTrack li[data-state="now"] > i {
-  border-color: var(--accent);
+  border-color: var(--berry);
   animation: swRing 1.6s ease-out infinite;
 }
 .swTrack li[data-state="bad"] {
@@ -564,37 +555,33 @@
 }
 .swTicketFoot b {
   color: var(--up);
+  font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .swApp .swClaim {
   gap: 6px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--primary);
-  color: white;
-  font-size: 12px;
-  font-weight: 600;
-}
-.swApp .swClaim:hover:not(:disabled) {
-  background: var(--primary-hover);
 }
 
 /* What others can see */
+/* What others can see: a sunk panel; each line ends in a Private or Public chip. */
 .swPublic {
   margin-top: 16px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--soft);
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  box-shadow: var(--depth-well);
 }
 .swPublic h3 {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 .swPublic ul {
   list-style: none;
@@ -605,18 +592,25 @@
 }
 .swPublic li {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   font-size: 13px;
 }
 .swPublic b {
   flex-shrink: 0;
-  color: var(--muted);
-  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--butter-soft);
+  color: var(--butter-ink);
+  font-weight: 700;
   font-size: 12px;
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--butter) 60%, transparent);
 }
 .swPublic b.priv {
-  color: var(--up);
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--mint) 45%, transparent);
 }
 
 /* Motion */
@@ -660,19 +654,10 @@
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
-.swSearch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--soft);
-  color: var(--muted);
-}
-.swSearch:focus-within {
-  border-color: var(--line-strong);
+/* Search: a well (.well in the markup). */
+:root .swSearch {
+  min-height: 44px;
+  padding: 0 14px;
 }
 .swSearch input {
   flex: 1;
@@ -686,40 +671,23 @@
 .swSearch input::placeholder {
   color: var(--faint);
 }
-/* Two-way switch: Buy or Sell, All or Yours. */
-.swSide {
-  display: grid;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
-  gap: 4px;
-  padding: 4px;
+/* Two-way switch: Buy or Sell, All or Yours (a .seg). */
+.swSide.seg {
   margin-bottom: 12px;
-  border-radius: 12px;
-  background: var(--soft);
 }
-.swApp .swSide button {
-  height: 34px;
-  border: 0;
-  border-radius: 9px;
-  background: none;
-  color: var(--muted);
-  font-weight: 650;
-  cursor: pointer;
+.swApp .swSide > button {
+  min-height: 38px;
+  font-size: 14px;
 }
-.swApp .swSide button[aria-pressed="true"] {
-  background: var(--card);
-  color: var(--ink);
-  box-shadow: 0 1px 3px #1415181f;
-}
-.swApp .swSide button:disabled {
+.swApp .swSide > button:disabled {
   opacity: 0.45;
 }
-.swFilter {
+.swSide.swFilter {
   margin: 10px 0 8px;
 }
-.swApp .swFilter button {
-  height: 28px;
-  font-size: 12.5px;
+.swApp .swFilter > button {
+  min-height: 30px;
+  font-size: 13px;
 }
 .swStockRows {
   list-style: none;
@@ -734,19 +702,19 @@
   gap: 11px;
   width: 100%;
   padding: 9px 8px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--r-key);
   background: none;
   color: var(--ink);
   text-align: left;
   cursor: pointer;
 }
 .swApp .swStock:hover:not(:disabled) {
-  background: var(--soft);
+  background: var(--subtle);
 }
 .swApp .swStock[aria-pressed="true"] {
-  border-color: var(--line-strong);
-  background: var(--soft);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--select);
 }
 .swApp .swStock:disabled:not([aria-pressed="true"]) {
   opacity: 0.55;
@@ -838,7 +806,7 @@
     width: 100%;
   }
   .swAmount {
-    font-size: 26px;
+    font-size: 32px;
   }
   .swTickets {
     max-height: none;
@@ -861,7 +829,7 @@
     display: none;
   }
   .swApp .swCard {
-    padding: 14px;
+    padding: 16px;
   }
   .swApp .swBox {
     padding: 12px 14px 10px;

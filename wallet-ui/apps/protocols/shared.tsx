@@ -206,7 +206,7 @@ export function ErrorText({ text }: { text?: string }) {
       {noPayer && (
         <AccountFeeActions
           text={text}
-          className="prGhost"
+          className="key sm"
           icons
           wrapClass="ppErrorButtons"
           addUsdc={() => openAccounts({ account: panel.index, fund: [{ asset: "USDC", amount: "" }], from: { appId: panel.appId, appName: panel.appName } })}
@@ -353,7 +353,7 @@ export function AmountInput({
           aria-label={ariaLabel ?? `${label}${symbol ? ` of ${symbol}` : ""}`}
         />
         {max !== undefined && (
-          <button type="button" className="prMax" onClick={() => onChange(max)} disabled={disabled}>
+          <button type="button" className="key sm prMax" onClick={() => onChange(max)} disabled={disabled}>
             Max
           </button>
         )}
@@ -371,7 +371,7 @@ export function TokenSelect({ value, options, onChange, ariaLabel, compact }: { 
 /** Two or more choices side by side (Buy / Sell, Long / Short, Supply / Withdraw). */
 export function Segmented<T extends string>({ value, options, onChange, ariaLabel, disabled }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; ariaLabel: string; disabled?: boolean }) {
   return (
-    <div className="ppSeg" role="radiogroup" aria-label={ariaLabel}>
+    <div className="seg full ppSeg" role="radiogroup" aria-label={ariaLabel}>
       {options.map((o) => (
         <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)} disabled={disabled}>
           {o.label}
@@ -506,7 +506,7 @@ export function Alerts({ alerts, onRetry, loading }: { alerts?: string[]; onRetr
 
 function RetryButton({ onRetry, loading }: { onRetry: () => void; loading?: boolean }) {
   return (
-    <button type="button" className="prGhost" onClick={onRetry} disabled={loading} style={{ marginTop: 6 }}>
+    <button type="button" className="key sm" onClick={onRetry} disabled={loading} style={{ marginTop: 6 }}>
       {loading ? <LoaderCircle size={14} className="prSpin" aria-hidden /> : <RefreshCw size={14} aria-hidden />} {loading ? "Retrying…" : "Retry"}
     </button>
   );
@@ -531,7 +531,7 @@ export function ReadError({ text, onRetry, loading }: { text?: string; onRetry: 
 /** A small reload button for a card head. */
 export function Reload({ onClick, loading }: { onClick: () => void; loading?: boolean }) {
   return (
-    <button type="button" className="prIcon ppReload" onClick={onClick} aria-label="Refresh" disabled={loading}>
+    <button type="button" className="key sm icon ppReload" onClick={onClick} aria-label="Refresh" disabled={loading}>
       <RefreshCw size={15} className={loading ? "prSpin" : ""} />
     </button>
   );
@@ -540,7 +540,7 @@ export function Reload({ onClick, loading }: { onClick: () => void; loading?: bo
 /** A card in the panel: a head with a title (and optional extra), then its body. */
 export function Card({ title, extra, children, className = "" }: { title: string; extra?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={`prCard ${className}`} aria-label={title}>
+    <section className={`plate prCard ${className}`.trim()} aria-label={title}>
       <div className="prCardHead">
         <h3>{title}</h3>
         {extra}
@@ -666,7 +666,7 @@ export function NeedFunds({ appId, appName, wallet, asset, need, have, hidden = 
       </span>
       <button
         type="button"
-        className="prGhost"
+        className="key sm"
         onClick={() => openAccounts({ account: wallet.index, fund: [{ asset, amount: fmtUnits(missing, d, shown).replace(/,/g, "") }], from: { appId, appName } })}
       >
         <WalletCards size={14} aria-hidden /> Add funds

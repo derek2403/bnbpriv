@@ -308,7 +308,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
         <section className="pmMain" aria-label="Markets">
           <div className="pmBar">
             <h2>Markets</h2>
-            <div className="pmChips" role="tablist" aria-label="Show markets">
+            <div className="seg pmChips" role="tablist" aria-label="Show markets">
               {(["all", "open", "settled"] as const).map((f) => (
                 <button key={f} type="button" role="tab" aria-selected={filter === f} onClick={() => setFilter(f)}>
                   {f === "all" ? "All" : f === "open" ? "Open" : "Settled"}
@@ -392,7 +392,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
         </section>
 
         <aside className="pmSide">
-          <section className="pmPanel" ref={panel} aria-label="Stake">
+          <section className="plate pmPanel" ref={panel} aria-label="Stake">
             {!selected ? (
               <p className="pmEmpty">{markets ? "Pick a market to stake." : "Loading…"}</p>
             ) : (
@@ -423,7 +423,7 @@ export default function MarketsApp({ app, changed }: AppViewProps) {
             )}
           </section>
 
-          <section className="pmStakes" aria-label="Your stakes">
+          <section className="plate pmStakes" aria-label="Your stakes">
             <div className="pmBar">
               <h2>Your stakes</h2>
               {positions && positions.length > 0 && <span className="pmTotal">{mask(hidden, usd(totalStaked))}</span>}
@@ -577,7 +577,7 @@ function MarketPanel({
 
           <button
             type="button"
-            className="pmPrimary"
+            className="key primary lg wide pmPrimary"
             disabled={busy || outcome === null || !amount.trim() || !!amountError}
             onClick={onStake}
           >
@@ -622,7 +622,7 @@ function MarketPanel({
             <p className="pmHint">Payouts go to your private USDC automatically once the totals are posted. Only you learn yours.</p>
           ) : (
             <>
-              <button type="button" className="pmPrimary" disabled={busy || claimed} onClick={onClaim}>
+              <button type="button" className="key primary lg wide pmPrimary" disabled={busy || claimed} onClick={onClaim}>
                 {action?.kind === "claim" ? (
                   <>
                     <LoaderCircle size={17} className="pmSpin" /> Claiming…
