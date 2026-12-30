@@ -231,7 +231,7 @@ Honest limits:
 | `contracts/` | Solidity contracts, tests and deploy scripts (Hardhat 3, Zama FHEVM, BNB Smart Chain testnet) |
 | `utils/` | Shared TypeScript: chain configuration, contract addresses and ABIs, encryption helpers |
 | `backend/` | The keeper service: prices, rule checks, swap batches, relay payouts, delayed releases, the faucet, the pool keeper |
-| `wallet-ui/` | The React wallet UI shared by web, mobile and the extension; `wallet-ui/nym/` is the Nym routing ([README](wallet-ui/nym/README.md)) |
+| `wallet-ui/` | The React wallet UI shared by web, mobile and the extension; `wallet-ui/nym/` is the Nym routing ([README](wallet-ui/nym/README.md)). Building a screen: [docs/UI-GUIDELINES.md](docs/UI-GUIDELINES.md) |
 | `apps/web/` | Web app (Next.js, standalone build in Docker) |
 | `apps/mobile/` | Mobile app, installable as a progressive web app (Next.js) |
 | `apps/ext/` | Browser extension (WXT, React, Chrome MV3 side panel) |

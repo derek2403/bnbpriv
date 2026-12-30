@@ -4,6 +4,9 @@ The wallet's money is drawn as small, solid things on a table: private funds sit
 **coins**, accounts are **cards**, gas is a **fuel gauge**, a confirmation is a printed **receipt** and a send is a
 card going into Hansen's **terminal**. The objects are the hero; the numbers next to them are always plain text.
 
+How to build a screen with all this (anatomy, which component when, privacy, copy, checklists, the template):
+[`docs/UI-GUIDELINES.md`](../docs/UI-GUIDELINES.md).
+
 Source of truth: `design-ideas/c-objects/index.html` (tokens, components, the four screens, Notes) and its
 `shot-*.png`; the critique in `design-ideas/index.html`; the current screens in `design-ideas/current/`.
 The web app, the mobile app and the extension all render these shared `wallet-ui/` files.
@@ -123,8 +126,9 @@ reduced motion by their own files' rules; their text or `aria-busy` carries the 
 - Segments: the track is sunk (`--key-well`), the chosen button (`aria-pressed`) is a raised key. Filter chip rows
   of older screens keep "chosen = filled berry key".
 - The shell: the chosen page in the sidebar and in the phone tab bar is a filled berry key; other pages are flat
-  rows. Home's `.dkActions` are toy keys with their icon drawn as the cap (Buy butter, Send berry, Receive mint,
-  Swap lilac). The old "Home and the shell stay flat" rule is gone.
+  rows. Home's `.dkActions` are `ToyKey`s: a square key with a separate coloured cap (its own little key, holding the
+  icon) over the label (Send berry, Receive mint, Swap lilac, Buy butter). The old "Home and the shell stay flat" rule
+  is gone.
 - **The bridge:** older class names (`.prGhost`, `.asSmallButton`, `.primary`, `.cfConfirm`, …) join the key in one
   table, each listed once, at a fixed weight `(0,3,1)` (`:root:root:root :is(button,a,label,summary):where(…)`),
   so screen CSS can't flatten them by accident. Text links, list rows, cards and anything not in the table stay flat.
@@ -187,7 +191,7 @@ const armed = useArmed(800, request.id);
 - **Every number is plain text next to the object**, masked with `mask(hidden, …)` from privacy.ts. The object is
   `aria-hidden`; its drawn display is decoration, so nothing is read twice.
 - Objects read the hide-balances switch themselves; pass `hidden` only to override.
-- Keep phone layouts compact: scale objects down (`size={0.7}`–`0.86`) and don't push the assets list below the fold
+- Keep phone layouts compact: scale objects down (about `size={0.5}`–`0.86`, as HomeCards does) and don't push the assets list below the fold
   on Home.
 - Actions must not be live mid-animation: arm Confirm while the receipt prints, keep Done `aria-disabled` while a
   send runs.

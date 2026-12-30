@@ -1,5 +1,9 @@
 # UI guide: platform integrations
 
+> **Historical.** This is the task list for aligning the platform panels from before the direction C redesign. Its
+> class names and rules may be out of date. The current guide is [UI-GUIDELINES.md](UI-GUIDELINES.md), and the
+> design system is [wallet-ui/DESIGN.md](../wallet-ui/DESIGN.md).
+
 How to make the in-app platform screens (PancakeSwap, Aster, Venus, Predict.fun, Flap) look and feel like the rest of
 SNAP!. The logic behind them works and is live-tested on BNB testnet; this is about the interface: layout, hierarchy,
 copy and consistency.
