@@ -1,0 +1,296 @@
+/* ---- TEMPLATE screen (prefix tpl): TemplateScreen.tsx and TemplateSheet.tsx. Copy, then rename the prefix (README.md).
+   Rules this file follows (docs/UI-GUIDELINES.md; tokens in wallet-ui/DESIGN.md):
+   - Every class starts with the screen's prefix. No new global names; shared things belong in surfaces.css.
+   - Colours, radii, type sizes, durations and shadows come from tokens (wallet.css). No hex colours, no new greys:
+     both themes then work with no extra rule. (Objects and paper keep their own material; that is objects.css's job.)
+   - Depth means "you can press it": plates use --depth-1 (or the .plate class), rows stay flat (--depth-0 or nothing),
+     sunk panels use --depth-well. Never give a row, a chip or a text link a wall.
+   - Overrides of shared classes (.plate, .key) are written as compounds (.plate.tplHero), so they win whether this file
+     loads before surfaces.css (a copy @imported from wallet.css) or after it (this template, imported from its TSX).
+   - Phone and the extension's side panel: `.dk.narrow` (Desktop.tsx sets it under 1100 px); the media query at the end
+     for anything that depends on the real width (390 phone, 360–420 side panel).
+   - Animate transform and opacity only, with --dur-* and --ease-* tokens. The global reduced-motion rule in wallet.css
+     zeroes them, so nothing here needs its own reduced-motion block. ---- */
+
+/* ==== Anatomy: title row ==== */
+.tplHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px 0;
+}
+/* The page title keeps .dkTitle's size; only the row's spacing is ours. */
+.tplHead .dkTitle {
+  margin: 0;
+}
+.tplTools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ==== Anatomy: hero zone (one plate, one object) ==== */
+.plate.tplHero {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "obj text"
+    "obj actions";
+  align-items: center;
+  gap: 8px 28px;
+  padding: 24px 28px 26px;
+}
+.tplHeroObj {
+  grid-area: obj;
+  display: grid;
+  place-items: center;
+  /* The object's box is its layout size (Vault: 190 x 200 times `size`); room around it for the ground shadow. */
+  padding: 4px 8px;
+}
+.tplHeroText {
+  grid-area: text;
+  min-width: 0;
+  /* Keeps the meter and its legend close to the number on a wide screen. */
+  max-width: 620px;
+}
+.tplLabel {
+  display: block;
+  color: var(--muted);
+  font-size: var(--t-15);
+  font-weight: 600;
+}
+/* The hero number: the 64/820 step of the type scale, clamped on mid widths. tabular-nums so digits don't jump. */
+.tplTotal {
+  display: block;
+  margin: 2px 0 4px;
+  font-size: clamp(40px, 4.2vw, var(--t-64));
+  font-weight: 820;
+  line-height: 1.02;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+/* wallet.css centres bare <p> in some places: screens set text-align on their own paragraphs. */
+.tplSub {
+  margin: 0 0 16px;
+  text-align: left;
+  color: var(--muted);
+  font-size: var(--t-13);
+  line-height: 1.4;
+}
+.tplHeroText .meter {
+  margin-bottom: 10px;
+}
+.tplActions {
+  grid-area: actions;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 120px));
+  gap: 12px;
+  margin-top: 8px;
+}
+
+/* ==== Content: two columns on a wide screen, one on a phone ==== */
+.tplColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 1279px) {
+  .tplColumns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The plate's title row holds the Segmented filter: let it wrap under the title when the plate is narrow. */
+.plate.tplTokens > .plateTitle {
+  flex-wrap: wrap;
+}
+
+/* Rows: flat (depth-0), separated by hairlines, never a wall. Amounts right-aligned in tabular figures. */
+.tplList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tplRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 4px;
+  border-top: 1px solid var(--line);
+}
+.tplRow:first-child {
+  border-top: 0;
+}
+.tplRowText,
+.tplRowEnd {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tplRowText {
+  flex: 1;
+}
+.tplRowEnd {
+  align-items: flex-end;
+  gap: 4px;
+  text-align: right;
+}
+.tplRow strong {
+  font-size: var(--t-15);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.tplRow small {
+  color: var(--muted);
+  font-size: var(--t-13);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==== States: loading note, empty, error ==== */
+.tplNote {
+  margin: 12px 0 0;
+  text-align: left;
+  color: var(--muted);
+  font-size: var(--t-13);
+}
+.tplEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 20px 12px 8px;
+  text-align: center;
+}
+.tplEmpty h2 {
+  margin: 6px 0 0;
+  font-size: var(--t-17);
+  font-weight: 700;
+}
+.tplEmpty p {
+  margin: 0 0 10px;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--t-13);
+}
+/* The empty state's icon sits in a sunk well (not a key: it isn't pressable). */
+.tplEmptyIco {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  color: var(--muted);
+  box-shadow: var(--depth-well);
+}
+/* The error: the danger tint (the same pair as .chip.danger), the message and one key. */
+.tplError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--down-soft);
+  color: var(--down-strong);
+  font-size: var(--t-13);
+  font-weight: 600;
+}
+.tplError .key {
+  flex: none;
+}
+
+/* ==== The form ==== */
+.tplForm form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tplAmount .fieldLabel {
+  margin-top: 2px;
+}
+.tplBal {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.tplFieldError {
+  margin: -6px 2px 0;
+  text-align: left;
+  color: var(--down);
+  font-size: var(--t-13);
+  font-weight: 600;
+}
+.tplKeys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 10px;
+  margin-top: 4px;
+}
+/* A key that fills its grid cell. */
+.tplKeys > .key {
+  width: 100%;
+}
+
+/* ==== The sheet (TemplateSheet.tsx): Dialog's plate, the Receipt, then Cancel and a wider Confirm ==== */
+.tplSheet .objReceipt {
+  margin-bottom: 16px;
+}
+.tplSheetKeys {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 10px;
+}
+
+/* ==== Phone and side panel ==== */
+.dk.narrow .plate.tplHero {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "obj text"
+    "actions actions";
+  gap: 6px 14px;
+  padding: 16px 16px 18px;
+}
+.dk.narrow .tplHeroObj {
+  padding: 0;
+}
+.dk.narrow .tplTotal {
+  font-size: var(--t-34);
+}
+.dk.narrow .tplSub {
+  margin-bottom: 10px;
+}
+.dk.narrow .tplHeroText .meter {
+  margin-bottom: 6px;
+}
+.dk.narrow .tplActions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.dk.narrow .tplActions .toyKey {
+  min-height: 72px;
+}
+.dk.narrow .tplColumns {
+  gap: 12px;
+}
+/* wallet.css keeps every phone input at 16 px or more with a heavy selector (0,5,1), which also shrinks
+   AmountInput's big number. Win it back by weight, as send.css does for Send. */
+:root:root .dk.narrow .tplAmount .amountTop > input {
+  font-size: 38px;
+}
+/* The real width: under 420 px (phone, side panel) the legend and the keys stack. The keys keep their DOM order
+   (secondary, then the primary last), as UI-GUIDELINES.md "Screen anatomy" says. */
+@media (max-width: 420px) {
+  .tplHeroText .meterLegend {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .tplKeys {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
