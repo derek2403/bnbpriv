@@ -1,0 +1,12 @@
+{
+  // Typechecks the screen template against the real shared components (wallet-ui/templates/README.md).
+  // Kept out of apps/web/tsconfig.json on purpose, so a stale template fails `npm run typecheck`
+  // (apps/web's typecheck script runs this) but never `next build` or the web Docker build.
+  "extends": "../../apps/web/tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "plugins": []
+  },
+  "include": ["./**/*.tsx"],
+  "exclude": []
+}
